@@ -1,3 +1,4 @@
+use super::{Plan, Stmt};
 pub(crate) const CREATE_REVS: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_revs\" ( \"identity_key\" TEXT NOT NULL, \
 \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"rev_id\" TEXT NOT NULL, \
@@ -17,7 +18,8 @@ CREATE TABLE IF NOT EXISTS \"__embedded_dirty_heads\" ( \"identity_key\" TEXT NO
 pub(crate) const CREATE_DIRTY_HEADS_SEQ_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS \"ix__embedded_dirty_heads__seq\" ON \"__embedded_dirty_heads\" \
 (\"identity_key\", \"updated_commit_seq\", \"table_name\", \"document_id\")";
-pub(crate) const WRITE_DIRTY_HEAD_FROM_PROJECTION: &str = "\
+pub(crate) const WRITE_DIRTY_HEAD_FROM_PROJECTION: Stmt = Stmt::new(
+    "\
 INSERT INTO __embedded_dirty_heads (identity_key, table_name, document_id, operation, \
 first_commit_seq, updated_commit_seq, created_time_ms, updated_time_ms, server_document_id, \
 base_projection_hash, base_root_id, base_node_id, logical_clock) SELECT ?, ?, ?, ?, ?, ?, ?, \
@@ -29,7 +31,9 @@ CONFLICT(identity_key, table_name, document_id) DO UPDATE SET operation = \
 excluded.operation, updated_commit_seq = excluded.updated_commit_seq, updated_time_ms = \
 excluded.updated_time_ms, server_document_id = excluded.server_document_id, \
 base_projection_hash = excluded.base_projection_hash, base_root_id = excluded.base_root_id, \
-base_node_id = excluded.base_node_id, logical_clock = excluded.logical_clock";
+base_node_id = excluded.base_node_id, logical_clock = excluded.logical_clock",
+    Plan::DirtyHeadFromProjection,
+);
 pub(crate) const WRITE_DIRTY_HEAD_FRESH: &str = "\
 INSERT INTO __embedded_dirty_heads (identity_key, table_name, document_id, operation, \
 first_commit_seq, updated_commit_seq, created_time_ms, updated_time_ms, logical_clock) \

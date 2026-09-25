@@ -1,3 +1,4 @@
+use super::{Plan, Stmt};
 pub(super) const REPLICAS: &str = "__embedded_replicas";
 
 pub(crate) const CREATE_REPLICAS: &str = "\
@@ -106,12 +107,15 @@ SELECT \"subscription\", \"page_id\", \"previous_page_id\", \"opened_by\", \"rea
 pub(crate) const READ_REMOTE_PAGE_ATTEMPTS: &str = "\
 SELECT \"subscription\", \"page_id\", \"previous_page_id\", \"opened_by\", \"ready_to_repull\" FROM \
 \"__embedded_remote_page_attempts\" WHERE \"identity_key\" = ? AND \"subscription\" > ? ORDER BY \"subscription\" LIMIT ?";
-pub(crate) const READ_UNRESOLVED_REMOTE_PAGE_ATTEMPT: &str = "\
+pub(crate) const READ_UNRESOLVED_REMOTE_PAGE_ATTEMPT: Stmt = Stmt::new(
+    "\
 SELECT a.\"subscription\", a.\"page_id\", a.\"previous_page_id\", a.\"opened_by\", a.\"ready_to_repull\" FROM \
 \"__embedded_remote_page_attempts\" AS a LEFT JOIN \"__embedded_remote_page_receipts\" AS r \
 ON r.\"identity_key\" = a.\"identity_key\" AND r.\"subscription\" = a.\"subscription\" \
 WHERE a.\"identity_key\" = ? AND (r.\"page_id\" IS NULL OR r.\"page_id\" <> a.\"page_id\") \
-ORDER BY a.\"subscription\" LIMIT 1";
+ORDER BY a.\"subscription\" LIMIT 1",
+    Plan::ReadUnresolvedPageAttempt,
+);
 pub(crate) const WRITE_REMOTE_PAGE_ATTEMPT: &str = "\
 INSERT INTO \"__embedded_remote_page_attempts\" (\"identity_key\", \"subscription\", \
 \"page_id\", \"previous_page_id\", \"opened_by\", \"ready_to_repull\") VALUES (?, ?, ?, ?, ?, 0) \

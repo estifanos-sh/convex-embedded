@@ -1,3 +1,4 @@
+use super::{Plan, Stmt};
 pub(crate) const META: &str = "__embedded_meta";
 
 pub(crate) const CREATE_COMMITS: &str = "\
@@ -17,13 +18,16 @@ pub(crate) const WRITE_META: &str =
 pub(crate) const WRITE_COMMIT: &str = "\
 INSERT INTO \"__embedded_commits\" (\"identity_key\", \"commit_seq\", \"source\", \
 \"mutation_id\", \"changed_tables\") VALUES (?, ?, ?, ?, ?)";
-pub(crate) const MAX_COMMIT_SEQ: &str = "\
+pub(crate) const MAX_COMMIT_SEQ: Stmt = Stmt::new(
+    "\
 SELECT MAX(seq) FROM (SELECT COALESCE(MAX(commit_seq), 0) AS seq FROM __embedded_commits \
 WHERE identity_key = ? UNION ALL SELECT COALESCE(MAX(updated_commit_seq), 0) AS seq FROM \
 __embedded_dirty_heads WHERE identity_key = ? UNION ALL SELECT COALESCE(MAX(commit_seq), 0) \
 AS seq FROM __embedded_mutations WHERE identity_key = ? UNION ALL SELECT \
 COALESCE(MAX(commit_seq), 0) AS seq FROM __embedded_remote WHERE identity_key = ? AND \
-watermark >= 'push_envelope:' AND watermark < 'push_envelope;')";
+watermark >= 'push_envelope:' AND watermark < 'push_envelope;')",
+    Plan::MaxCommitSeq,
+);
 pub(crate) const DELETE_COMMITS: &str =
     "DELETE FROM \"__embedded_commits\" WHERE \"identity_key\" = ? AND \"commit_seq\" <= ?";
 pub(crate) const CLEAR_COMMITS: &str =

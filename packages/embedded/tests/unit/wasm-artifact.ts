@@ -30,7 +30,7 @@ describe("browser WASM artifact validation", () => {
     vi.stubGlobal("crossOriginIsolated", true);
     vi.stubGlobal("fetch", async (url: URL) =>
       String(url).endsWith(".json")
-        ? Response.json({ initialMemoryPages: 1 })
+        ? Response.json({ initialMemoryPages: 1, files: ["", "-wal", "-shm"] })
         : new Response(new Uint8Array([0])),
     );
   });

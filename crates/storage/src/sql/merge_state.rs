@@ -1,4 +1,5 @@
 use super::values;
+use super::{Plan, Stmt};
 
 pub(super) const MERGE_MANIFEST: &str = "__embedded_merge_manifest";
 pub(super) const MERGE_EFFECTS: &str = "__embedded_merge_effects";
@@ -175,11 +176,14 @@ DELETE FROM \"__embedded_local_fields\" WHERE \"identity_key\" = ? AND \"table_n
 AND \"document_id\" = ?";
 pub(crate) const CLEAR_LOCAL_FIELDS: &str =
     "DELETE FROM \"__embedded_local_fields\" WHERE \"identity_key\" = ?";
-pub(crate) const REKEY_LOCAL_FIELDS: &str = "\
+pub(crate) const REKEY_LOCAL_FIELDS: Stmt = Stmt::new(
+    "\
 INSERT OR IGNORE INTO __embedded_local_fields (identity_key, table_name, document_id, field, \
 value_json, logical_clock) SELECT identity_key, table_name, ?, field, value_json, \
 logical_clock FROM __embedded_local_fields WHERE identity_key = ? AND table_name = ? AND \
-document_id = ?";
+document_id = ?",
+    Plan::RekeyLocalFields,
+);
 pub(crate) const CREATE_PROJECTION_ROOTS: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_merge_projection_roots\" ( \"identity_key\" TEXT NOT \
 NULL, \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"field\" TEXT NOT NULL, \

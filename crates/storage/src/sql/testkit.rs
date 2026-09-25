@@ -28,7 +28,9 @@ pub mod documents {
     }
 
     pub fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPlan, StorageError> {
-        crate::sql::documents::compile_count(spec, table).map(|plan| ReadPlan { sql: plan.sql })
+        crate::sql::documents::compile_count(spec, table).map(|plan| ReadPlan {
+            sql: plan.query.sql,
+        })
     }
 }
 

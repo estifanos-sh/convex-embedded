@@ -11,10 +11,66 @@ const BY_ID: &str = "by_id";
 
 pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct ReadPlan {
-    pub(crate) sql: String,
+    pub(crate) query: super::Dynamic,
     pub(crate) columns: Vec<String>,
+}
+
+/// A document scan as the log-structured engine runs it: the key it reads, its bounds' shapes and
+/// the order columns its cursor names, with values in the SQL's parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Scan {
+    pub(crate) table: String,
+    /// The index read, by table name; `None` for the primary key.
+    pub(crate) index: Option<String>,
+    pub(crate) columns: Vec<String>,
+    pub(crate) bounds: Vec<Edges>,
+    pub(crate) resume: bool,
+    pub(crate) descending: bool,
+    pub(crate) outputs: Vec<String>,
+}
+
+/// One bound's shape: an equality, or a range with each present edge's inclusiveness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edges {
+    Equal,
+    Range {
+        lower: Option<bool>,
+        upper: Option<bool>,
+    },
+}
+
+fn edges(bounds: &[Bound]) -> Vec<Edges> {
+    bounds
+        .iter()
+        .map(|bound| match bound {
+            Bound::Eq { .. } => Edges::Equal,
+            Bound::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => Edges::Range {
+                lower: lower.as_ref().map(|_| *lower_inclusive),
+                upper: upper.as_ref().map(|_| *upper_inclusive),
+            },
+        })
+        .collect()
+}
+
+/// The index a scan reads, as its SQL pins it: the named one, else the creation-order index when
+/// the table declares one; `None` for the primary key.
+fn scan_index(spec_index: Option<&str>, table: &TableDef) -> Option<String> {
+    let creation = table
+        .indexes
+        .iter()
+        .any(|index| index.name == BY_CREATION_TIME)
+        .then_some(BY_CREATION_TIME);
+    match spec_index.or(creation) {
+        None | Some(BY_ID) => None,
+        Some(index) => Some(index_name(&table.name, index)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,11 +534,27 @@ pub(crate) fn compile_page_read(
         .map(|column| format!("{} {direction}", quoted(column)))
         .collect::<Vec<_>>()
         .join(", ");
+    let outputs = select_list(projection, &order_cols)
+        .split(", ")
+        .map(|column| column.trim_matches('"').to_owned())
+        .collect();
+    let scan = Scan {
+        table: doc_table(&table.name),
+        index: scan_index(spec.index.as_deref(), table),
+        columns: order_cols.clone(),
+        bounds: edges(spec.bounds.as_deref().unwrap_or(&[])),
+        resume,
+        descending: spec.order == Order::Desc,
+        outputs,
+    };
     Ok(ReadPlan {
-        sql: format!(
-            "SELECT {} FROM {} WHERE {condition} ORDER BY {order} LIMIT ?",
-            select_list(projection, &order_cols),
-            from_clause(spec.index.as_deref(), table)?
+        query: super::Dynamic::new(
+            format!(
+                "SELECT {} FROM {} WHERE {condition} ORDER BY {order} LIMIT ?",
+                select_list(projection, &order_cols),
+                from_clause(spec.index.as_deref(), table)?
+            ),
+            super::Built::Page(scan),
         ),
         columns: order_cols,
     })
@@ -490,12 +562,24 @@ pub(crate) fn compile_page_read(
 
 pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPlan, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
+    let scan = Scan {
+        table: doc_table(&table.name),
+        index: scan_index(spec.index.as_deref(), table),
+        columns: order_columns(cols),
+        bounds: edges(spec.bounds.as_deref().unwrap_or(&[])),
+        resume: false,
+        descending: false,
+        outputs: Vec::new(),
+    };
     Ok(ReadPlan {
-        sql: format!(
-            "SELECT COUNT(*) AS \"n\" FROM {} WHERE {} AND {}",
-            from_clause(spec.index.as_deref(), table)?,
-            compare(IDENTITY_KEY, "="),
-            bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), cols)?
+        query: super::Dynamic::new(
+            format!(
+                "SELECT COUNT(*) AS \"n\" FROM {} WHERE {} AND {}",
+                from_clause(spec.index.as_deref(), table)?,
+                compare(IDENTITY_KEY, "="),
+                bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), cols)?
+            ),
+            super::Built::Count(scan),
         ),
         columns: Vec::new(),
     })

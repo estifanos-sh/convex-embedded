@@ -149,12 +149,9 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
 }
 
 mod rows {
-    use std::sync::Arc;
-
     use sha2::{Digest, Sha256};
-    use turso_core::{
-        Connection, Database, DatabaseOpts, OpenFlags, PlatformIO, StepResult, Value, IO,
-    };
+    use storage::EmbeddedStore;
+    use turso_core::Value;
 
     /// JSON payloads are compared by content, and the origin journal's payload hash is left out:
     /// `serde_json` keeps object key order only when some crate in the build turns that feature
@@ -204,44 +201,21 @@ mod rows {
         }
     }
 
-    fn rows(io: &Arc<dyn IO>, conn: &Arc<Connection>, sql: &str) -> Vec<Vec<String>> {
-        let mut out = Vec::new();
-        let mut stmt = conn.prepare(sql).expect("prepare");
-        loop {
-            match stmt.step().expect("step") {
-                StepResult::Done => break,
-                StepResult::IO | StepResult::Yield => io.step().expect("io"),
-                StepResult::Row => {
-                    let row = stmt.row().expect("row");
-                    out.push(
-                        (0..stmt.num_columns())
-                            .map(|i| text_of(row.get_value(i)))
-                            .collect(),
-                    );
-                }
-                StepResult::Interrupt | StepResult::Busy => panic!("busy on {sql}"),
-            }
-        }
-        out
+    fn rows(store: &EmbeddedStore, sql: &str) -> Vec<Vec<String>> {
+        storage::testkit::rows(store, sql)
+            .expect("rows")
+            .iter()
+            .map(|row| row.iter().map(text_of).collect())
+            .collect()
     }
 
     /// Every row of every table, sorted, as one digest: the physical outcome of a sequence of
     /// page writes, independent of the statements that produced it. The replica identity is
     /// drawn at random on open and the active contract names the layout; neither is an outcome.
     pub(crate) fn digest(path: &std::path::Path) -> String {
-        let io: Arc<dyn IO> = Arc::new(PlatformIO::new().expect("io"));
-        let db = Database::open_file_with_flags(
-            io.clone(),
-            path.to_str().expect("utf-8 path"),
-            OpenFlags::Create,
-            DatabaseOpts::new().with_custom_types(true),
-            None,
-        )
-        .expect("open");
-        let conn = db.connect().expect("connect");
+        let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
         let mut tables = rows(
-            &io,
-            &conn,
+            &store,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
         );
         tables.sort();
@@ -255,7 +229,7 @@ mod rows {
             } else {
                 "*"
             };
-            let mut lines = rows(&io, &conn, &format!("SELECT {columns} FROM \"{table}\""));
+            let mut lines = rows(&store, &format!("SELECT {columns} FROM \"{table}\""));
             lines.sort();
             hash.update(table.as_bytes());
             hash.update(lines.len().to_string().as_bytes());

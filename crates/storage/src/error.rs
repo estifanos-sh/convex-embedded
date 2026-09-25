@@ -14,6 +14,10 @@ pub enum StorageError {
         source: Box<turso_core::LimboError>,
     },
 
+    /// The log-structured engine refused or failed an operation.
+    #[error("engine: {0}")]
+    Engine(lsm::Error),
+
     #[error("commit outcome is indeterminate; reopen before resolving its outcome: {0}")]
     CommitIndeterminate(#[source] Box<Self>),
 
@@ -99,6 +103,7 @@ impl StorageError {
             | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
             | Self::Ended
+            | Self::Engine(_)
             | Self::Desync { .. }
             | Self::Inadmissible(_)
             | Self::IncompatibleStore(_)

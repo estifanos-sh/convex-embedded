@@ -56,3 +56,34 @@ fn open_preserves_a_readable_store_with_data() {
         "a readable store is never reset: its rows survive reopen",
     );
 }
+
+/// A store on one backend never opens over the other's files, and leaves them as they were.
+#[cfg(not(feature = "lsm"))]
+#[test]
+fn a_sql_store_refuses_a_path_holding_an_engine_store() {
+    let path = storage::testkit::Scratch::path("reset-engine.db");
+    let manifest = format!("{}.manifest", path.to_str().unwrap());
+    std::fs::write(&manifest, b"engine").unwrap();
+    let error = EmbeddedStore::open(path.to_str().unwrap(), "", "").err();
+    assert!(matches!(
+        error,
+        Some(storage::StorageError::IncompatibleStore(_))
+    ));
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"engine");
+}
+
+#[cfg(feature = "lsm")]
+#[test]
+fn an_engine_store_refuses_a_path_holding_a_sql_database() {
+    let path = storage::testkit::Scratch::path("reset-sql.db");
+    write_unreadable_store(&path);
+    let before = std::fs::read(&path).unwrap();
+    let error = EmbeddedStore::open(path.to_str().unwrap(), "", "").err();
+    assert!(matches!(
+        error,
+        Some(storage::StorageError::IncompatibleStore(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!Path::new(&format!("{}.manifest", path.to_str().unwrap())).exists());
+}

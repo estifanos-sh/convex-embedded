@@ -724,13 +724,12 @@ fn wal_write_truncates_and_preserves_data() {
             )
             .unwrap();
     }
-    let wal = path.with_extension("db-wal");
-    let before = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+    let before = support::log_bytes(&path);
     assert!(before > 0, "commits should have grown the WAL");
 
     store.wal().write().unwrap();
 
-    let after = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+    let after = support::log_bytes(&path);
     assert!(
         after < before,
         "checkpoint must shrink the WAL ({before} -> {after})"
@@ -760,22 +759,21 @@ fn commits_only_append_to_the_wal() {
     let path = storage::testkit::Scratch::path("wal_append_only.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
-    let wal = path.with_extension("db-wal");
-    let database_bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
-    let mut previous_wal = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+    let database_bytes = support::data_bytes(&path);
+    let mut previous_wal = support::log_bytes(&path);
     for index in 0..200 {
         commit(
             &store,
             doc_writes(vec![issue(&store, &format!("i{index:03}"), "row", "open")]),
         );
-        let wal_bytes = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+        let wal_bytes = support::log_bytes(&path);
         assert!(
             wal_bytes >= previous_wal,
             "commit {index} rewound the WAL ({previous_wal} -> {wal_bytes})"
         );
         previous_wal = wal_bytes;
         assert_eq!(
-            std::fs::metadata(&path).map_or(0, |meta| meta.len()),
+            support::data_bytes(&path),
             database_bytes,
             "commit {index} wrote the database file instead of only appending"
         );
@@ -789,12 +787,13 @@ fn commits_only_append_to_the_wal() {
     );
     reopened.wal().write().unwrap();
     assert!(
-        std::fs::metadata(&wal).map_or(0, |meta| meta.len()) < previous_wal
-            && std::fs::metadata(&path).map_or(0, |meta| meta.len()) > database_bytes,
+        support::log_bytes(&path) < previous_wal && support::data_bytes(&path) > database_bytes,
         "the store's checkpoint must move the appended frames into the database"
     );
 }
 
+/// The SQL database's own automatic checkpoint, which the store keeps off; the engine has none.
+#[cfg(not(feature = "lsm"))]
 #[test]
 fn reopening_above_the_auto_checkpoint_threshold_preserves_the_wal() {
     let path = storage::testkit::Scratch::path("wal_reopen_above_auto_checkpoint.db");
@@ -1453,5 +1452,5 @@ fn a_store_written_under_another_layout_contract_is_refused_and_preserved() {
         "{:?}",
         reopened.err()
     );
-    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    assert!(support::stored_bytes(&path) > 0);
 }

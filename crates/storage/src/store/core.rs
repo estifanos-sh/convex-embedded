@@ -56,7 +56,7 @@ impl EmbeddedStore {
         path: &str,
         selector_key: &str,
         identity_key: &str,
-        io: Option<Arc<dyn turso_core::IO>>,
+        io: Option<Arc<dyn crate::driver::Files>>,
     ) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);

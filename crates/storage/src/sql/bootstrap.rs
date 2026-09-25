@@ -1,9 +1,14 @@
 use super::documents;
 use super::merge_state::{MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST};
 use super::replication::REPLICAS;
+use super::{Plan, Stmt};
 use crate::types::{ColumnDef, TableDef, TablePlacement};
 use std::borrow::Cow;
 
+#[cfg_attr(
+    feature = "lsm",
+    expect(dead_code, reason = "the engine keeps no SQL connection to tune")
+)]
 pub(crate) const PRAGMAS: [&str; 5] = [
     "PRAGMA journal_mode = WAL",
     "PRAGMA synchronous = NORMAL",
@@ -109,16 +114,22 @@ pub(crate) const READ_ORIGIN_ONE: &str = "\
 SELECT identity_key, kind, record_key, flags, payload, payload_hash \
 FROM __embedded_origin \
 WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
-pub(crate) const DELETE_ORIGIN_GENERATION_PAGE: &str = "\
+pub(crate) const DELETE_ORIGIN_GENERATION_PAGE: Stmt = Stmt::new(
+    "\
 DELETE FROM __embedded_origin WHERE rowid IN (\
 SELECT rowid FROM __embedded_origin WHERE generation = ? LIMIT 512\
-)";
+)",
+    Plan::DeleteOriginGenerationPage,
+);
 pub(crate) const HAS_ORIGIN_GENERATION: &str =
     "SELECT 1 FROM __embedded_origin WHERE generation = ? LIMIT 1";
-pub(crate) const DELETE_ORIGIN_KIND_PAGE: &str = "\
+pub(crate) const DELETE_ORIGIN_KIND_PAGE: Stmt = Stmt::new(
+    "\
 DELETE FROM __embedded_origin WHERE rowid IN (\
 SELECT rowid FROM __embedded_origin WHERE generation = ? AND kind = ? LIMIT 256\
-)";
+)",
+    Plan::DeleteOriginKindPage,
+);
 pub(crate) const HAS_ORIGIN_KIND: &str = "\
 SELECT 1 FROM __embedded_origin WHERE generation = ? AND kind = ? LIMIT 1";
 pub(crate) const WRITE_ORIGIN_PAYLOAD: &str = "\
@@ -145,18 +156,24 @@ SELECT rowid, kind, flags, payload FROM __embedded_origin \
 WHERE rowid > ? ORDER BY rowid LIMIT 512";
 pub(crate) const READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT: &str = "\
 SELECT rowid, kind, flags, payload FROM __embedded_origin WHERE rowid = ?";
-pub(crate) const DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE: &str = "\
+pub(crate) const DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE: Stmt = Stmt::new(
+    "\
 DELETE FROM __embedded_origin_payload WHERE rowid IN (\
 SELECT payload.rowid FROM __embedded_origin_payload AS payload \
 LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
 ON reachable.hash = payload.hash \
 WHERE reachable.hash IS NULL LIMIT 512\
-)";
-pub(crate) const HAS_UNREACHABLE_ORIGIN_PAYLOAD: &str = "\
+)",
+    Plan::DeleteUnreachablePayloadPage,
+);
+pub(crate) const HAS_UNREACHABLE_ORIGIN_PAYLOAD: Stmt = Stmt::new(
+    "\
 SELECT 1 FROM __embedded_origin_payload AS payload \
 LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
 ON reachable.hash = payload.hash \
-WHERE reachable.hash IS NULL LIMIT 1";
+WHERE reachable.hash IS NULL LIMIT 1",
+    Plan::HasUnreachablePayload,
+);
 
 pub(crate) fn bootstrap_layout_manifest() -> Vec<String> {
     let mut manifest = vec![

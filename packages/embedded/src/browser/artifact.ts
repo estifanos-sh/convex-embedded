@@ -60,6 +60,17 @@ export interface WasmSource {
 export interface WasmOpenOptions {
   debug?: OpfsDebug;
   opfs?: Opfs;
+  /** The artifact's metadata, when the worker already read it. */
+  metadata?: WasmMetadata;
+}
+
+/**
+ * What the packaged artifact's sidecar declares: the memory it starts with, and the files its
+ * store keeps, as suffixes of the storage path.
+ */
+export interface WasmMetadata {
+  readonly initialPages: number;
+  readonly files: readonly string[];
 }
 
 const MEMORY_HEADROOM_PAGES = 256;
@@ -83,6 +94,13 @@ export class WasmArtifact {
     return this.lines.join("\n");
   }
 
+  /** The artifact's metadata sidecar, read before the artifact itself. */
+  static async metadata(source: WasmSource = {}): Promise<WasmMetadata> {
+    return await fetchPackagedMetadata(
+      source.memory ?? new URL("./wasm/memory.json", import.meta.url),
+    );
+  }
+
   static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {
     const pthreads = new PthreadRegistry();
     const lines: string[] = [];
@@ -104,7 +122,7 @@ export class WasmArtifact {
 async function instantiate(
   source: WasmSource,
   pthreads: PthreadRegistry,
-  { debug, opfs }: WasmOpenOptions,
+  { debug, opfs, metadata }: WasmOpenOptions,
   stderr: (line: string) => void,
 ): Promise<NapiModule> {
   if (record(globalThis)?.crossOriginIsolated !== true) {
@@ -117,7 +135,11 @@ async function instantiate(
     version: "preview1",
     printErr: (...args: unknown[]) => stderr(args.map(String).join(" ")),
   });
-  const program = await resolveWasmProgram(source, debug);
+  const program = await resolveWasmProgram(
+    source,
+    debug,
+    metadata ?? (await WasmArtifact.metadata(source)),
+  );
   const initial = Math.min(program.initialPages, MAX_MEMORY_PAGES);
   debug?.("worker:wasm:memory", {
     initial,
@@ -173,11 +195,9 @@ async function instantiate(
 async function resolveWasmProgram(
   source: WasmSource,
   debug: OpfsDebug | undefined,
+  { initialPages }: WasmMetadata,
 ): Promise<{ source: ArrayBuffer | WasmCompiledModule; initialPages: number; streamed: boolean }> {
   const url = source.wasm ?? new URL("./wasm/index.wasm", import.meta.url);
-  const initialPages = await fetchPackagedMemoryPages(
-    source.memory ?? new URL("./wasm/memory.json", import.meta.url),
-  );
   if (typeof WebAssembly.compileStreaming === "function") {
     try {
       debug?.("worker:wasm:fetch:stream:start");
@@ -212,21 +232,26 @@ function sharedMemory(initial: number): { buffer: ArrayBufferLike } {
   }
 }
 
-async function fetchPackagedMemoryPages(url: URL): Promise<number> {
+async function fetchPackagedMetadata(url: URL): Promise<WasmMetadata> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`failed to load browser WASM memory metadata: ${response.status}`);
   }
-  const pages = number(record(await response.json())?.initialMemoryPages);
+  const metadata = record(await response.json());
+  const pages = number(metadata?.initialMemoryPages);
+  const files = metadata?.files;
   if (
     pages === undefined ||
     !Number.isSafeInteger(pages) ||
     pages <= 0 ||
-    pages > MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES
+    pages > MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES ||
+    !Array.isArray(files) ||
+    files[0] !== "" ||
+    !files.every((file) => typeof file === "string")
   ) {
     throw new Error("browser WASM memory metadata is invalid");
   }
-  return pages + MEMORY_HEADROOM_PAGES;
+  return { initialPages: pages + MEMORY_HEADROOM_PAGES, files: files.map(String) };
 }
 
 function defaultWorker(debug?: OpfsDebug): BrowserWorker {

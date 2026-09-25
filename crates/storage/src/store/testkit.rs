@@ -245,9 +245,22 @@ pub fn active_contract_rotate(store: &EmbeddedStore) -> Result<(), StorageError>
     })
 }
 
+/// Every row `sql` answers, run through the store's own backend, so a test can compare what two
+/// backends hold.
+pub fn rows(store: &EmbeddedStore, sql: &str) -> Result<Vec<Vec<Value>>, StorageError> {
+    store.read(|txn| {
+        let mut out = Vec::new();
+        txn.driver.run_rows(sql, Vec::new(), |row| {
+            out.push((0..row.len()).map(|at| row.value(at).clone()).collect());
+            Ok(())
+        })?;
+        Ok(out)
+    })
+}
+
 /// Opens a store over `io`, so a test can fail the store's own file operations.
 pub fn open_on(
-    io: std::sync::Arc<dyn turso_core::IO>,
+    io: std::sync::Arc<dyn crate::driver::Files>,
     path: &str,
 ) -> Result<EmbeddedStore, StorageError> {
     EmbeddedStore::open_on(path, "", "", Some(io))
@@ -339,7 +352,12 @@ impl EmbeddedStore {
 
     /// Runs `sql` in a read transaction, so a test can tamper with what the store holds.
     pub fn sql_execute(&self, sql: &str) -> Result<(), StorageError> {
-        self.read(|txn| txn.driver.execute(sql, Vec::new()))
+        self.sql_execute_with(sql, Vec::new())
+    }
+
+    /// Runs `sql` with `params`, so a test can tamper with what the store holds.
+    pub fn sql_execute_with(&self, sql: &str, params: Vec<Value>) -> Result<(), StorageError> {
+        self.read(|txn| txn.driver.execute(sql, params))
     }
 
     /// The first column of `sql`'s first row as an integer, read in a read transaction.

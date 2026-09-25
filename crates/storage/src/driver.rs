@@ -14,7 +14,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 #[cfg(target_arch = "wasm32")]
 use crate::opfs::Opfs;
-use crate::sql;
+use crate::sql::{self, Query};
 #[cfg(not(target_arch = "wasm32"))]
 use turso_core::PlatformIO;
 use turso_core::{
@@ -31,6 +31,9 @@ pub(crate) enum Checkpoint {
     Step { frames: u64 },
     Truncate,
 }
+
+/// The file system a store opens over.
+pub(crate) use turso_core::IO as Files;
 
 pub(crate) struct Driver {
     io: Arc<dyn IO>,
@@ -56,6 +59,13 @@ impl Driver {
     /// read forces turso to parse the database header inside this boundary, so unreadable bytes
     /// fail here rather than during schema setup.
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::path::Path::new(&format!("{path}.manifest")).exists() {
+            return Err(StorageError::IncompatibleStore(
+                "the path holds a store on the log-structured engine, not a SQL database; the store was preserved"
+                    .to_owned(),
+            ));
+        }
         Self::open_on(path, Self::io(path)?)
     }
 
@@ -221,11 +231,11 @@ impl Driver {
         !self.conn.get_auto_commit()
     }
 
-    pub(crate) fn execute<I>(&self, sql: &str, params: I) -> Result<(), StorageError>
+    pub(crate) fn execute<I>(&self, query: impl Query, params: I) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Value>,
     {
-        self.run_rows(sql, params, |_| Ok(()))
+        self.run_rows(query, params, |_| Ok(()))
     }
 
     /// Run a statement, streaming each result row through `on_row` as it is stepped. Rows are
@@ -234,14 +244,14 @@ impl Driver {
     /// holds locks or registers between runs.
     pub(crate) fn run_rows<I>(
         &self,
-        sql: &str,
+        query: impl Query,
         params: I,
         mut on_row: impl FnMut(Row<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Value>,
     {
-        self.run_rows_until(sql, params, |row| {
+        self.run_rows_until(query, params, |row| {
             on_row(row)?;
             Ok(ControlFlow::Continue(()))
         })
@@ -253,7 +263,7 @@ impl Driver {
     /// invalidated by the next step, so `on_row` must decode, not retain.
     pub(crate) fn run_rows_until<I>(
         &self,
-        sql: &str,
+        query: impl Query,
         params: I,
         mut on_row: impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
     ) -> Result<(), StorageError>
@@ -261,7 +271,7 @@ impl Driver {
         I: IntoIterator<Item = Value>,
     {
         self.live()?;
-        let sql = sql::bootstrap::generation_sql(sql, self.generation());
+        let sql = sql::bootstrap::generation_sql(query.sql(), self.generation());
         let sql = sql.as_ref();
         let mut stmt = self.take_stmt(sql)?;
         Self::bind(&mut stmt, params)?;
@@ -276,7 +286,7 @@ impl Driver {
     /// Run a statement expected to yield at most one row and decode it.
     pub(crate) fn run_row<T, I>(
         &self,
-        sql: &str,
+        query: impl Query,
         params: I,
         decode: impl FnOnce(Row<'_>) -> Result<T, StorageError>,
     ) -> Result<Option<T>, StorageError>
@@ -285,7 +295,7 @@ impl Driver {
     {
         let mut decode = Some(decode);
         let mut out = None;
-        self.run_rows_until(sql, params, |row| {
+        self.run_rows_until(query, params, |row| {
             if let Some(decode) = decode.take() {
                 out = Some(decode(row)?);
             }

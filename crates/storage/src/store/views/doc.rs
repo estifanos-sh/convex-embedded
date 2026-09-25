@@ -88,7 +88,7 @@ impl Count<'_> {
             })?;
             let mut params = vec![text_value(txn.identity_key)];
             params.extend(sql::documents::read_count_params(spec, &table)?);
-            let n = txn.driver.run_row(&plan.sql, params, |row| row.int(0))?;
+            let n = txn.driver.run_row(&plan.query, params, |row| row.int(0))?;
             Ok(Some(n.unwrap_or(0)))
         })
     }

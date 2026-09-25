@@ -35,7 +35,17 @@ declare const self: unknown;
 const ACCESS_HANDLE_RETRY_BASE_MS = 10;
 const ACCESS_HANDLE_RETRY_MAX_MS = 250;
 const ACCESS_HANDLE_RETRY_BUDGET_MS = 5_000;
-const DATABASE_SUFFIXES = ["", "-wal", "-shm"] as const;
+/**
+ * Every file either store artifact keeps beside its storage path: the SQL database's log and
+ * shared memory, or the log-structured engine's pool. A reset removes all of them, whichever
+ * artifact wrote them.
+ */
+const STORE_SUFFIXES = [
+  "",
+  "-wal",
+  "-shm",
+  ...Array.from({ length: 15 }, (_, at) => `-${at + 1}`),
+] as const;
 
 /** A worker open phase as the artifact and store instance report them; `degraded` carries its kind. */
 export type OpfsDebug = (phase: string, attributes?: Attributes) => void;
@@ -79,7 +89,7 @@ export class Opfs {
       throw new Error("ConvexEmbeddedClient browser storage requires OPFS removeEntry support.");
     }
     await Promise.all(
-      DATABASE_SUFFIXES.map(async (suffix) => {
+      STORE_SUFFIXES.map(async (suffix) => {
         try {
           await removeEntry.call(directory, `${path}${suffix}`);
         } catch (error) {
@@ -107,10 +117,10 @@ export class Opfs {
     return sync;
   }
 
-  /** Opens a database with its write-ahead log and shared memory, or holds none of them. */
-  async database(path: string): Promise<void> {
+  /** Opens every file the artifact's store keeps beside `path`, or holds none of them. */
+  async database(path: string, suffixes: readonly string[]): Promise<void> {
     try {
-      for (const suffix of DATABASE_SUFFIXES) await this.open(`${path}${suffix}`);
+      for (const suffix of suffixes) await this.open(`${path}${suffix}`);
     } catch (error) {
       this.close();
       throw error;

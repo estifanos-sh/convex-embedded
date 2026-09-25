@@ -2293,6 +2293,7 @@ dependencies = [
  "hegeltest",
  "imbl",
  "insta",
+ "lsm",
  "merge",
  "proptest",
  "rustc-hash",

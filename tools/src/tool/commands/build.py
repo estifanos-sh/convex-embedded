@@ -269,29 +269,6 @@ class Build(Command):
         self.shell.say(f"Built WASM artifact: {artifact}")
         return artifact
 
-    def lsm(self) -> Path:
-        """Build the log-structured engine's WASM module the browser bench loads."""
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "lsm build") as built:
-            built.run(
-                "cargo",
-                "build",
-                "-p",
-                "lsm",
-                "--release",
-                "--target",
-                "wasm32-unknown-unknown",
-                env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
-            )
-        output = self.workspace.package / "dist/lsm"
-        output.mkdir(parents=True, exist_ok=True)
-        artifact = output / "lsm.wasm"
-        shutil.copyfile(
-            self.workspace.target_dir / "wasm32-unknown-unknown/release/lsm.wasm",
-            artifact,
-        )
-        self.shell.say(f"Built engine WASM module: {artifact}")
-        return artifact
-
     def optimize(self, artifact: Path, *, names: bool = False) -> None:
         wasm_opt = shutil.which(self.workspace.bin("wasm-opt"))
         if self.workspace.value("CONVEX_EMBEDDED_SKIP_WASM_OPT") == "1":

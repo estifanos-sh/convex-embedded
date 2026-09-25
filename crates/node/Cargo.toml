@@ -34,6 +34,8 @@ testkit = { workspace = true, optional = true }
 mobile = { workspace = true, optional = true }
 
 [features]
+# The store on the log-structured engine instead of the SQL database.
+lsm = ["storage/lsm"]
 # Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
 # export for the memory gates' artifact.
 testkit = [

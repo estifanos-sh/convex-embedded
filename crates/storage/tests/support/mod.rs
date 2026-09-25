@@ -463,3 +463,55 @@ pub(crate) fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64
         .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
         .unwrap());
 }
+
+/// The bytes of the files beside `path` whose names `matches` admits, given the store's name.
+fn files_bytes(path: &std::path::Path, matches: impl Fn(&str, &str) -> bool) -> u64 {
+    let (Some(dir), Some(name)) = (
+        path.parent(),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return 0;
+    };
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|file| matches(name, file))
+                })
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|meta| meta.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Bytes the store's commit log holds: the SQL database's WAL, or the engine's log.
+pub(crate) fn log_bytes(path: &std::path::Path) -> u64 {
+    files_bytes(path, |name, file| {
+        if cfg!(feature = "lsm") {
+            file.starts_with(&format!("{name}.log."))
+        } else {
+            file == format!("{name}-wal")
+        }
+    })
+}
+
+/// Bytes the store keeps outside its log: the database file, or the engine's segments.
+pub(crate) fn data_bytes(path: &std::path::Path) -> u64 {
+    files_bytes(path, |name, file| {
+        if cfg!(feature = "lsm") {
+            file.starts_with(&format!("{name}.segment."))
+        } else {
+            file == name
+        }
+    })
+}
+
+/// Bytes every file of the store holds.
+pub(crate) fn stored_bytes(path: &std::path::Path) -> u64 {
+    files_bytes(path, |name, file| file.starts_with(name))
+}

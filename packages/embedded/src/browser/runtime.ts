@@ -186,10 +186,11 @@ export class Worker {
     let artifact: WasmArtifact | undefined;
     try {
       let storagePath = options.storagePath;
+      const metadata = await WasmArtifact.metadata(options.wasm);
       if (!storagePath.startsWith(":memory:")) {
         phase("worker:opfs:cell:start");
         try {
-          await opfs.database(storagePath);
+          await opfs.database(storagePath, metadata.files);
         } catch (error) {
           if (options.temporaryStoragePath === undefined || storageFault(error) !== "unavailable") {
             throw error;
@@ -199,7 +200,7 @@ export class Worker {
         }
       }
       phase("worker:wasm:load:start");
-      const wasm = await WasmArtifact.open(options.wasm, { debug: phase, opfs });
+      const wasm = await WasmArtifact.open(options.wasm, { debug: phase, opfs, metadata });
       artifact = wasm;
       phase("worker:store:open:start");
       const opened = new Store(

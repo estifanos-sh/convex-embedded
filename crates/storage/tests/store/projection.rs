@@ -232,31 +232,59 @@ fn every_edit_leaves_the_projection_equal_to_the_hydrated_read() {
 
 /// A root naming another manifest version, or another layout, is never served; a corrupt page
 /// refuses and the read falls back to hydration, which answers correctly.
+/// Rewrites every stored projection page's `q`s as `r`s: pages that still parse, but not as
+/// the digests that name them.
+fn corrupt_pages(store: &EmbeddedStore) -> Result<(), storage::StorageError> {
+    let pages = storage::testkit::rows(
+        store,
+        "SELECT \"identity_key\", \"table_name\", \"document_id\", \"field\", \"digest\", \"bytes\" FROM \"__embedded_merge_projection_pages\"",
+    )?;
+    for mut page in pages {
+        let Some(turso_core::Value::Blob(bytes)) = page.pop() else {
+            continue;
+        };
+        let rewritten = bytes
+            .into_iter()
+            .map(|byte| if byte == b'q' { b'r' } else { byte })
+            .collect();
+        page.insert(0, turso_core::Value::Blob(rewritten));
+        store.sql_execute_with(
+            "UPDATE \"__embedded_merge_projection_pages\" SET \"bytes\" = ? WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?",
+            page,
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
-    for (sql, what) in [
+    type Tamper = fn(&EmbeddedStore) -> Result<(), storage::StorageError>;
+    let tampers: [(Tamper, &str); 3] = [
         (
-            "UPDATE \"__embedded_merge_projection_roots\" SET \"manifest_version\" = \"manifest_version\" - 1",
+            |store| {
+                store.sql_execute("UPDATE \"__embedded_merge_projection_roots\" SET \"manifest_version\" = \"manifest_version\" - 1")
+            },
             "a root of an older version",
         ),
         (
-            "UPDATE \"__embedded_merge_projection_roots\" SET \"layout\" = 'retired'",
+            |store| {
+                store.sql_execute(
+                    "UPDATE \"__embedded_merge_projection_roots\" SET \"layout\" = 'retired'",
+                )
+            },
             "a root of another layout",
         ),
-        (
-            "UPDATE \"__embedded_merge_projection_pages\" SET \"bytes\" = CAST(REPLACE(CAST(\"bytes\" AS TEXT), 'q', 'r') AS BLOB)",
-            "a corrupt page",
-        ),
-    ] {
-        let path = storage::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
+        (corrupt_pages, "a corrupt page"),
+    ];
+    for (tamper, what) in tampers {
+        let path =
+            storage::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
         let store = open(&path);
         splice(&store, 0, 0, &"q".repeat(500), true);
         let expected = hydrated(&store);
         drop(store);
         let store = open(&path);
-        store
-            .sql_execute(sql)
-            .expect("tamper");
+        tamper(&store).expect("tamper");
         HYDRATIONS.with(|count| count.set(0));
         assert_eq!(pages(&store), expected, "{what}");
         assert!(HYDRATIONS.with(Cell::get) > 0, "{what} was served");

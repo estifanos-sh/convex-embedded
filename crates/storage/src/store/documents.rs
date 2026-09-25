@@ -336,7 +336,7 @@ impl Txn<'_> {
             page_size,
         )?);
         let mut scan = PageScan::new(projection, page_size);
-        self.driver.run_rows(&plan.sql, params, |row| {
+        self.driver.run_rows(&plan.query, params, |row| {
             scan.row(row, &plan.columns, &positions)
         })?;
         let ids = scan

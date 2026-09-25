@@ -42,8 +42,12 @@ describe("Browser WASM artifact loading", () => {
     const wasm = readFileSync(join(packageRoot, "dist/wasm/index.wasm"));
     const metadata = JSON.parse(
       readFileSync(join(packageRoot, "dist/wasm/memory.json"), "utf8"),
-    ) as unknown;
-    expect(metadata).toEqual({ initialMemoryPages: wasmMemoryImportMinimum(wasm) });
+    ) as { initialMemoryPages: unknown; files: unknown };
+    expect(metadata.initialMemoryPages).toBe(wasmMemoryImportMinimum(wasm));
+    expect([
+      ["", "-wal", "-shm"],
+      ["", ...Array.from({ length: 15 }, (_, at) => `-${at + 1}`)],
+    ]).toContainEqual(metadata.files);
 
     const browser = readFileSync(join(packageRoot, "dist/browser.mjs"), "utf8");
     const worker = browser.match(
