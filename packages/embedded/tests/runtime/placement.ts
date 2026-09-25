@@ -240,6 +240,23 @@ describe("device-only function modules", () => {
     await expect(runner.query(module.readCompact, {})).resolves.toEqual([]);
   });
 
+  /**
+   * A patch that changes no indexed field is staged as a data-only write, which is replication
+   * metadata: a device commit refuses it, so a device table's patch must never carry it.
+   */
+  test("patches a device row's unindexed fields, one row or several in one mutation", async () => {
+    const module = draftsModule();
+    const runner = await localRunner({ "local/sync/drafts": () => Promise.resolve(module) });
+
+    await runner.mutation(module.setCompact, { compact: true });
+    await runner.mutation(module.flipCompact, {});
+    await expect(runner.query(module.readCompact, {})).resolves.toEqual([false]);
+
+    await runner.mutation(module.setCompact, { compact: false });
+    await runner.mutation(module.flipCompact, {});
+    await expect(runner.query(module.readCompact, {})).resolves.toEqual([true, true]);
+  });
+
   test("refuses file storage in a local query and a local mutation", async () => {
     const module = {
       read: device.query({
@@ -449,6 +466,14 @@ function draftsModule() {
       args: { compact: v.boolean() },
       handler: async (ctx, args) => {
         await ctx.db.insert("preferences", { compact: args.compact });
+      },
+    }),
+    flipCompact: device.mutation({
+      args: {},
+      handler: async (ctx) => {
+        for (const row of await ctx.db.query("preferences").collect()) {
+          await ctx.db.patch("preferences", row._id, { compact: !row.compact });
+        }
       },
     }),
   };

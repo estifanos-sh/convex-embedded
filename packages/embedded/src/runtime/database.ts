@@ -618,14 +618,16 @@ export class Writer<DM extends GenericDataModel>
     const pendingCommitTs = Value.pending(data);
     if (previous?.input.pendingCommitTs === true) writes.pendingCommitTsCount -= 1;
     if (pendingCommitTs) writes.pendingCommitTsCount += 1;
+    // A data-only write is replication metadata, which a device commit refuses.
+    const dataOnly = options.dataOnly === true && def.placement !== "device";
     docWrites.set(id, {
       mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
-      dataOnly: options.dataOnly === true,
+      dataOnly,
       input: {
         table: def.name,
         id,
         data,
-        cols: options.cols ?? (options.dataOnly === true ? [] : extractColEntries(def, data)),
+        cols: options.cols ?? (dataOnly ? [] : extractColEntries(def, data)),
         creationTime,
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       },
