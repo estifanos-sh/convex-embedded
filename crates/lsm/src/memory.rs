@@ -17,6 +17,8 @@ struct Journal {
     ops: Vec<Op>,
     /// Syncs left before every later sync fails; `None` never fails.
     syncs: Option<usize>,
+    reads: usize,
+    written: usize,
 }
 
 #[derive(Clone)]
@@ -91,6 +93,24 @@ impl MemoryIo {
         lock(&self.inner).ops.len()
     }
 
+    /// Reads served so far.
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        lock(&self.inner).reads
+    }
+
+    /// Bytes written so far.
+    #[must_use]
+    pub fn written(&self) -> usize {
+        lock(&self.inner).written
+    }
+
+    /// The names of the files that exist.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        lock(&self.inner).files.keys().cloned().collect()
+    }
+
     /// Every later `sync` after the next `syncs` fails.
     pub fn fail_syncs_after(&self, syncs: usize) {
         lock(&self.inner).syncs = Some(syncs);
@@ -137,6 +157,8 @@ impl MemoryIo {
                 files: synced,
                 ops: Vec::new(),
                 syncs: None,
+                reads: 0,
+                written: 0,
             })),
         }
     }
@@ -217,7 +239,8 @@ impl MemoryFile {
 
 impl File for MemoryFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
-        let journal = lock(&self.journal);
+        let mut journal = lock(&self.journal);
+        journal.reads += 1;
         let bytes = journal
             .files
             .get(&self.name)
@@ -243,6 +266,7 @@ impl File for MemoryFile {
             .get_mut(&self.name)
             .ok_or_else(|| self.missing())?;
         apply(bytes, &op);
+        journal.written += written.len();
         journal.ops.push(op);
         Ok(())
     }

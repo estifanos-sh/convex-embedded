@@ -9,10 +9,6 @@ use crate::manifest::{Manifest, Slots};
 use crate::segment::{Hit, Segment};
 use crate::{Error, Io};
 
-/// Segments of about one size a checkpoint lets accumulate before it merges them into one.
-const FAN_IN: usize = 4;
-/// How much larger than the smallest segment of a run the largest may be and still merge with it.
-const TIER: u64 = 4;
 /// Log bytes past which a commit folds the log into a segment, bounding replay and the memtable.
 const BACKLOG: u64 = 8 * 1024 * 1024;
 /// Bytes of decoded segment blocks the engine keeps.
@@ -39,11 +35,6 @@ impl Batch {
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
         self.entries.push((key.into(), None));
-    }
-
-    #[must_use]
-    pub fn empty(&self) -> bool {
-        self.entries.is_empty()
     }
 }
 
@@ -298,14 +289,20 @@ impl Engine {
             .map_or(1, |newest| newest + 1)
     }
 
-    /// The newest run of `FAN_IN` adjacent segments of about one size, if there is one.
+    /// The newest segments to merge: the longest newest run whose bytes reach the next older
+    /// segment's, when that is at least two. Sizes then at least double with age, like a binary
+    /// counter, so a store keeps about log2(bytes) segments and rewrites each byte about as often.
     fn tier(segments: &[Segment]) -> Option<std::ops::Range<usize>> {
-        (0..=segments.len().checked_sub(FAN_IN)?).find_map(|start| {
-            let run = &segments[start..start + FAN_IN];
-            let smallest = run.iter().map(|segment| segment.size).min()?;
-            let largest = run.iter().map(|segment| segment.size).max()?;
-            (largest <= smallest.saturating_mul(TIER)).then_some(start..start + FAN_IN)
-        })
+        let mut total = segments.first()?.size;
+        let mut end = 1;
+        while let Some(older) = segments.get(end) {
+            if total < older.size {
+                break;
+            }
+            total += older.size;
+            end += 1;
+        }
+        (end >= 2).then_some(0..end)
     }
 
     /// Merges a run of segments into one in their place; a run that reaches the oldest segment
@@ -445,5 +442,41 @@ impl Iterator for Merge<'_> {
             }
         }
         entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Batch, Engine};
+    use crate::MemoryIo;
+
+    /// A publish writes the slot not holding the store, so a torn publish leaves the store: every
+    /// fold and every merge advances the manifest version.
+    #[test]
+    fn every_publish_advances_the_manifest_version() {
+        let engine = Engine::open(Arc::new(MemoryIo::new()), "store").expect("open");
+        let mut last = (0, 0);
+        let mut merges = 0;
+        for round in 0..12u8 {
+            let mut batch = Batch::new();
+            batch.write(vec![round], vec![round; 64]);
+            engine.commit(batch, false).expect("commit");
+            engine.checkpoint().expect("checkpoint");
+            let state = engine.state().expect("state");
+            let now = (state.manifest.version, state.manifest.segments.len());
+            if now.1 <= last.1 {
+                merges += 1;
+                assert!(
+                    now.0 >= last.0 + 2,
+                    "a merge published no new version: {last:?} -> {now:?}"
+                );
+            } else {
+                assert_eq!(now.0, last.0 + 1, "a fold published no new version");
+            }
+            last = now;
+        }
+        assert!(merges > 0, "no checkpoint merged");
     }
 }

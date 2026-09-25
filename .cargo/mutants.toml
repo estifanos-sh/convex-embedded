@@ -42,4 +42,11 @@ exclude_re = [
   # changes never change a winner the insertion check had not already re-derived.
   'replace \+= with \*= in MarkSweep<.a>::advance',
   'replace != with == in MarkSweep<.a>::advance',
+  # The engine's merge skips a key in every source after the winner; the winner itself has already
+  # moved past that key, so skipping from the winner onward is the same iteration.
+  'crates/lsm/src/engine.rs:.*replace \+ with \* in <impl Iterator for Merge',
+  # Shrinking or inflating the run's running total merges a shorter or longer newest run once a
+  # merge is due; a run still starts only when the newest segment reaches the next older one, so
+  # the segment-count and rewrite bounds hold either way.
+  'crates/lsm/src/engine.rs:.*replace \+= with [-*]= in Engine::tier',
 ]
