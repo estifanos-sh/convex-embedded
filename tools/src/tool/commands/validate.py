@@ -40,6 +40,7 @@ class Validate(Command):
         "clippy",
         "native",
         "wasm",
+        "wasm-testkit",
         "size",
         "deploy",
         "rust",
@@ -49,7 +50,9 @@ class Validate(Command):
     )
     # The development loop: one host build and what it proves, cached like the full run. The WASM,
     # size, deploy, hosted and browser steps prove the other targets and run before main moves.
-    TARGETS: ClassVar[frozenset[str]] = frozenset({"wasm", "size", "deploy", "remote", *BROWSER})
+    TARGETS: ClassVar[frozenset[str]] = frozenset(
+        {"wasm", "wasm-testkit", "size", "deploy", "remote", *BROWSER},
+    )
     DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
     # Steps whose certifications run smaller in the development loop, so a dev pass never stands in
     # for a full one.
@@ -58,11 +61,11 @@ class Validate(Command):
     NEEDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "generate": ("install",),
         **dict.fromkeys(("contract", "fmt", "check", "dead", "clippy"), ("generate",)),
-        **dict.fromkeys(("native", "wasm", "deploy", "rust"), ("generate",)),
+        **dict.fromkeys(("native", "wasm", "wasm-testkit", "deploy", "rust"), ("generate",)),
         "size": ("wasm",),
         **dict.fromkeys(LANES, ("native",)),
         "remote": ("native", "deploy"),
-        **dict.fromkeys(BROWSER, ("wasm", "deploy")),
+        **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
     }
     # The tracked files a step's verdict depends on. Rust-only steps key on the Rust sources and the
@@ -78,7 +81,10 @@ class Validate(Command):
     )
     INPUTS: ClassVar[dict[str, tuple[str, ...]]] = {
         **dict.fromkeys(("rust", "clippy", "native"), RUST),
-        "wasm": (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
+        **dict.fromkeys(
+            ("wasm", "wasm-testkit"),
+            (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
+        ),
         **dict.fromkeys(
             ("contract", "fmt", "check", "dead", "size", *LANES, *BROWSER, "smoke"),
             (),
@@ -180,6 +186,9 @@ class Validate(Command):
             "clippy": lambda shell: Check(workspace, shell, self.output).clippy(),
             "native": lambda shell: Validate(workspace, shell, self.output).native(),
             "wasm": lambda shell: Validate(workspace, shell, self.output).wasm(),
+            "wasm-testkit": lambda shell: Validate(workspace, shell, self.output).wasm(
+                testkit=True,
+            ),
             "size": lambda shell: Validate(workspace, shell, self.output).size(),
             "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
             "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
@@ -207,10 +216,8 @@ class Validate(Command):
     def install(self) -> None:
         self.shell.run("pnpm", "install")
 
-    def wasm(self) -> None:
-        build = Build(self.workspace, self.shell, self.output)
-        build.wasm()
-        build.wasm(testkit=True)
+    def wasm(self, *, testkit: bool = False) -> None:
+        Build(self.workspace, self.shell, self.output).wasm(testkit=testkit)
 
     def size(self) -> None:
         sizes = Size(self.workspace, self.shell, self.output)

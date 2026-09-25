@@ -207,12 +207,16 @@ class Build(Command):
         """
         dist = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
         output = self.workspace.scratch / "size/wasm" if names else dist
-        profile = "release-wasm-names" if names else "release-wasm"
+        profile = (
+            "release-wasm-names" if names else "release-wasm-testkit" if testkit else "release-wasm"
+        )
         artifact = output / "index.wasm"
         emnapi = self.shell.read("node", "-p", self.EMNAPI, cwd=self.workspace.package).strip()
         rustc = self.shell.read("rustup", "which", "rustc").strip()
-        log = self.log("wasm")
-        target_dir = self.workspace.target_dir / "wasm"
+        # One target directory and log per profile, so the shipped, testkit and names builds run at
+        # once.
+        target_dir = self.workspace.target_dir / profile
+        log = self.log(f"wasm-{profile}")
         # The names build writes outside `dist`, so it takes no lock the test lanes wait on.
         with (
             (

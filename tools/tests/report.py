@@ -134,3 +134,22 @@ def test_a_refresh_runs_every_step_and_still_records_it(tmp_path: Path) -> None:
         report.run({"step": work}, Shell(tmp_path, output=Output()), cache=cache, refresh=refresh)
 
     assert runs == [1]
+
+
+def test_a_crashing_step_fails_itself_and_the_run_goes_on(tmp_path: Path) -> None:
+    ran: list[str] = []
+
+    def crash(_shell: Shell) -> None:
+        missing = "gone"
+        raise FileNotFoundError(missing)
+
+    def other(_shell: Shell) -> None:
+        ran.append("other")
+
+    report = Report.open("crash", tmp_path)
+    report.run({"crash": crash, "other": other}, Shell(tmp_path, output=Output()))
+
+    assert ran == ["other"]
+    assert not report.ok
+    crashed = next(step for step in report.steps if step.name == "crash")
+    assert crashed.problems == ("FileNotFoundError: gone",)

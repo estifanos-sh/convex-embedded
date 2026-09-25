@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import threading
 import time
+import traceback
 from typing import TYPE_CHECKING
 
 from tool.core.error import ToolError
@@ -152,6 +153,10 @@ class Report:
             outcome = body(log) or Outcome()
         except ToolError as failure:
             outcome = Outcome(problems=(str(failure),))
+        except Exception as crash:  # noqa: BLE001 -- a crashing step fails itself, never the run
+            outcome = Outcome(problems=(f"{type(crash).__name__}: {crash}",))
+            with log.open("a") as out:
+                out.write("".join(traceback.format_exception(crash)))
         return self.record(name, round(time.monotonic() - started, 1), str(log), outcome)
 
     def record(self, name: str, seconds: float, log: str | None, outcome: Outcome) -> Step:
