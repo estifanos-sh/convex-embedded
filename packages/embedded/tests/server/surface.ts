@@ -2080,6 +2080,39 @@ describe("server surface", () => {
     body,
   });
 
+  test("refuses a text.splice change carrying anything but index, delete and insert", async () => {
+    const docId = "documents:1";
+    let caught: unknown;
+    const { patches, commits } = await replayHarness(
+      [],
+      async (ctx) => {
+        try {
+          await ctx.db.text.splice(
+            "documents",
+            docId,
+            "body",
+            forged<{ index: number; delete: number; insert: string }>({
+              delete: 0,
+              index: 2,
+              insert: "x",
+              base: "0".repeat(64),
+            }),
+          );
+        } catch (error) {
+          caught = error;
+        }
+        return null;
+      },
+      null,
+      [documentRow("hi")],
+    );
+    expect(errorMessage(caught)).toBe(
+      "text.splice: a change carries only index, delete and insert",
+    );
+    expect(patches).toEqual([]);
+    expect(fields(at(commits, 0, "request")).merge).toHaveLength(0);
+  });
+
   test("mirrors a caught text.splice range error and consumes no effect", async () => {
     const docId = "documents:1";
     let caught: unknown;

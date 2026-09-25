@@ -71,8 +71,6 @@
     "dist/schema.d.cts",
     "dist/schema.d.mts",
     "dist/schema.mjs",
-    "dist/text.d.mts",
-    "dist/text.mjs",
     "dist/thread/browser-worker.mjs",
     "dist/wasm/memory.json",
     "dist/unplugin.d.mts",
@@ -190,10 +188,6 @@
     "./internal/local": {
       "types": "./dist/internal/local.d.mts",
       "import": "./dist/internal/local.mjs"
-    },
-    "./text": {
-      "types": "./dist/text.d.mts",
-      "import": "./dist/text.mjs"
     },
     "./unplugin": {
       "types": "./dist/unplugin.d.mts",

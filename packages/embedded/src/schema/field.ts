@@ -1,5 +1,4 @@
 import { record } from "../lib/record";
-import { hashValue } from "../lib/hash";
 import type { EmbeddedMergeKind } from "./meta";
 import type { DocFieldCapability } from "./document";
 import type {
@@ -72,7 +71,7 @@ export type MergeIntentWriter = {
       table: string,
       id: string,
       field: string,
-      change: { index: number; delete: number; insert: string; base?: string },
+      change: { index: number; delete: number; insert: string },
     ): Promise<void>;
   };
   count: {
@@ -83,8 +82,6 @@ export type MergeIntentWriter = {
     delete(table: string, id: string, field: string, value: unknown): Promise<void>;
   };
 };
-
-const STALE_TEXT_BASE_ERROR_NAME = "ConvexEmbeddedStaleTextBaseError";
 
 export function fieldValue(document: unknown, field: string): unknown {
   let cursor: unknown = document;
@@ -210,6 +207,8 @@ export function validateTextSplice(
   document: Record<string, unknown> | null,
   change: { delete: number; index: number; insert: string },
 ): string {
+  if (Object.keys(change).some((key) => key !== "index" && key !== "delete" && key !== "insert"))
+    throw new Error("text.splice: a change carries only index, delete and insert");
   if (!document) throw new Error(`text.splice: document not found: ${id}`);
   const currentValue = fieldValue(document, field);
   if (currentValue !== undefined && typeof currentValue !== "string") {
@@ -253,38 +252,4 @@ function codePointLength(text: string): number {
     count += 1;
   }
   return count;
-}
-
-export class StaleTextBaseError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = STALE_TEXT_BASE_ERROR_NAME;
-  }
-}
-
-export async function assertTextBase(
-  table: string,
-  field: string,
-  source: string,
-  base: string | undefined,
-): Promise<void> {
-  if (base === undefined) return;
-  if ((await hashValue(source)) !== base) {
-    throw new StaleTextBaseError(
-      `text.splice: ${table}.${field} changed since this edit was computed; rebase and retry`,
-    );
-  }
-}
-
-/** Whether a failure only means the text moved under the edit, so the edit rebases and retries. */
-export function staleText(error: unknown): boolean {
-  if (error instanceof StaleTextBaseError) return true;
-  if (error instanceof Error && error.message.includes("change range is outside the current value"))
-    return true;
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    error.name === STALE_TEXT_BASE_ERROR_NAME
-  );
 }

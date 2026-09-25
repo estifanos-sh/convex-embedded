@@ -16,6 +16,7 @@
     "expo-env.d.ts",
     "../app/convex/**/*.ts",
     "../app/convex/**/*.d.ts",
-    "../app/local/**/*.ts"
+    "../app/local/**/*.ts",
+    "../app/lib/**/*.ts"
   ]
 }

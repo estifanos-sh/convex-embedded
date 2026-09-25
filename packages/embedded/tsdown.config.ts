@@ -39,7 +39,6 @@ const main = defineConfig({
     node: "src/node.ts",
     schema: "src/schema.ts",
     server: "src/server.ts",
-    text: "src/text.ts",
     unplugin: "src/unplugin.ts",
     values: "src/values.ts",
     vite: "src/vite.ts",

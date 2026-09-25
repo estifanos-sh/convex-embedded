@@ -51,8 +51,7 @@ import { afterImages } from "../../src/runtime/push-envelope";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
 import { MAX_PROJECTION_BYTES } from "../../src/merge/limits";
-import { bytesHash, hashValue as textBase } from "../../src/lib/hash";
-import { TextField } from "../../src/text";
+import { bytesHash } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { embedded } from "../testkit/schema";
 
@@ -626,40 +625,6 @@ function subscribeToLiveMessages(r: Runner): {
     updates.push(value);
   });
   return { updates, off };
-}
-
-async function textFieldFixture(name: string): Promise<Runner> {
-  const schema = defineSchema({ docs: defineTable({ body: e.text(), title: v.string() }) });
-  type TextDataModel = DataModelFromSchemaDefinition<typeof schema>;
-  const { mutation, query } = defineFunctions<TextDataModel>().replicated;
-  const docs = {
-    seed: mutation({
-      args: { body: v.string() },
-      handler: (ctx, args) => ctx.db.insert("docs", { body: args.body, title: "t" }),
-    }),
-    write: mutation({
-      args: {
-        id: v.id("docs"),
-        splices: v.array(
-          v.object({
-            base: v.string().optional(),
-            delete: v.number(),
-            index: v.number(),
-            insert: v.string(),
-          }),
-        ),
-      },
-      handler: async (ctx, args) => {
-        for (const splice of args.splices)
-          await ctx.db.text.splice("docs", args.id, "body", splice);
-        const doc = await ctx.db.get(args.id);
-        if (!doc) throw new Error("document not found");
-        return doc;
-      },
-    }),
-    get: query({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
-  };
-  return (await nativeFixture(name, { docs }, embedded(schema).store)).r;
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
@@ -1731,131 +1696,54 @@ describe("runtime", () => {
     },
   );
 
-  test("text.splice enforces an optional whole-base fingerprint", { timeout: 30_000 }, async () => {
-    const mergeSchema = defineSchema({
-      docs: defineTable({ body: e.text(), title: v.string() }),
-    });
-    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
-    const { mutation: mergeMutation, query: mergeQuery } =
-      defineFunctions<MergeDataModel>().replicated;
-    const docs = {
-      seed: mergeMutation({
-        args: {},
-        handler: (ctx) => ctx.db.insert("docs", { body: "hello", title: "t" }),
-      }),
-      splice: mergeMutation({
-        args: { id: v.id("docs"), base: v.string().optional() },
-        handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 5,
-            insert: " world",
-            base: args.base,
-          }),
-      }),
-      get: mergeQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
-    };
-    const layout = embedded(mergeSchema).store;
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_text_base.db"));
-    await store.setup(layout);
-    const r = new LocalRunner({ docs }, store, layout);
-
-    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
-    await expect(
-      r.mutation("docs:splice", { id, base: await textBase("goodbye") }),
-    ).rejects.toThrow(/docs\.body changed since this edit was computed/);
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello" });
-
-    await r.mutation("docs:splice", { id, base: await textBase("hello") });
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world" });
-
-    await r.mutation("docs:splice", { id });
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world world" });
-  });
-
   test(
-    "TextField's clean write carries the materialized body's base and never false-rejects",
+    "text.splice takes a change of exactly index, delete and insert",
     { timeout: 30_000 },
     async () => {
-      const r = await textFieldFixture("rt_text_field_clean.db");
-
-      const seeded = "hello world";
-      const id = text(await r.mutation("docs:seed", { body: seeded }));
-      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
-
-      let materialized = await readBody();
-      expect(materialized).toBe(seeded);
-      expect(await textBase(materialized)).toBe(await textBase(seeded));
-
-      let writes = 0;
-      const field = new TextField({
-        read: () => materialized,
-        write: async (splice, base) => {
-          writes += 1;
-          const doc = await r.mutation("docs:write", { id, splices: [{ ...splice, base }] });
-          materialized = await readBody();
-          return doc;
-        },
-        extract: (result) => text(at(result, "body")),
-        delayMs: 1,
-        maxLatencyMs: 4,
+      const mergeSchema = defineSchema({
+        docs: defineTable({ body: e.text(), title: v.string() }),
       });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { body: "hello", title: "t" }),
+        }),
+        splice: mergeMutation({
+          args: { id: v.id("docs"), extra: v.boolean() },
+          handler: (ctx, args) =>
+            ctx.db.text.splice(
+              "docs",
+              args.id,
+              "body",
+              forged<{ index: number; delete: number; insert: string }>({
+                delete: 0,
+                index: 5,
+                insert: " world",
+                ...(args.extra ? { base: "0".repeat(64) } : {}),
+              }),
+            ),
+        }),
+        get: mergeQuery({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) => ctx.db.get(args.id),
+        }),
+      };
+      const layout = embedded(mergeSchema).store;
+      const store = await openNativeStore(nativeModule().Store, tmp("rt_text_change.db"));
+      await store.setup(layout);
+      const r = new LocalRunner({ docs }, store, layout);
 
-      const desired = "hello brave world";
-      field.queue(desired);
-      field.flush();
-      await field.settle();
+      const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
+      await expect(r.mutation("docs:splice", { id, extra: true })).rejects.toThrow(
+        "text.splice: a change carries only index, delete and insert",
+      );
+      expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello" });
 
-      expect(writes).toBe(1);
-      expect(field.draft).toBe(false);
-      expect(await readBody()).toBe(desired);
-      field.close();
-    },
-  );
-
-  test(
-    "TextField rebases once when the store diverges under a pending write",
-    { timeout: 30_000 },
-    async () => {
-      const r = await textFieldFixture("rt_text_field_rebase.db");
-
-      const seeded = "hello world";
-      const id = text(await r.mutation("docs:seed", { body: seeded }));
-      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
-
-      let materialized = await readBody();
-      let writes = 0;
-      let injected = false;
-      const field = new TextField({
-        read: () => materialized,
-        write: async (splice, base) => {
-          writes += 1;
-          if (!injected) {
-            injected = true;
-            await r.mutation("docs:write", {
-              id,
-              splices: [{ delete: 0, index: seeded.length, insert: "!" }],
-            });
-            materialized = await readBody();
-          }
-          const doc = await r.mutation("docs:write", { id, splices: [{ ...splice, base }] });
-          materialized = await readBody();
-          return doc;
-        },
-        extract: (result) => text(at(result, "body")),
-        delayMs: 1,
-        maxLatencyMs: 4,
-      });
-
-      const desired = "hello brave world";
-      field.queue(desired);
-      field.flush();
-      await field.settle();
-
-      expect(writes).toBe(2);
-      expect(field.draft).toBe(false);
-      expect(await readBody()).toBe(desired);
-      field.close();
+      await r.mutation("docs:splice", { id, extra: false });
+      expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world" });
     },
   );
 

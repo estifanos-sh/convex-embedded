@@ -6,13 +6,15 @@ import { after, before, describe, it } from "node:test";
 
 import type { Id } from "$convex/_generated/dataModel";
 
+import type { Title } from "../../app/lib/title";
+
 type Harness = {
   close: () => Promise<void>;
   createDocument: () => Promise<{ _id: string; title: string }>;
   read: (id: string) => Promise<Record<string, unknown> | undefined>;
   renameDirectly: (id: string, title: string) => Promise<void>;
   bodyCapability: (id: string) => Promise<BodyCapability>;
-  titleWriter: (id: string, initial: string) => { field: TitleField; live: () => string };
+  title: (id: string) => Promise<{ title: Title; close: () => Promise<void> }>;
 };
 
 type BodyCapability = {
@@ -20,13 +22,6 @@ type BodyCapability = {
   kind: "docField";
   rowId: string;
   table: string;
-};
-
-type TitleField = {
-  queue: (value: string) => void;
-  flush: () => void;
-  settle: () => Promise<void>;
-  close: () => void;
 };
 
 let harness: Harness | undefined;
@@ -44,7 +39,7 @@ after(async () => {
 
 async function openHarness(path: string): Promise<Harness> {
   const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/node");
-  const { TextField } = await import("@estifanos-sh/convex-embedded/text");
+  const { Title } = await import("../../app/lib/title");
   const { api } = await import("../../app/convex/_generated/api.js");
   const schema = (await import("../../app/convex/schema.ts")).default;
   const documents = await import("../../app/convex/documents.ts");
@@ -65,21 +60,13 @@ async function openHarness(path: string): Promise<Harness> {
       await client.mutation(api.documents.write, { id: rowId(id), title });
     },
     bodyCapability: async (id) => await client.query(api.documents.body, { id: rowId(id) }),
-    titleWriter: (id, initial) => {
-      let live = initial;
-      const field = new TextField({
-        read: () => live,
-        write: async (splice, base) => {
-          const updated = await client.mutation(api.documents.write, {
-            id: rowId(id),
-            splices: [{ ...splice, base }],
-          });
-          live = updated.title;
-          return updated;
-        },
-        extract: (result) => result.title,
+    title: async (id) => {
+      const handle = await client.text({
+        query: api.documents.title,
+        mutation: api.documents.updateTitle,
+        args: { id: rowId(id) },
       });
-      return { field, live: () => live };
+      return { title: new Title(handle), close: () => handle.close() };
     },
   };
 }
@@ -89,26 +76,44 @@ function required(): Harness {
   return harness;
 }
 
-async function converge(field: TitleField, value: string): Promise<void> {
-  field.queue(value);
-  field.flush();
-  await field.settle();
-}
-
 void describe("collaborative title against the embedded engine", () => {
-  void it("persists every authored title splice", async (context) => {
+  void it("persists every authored title edit", async (context) => {
     const engine = required();
 
     const created = await engine.createDocument();
-    const { field } = engine.titleWriter(created._id, created.title);
-    context.after(() => field.close());
+    const { title, close } = await engine.title(created._id);
+    context.after(close);
 
-    await converge(field, "Release notes");
-    assert.equal((await engine.read(created._id))?.title, "Release notes");
-    await converge(field, "Release notes 🚀");
-    assert.equal((await engine.read(created._id))?.title, "Release notes 🚀");
-    await converge(field, "Release notes 🚀 v2");
-    assert.equal((await engine.read(created._id))?.title, "Release notes 🚀 v2");
+    for (const value of ["Release notes", "Release notes 🚀", "Release 🚀 v2", ""]) {
+      await title.write(value);
+      assert.equal((await engine.read(created._id))?.title, value);
+    }
+  });
+
+  void it("settles writes made while one is in flight on the latest value", async (context) => {
+    const engine = required();
+
+    const created = await engine.createDocument();
+    const { title, close } = await engine.title(created._id);
+    context.after(close);
+
+    const first = title.write("Dr");
+    const last = title.write("Draft two");
+    assert.equal(title.pending, true);
+    await Promise.all([first, last]);
+    assert.equal(title.pending, false);
+    assert.equal((await engine.read(created._id))?.title, "Draft two");
+  });
+
+  void it("surfaces a failed write instead of reporting the title as saved", async () => {
+    const engine = required();
+
+    const created = await engine.createDocument();
+    const { title, close } = await engine.title(created._id);
+    await close();
+
+    await assert.rejects(title.write("Hi"), /closed/);
+    assert.equal(title.pending, false);
   });
 
   void it("refuses a title sent beside an id", async () => {

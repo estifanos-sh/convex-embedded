@@ -36,7 +36,7 @@ import {
   type EmbeddedConnectionState,
   type EmbeddedRevision,
 } from "@estifanos-sh/convex-embedded/browser";
-import { TextField } from "@estifanos-sh/convex-embedded/text";
+import type { TextHandle } from "@estifanos-sh/convex-embedded/browser";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
@@ -46,6 +46,7 @@ import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/editor";
 import { client } from "./lib/client";
+import { Title } from "../../../app/lib/title";
 
 const embeddedFilePath = "/__convex_embedded/file/";
 const upload = new UploadFetch(client);
@@ -201,11 +202,8 @@ export function App(): ReactElement {
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const titleWrittenAtRef = useRef(new Map<string, number>());
-  const titleFieldRef = useRef<TextField<unknown> | null>(null);
+  const titleRef = useRef<{ handle: TextHandle; title: Title } | null>(null);
   const titleDocIdRef = useRef<Id<"documents"> | null>(null);
-  const queryTitlesRef = useRef(new Map<Id<"documents">, string>());
-  const settlingRef = useRef(false);
   const previewCacheRef = useRef(new Map<string, HistoryPreview>());
   const selectedHistoryRevIdRef = useRef<string | null>(null);
   const snapshotPendingRef = useRef(false);
@@ -295,48 +293,44 @@ export function App(): ReactElement {
   }, [createdFallback, documents, orderedDocuments, selectedDocumentId]);
 
   useEffect(() => {
-    if (selectedDocumentId === null) {
-      titleFieldRef.current = null;
-      return;
-    }
-    const docId = selectedDocumentId;
-    const field = new TextField<DocumentSummary>({
-      read: () => queryTitlesRef.current.get(docId) ?? "",
-      write: async (splice, base) => {
-        const result = await client.mutation(api.documents.write, {
-          id: docId,
-          splices: [{ base, delete: splice.delete, index: splice.index, insert: splice.insert }],
-        });
-        queryTitlesRef.current.set(docId, result.title);
-        titleWrittenAtRef.current.set(docId, result.updatedAt);
-        return result;
-      },
-      extract: (result) => result.title,
-    });
-    titleFieldRef.current = field;
+    if (selectedDocumentId === null) return;
+    let closed = false;
+    let handle: TextHandle | undefined;
+    void client
+      .text({
+        query: api.documents.title,
+        mutation: api.documents.updateTitle,
+        args: { id: selectedDocumentId },
+      })
+      .then(
+        (opened) => {
+          if (closed) {
+            void opened.close();
+            return;
+          }
+          handle = opened;
+          titleRef.current = { handle: opened, title: new Title(opened) };
+        },
+        (error: unknown) => {
+          if (!closed) setAppError(errorMessage(error));
+        },
+      );
     return () => {
-      field.flush();
-      field.close();
-      if (titleFieldRef.current === field) titleFieldRef.current = null;
+      closed = true;
+      titleRef.current = null;
+      void handle?.close();
     };
   }, [selectedDocumentId]);
 
   useEffect(() => {
     if (!selectedDocument) return;
-    const field = titleFieldRef.current;
     const switching = titleDocIdRef.current !== selectedDocument._id;
     titleDocIdRef.current = selectedDocument._id;
     // The fallback is the row as it was created; a query re-read that reports loading for a
     // frame hands it back with the title a person has since typed over. Only a query row is
-    // authoritative for the draft and the field's base.
+    // authoritative for the draft.
     if (selectedDocument === createdFallback && !switching) return;
-    // A row read before this page's own title write committed can still arrive after it; the
-    // write stamps the row, so a row stamped earlier than the last write is behind the draft.
-    const writtenAt = titleWrittenAtRef.current.get(selectedDocument._id);
-    if (!switching && writtenAt !== undefined && selectedDocument.updatedAt < writtenAt) return;
-    queryTitlesRef.current.set(selectedDocument._id, selectedDocument.title);
-    if (switching || field === null || !field.draft) setTitleDraft(selectedDocument.title);
-    field?.adopt(selectedDocument.title);
+    if (switching || !titleRef.current?.title.pending) setTitleDraft(selectedDocument.title);
   }, [createdFallback, selectedDocument]);
 
   useEffect(() => {
@@ -382,26 +376,13 @@ export function App(): ReactElement {
   }, [historyConnected, historyOpen, selectedDocument]);
 
   const settleTitle = useCallback(async () => {
-    await titleFieldRef.current?.settle();
-  }, []);
-
-  const watchTitleSettle = useCallback(() => {
-    const field = titleFieldRef.current;
-    if (field === null || settlingRef.current) return;
-    if (!field.draft && !field.queued) return;
-    settlingRef.current = true;
-    void field
-      .settle()
-      .catch((error: unknown) => setAppError(errorMessage(error)))
-      .finally(() => {
-        settlingRef.current = false;
-      });
+    await titleRef.current?.title.settled;
   }, []);
 
   const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flushCommits(), []);
   useEffect(() => {
     const flush = (): void => {
-      titleFieldRef.current?.flush();
+      void titleRef.current?.handle.flush();
       void flushBodyCommits();
     };
     const onVisibility = (): void => {
@@ -658,8 +639,9 @@ export function App(): ReactElement {
                     onChange={(event) => {
                       const next = event.currentTarget.value;
                       setTitleDraft(next);
-                      titleFieldRef.current?.queue(next);
-                      watchTitleSettle();
+                      void titleRef.current?.title
+                        .write(next)
+                        .catch((error: unknown) => setAppError(errorMessage(error)));
                     }}
                     onKeyDown={(event) => {
                       if (event.key === "Escape") {

@@ -32,7 +32,6 @@ import {
   type HostedIntent,
   type MergeIntentWriter,
   assertIntentField,
-  assertTextBase,
   emptyMergeValue,
   fieldValue,
   hasUnpairedSurrogate,
@@ -406,7 +405,7 @@ export class Writer<DM extends GenericDataModel>
       table: string,
       id: string,
       field: string,
-      change: { delete: number; index: number; insert: string; base?: string },
+      change: { delete: number; index: number; insert: string },
     ) => this.textSplice(table, id, field, change),
   };
 
@@ -777,13 +776,12 @@ export class Writer<DM extends GenericDataModel>
     table: string,
     id: string,
     field: string,
-    change: { delete: number; index: number; insert: string; base?: string },
+    change: { delete: number; index: number; insert: string },
   ): Promise<void> {
     const def = this.mergeTarget("text.splice", table, id, field, "text");
     const current = await this.read(table, id, { field }, false);
     const source = validateTextSplice(table, id, field, current, change);
     if (!current) return;
-    await assertTextBase(table, field, source, change.base);
     const end = change.index + change.delete;
     const next = source.slice(0, change.index) + change.insert + source.slice(end);
     this.contribute(

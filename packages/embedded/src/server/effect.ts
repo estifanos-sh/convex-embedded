@@ -9,7 +9,6 @@ import { Refusal } from "../merge/refusal";
 import {
   assertFiniteDelta,
   assertIntentField,
-  assertTextBase,
   fieldValue,
   textSpliceIntent,
   validateCountAdd,
@@ -242,7 +241,7 @@ export class EffectCursor {
           table: string,
           id: string,
           field: string,
-          change: { delete: number; index: number; insert: string; base?: string },
+          change: { delete: number; index: number; insert: string },
         ) => {
           assertIntentField(table, field, "text", this.mergeFields.get(table)?.get(field)?.kind);
           const source = validateTextSplice(
@@ -252,7 +251,6 @@ export class EffectCursor {
             await this.current(table, id),
             change,
           );
-          await assertTextBase(table, field, source, change.base);
           await this.consume(
             "text",
             table,

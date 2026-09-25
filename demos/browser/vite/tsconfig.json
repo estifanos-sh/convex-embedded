@@ -25,5 +25,5 @@
       "~local/*": ["../../app/local/*"]
     }
   },
-  "include": ["src", "tests", "vite.config.ts"]
+  "include": ["src", "tests", "vite.config.ts", "../../app/lib"]
 }

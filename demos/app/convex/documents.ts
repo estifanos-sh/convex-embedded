@@ -1,4 +1,4 @@
-import { docField } from "@estifanos-sh/convex-embedded/server";
+import { docField, textField } from "@estifanos-sh/convex-embedded/server";
 import { type GenericId, type Infer, type Value, v } from "convex/values";
 
 import { replicated } from "./embedded";
@@ -22,10 +22,16 @@ const docFieldValidator = v.object({
 });
 
 const textSpliceValidator = v.object({
-  base: v.string().optional(),
   delete: v.number(),
   index: v.number(),
   insert: v.string(),
+});
+
+const textFieldValidator = v.object({
+  field: v.string(),
+  kind: v.literal("textField"),
+  rowId: v.string(),
+  table: v.string(),
 });
 
 /**
@@ -118,11 +124,12 @@ function documentLimit(value: number | undefined): number {
  * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
- * existing title changes only through `splices` — and `body` never travels here at all; it moves
- * through {@link body} and {@link updateBody}.
+ * existing title changes through `splices` here or its open field ({@link title} and
+ * {@link updateTitle}) — and `body` never travels here at all; it moves through {@link body} and
+ * {@link updateBody}.
  */
 export const write = replicated.mutation({
-  // A title splice is checked against the title it was written over; the body never shapes it.
+  // A title splice reads the title it edits; the body never shapes it.
   merge: { documents: ["title"] },
   args: {
     id: v.id("documents").optional(),
@@ -163,7 +170,6 @@ export const write = replicated.mutation({
           index: splice.index,
           delete: splice.delete,
           insert: splice.insert,
-          base: splice.base,
         });
       }
       await ctx.db.patch(args.id, { updatedAt: readTime() });
@@ -177,6 +183,29 @@ export const write = replicated.mutation({
     const updated = await ctx.db.get(args.id);
     if (!updated) throw new Error("Document not found.");
     return summary(updated);
+  },
+});
+
+/** The open title holds `title` live and sends its edits through `updateTitle`. */
+export const title = replicated.query({
+  merge: { documents: [] },
+  args: { id: v.id("documents") },
+  returns: textFieldValidator,
+  handler: async (ctx, args) => {
+    requireCanEdit(await ctx.db.get(args.id));
+    return textField("documents", args.id, "title");
+  },
+});
+
+export const updateTitle = replicated.mutation({
+  merge: { documents: [] },
+  args: { id: v.id("documents"), update: v.bytes() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    requireCanEdit(await ctx.db.get(args.id));
+    await ctx.db.field.merge("documents", args.id, "title", { update: args.update });
+    await ctx.db.patch(args.id, { updatedAt: readTime() });
+    return null;
   },
 });
 

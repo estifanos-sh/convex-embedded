@@ -1,7 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
-import { TextField } from "@estifanos-sh/convex-embedded/text";
+import type { EmbeddedConnectionState, TextHandle } from "@estifanos-sh/convex-embedded/expo";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -11,6 +10,8 @@ import { markMaterialized } from "@/src/perf";
 import { openQuerySubscription } from "@/src/subscription";
 import { documentStatus, type DocumentSaveState, type DocumentStatusTone } from "@/src/status";
 import { colors } from "@/src/theme";
+
+import { Title } from "../../../app/lib/title";
 
 type DocumentSnapshot = {
   id: string;
@@ -102,30 +103,8 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const readAbortRef = useRef<AbortController | null>(null);
     const readGenerationRef = useRef(0);
     const readSubscriptionRef = useRef<(() => void) | null>(null);
-    const titleFieldRef = useRef<TextField<unknown> | null>(null);
-    const settlingRef = useRef(false);
-
-    const watchSettle = useCallback(() => {
-      const field = titleFieldRef.current;
-      if (!field || settlingRef.current) return;
-      if (!field.draft && !field.queued) return;
-      settlingRef.current = true;
-      void field
-        .settle()
-        .then(
-          () => {
-            setSaveState("saved");
-            setSaveError(null);
-          },
-          (reason: unknown) => {
-            setSaveState("error");
-            setSaveError(errorMessage(reason));
-          },
-        )
-        .finally(() => {
-          settlingRef.current = false;
-        });
-    }, []);
+    const titleRef = useRef<{ handle: TextHandle; title: Title } | null>(null);
+    const titleValueRef = useRef("");
 
     const applyDocumentUpdate = useCallback(
       (generation: number, value: DocumentSnapshot | null) => {
@@ -140,19 +119,11 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         documentRef.current = value;
         loadedDocumentIdRef.current = value.id;
         setDocument(value);
-        const field = titleFieldRef.current;
-        if (!field) {
-          setTitle(value.title);
-          return;
-        }
-        field.adopt(value.title);
-        if (field.draft) {
-          watchSettle();
-          return;
-        }
+        if (titleRef.current?.title.pending) return;
+        titleValueRef.current = value.title;
         setTitle(value.title);
       },
-      [watchSettle],
+      [],
     );
 
     const closeDocumentRead = useCallback(() => {
@@ -249,43 +220,64 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const openedDocumentId = document?.id;
     useEffect(() => {
       if (openedDocumentId === undefined) return;
-      const rowId = openedDocumentId as Id<"documents">;
-      const field = new TextField({
-        read: () => documentRef.current?.title ?? "",
-        write: async (splice, base) => {
-          setSaveState("queued");
-          setSaveError(null);
-          return await client.mutation(api.documents.write, {
-            id: rowId,
-            splices: [{ ...splice, base }],
-          });
-        },
-        extract: (result) => result.title,
-      });
-      titleFieldRef.current = field;
+      let closed = false;
+      let handle: TextHandle | undefined;
+      void client
+        .text({
+          query: api.documents.title,
+          mutation: api.documents.updateTitle,
+          args: { id: openedDocumentId as Id<"documents"> },
+        })
+        .then(
+          (opened) => {
+            if (closed) {
+              void opened.close();
+              return;
+            }
+            handle = opened;
+            titleRef.current = { handle: opened, title: new Title(opened) };
+          },
+          (reason: unknown) => {
+            if (closed) return;
+            setSaveState("error");
+            setSaveError(errorMessage(reason));
+          },
+        );
       return () => {
-        field.close();
-        titleFieldRef.current = null;
+        closed = true;
+        titleRef.current = null;
+        void handle?.close();
       };
     }, [openedDocumentId]);
 
-    const writeTitle = useCallback(
-      (value: string) => {
-        setTitle(value);
-        const field = titleFieldRef.current;
-        if (!field) return;
-        setSaveState("draft");
-        setSaveError(null);
-        field.queue(value);
-        watchSettle();
-      },
-      [watchSettle],
-    );
+    const writeTitle = useCallback((value: string) => {
+      setTitle(value);
+      titleValueRef.current = value;
+      const opened = titleRef.current;
+      if (!opened) return;
+      setSaveState("queued");
+      setSaveError(null);
+      void opened.title.write(value).then(
+        () => {
+          if (opened.title.pending) return;
+          setSaveState("saved");
+        },
+        (reason: unknown) => {
+          setSaveState("error");
+          setSaveError(errorMessage(reason));
+        },
+      );
+    }, []);
 
     const flushTitle = useCallback(() => {
-      titleFieldRef.current?.flush();
-      watchSettle();
-    }, [watchSettle]);
+      const opened = titleRef.current;
+      if (!opened) return;
+      if (saveError !== null) {
+        writeTitle(titleValueRef.current);
+        return;
+      }
+      void opened.handle.flush();
+    }, [saveError, writeTitle]);
 
     useEffect(() => {
       const subscription = AppState.addEventListener("change", (state) => {
