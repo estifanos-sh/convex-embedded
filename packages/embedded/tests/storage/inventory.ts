@@ -2,13 +2,12 @@ import { getFunctionName, makeFunctionReference, type FunctionReference } from "
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { FieldEngine } from "../../src/component/merge/engine";
+import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import type { ContainerRef, FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { Summary } from "../../src/merge/summary";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
@@ -69,10 +68,9 @@ type Forwarded = { stock?: ArrayBuffer };
 const reserveMutation = makeFunctionReference<"mutation", Forwarded, null>("inventory:reserve");
 type StockGroup = PlanGroup<"map", FieldValue<unknown>>;
 
-/** A viewer may not change stock at all; the rule reads only the canonical `Summary`. */
+/** A viewer may not change stock at all; the rule is ordinary code in the mutation handler. */
 type Role = "clerk" | "viewer";
-function authorize(role: Role, update: ArrayBuffer): void {
-  if (Summary.decode(update) === undefined) throw new Error("unreadable update");
+function authorize(role: Role): void {
   if (role === "viewer") throw new Error("a viewer may not change stock");
 }
 
@@ -89,7 +87,7 @@ class Mutations implements TransactionClient {
     expect(getFunctionName(mutation)).toBe(getFunctionName(reserveMutation));
     const { stock } = forged<Forwarded>(args);
     if (stock === undefined) throw new Error("nothing forwarded");
-    authorize(this.role, stock);
+    authorize(this.role);
     await this.device.world.publish(this.device, stock);
     await this.device.land(stock);
     return forged<Result>(null);
@@ -113,7 +111,7 @@ class World {
 
   /** The stock value as the component's engine folds the whole acknowledged log. */
   component(): unknown {
-    const engine = new FieldEngine();
+    const engine = hostedOf(this.log.map(({ update }) => update));
     for (const { update } of this.log) engine.replay(update);
     return engine.materialize("doc");
   }
@@ -482,7 +480,7 @@ describe("reservation/inventory workload", () => {
     await b.close();
   });
 
-  test("the Summary rule refuses a viewer's reservation, and it lands nothing", async () => {
+  test("the role rule refuses a viewer's reservation, and it lands nothing", async () => {
     const world = new World();
     const viewer = await Device.open("viewer", world);
     await seed(viewer, 2, 1n);
@@ -550,7 +548,7 @@ function fail(): never {
 }
 
 async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {
@@ -560,6 +558,7 @@ async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
     rowId: hosted,
     field: "stock",
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
