@@ -10,6 +10,8 @@ pub trait Io: Send + Sync {
     fn delete(&self, name: &str) -> Result<(), Error>;
     /// Whether `name` exists.
     fn has(&self, name: &str) -> Result<bool, Error>;
+    /// The name of every file there is.
+    fn names(&self) -> Result<Vec<String>, Error>;
 }
 
 /// One open file. A write is durable only once a later `sync` returns.

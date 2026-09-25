@@ -87,7 +87,11 @@ fn a_fold_whose_sync_fails_ends_the_engine() {
     io.fail_syncs_after(0);
     let mut batch = Batch::new();
     batch.write(b"over".to_vec(), vec![0; 2 * MIB]);
-    assert_eq!(engine.commit(batch, false), Err(Error::Indeterminate));
+    assert_eq!(
+        engine.commit(batch, false),
+        Ok(()),
+        "a commit whose frame landed reported its fold's failure"
+    );
     assert_eq!(engine.read(b"over"), Err(Error::Ended));
     let other = Arc::new(MemoryIo::new());
     let checkpointing = Engine::open(Arc::clone(&other) as _, "store").expect("open");

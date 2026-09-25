@@ -17,6 +17,8 @@ struct Journal {
     ops: Vec<Op>,
     /// Syncs left before every later sync fails; `None` never fails.
     syncs: Option<usize>,
+    /// Writes and truncates left before every later one fails; `None` never fails.
+    writes: Option<usize>,
     reads: usize,
     written: usize,
 }
@@ -48,6 +50,8 @@ pub enum Cut {
     Lost(usize),
     /// Only the `n`th.
     Kept(usize),
+    /// The first `n`, and the `n`th torn: only the first half of its bytes reach storage.
+    Torn(usize),
 }
 
 impl Cut {
@@ -58,7 +62,13 @@ impl Cut {
             Self::Prefix(n) => index < n,
             Self::Lost(n) => index != n,
             Self::Kept(n) => index == n,
+            Self::Torn(n) => index <= n,
         }
+    }
+
+    /// Whether the cut tears the operation at `index`.
+    fn tears(self, index: usize) -> bool {
+        matches!(self, Self::Torn(n) if n == index)
     }
 
     /// Every family for a file with `pending` unsynced operations.
@@ -66,7 +76,7 @@ impl Cut {
     pub fn families(pending: usize) -> Vec<Self> {
         let mut out = vec![Self::None, Self::All];
         for n in 0..pending {
-            out.extend([Self::Prefix(n), Self::Lost(n), Self::Kept(n)]);
+            out.extend([Self::Prefix(n), Self::Lost(n), Self::Kept(n), Self::Torn(n)]);
         }
         out
     }
@@ -116,14 +126,52 @@ impl MemoryIo {
         lock(&self.inner).syncs = Some(syncs);
     }
 
+    /// Every later write and truncate after the next `writes` fails, as a full disk refuses them.
+    pub fn fail_writes_after(&self, writes: usize) {
+        lock(&self.inner).writes = Some(writes);
+    }
+
+    /// Writes, truncates and syncs succeed again.
+    pub fn heal(&self) {
+        let mut journal = lock(&self.inner);
+        journal.writes = None;
+        journal.syncs = None;
+    }
+
     /// The files a power cut after the first `at` operations leaves, keeping each file's
     /// unsynced operations as `cut` chooses for it, with the number it had.
     #[must_use]
     pub fn image(&self, at: usize, cut: impl Fn(&str, usize) -> Cut) -> Self {
+        self.image_before(at, usize::MAX, cut)
+    }
+
+    /// Syncs journaled in the first `at` operations.
+    #[must_use]
+    pub fn syncs(&self, at: usize) -> usize {
+        let journal = lock(&self.inner);
+        journal.ops[..at.min(journal.ops.len())]
+            .iter()
+            .filter(|op| matches!(op, Op::Sync(_)))
+            .count()
+    }
+
+    /// The files a power cut after the first `at` operations leaves when only the first `syncs`
+    /// syncs reached storage: every write after them is unsynced, and `cut` keeps what it
+    /// chooses of each file's. This is storage that loses whole recent flushes, in order or
+    /// not, as a drive cache the OS does not empty on `fsync` can.
+    #[must_use]
+    pub fn image_before(&self, at: usize, syncs: usize, cut: impl Fn(&str, usize) -> Cut) -> Self {
         let journal = lock(&self.inner);
         let mut synced: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut pending: BTreeMap<String, Vec<Op>> = BTreeMap::new();
+        let mut kept = 0;
         for op in &journal.ops[..at.min(journal.ops.len())] {
+            if matches!(op, Op::Sync(_)) {
+                if kept >= syncs {
+                    continue;
+                }
+                kept += 1;
+            }
             match op {
                 Op::Create(file) => {
                     synced.entry(file.clone()).or_default();
@@ -147,6 +195,22 @@ impl MemoryIo {
             let choice = cut(&file, ops.len());
             let bytes = synced.entry(file).or_default();
             for (index, op) in ops.iter().enumerate() {
+                if choice.tears(index) {
+                    if let Op::Write {
+                        file,
+                        at,
+                        bytes: written,
+                    } = op
+                    {
+                        let half = Op::Write {
+                            file: file.clone(),
+                            at: *at,
+                            bytes: written[..written.len() / 2].to_vec(),
+                        };
+                        apply(bytes, &half);
+                        continue;
+                    }
+                }
                 if choice.keeps(index) {
                     apply(bytes, op);
                 }
@@ -157,6 +221,7 @@ impl MemoryIo {
                 files: synced,
                 ops: Vec::new(),
                 syncs: None,
+                writes: None,
                 reads: 0,
                 written: 0,
             })),
@@ -226,6 +291,27 @@ impl Io for MemoryIo {
     fn has(&self, name: &str) -> Result<bool, Error> {
         Ok(lock(&self.inner).files.contains_key(name))
     }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        Ok(MemoryIo::names(self))
+    }
+}
+
+impl Journal {
+    /// Spends one of the writes left, or refuses the write once none are.
+    fn spend(&mut self, file: &str) -> Result<(), Error> {
+        match self.writes {
+            Some(0) => Err(Error::Io {
+                file: file.to_owned(),
+                detail: "injected write failure: the disk is full".to_owned(),
+            }),
+            Some(left) => {
+                self.writes = Some(left - 1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 impl MemoryFile {
@@ -256,6 +342,7 @@ impl File for MemoryFile {
 
     fn write(&self, at: u64, written: &[u8]) -> Result<(), Error> {
         let mut journal = lock(&self.journal);
+        journal.spend(&self.name)?;
         let op = Op::Write {
             file: self.name.clone(),
             at,
@@ -297,6 +384,7 @@ impl File for MemoryFile {
 
     fn truncate(&self, size: u64) -> Result<(), Error> {
         let mut journal = lock(&self.journal);
+        journal.spend(&self.name)?;
         let op = Op::Truncate {
             file: self.name.clone(),
             size,

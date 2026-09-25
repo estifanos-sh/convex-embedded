@@ -75,6 +75,8 @@ struct State {
     slots: Slots,
     manifest: Manifest,
     ended: bool,
+    /// Log bytes past which a commit next tries to fold, after a fold failed short of the end.
+    retry: u64,
 }
 
 impl Engine {
@@ -93,6 +95,7 @@ impl Engine {
             &Log::name(name, manifest.generation),
             manifest.first,
         )?;
+        Self::collect(io.as_ref(), name, &manifest);
         Ok(Self {
             name: name.to_owned(),
             cache,
@@ -103,9 +106,36 @@ impl Engine {
                 slots,
                 manifest,
                 ended: false,
+                retry: BACKLOG,
             }),
             io,
         })
+    }
+
+    /// Deletes every segment and log of the store that `manifest` does not name: what a crash
+    /// between a publish and its deletes, or during a fold or merge, left behind. A pool of
+    /// files holds a fixed number, so each would otherwise hold a slot for good. A delete that
+    /// fails leaves its file for the next open.
+    fn collect(io: &dyn Io, name: &str, manifest: &Manifest) {
+        let Ok(held) = io.names() else {
+            return;
+        };
+        let segments = format!("{name}.segment.");
+        let logs = format!("{name}.log.");
+        let current = Log::name(name, manifest.generation);
+        for file in held {
+            let named = if let Some(id) = file.strip_prefix(&segments) {
+                id.parse::<u64>()
+                    .is_ok_and(|id| manifest.segments.contains(&id))
+            } else if file.starts_with(&logs) {
+                file == current
+            } else {
+                true
+            };
+            if !named {
+                io.delete(&file).ok();
+            }
+        }
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
@@ -230,12 +260,15 @@ impl Engine {
             }
             return Err(error);
         }
-        if state.log.size() > BACKLOG {
-            let folded = self.fold(&mut state);
-            if folded == Err(Error::Indeterminate) {
-                state.ended = true;
+        if state.log.size() > state.retry {
+            // The commit is done once its frame landed: a fold that fails after it never
+            // becomes the commit's error. One that leaves durability unknown ends the engine; any
+            // other is retried once the log grows further, and surfaces from `checkpoint`.
+            match self.fold(&mut state) {
+                Ok(()) => state.retry = BACKLOG,
+                Err(Error::Indeterminate) => state.ended = true,
+                Err(_) => state.retry = state.log.size() + BACKLOG / 8,
             }
-            folded?;
         }
         Ok(())
     }
@@ -260,6 +293,24 @@ impl Engine {
         })
     }
 
+    /// The files the engine keeps: its manifest, its current log, and the segments the manifest
+    /// names.
+    pub fn files(&self) -> Result<Vec<String>, Error> {
+        let state = self.state()?;
+        let mut files = vec![
+            format!("{}.manifest", self.name),
+            Log::name(&self.name, state.manifest.generation),
+        ];
+        files.extend(
+            state
+                .manifest
+                .segments
+                .iter()
+                .map(|id| Segment::name(&self.name, *id)),
+        );
+        Ok(files)
+    }
+
     /// Bytes the current log holds: what a checkpoint would fold into a segment.
     pub fn backlog(&self) -> Result<u64, Error> {
         Ok(self.state()?.log.size())
@@ -273,7 +324,10 @@ impl Engine {
             return Ok(());
         }
         match self.fold(&mut state) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                state.retry = BACKLOG;
+                Ok(())
+            }
             Err(error) => {
                 if error == Error::Indeterminate {
                     state.ended = true;

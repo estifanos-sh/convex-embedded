@@ -2,8 +2,9 @@
 //! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
 //! names, creates, and deletes files inside it synchronously. A slot's header names the file it
 //! holds: `[magic u32][name length u32][name]`, synced before the file is used, and a delete
-//! truncates the slot to nothing and syncs that. A slot holding bytes without that header was
-//! written by something else, and the pool refuses to open over it.
+//! truncates the slot to nothing and syncs that. A slot whose header is zeros or torn, even
+//! inside its magic, is free; one that starts with another format's magic was written by
+//! something else, and the pool refuses to open over it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -30,16 +31,21 @@ impl PoolIo {
             .map(|slot| {
                 let mut header = vec![0; usize::try_from(HEADER).unwrap_or(4096)];
                 let read = slot.read(0, &mut header)?;
-                let named = Self::named(&header[..read]);
-                // A slot holding bytes the pool never named belongs to something else, such as
-                // another store's database; the pool never takes it over.
-                if named.is_none() && slot.size()? > 0 {
+                let header = &header[..read];
+                // A slot that starts with another format's magic belongs to something else, such
+                // as another store's database, and the pool never takes it over. One whose header
+                // is zeros or torn is free: its header never reached storage.
+                let foreign = header
+                    .iter()
+                    .zip(MAGIC.to_le_bytes())
+                    .any(|(&held, ours)| held != 0 && held != ours);
+                if foreign {
                     return Err(Error::corrupt(
                         "pool slot",
                         "it holds a file this engine did not write",
                     ));
                 }
-                Ok(named)
+                Ok(Self::named(header))
             })
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(Self {
@@ -100,6 +106,11 @@ impl Io for PoolIo {
     fn has(&self, name: &str) -> Result<bool, Error> {
         let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(names.iter().any(|held| held.as_deref() == Some(name)))
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(names.iter().flatten().cloned().collect())
     }
 }
 

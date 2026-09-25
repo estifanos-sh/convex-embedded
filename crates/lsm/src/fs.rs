@@ -63,6 +63,16 @@ impl Io for FsIo {
         }
     }
 
+    fn names(&self) -> Result<Vec<String>, Error> {
+        std::fs::read_dir(&self.dir)
+            .map_err(|error| failed(&self.dir.to_string_lossy(), &error))?
+            .map(|entry| {
+                let entry = entry.map_err(|error| failed(&self.dir.to_string_lossy(), &error))?;
+                Ok(entry.file_name().to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
     fn has(&self, name: &str) -> Result<bool, Error> {
         self.dir
             .join(name)

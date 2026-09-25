@@ -211,6 +211,59 @@ fn sweep(pooled: bool) {
     );
 }
 
+/// Storage that loses recent synced writes in any order, as Safari and Firefox on macOS can
+/// (`fsync` there neither empties the drive cache nor orders writes): after every operation, the
+/// last `lost` syncs never reached storage, and each file keeps any subset of what they would
+/// have made durable, whatever later syncs kept. Fence cannot hold; every image reopens to a
+/// prefix of the commits, each whole, and accepts more work.
+///
+/// Storage that loses whole flushes in order (Chrome on macOS, whose `F_BARRIERFSYNC` orders
+/// writes without emptying the drive cache) leaves exactly the images the sweep above takes at an
+/// earlier sync, so that sweep certifies it.
+fn sweep_lost(pooled: bool, lost: usize) {
+    let (io, states, marks) = run(pooled);
+    let mut images = 0;
+    for at in 0..=io.operations() {
+        let syncs = io.syncs(at);
+        if syncs < lost {
+            continue;
+        }
+        let made = marks
+            .iter()
+            .find(|mark| mark.operations >= at)
+            .map_or(states.len() - 1, |mark| mark.commits);
+        for cut in Cut::families(8) {
+            let image = Arc::new(io.image_before(at, syncs - lost, |_, _| cut));
+            images += 1;
+            let engine = Engine::open(files(&image, pooled), "store").unwrap_or_else(|error| {
+                panic!("reopen after {at} operations losing {lost} flushes: {error}")
+            });
+            let found = content(&engine);
+            assert!(
+                states[..=made].contains(&found),
+                "after {at} operations losing {lost} flushes the image is no commit prefix"
+            );
+            let mut later = Batch::new();
+            later.write(b"later".to_vec(), b"work".to_vec());
+            engine.commit(later, true).expect("later commit");
+            engine.checkpoint().expect("later checkpoint");
+        }
+    }
+    assert!(
+        images > io.operations(),
+        "the sweep reopened only {images} images"
+    );
+}
+
+#[test]
+#[ignore = "red until a manifest's predecessor files outlive it, so a lost segment falls back"]
+fn every_image_that_loses_recent_synced_writes_in_any_order_reopens_to_a_commit_prefix() {
+    for lost in 1..=2 {
+        sweep_lost(false, lost);
+        sweep_lost(true, lost);
+    }
+}
+
 #[test]
 fn a_failed_durable_sync_ends_the_engine_and_the_files_reopen_to_what_was_fenced() {
     let io = Arc::new(MemoryIo::new());
