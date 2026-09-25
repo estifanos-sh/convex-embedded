@@ -150,6 +150,17 @@ impl Path {
         })
     }
 
+    /// The whole primary key, when equalities bind every column of it.
+    pub(crate) fn point(&self, shape: &Shape) -> Option<Vec<Value>> {
+        if self.index.is_some() || self.bound < shape.key.len() || self.fan.is_some() {
+            return None;
+        }
+        match &self.lower {
+            Edge::Including(prefix) => Some(prefix[..shape.key.len()].to_vec()),
+            Edge::Excluding(_) => None,
+        }
+    }
+
     /// The direction that yields rows in `order`, when the key's order serves it.
     pub(crate) fn serves(&self, order: &[(usize, Direction)]) -> Option<Direction> {
         let Some((_, first)) = order.first() else {

@@ -792,34 +792,6 @@ fn commits_only_append_to_the_wal() {
     );
 }
 
-/// The SQL database's own automatic checkpoint, which the store keeps off; the engine has none.
-#[cfg(not(feature = "lsm"))]
-#[test]
-fn reopening_above_the_auto_checkpoint_threshold_preserves_the_wal() {
-    let path = storage::testkit::Scratch::path("wal_reopen_above_auto_checkpoint.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&schema()).unwrap();
-    for index in 0..1_100 {
-        commit(
-            &store,
-            doc_writes(vec![issue(&store, &format!("high-{index}"), "row", "open")]),
-        );
-    }
-    let wal = path.with_extension("db-wal");
-    let before = std::fs::read(&wal).unwrap();
-    let page_size = u32::from_be_bytes(before[8..12].try_into().unwrap()) as usize;
-    assert!(
-        (before.len() - 32) / (page_size + 24) > 1_000,
-        "test WAL must exceed the engine's automatic checkpoint threshold"
-    );
-    drop(store);
-
-    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    assert_eq!(std::fs::read(&wal).unwrap(), before);
-    reopened.setup(&schema()).unwrap();
-    assert!(read_doc(&reopened, "issues", "high-1099").is_some());
-}
-
 fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),

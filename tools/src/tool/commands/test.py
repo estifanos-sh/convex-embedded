@@ -9,7 +9,6 @@ from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
 from tool.suite.bun import Bun
 from tool.suite.expo import Expo
-from tool.suite.features import Backend
 from tool.suite.hosted import Hosted
 from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
@@ -47,8 +46,7 @@ class Test(Command):
         "Run a test lane: a vitest project (unit, demo-unit, storage, runtime, server, surface, "
         "cost, remote, demo, soak, gauntlet, wal-fence), or browser, bun, smoke, stress, "
         "mobile <ios|android>, or rust: the workspace under nextest, --changed for only the crates "
-        "the change touches and their dependents, --cost for the release-profile cost gates, "
-        "--backend lsm for the store on the log-structured engine; every "
+        "the change touches and their dependents, --cost for the release-profile cost gates; every "
         "rust run must leave TMPDIR empty, and arguments after `--` go to it. With no lane, the "
         "default vitest lanes after `vp pack`."
     )
@@ -77,13 +75,6 @@ class Test(Command):
         )
         parser.add_argument("--cost", action="store_true", help="rust: the release cost gates")
         parser.add_argument(
-            "--backend",
-            type=Backend,
-            choices=list(Backend),
-            default=Backend.TURSO,
-            help="rust: the storage backend the store runs on",
-        )
-        parser.add_argument(
             "--file",
             action="append",
             default=[],
@@ -111,12 +102,7 @@ class Test(Command):
                 case None:
                     return test.default()
                 case Lane.RUST:
-                    Rust(self.workspace, built).run(
-                        args.args,
-                        changed=args.changed,
-                        cost=args.cost,
-                        backend=args.backend,
-                    )
+                    Rust(self.workspace, built).run(args.args, changed=args.changed, cost=args.cost)
                     return None
                 case Lane.MOBILE:
                     if args.platform is None:

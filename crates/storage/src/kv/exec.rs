@@ -24,6 +24,8 @@ pub(crate) struct Exec<'t> {
     pub(crate) changes: i64,
     /// Rows the statement answers.
     pub(crate) rows: Vec<Vec<Value>>,
+    /// Engine keys the statement read and wrote: the work a cost gate counts.
+    pub(crate) work: u64,
 }
 
 /// Where a scan starts or stops within a key: a run of its leading column values, and whether
@@ -64,6 +66,7 @@ impl<'t> Exec<'t> {
             generation,
             changes: 0,
             rows: Vec::new(),
+            work: 0,
         }
     }
 
@@ -257,6 +260,7 @@ impl<'t> Exec<'t> {
         shape: &Shape,
         key: &[Value],
     ) -> Result<Option<Vec<Value>>, StorageError> {
+        self.work += 1;
         self.txn
             .read(&shape.row_key(key))
             .map_err(engine)?
@@ -308,6 +312,7 @@ impl<'t> Exec<'t> {
             }
         }
         self.txn.write(key, tuple::encode(&row));
+        self.work += 1 + shape.indexes.len() as u64;
         self.changes += 1;
         Ok(old)
     }
@@ -488,6 +493,7 @@ impl<'t> Exec<'t> {
                 )
                 .map_err(engine)?;
             for entry in &chunk {
+                self.work += 1;
                 if !visit(self, entry)? {
                     return Ok(());
                 }

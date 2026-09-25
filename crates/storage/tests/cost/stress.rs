@@ -1,4 +1,4 @@
-//! Candidate migration and result-path gates, counted in SQL VM steps.
+//! Candidate migration and result-path gates, counted in SQL engine keys.
 #![cfg(feature = "testkit")]
 
 use std::time::Instant;
@@ -234,11 +234,11 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             assert_eq!(count, Some(i64::try_from(expected).unwrap()));
         }
 
-        let warm_started = store.vm_steps();
+        let warm_started = store.work();
         let warm = support::prepare_migration(&store, &target).unwrap();
         assert!(!warm.required);
         store.setup(&target).unwrap();
-        let warm_steps = store.vm_steps() - warm_started;
+        let warm_steps = store.work() - warm_started;
         assert!(
             timing.copied_records >= rows,
             "candidate copy omitted originated documents"
@@ -259,7 +259,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             timing.materialized_records.div_ceil(512) + 1
         );
         eprintln!(
-            "cost matrix: candidate open rows={rows} cold_ms={:.2} warm_vm_steps={warm_steps} copy_steps={} materialize_steps={} rows_per_second={:.0}",
+            "cost matrix: candidate open rows={rows} cold_ms={:.2} warm_work={warm_steps} copy_steps={} materialize_steps={} rows_per_second={:.0}",
             timing.cold_ms,
             timing.copy_steps,
             timing.materialize_steps,
@@ -345,7 +345,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             seed_started.elapsed().as_secs_f64() * 1_000.0
         );
 
-        let started = store.vm_steps();
+        let started = store.work();
         for revision in 1..=3 {
             store
                 .remote()
@@ -362,8 +362,8 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 })
                 .unwrap();
         }
-        let steps = store.vm_steps() - started;
-        eprintln!("cost matrix: result-path cursor updates rows={rows} updates=3 vm_steps={steps}");
+        let steps = store.work() - started;
+        eprintln!("cost matrix: result-path cursor updates rows={rows} updates=3 work={steps}");
         measurements.push((rows, steps));
     }
     let (_, small) = measurements[0];

@@ -5,35 +5,15 @@ use turso_core::{Numeric, Value};
 use crate::error::StorageError;
 use crate::types::{ColValue, RevLifecycle};
 
-/// One stepped result row, decoded cell by cell by the type its statement promised. A row is a
-/// view over the statement's registers and is invalidated by the next step, so a decoder copies
-/// what it keeps.
-#[cfg(not(feature = "lsm"))]
-#[derive(Clone, Copy)]
-pub(crate) struct Row<'a>(&'a turso_core::Row);
-
-/// One result row a key-value plan answered.
-#[cfg(feature = "lsm")]
+/// One result row, decoded cell by cell by the type its statement promised.
 #[derive(Clone, Copy)]
 pub(crate) struct Row<'a>(&'a [Value]);
 
 impl<'a> Row<'a> {
-    #[cfg(not(feature = "lsm"))]
-    pub(crate) const fn new(row: &'a turso_core::Row) -> Self {
-        Self(row)
-    }
-
-    #[cfg(feature = "lsm")]
     pub(crate) const fn new(row: &'a [Value]) -> Self {
         Self(row)
     }
 
-    #[cfg(not(feature = "lsm"))]
-    pub(crate) fn value(self, index: usize) -> &'a Value {
-        self.0.get_value(index)
-    }
-
-    #[cfg(feature = "lsm")]
     pub(crate) fn value(self, index: usize) -> &'a Value {
         const NULL: Value = Value::Null;
         self.0.get(index).unwrap_or(&NULL)

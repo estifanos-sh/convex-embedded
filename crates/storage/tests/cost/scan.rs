@@ -66,7 +66,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
     store
 }
 
-/// VM steps of the first page and of the page after it, which resumes from a cursor.
+/// engine keys of the first page and of the page after it, which resumes from a cursor.
 fn page_steps(store: &EmbeddedStore) -> (u64, u64) {
     let spec = ReadSpec {
         table: "issues".to_owned(),
@@ -74,11 +74,11 @@ fn page_steps(store: &EmbeddedStore) -> (u64, u64) {
         page_size: Some(PAGE),
         ..ReadSpec::default()
     };
-    let before = store.vm_steps();
+    let before = store.work();
     let first = store.doc().page().read(&spec).expect("first page");
-    let first_steps = store.vm_steps() - before;
+    let first_steps = store.work() - before;
     assert_eq!(support::doc_ids(&first).len(), PAGE);
-    let before = store.vm_steps();
+    let before = store.work();
     let second = store
         .doc()
         .page()
@@ -88,7 +88,7 @@ fn page_steps(store: &EmbeddedStore) -> (u64, u64) {
         })
         .expect("second page");
     assert_eq!(support::doc_ids(&second).len(), PAGE);
-    (first_steps, store.vm_steps() - before)
+    (first_steps, store.work() - before)
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_default_order_page_costs_the_page_not_the_table() {
     let (small_first, small_next) = page_steps(&seeded(1_000));
     let (large_first, large_next) = page_steps(&seeded(16_000));
     println!(
-        "cost matrix: default-order page vm_steps first 1k={small_first} 16k={large_first}, \
+        "cost matrix: default-order page work first 1k={small_first} 16k={large_first}, \
          resumed 1k={small_next} 16k={large_next}"
     );
     assert!(

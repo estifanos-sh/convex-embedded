@@ -5,18 +5,6 @@ use super::{Plan, Stmt};
 use crate::types::{ColumnDef, TableDef, TablePlacement};
 use std::borrow::Cow;
 
-#[cfg_attr(
-    feature = "lsm",
-    expect(dead_code, reason = "the engine keeps no SQL connection to tune")
-)]
-pub(crate) const PRAGMAS: [&str; 5] = [
-    "PRAGMA journal_mode = WAL",
-    "PRAGMA synchronous = NORMAL",
-    "PRAGMA cache_size = -16384",
-    "PRAGMA temp_store = MEMORY",
-    "PRAGMA locking_mode = EXCLUSIVE",
-];
-
 pub(crate) const LIST_TABLES: &str = "SELECT name FROM sqlite_master WHERE type = 'table'";
 
 pub(crate) const BEGIN_TRANSACTION: &str = "BEGIN";

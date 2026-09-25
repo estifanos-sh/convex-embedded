@@ -734,6 +734,15 @@ impl Read<'_> {
         limit: usize,
     ) -> Result<Vec<Vec<Value>>, StorageError> {
         let path = Path::choose(exec, self.shape, self.index, self.filter, self.params)?;
+        if let Some(key) = path.point(self.shape) {
+            let row = exec.get(self.shape, &key)?;
+            return Ok(match row {
+                Some(row) if limit > 0 && self.filter.admits(self.shape, &row, self.params)? => {
+                    vec![row]
+                }
+                _ => Vec::new(),
+            });
+        }
         let direction = path.serves(order);
         let bounded = if direction.is_some() {
             limit

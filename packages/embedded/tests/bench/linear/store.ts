@@ -17,6 +17,9 @@ import type { IoCount } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
 import storeWorkerUrl from "./worker/store.ts?worker&url";
 
+/** The files the store keeps beside its storage path: its engine's pool. */
+const STORE_SUFFIXES = ["", ...Array.from({ length: 15 }, (_, at) => `-${at + 1}`)];
+
 type Client = InstanceType<
   (typeof import("@estifanos-sh/convex-embedded/browser"))["ConvexEmbeddedClient"]
 >;
@@ -134,9 +137,7 @@ export class StoreSubject implements Subject {
   }
 
   size(): Promise<number | undefined> {
-    return opfsBytes(
-      ["", "-wal", "-shm"].map((suffix) => `convex-embedded-${this.storageId}.db${suffix}`),
-    );
+    return opfsBytes(STORE_SUFFIXES.map((suffix) => `convex-embedded-${this.storageId}.db${suffix}`));
   }
 
   async io(): Promise<IoCount | undefined> {
@@ -168,7 +169,7 @@ export class StoreSubject implements Subject {
     await this.close();
     globalThis.Worker = this.NativeWorker;
     const root = await navigator.storage.getDirectory();
-    for (const suffix of ["", "-wal", "-shm"]) {
+    for (const suffix of STORE_SUFFIXES) {
       await root
         .removeEntry(`convex-embedded-${this.storageId}.db${suffix}`)
         .catch(() => undefined);

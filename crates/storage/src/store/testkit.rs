@@ -344,10 +344,15 @@ pub fn merge_restore_field(
 }
 
 impl EmbeddedStore {
-    /// SQL virtual-machine instructions this store's connection has executed.
+    /// What the store's engine holds in memory.
+    pub fn memory(&self) -> Result<lsm::Memory, StorageError> {
+        self.driver.memory()
+    }
+
+    /// Engine keys this store's statements have read and written: the work cost gates count.
     #[must_use]
-    pub fn vm_steps(&self) -> u64 {
-        self.driver.vm_steps()
+    pub fn work(&self) -> u64 {
+        self.driver.work()
     }
 
     /// Runs `sql` in a read transaction, so a test can tamper with what the store holds.

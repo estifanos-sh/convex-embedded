@@ -55,18 +55,18 @@ fn page(page: usize, clock: f64) -> RemotePageWrite {
 fn write_pages(store: &EmbeddedStore, clock: f64, label: &str) -> u64 {
     let mut page_steps = Vec::with_capacity(PAGES);
     for index in 0..PAGES {
-        let before = store.vm_steps();
+        let before = store.work();
         store
             .remote()
             .page()
             .write(&page(index, clock))
             .expect("page write");
-        page_steps.push(store.vm_steps() - before);
+        page_steps.push(store.work() - before);
     }
     let total: u64 = page_steps.iter().sum();
     let per_row = total / (PAGES * ROWS) as u64;
     println!(
-        "cost matrix: remote page write {label} rows={ROWS} pages={PAGES} vm_steps={page_steps:?} per_row={per_row}"
+        "cost matrix: remote page write {label} rows={ROWS} pages={PAGES} work={page_steps:?} per_row={per_row}"
     );
     assert!(
         page_steps[PAGES - 1] <= page_steps[0] * 2,

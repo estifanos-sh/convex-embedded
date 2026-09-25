@@ -489,25 +489,15 @@ fn files_bytes(path: &std::path::Path, matches: impl Fn(&str, &str) -> bool) -> 
         .unwrap_or(0)
 }
 
-/// Bytes the store's commit log holds: the SQL database's WAL, or the engine's log.
+/// Bytes the store's commit log holds.
 pub(crate) fn log_bytes(path: &std::path::Path) -> u64 {
-    files_bytes(path, |name, file| {
-        if cfg!(feature = "lsm") {
-            file.starts_with(&format!("{name}.log."))
-        } else {
-            file == format!("{name}-wal")
-        }
-    })
+    files_bytes(path, |name, file| file.starts_with(&format!("{name}.log.")))
 }
 
-/// Bytes the store keeps outside its log: the database file, or the engine's segments.
+/// Bytes the store keeps outside its log: its segments.
 pub(crate) fn data_bytes(path: &std::path::Path) -> u64 {
     files_bytes(path, |name, file| {
-        if cfg!(feature = "lsm") {
-            file.starts_with(&format!("{name}.segment."))
-        } else {
-            file == name
-        }
+        file.starts_with(&format!("{name}.segment."))
     })
 }
 

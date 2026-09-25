@@ -39,23 +39,23 @@ describe("OPFS ownership", () => {
     expect(opfs.file("documents.db")).toBeUndefined();
   });
 
-  test("closes a partially acquired file set when WAL acquisition fails", async () => {
+  test("closes a partially acquired file set when a later file fails", async () => {
     const database = accessHandle();
     const quota = new DOMException("Storage quota exhausted.", "QuotaExceededError");
     const opfs = directory({
       "documents.db": async () => database.handle,
-      "documents.db-wal": async () => {
+      "documents.db-1": async () => {
         throw quota;
       },
     });
 
-    await expect(opfs.database("documents.db")).rejects.toBe(quota);
+    await expect(opfs.database("documents.db", ["", "-1"])).rejects.toBe(quota);
     expect(database.closeCalls).toBe(1);
     expect(database.truncateCalls).toBe(0);
     expect(opfs.file("documents.db")).toBeUndefined();
   });
 
-  test("opens the database, WAL, and shared-memory files once each and closes them together", async () => {
+  test("opens each file of the store's set once and closes them together", async () => {
     const paths: string[] = [];
     const handles = [accessHandle(), accessHandle(), accessHandle()];
     let opens = 0;
@@ -69,11 +69,11 @@ describe("OPFS ownership", () => {
       },
     }));
 
-    await opfs.database("documents.db");
-    await opfs.database("documents.db");
+    await opfs.database("documents.db", ["", "-1", "-2"]);
+    await opfs.database("documents.db", ["", "-1", "-2"]);
     opfs.close();
 
-    expect(paths).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
+    expect(paths).toEqual(["documents.db", "documents.db-1", "documents.db-2"]);
     expect(handles.map((entry) => entry.closeCalls)).toEqual([1, 1, 1]);
     expect(opfs.file("documents.db")).toBeUndefined();
   });
@@ -90,7 +90,12 @@ describe("OPFS ownership", () => {
     }));
     await opfs.delete("documents.db");
 
-    expect(removed).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
+    expect(removed).toEqual([
+      "documents.db",
+      "documents.db-wal",
+      "documents.db-shm",
+      ...Array.from({ length: 15 }, (_, at) => `documents.db-${at + 1}`),
+    ]);
   });
 
   test.each([

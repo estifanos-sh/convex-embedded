@@ -13,8 +13,6 @@ doctest = false
 [features]
 # Seeding hooks for the binding crates' tests; enabled only by their dev-dependencies.
 testkit = []
-# Keep the store on the log-structured engine (`crates/lsm`) instead of the SQL database.
-lsm = []
 
 [dependencies]
 base64 = { workspace = true }

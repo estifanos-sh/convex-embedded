@@ -1235,13 +1235,30 @@ mod tests {
                 decode_response(&request_bytes(handle, &request("commit", &commit, vec![]))).ok
             );
         }
-        let wal = format!("{path_string}-wal");
-        let before = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+        let name = format!(
+            "{}.log.",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+        );
+        let log = || -> u64 {
+            std::fs::read_dir(path.parent().expect("scratch directory"))
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&name))
+                        .filter_map(|entry| entry.metadata().ok())
+                        .map(|meta| meta.len())
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
+        let before = log();
         assert!(before > 0, "the commits should have grown the WAL");
 
         std::thread::sleep(std::time::Duration::from_millis(500));
 
-        let after = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+        let after = log();
         assert!(
             after < before,
             "the idle worker must fold the WAL ({before} -> {after})"

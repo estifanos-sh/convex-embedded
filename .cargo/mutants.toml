@@ -26,9 +26,9 @@ exclude_re = [
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate
   # the mutants profile drops; outside test it compiles to nothing.
   'replace visit with \(\)',
-  # Test-only VM step counter behind `testkit`: only the page-write bench reads it, which the
-  # mutants profile drops.
-  'replace Driver::vm_steps -> u64 with',
+  # Test-only work counter behind `testkit`: the cost gates read it; the mutants profile drops
+  # them.
+  'replace Driver::work -> u64 with',
   # Test-only mark sweep and tree counters: the read-cost gates read them; nothing else does.
   'replace \+= with \*= in MarkTree::covering',
   'replace \+= with \*= in MarkSweep<.a>::upcoming',

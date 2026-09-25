@@ -159,9 +159,6 @@ fn unreachable_payloads(exec: &mut Exec<'_>, limit: usize) -> Result<Vec<Value>,
     Ok(out)
 }
 
-/// How many of a field's pending effects a queued push carries that has waited past its bound:
-/// parameters are the field's identity, table, row, field and epoch, then the bound and the
-/// queue's watermark range.
 /// The first page attempt, by subscription, whose page no receipt records.
 fn unresolved_page_attempt(exec: &mut Exec<'_>, params: &[Value]) -> Result<(), StorageError> {
     let identity = param(params, 0)?;

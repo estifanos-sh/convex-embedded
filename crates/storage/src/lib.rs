@@ -1,14 +1,11 @@
 pub mod clock;
 mod contract;
-#[cfg_attr(feature = "lsm", path = "kv/driver.rs")]
 mod driver;
 mod error;
 mod field;
 mod guarded;
-#[cfg(feature = "lsm")]
 mod kv;
 #[cfg(target_arch = "wasm32")]
-#[cfg_attr(feature = "lsm", path = "kv/opfs.rs")]
 pub mod opfs;
 mod row;
 mod sql;

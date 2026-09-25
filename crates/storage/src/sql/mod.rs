@@ -51,10 +51,6 @@ pub(crate) enum Plan {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stmt {
     pub(crate) sql: &'static str,
-    #[cfg_attr(
-        not(feature = "lsm"),
-        expect(dead_code, reason = "the SQL backend runs the statement's SQL")
-    )]
     pub(crate) plan: Plan,
 }
 
@@ -77,10 +73,6 @@ pub(crate) enum Built {
 #[derive(Clone, Debug)]
 pub(crate) struct Dynamic {
     pub(crate) sql: String,
-    #[cfg_attr(
-        not(feature = "lsm"),
-        expect(dead_code, reason = "the SQL backend runs the statement's SQL")
-    )]
     pub(crate) plan: Built,
 }
 
@@ -91,7 +83,6 @@ impl Dynamic {
 }
 
 /// A statement's plan as the log-structured engine reads it.
-#[cfg(feature = "lsm")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PlanRef<'a> {
     Plan(Plan),
@@ -103,7 +94,6 @@ pub(crate) enum PlanRef<'a> {
 /// What a driver runs: SQL for the SQL backend, a plan for the log-structured one.
 pub(crate) trait Query {
     fn sql(&self) -> &str;
-    #[cfg(feature = "lsm")]
     fn plan(&self) -> PlanRef<'_>;
 }
 
@@ -112,7 +102,6 @@ impl Query for Stmt {
         self.sql
     }
 
-    #[cfg(feature = "lsm")]
     fn plan(&self) -> PlanRef<'_> {
         PlanRef::Plan(self.plan)
     }
@@ -123,7 +112,6 @@ impl Query for &Dynamic {
         &self.sql
     }
 
-    #[cfg(feature = "lsm")]
     fn plan(&self) -> PlanRef<'_> {
         PlanRef::Built(&self.plan)
     }
@@ -134,7 +122,6 @@ impl Query for &str {
         self
     }
 
-    #[cfg(feature = "lsm")]
     fn plan(&self) -> PlanRef<'_> {
         PlanRef::Raw
     }
@@ -145,7 +132,6 @@ impl Query for &String {
         self
     }
 
-    #[cfg(feature = "lsm")]
     fn plan(&self) -> PlanRef<'_> {
         PlanRef::Raw
     }
