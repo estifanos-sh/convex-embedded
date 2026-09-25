@@ -2813,10 +2813,13 @@ describe("runtime", () => {
       updatedTime: now - 2,
     });
     const r = new LocalRunner({ messages }, store, runtimeSchema);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
-      { body: "scheduled" },
-    ]);
+    await vi.waitFor(
+      async () =>
+        expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
+          { body: "scheduled" },
+        ]),
+      { timeout: 10_000, interval: 10 },
+    );
     expect(await store.schedule.lease.write(store.clock.read() + 1_000)).toBeUndefined();
     await store.close();
   });
