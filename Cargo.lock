@@ -1387,6 +1387,7 @@ dependencies = [
  "storage",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1470,6 +1471,7 @@ dependencies = [
  "storage",
  "testkit",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
