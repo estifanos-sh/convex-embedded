@@ -2,7 +2,8 @@
 //! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
 //! names, creates, and deletes files inside it synchronously. A slot's header names the file it
 //! holds: `[magic u32][name length u32][name]`, synced before the file is used, and a delete
-//! truncates the slot to nothing and syncs that.
+//! truncates the slot to nothing and syncs that. A slot holding bytes without that header was
+//! written by something else, and the pool refuses to open over it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,7 +30,16 @@ impl PoolIo {
             .map(|slot| {
                 let mut header = vec![0; usize::try_from(HEADER).unwrap_or(4096)];
                 let read = slot.read(0, &mut header)?;
-                Ok(Self::named(&header[..read]))
+                let named = Self::named(&header[..read]);
+                // A slot holding bytes the pool never named belongs to something else, such as
+                // another store's database; the pool never takes it over.
+                if named.is_none() && slot.size()? > 0 {
+                    return Err(Error::corrupt(
+                        "pool slot",
+                        "it holds a file this engine did not write",
+                    ));
+                }
+                Ok(named)
             })
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(Self {

@@ -234,3 +234,14 @@ fn a_failed_durable_sync_ends_the_engine_and_the_files_reopen_to_what_was_fenced
         fenced
     );
 }
+
+#[test]
+fn a_pool_refuses_a_slot_holding_bytes_it_did_not_write() {
+    let memory = Arc::new(MemoryIo::new());
+    let foreign = memory.open("pool-0").expect("slot");
+    foreign.write(0, b"SQLite format 3\0").expect("write");
+    let slots = (0..12)
+        .map(|slot| memory.open(&format!("pool-{slot}")).expect("slot"))
+        .collect();
+    assert!(matches!(PoolIo::open(slots), Err(Error::Corrupt { .. })));
+}

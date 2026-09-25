@@ -271,3 +271,31 @@ fn close_fences_every_commit() {
         3
     );
 }
+
+#[test]
+fn a_checkpoint_with_nothing_committed_writes_nothing() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let before = io.written();
+    engine.checkpoint().expect("checkpoint");
+    assert_eq!(io.written(), before, "an empty checkpoint wrote");
+    assert_eq!(segments(&io), 0);
+}
+
+#[test]
+fn a_checkpoint_folds_a_log_holding_only_a_range_deletion() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    write(&engine, 0, 10, 16);
+    engine.checkpoint().expect("oldest");
+    let mut range = Batch::new();
+    range.delete_range(b"k".to_vec(), b"l".to_vec());
+    engine.commit(range, false).expect("range");
+    engine.checkpoint().expect("fold the range");
+    assert_eq!(engine.backlog().expect("backlog"), 0);
+    let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
+    assert!(reopened
+        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+        .expect("scan")
+        .is_empty());
+}
