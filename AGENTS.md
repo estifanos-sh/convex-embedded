@@ -485,3 +485,39 @@ component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `fold
 never folds. A second implementation standing beside the product one as a "reference" or
 "oracle" is dead code: Hegel properties are the oracle, and a test asserts a law over drawn
 inputs, parity between the engines on the same bytes, or the product path.
+
+## Size
+
+Every shipped artifact is as small as it can be, and speed is never bought with size without a
+measurement (brotli bytes beside the counted bench). One Rust source builds four artifacts: the
+browser WASM, the Node addon, and the iOS and Android libraries. The browser WASM is the one users
+download, so it sets the bar.
+
+How Rust turns source into bytes decides the size, so write for it:
+
+- The build. `[profile.release-wasm]` links the whole program at once (`lto = "fat"`) and
+  optimizes for size (`opt-level = "z"`). `tool build wasm` also rebuilds `std` size-optimized
+  (`build-std`, `optimize_for_size`) and runs `wasm-opt -Oz`. Those settings shrink each function
+  but cannot merge copies or split a large one, so the code's shape decides what is left.
+- Monomorphization. A generic function is compiled once per distinct type argument, and a closure
+  is its own type, so a method taking `F: FnOnce` is copied at every call site. A generic function
+  is a thin shell that converts its arguments and calls one non-generic body. Closures reach that
+  body as `&mut dyn FnMut` or `&dyn Fn`. `dyn` is the default off a hot path; a hot path stays
+  generic only where a counted bench shows it pays. This keeps the receiver shapes above, such as
+  `store.transaction(|txn| ..)`, at one compiled body.
+- Async. An `async fn` compiles to one state machine that holds every local live across an
+  `.await`, and an awaited `async fn` is inlined into its caller's machine. An async function only
+  awaits: its logic lives in synchronous helpers, and a nested future at a lane boundary is boxed.
+- Serialization. `#[derive(Serialize, Deserialize)]` generates a visitor per type, and
+  `serde_json` pulls in a generic parser. Shipped paths encode with the generated binary codec.
+  JSON is written and read only at the Convex sync edge, by a decoder sized to its messages.
+- Errors and panics. One concrete error type per crate; no `anyhow` in shipped code. Error
+  construction is `#[cold]` and `#[inline(never)]`, so failure paths stay out of the fast path.
+  Formatting (`format!`, `Debug`) never runs on a success path.
+- Dependencies. A crate earns its bytes. The host already provides sockets, HTTP, TLS, timers and
+  randomness, so no runtime, TLS stack or HTTP client ships where the host provides one.
+
+The size gate holds this. The baseline records bytes per crate and every compiled function over
+16 KB. A crate that grows more than 2%, or a new function over 16 KB, fails; a shrink lowers the
+baseline. An oversized function is split, never waived. `twiggy` attributes a WASM build by
+function and crate, and `cargo bloat` does the same for native.
