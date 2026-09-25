@@ -113,7 +113,11 @@ export class Mutations {
         `${Registry.describe(ref)} is remote-only and cannot execute in the local runtime.`,
       );
     }
-    const reads = !tx && options.pushCall ? new ReadSet() : undefined;
+    // A device-placement mutation never pushes and records nothing to answer a retry with, so it
+    // builds neither a push envelope nor a mutation record, whatever its caller sent.
+    const device = fn.placement === "local";
+    const pushCall = device ? undefined : options.pushCall;
+    const reads = !tx && pushCall ? new ReadSet() : undefined;
     const root =
       tx ??
       new Transaction(core, {
@@ -200,8 +204,9 @@ export class Mutations {
     phase("prepare_ms");
     // A recorded mutation carries its encoded arguments from here to its terminal commit.
     const recorded =
+      !device &&
       options.mutationId !== undefined &&
-      !(options.mutationIsFresh && options.pushCall !== undefined)
+      !(options.mutationIsFresh && pushCall !== undefined)
         ? { mutationId: options.mutationId, args: Value.encode(checked) }
         : undefined;
     phase("args_encode_ms");
@@ -233,7 +238,7 @@ export class Mutations {
     const generatedUploadUrls: string[] = [];
     let schedulerService: Scheduler | undefined;
     let storageService: FileWriter | undefined;
-    const pushEnvelopeTimeHlc = options.pushCall ? store.clock.read() : undefined;
+    const pushEnvelopeTimeHlc = pushCall ? store.clock.read() : undefined;
     const revisionReplay =
       replay ??
       (pushEnvelopeTimeHlc !== undefined && options.mutationId
@@ -311,8 +316,8 @@ export class Mutations {
           },
           checked,
         );
-      const result = await (!tx && options.pushCall && pushEnvelopeTimeHlc !== undefined
-        ? core.entropy(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
+      const result = await (!tx && pushCall && pushEnvelopeTimeHlc !== undefined
+        ? core.entropy(pushEnvelopeTimeHlc, pushCall.rngSeed, runHandler)
         : runHandler());
       validated = fn.result(result, true);
       if (revision === "restore") {
@@ -369,7 +374,7 @@ export class Mutations {
         !watching &&
         !core.trace.observed &&
         !!store.doc.commit &&
-        !options.pushCall &&
+        !pushCall &&
         !localSchedules &&
         !Value.pending(validated);
       const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
@@ -392,7 +397,7 @@ export class Mutations {
       phase("result_encode_ms");
       let pushEnvelopeJson: string | undefined;
       let pushEnvelopeNowMs: number | undefined;
-      if (options.pushCall !== undefined && reads !== undefined) {
+      if (pushCall !== undefined && reads !== undefined) {
         const mutationId = options.mutationId;
         if (mutationId === undefined) {
           throw new Error("A remote push requires the local mutation ID.");
@@ -410,7 +415,7 @@ export class Mutations {
           localInserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
           localSchedules: scheduledJobs,
           idPaths: fn.idPaths(checked),
-          functionName: options.pushCall.fn,
+          functionName: pushCall.fn,
           args: Value.json(checked),
           resultHash: await resultHash(
             store,
@@ -430,7 +435,7 @@ export class Mutations {
           })),
           reads: reads.witnesses(),
           mutationTime: pushEnvelopeNowMs,
-          randomSeed: options.pushCall.rngSeed,
+          randomSeed: pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
           afterImages: afterImages(batched().rootBatch, core.scope.schema),

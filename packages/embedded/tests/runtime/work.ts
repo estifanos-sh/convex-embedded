@@ -1,0 +1,205 @@
+import { v } from "convex/values";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import * as hash from "../../src/lib/hash";
+import { defineLocal } from "../../src/local/internal";
+import { LocalRunner } from "../../src/runtime/runner";
+import * as validate from "../../src/runtime/validate";
+import { Value } from "../../src/runtime/value";
+import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
+import type { NativeStore } from "../../src/storage/native";
+import type { Store } from "../../src/storage/store";
+import { nativeModule, openNativeStore } from "../testkit/native";
+import { temporaryPath } from "../testkit/runtime";
+
+vi.mock("../../src/lib/hash", async (original) => {
+  const actual = await original<typeof import("../../src/lib/hash")>();
+  return {
+    ...actual,
+    hashDocument: vi.fn(actual.hashDocument),
+    hashValue: vi.fn(actual.hashValue),
+  };
+});
+vi.mock("../../src/runtime/validate", async (original) => {
+  const actual = await original<typeof import("../../src/runtime/validate")>();
+  return { ...actual, validateJson: vi.fn(actual.validateJson) };
+});
+
+const schema = defineEmbeddedSchema({
+  issues: localTable({
+    title: v.string(),
+    priority: v.number(),
+    labels: v.array(v.string()),
+  }).index("by_priority", ["priority"]),
+});
+const local = defineLocal(schema);
+const issue = v.object({ title: v.string(), priority: v.number(), labels: v.array(v.string()) });
+const issues = {
+  insert: local.mutation({
+    args: { rows: v.array(issue) },
+    handler: async (ctx, { rows }) => {
+      const ids = [];
+      for (const row of rows) ids.push(await ctx.db.insert("issues", row));
+      return ids;
+    },
+  }),
+  prioritize: local.mutation({
+    args: { id: v.id("issues"), priority: v.number() },
+    handler: async (ctx, { id, priority }) => {
+      await ctx.db.patch(id, { priority });
+    },
+  }),
+};
+
+/** Every call into the store, by receiver path, through any nesting of receivers. */
+class Calls {
+  readonly counts = new Map<string, number>();
+
+  wrap<T extends object>(target: T, path = ""): T {
+    return new Proxy(target, {
+      get: (object, key, receiver) => {
+        const value: unknown = Reflect.get(object, key, receiver);
+        if (typeof key === "symbol") return value;
+        const at = path === "" ? key : `${path}.${key}`;
+        if (typeof value === "function") {
+          return (...args: unknown[]) => {
+            this.counts.set(at, (this.counts.get(at) ?? 0) + 1);
+            return Reflect.apply(value, object, args);
+          };
+        }
+        return typeof value === "object" && value !== null ? this.wrap(value, at) : value;
+      },
+    });
+  }
+
+  get total(): number {
+    let total = 0;
+    for (const count of this.counts.values()) total += count;
+    return total;
+  }
+}
+
+/** Deep walks of a value: each outermost entry into a walking helper counts once. */
+class Walks {
+  readonly counts = new Map<string, number>();
+  private depth = 0;
+  private readonly restores: (() => void)[] = [];
+
+  constructor() {
+    const names = ["check", "object", "clone", "freeze", "pending", "json", "convexJson", "verify"];
+    for (const name of names) {
+      const original: unknown = Reflect.get(Value, name);
+      if (typeof original !== "function") throw new Error(`Value.${name} is not a walk`);
+      Reflect.set(Value, name, (...args: unknown[]) =>
+        this.enter(name, () => original.apply(Value, args)),
+      );
+      this.restores.push(() => Reflect.set(Value, name, original));
+    }
+    vi.mocked(validate.validateJson).mockClear();
+  }
+
+  private enter(name: string, run: () => unknown): unknown {
+    if (this.depth === 0) this.counts.set(name, (this.counts.get(name) ?? 0) + 1);
+    this.depth += 1;
+    try {
+      return run();
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  get total(): number {
+    let total = vi.mocked(validate.validateJson).mock.calls.length;
+    for (const count of this.counts.values()) total += count;
+    return total;
+  }
+
+  restore(): void {
+    for (const restore of this.restores) restore();
+  }
+}
+
+const opened: Store<NativeStore>[] = [];
+
+afterEach(async () => {
+  for (const store of opened.splice(0)) await store.close();
+});
+
+async function runner(): Promise<{ runner: LocalRunner; calls: Calls }> {
+  const store = await openNativeStore(nativeModule().Store, temporaryPath("work"));
+  await store.setup(schema.runtime);
+  opened.push(store);
+  const calls = new Calls();
+  const counted = new LocalRunner({}, calls.wrap(store), schema.runtime, {
+    localModules: { "local/issues": () => Promise.resolve(issues) },
+  });
+  await counted.local.ready;
+  return { runner: counted, calls };
+}
+
+/** What the page sends with a local mutation: its crossing id and, from an older page, a push call. */
+const crossing = (ordinal: number) => ({
+  mutationId: `page:${ordinal}`,
+  mutationIsFresh: true,
+  pushCall: { fn: "local/issues:insert", rngSeed: `rng-${ordinal}` },
+});
+
+const rows = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    title: `issue ${index}`,
+    priority: index % 5,
+    labels: ["bug", "p1"],
+  }));
+
+/**
+ * A device-placement mutation never pushes, so it builds no push envelope: no row witness, no
+ * version read, no hash. Its work is one commit and a bounded number of walks per row it writes.
+ */
+describe("the work a local mutation does", () => {
+  test("an insert of 1 or 10 rows hashes nothing and walks each row a bounded number of times", async () => {
+    const { runner: counted, calls } = await runner();
+    const work = [];
+    for (const [ordinal, count] of [1, 10].entries()) {
+      calls.counts.clear();
+      vi.mocked(hash.hashDocument).mockClear();
+      vi.mocked(hash.hashValue).mockClear();
+      const walks = new Walks();
+      try {
+        await counted.mutation(issues.insert, { rows: rows(count) }, crossing(ordinal));
+      } finally {
+        walks.restore();
+      }
+      work.push({
+        count,
+        hashes:
+          vi.mocked(hash.hashDocument).mock.calls.length +
+          vi.mocked(hash.hashValue).mock.calls.length,
+        commits: (calls.counts.get("commit") ?? 0) + (calls.counts.get("doc.commit") ?? 0),
+        calls: calls.total,
+        versions: calls.counts.get("doc.version.read") ?? 0,
+        walks: walks.total,
+      });
+    }
+    const [one, ten] = work;
+    expect(one).toMatchObject({ hashes: 0, commits: 1, versions: 0 });
+    expect(ten).toMatchObject({ hashes: 0, commits: 1, versions: 0 });
+    // Pinned at what the runtime spends today; the single validate-and-encode pass lowers both.
+    expect(one?.walks).toBeLessThanOrEqual(14);
+    expect((ten?.walks ?? 0) - (one?.walks ?? 0)).toBeLessThanOrEqual(9 * 7);
+    expect(one?.calls).toBeLessThanOrEqual(1 + 3);
+    expect(ten?.calls).toBeLessThanOrEqual(10 + 3);
+  });
+
+  test("a patch reads its row once, reads no version and hashes nothing", async () => {
+    const { runner: counted, calls } = await runner();
+    const inserted = await counted.mutation(issues.insert, { rows: rows(1) }, crossing(0));
+    const id = Array.isArray(inserted) ? inserted[0] : undefined;
+    calls.counts.clear();
+    vi.mocked(hash.hashDocument).mockClear();
+    vi.mocked(hash.hashValue).mockClear();
+    await counted.mutation(issues.prioritize, { id, priority: 4 }, crossing(1));
+    expect(vi.mocked(hash.hashDocument).mock.calls.length).toBe(0);
+    expect(calls.counts.get("doc.version.read") ?? 0).toBe(0);
+    expect(calls.counts.get("doc.read")).toBe(1);
+  });
+});

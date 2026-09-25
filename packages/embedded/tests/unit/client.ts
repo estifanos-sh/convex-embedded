@@ -66,6 +66,41 @@ describe("browser page lifecycle", () => {
     expect(() => runtime.field.settled(true)).not.toThrow();
   });
 
+  /**
+   * The worker builds a push envelope for every mutation that carries a push call: witnesses of
+   * each row it reads, a result hash, and the envelope itself. A local mutation never pushes, so
+   * the page carries a push call only when its caller asked for one.
+   */
+  test("a mutation crosses to the worker with a push call only when its caller made one", async () => {
+    const calls: unknown[][] = [];
+    const { runtime } = pageRunner((request) => {
+      if (request.op === "call" && request.path === "mutation") calls.push(request.args);
+      return answered(request);
+    });
+    try {
+      const ref = makeFunctionReference<"mutation">("local/notes:save");
+      await runtime.mutation(ref, {});
+      await runtime.mutation(
+        ref,
+        {},
+        {
+          mutationId: "page:7",
+          mutationIsFresh: true,
+          pushCall: { fn: "notes:save", rngSeed: "rng" },
+        },
+      );
+      const options = calls.map((args) => args[2]);
+      expect(options[0]).not.toHaveProperty("pushCall");
+      expect(options[0]).toMatchObject({ mutationIsFresh: true });
+      expect(options[1]).toMatchObject({
+        mutationId: "page:7",
+        pushCall: { fn: "notes:save", rngSeed: "rng" },
+      });
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("binds freeze and page handoff events", async () => {
     const { global, listeners } = browserGlobal();
     const { runtime, workers } = pageRunner(answered, { global });
