@@ -67,6 +67,7 @@ impl RemoteDriver {
         self.tick_release(tick)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn push_after_write<F>(&mut self, should_yield: &mut F) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -78,6 +79,7 @@ impl RemoteDriver {
         self.release_unsatisfiable_rebase_wait();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn finish_write(&mut self) -> RemoteResult<RemoteTick> {
         self.finish_active_write_before_replay().await
     }

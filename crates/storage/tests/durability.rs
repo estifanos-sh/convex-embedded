@@ -12,6 +12,8 @@ mod crash;
 mod disposition;
 #[path = "durability/fence.rs"]
 mod fence;
+#[path = "durability/power.rs"]
+mod power;
 #[path = "durability/shutdown.rs"]
 mod shutdown;
 #[path = "durability/wal.rs"]

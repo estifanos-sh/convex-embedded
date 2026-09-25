@@ -6,7 +6,9 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  *
  * - a kill at operation `i` keeps every write and truncate before `i` (OPFS writes land when the
  *   call returns, so a dead worker leaves exactly those);
- * - a power cut at operation `i` keeps, per file, only its bytes as of its last flush before `i`.
+ * - a power cut at operation `i` keeps, per file, only its bytes as of its last flush before `i`;
+ * - a reordered power cut keeps one file as the power cut does and the others as the kill does, as
+ *   when the other files' later writes reached storage before its own.
  *
  * The page writes each distinct image to fresh storage and reopens it here in a fresh worker.
  * Both drive the store the product ships; nothing is replayed through a second engine.
@@ -38,7 +40,7 @@ interface Document {
 }
 
 /** The spellings of a workload's `shape`, shared with the native sweep. */
-export type Shape = "plain" | "vacuum" | "rearrange" | "cancel" | "refuse";
+export type Shape = "plain" | "vacuum" | "rearrange" | "cancel" | "refuse" | "loose";
 
 export interface Workload {
   durability: "fence" | "full";
@@ -53,9 +55,13 @@ export interface Ack {
   fence: number;
 }
 
+/** A file of the store, by its suffix on the storage path. */
+export type Suffix = (typeof SUFFIXES)[number];
+
 export interface ImageKey {
   at: number;
-  power: boolean;
+  /** The files whose writes since their last flush the image loses. */
+  lost: readonly Suffix[];
   acked: Ack;
 }
 
@@ -132,6 +138,8 @@ type Operation =
   | { kind: "flush"; file: string };
 
 const SUFFIXES = ["", "-wal", "-shm"] as const;
+/** A kill, a power cut, and the two reordered power cuts a checkpoint's flush order must survive. */
+const LOSSES: readonly (readonly Suffix[])[] = [[], SUFFIXES, [""], ["-wal"]];
 const NONE: Ack = { key: 0, fence: 0 };
 
 /** Logs the mutating calls on the sync access handles of one storage path, in call order. */
@@ -219,23 +227,33 @@ class Recorder {
   }
 
   /**
-   * One kill point per operation and one after the last. Kill points that leave the same bytes
-   * share one image, certified against the latest acknowledgement among them.
+   * One kill point per operation and one after the last, each cut every way `LOSSES` names. Cuts
+   * that leave the same bytes share one image, named by the first family that left them and
+   * certified against the latest acknowledgement among them.
    */
   keys(): ImageKey[] {
     const keys = new Map<string, ImageKey>();
-    let mutations = 0;
+    // A file's bytes are named by how many of its writes and truncates they hold: its live bytes
+    // by all so far, its flushed bytes by those before its last flush.
+    const mutations = new Map<string, number>();
     const flushed = new Map<string, number>();
     for (let at = 0; at <= this.operations.length; at += 1) {
       const acked = this.acked(at);
-      keys.set(`process:${mutations}`, { at, power: false, acked });
-      keys.set(`power:${[...flushed].join(",")}`, { at, power: true, acked });
+      for (const lost of LOSSES) {
+        const files = SUFFIXES.map((suffix) => {
+          const file = `${this.path}${suffix}`;
+          return (lost.includes(suffix) ? flushed : mutations).get(file) ?? 0;
+        });
+        const key = files.join(",");
+        keys.set(key, { at, lost: keys.get(key)?.lost ?? lost, acked });
+      }
       const operation = this.operations[at];
       if (operation === undefined) break;
-      if (operation.kind === "flush") flushed.set(operation.file, at);
-      else mutations += 1;
+      const held = mutations.get(operation.file) ?? 0;
+      if (operation.kind === "flush") flushed.set(operation.file, held);
+      else mutations.set(operation.file, held + 1);
     }
-    return [...keys.values()].sort((a, b) => a.at - b.at || Number(a.power) - Number(b.power));
+    return [...keys.values()].sort((a, b) => a.at - b.at || a.lost.length - b.lost.length);
   }
 
   replay(): Replay {
@@ -260,7 +278,7 @@ class Replay {
     return this.next;
   }
 
-  image(at: number, power: boolean): Map<string, Uint8Array> {
+  image(at: number, lost: readonly Suffix[]): Map<string, Uint8Array> {
     if (at < this.next) throw new Error(`replay is past ${at}`);
     for (; this.next < at; this.next += 1) {
       const operation = this.recorder.operations[this.next];
@@ -277,7 +295,13 @@ class Replay {
         this.live.set(operation.file, grown);
       }
     }
-    return power ? this.durable : this.live;
+    return new Map(
+      SUFFIXES.map((suffix) => {
+        const file = `${this.recorder.path}${suffix}`;
+        const bytes = (lost.includes(suffix) ? this.durable : this.live).get(file);
+        return [file, bytes ?? new Uint8Array()];
+      }),
+    );
   }
 }
 
@@ -347,6 +371,11 @@ async function commit(state: Worker, key: number, durability: Workload["durabili
   return { key, fence: 0 };
 }
 
+/** A NORMAL commit left unfenced, so the checkpoint after it meets its WAL frames unflushed. */
+async function unfenced(state: Worker, key: number): Promise<void> {
+  await state.runner.mutation(createDocument, fields(key));
+}
+
 async function record(workload: Workload, storageId: string): Promise<Recording> {
   const path = storagePath(storageId);
   recorder = new Recorder(path);
@@ -354,7 +383,8 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
   const checkpoints = { cancelled: 0, completed: 0 };
   try {
     for (let key = 1; key <= workload.commits; key += 1) {
-      recorder.ack(await commit(state, key, workload.durability));
+      if (workload.shape === "loose" && key % 2 === 1) await unfenced(state, key);
+      else recorder.ack(await commit(state, key, workload.durability));
       if (key % workload.every !== 0) continue;
       if (workload.shape === "cancel") {
         // The OPFS form of a cancelled `PRAGMA wal_checkpoint`: its first database write lands
@@ -387,7 +417,7 @@ async function image(index: number, storageId: string): Promise<void> {
     throw new Error(`no recorded image ${index}`);
   }
   if (replay.position > key.at) replay = recorder.replay();
-  await materialize(recorder, replay.image(key.at, key.power), storageId);
+  await materialize(recorder, replay.image(key.at, key.lost), storageId);
 }
 
 async function materialize(
@@ -449,7 +479,11 @@ async function certify(
     }
     session.ack(after);
     const afterId = `${storageId}-after`;
-    await materialize(session, session.replay().image(session.operations.length, true), afterId);
+    await materialize(
+      session,
+      session.replay().image(session.operations.length, SUFFIXES),
+      afterId,
+    );
     verdict = { rows, fence: after.fence - 1, after: afterId, afterAck: after };
   } finally {
     await state.close().catch(() => undefined);
@@ -507,8 +541,8 @@ async function syncFault(
   const replay = session.replay();
   const at = session.operations.length;
   const images = { kill: `${storageId}-kill`, power: `${storageId}-power` };
-  await materialize(session, replay.image(at, false), images.kill);
-  await materialize(session, replay.image(at, true), images.power);
+  await materialize(session, replay.image(at, []), images.kill);
+  await materialize(session, replay.image(at, SUFFIXES), images.power);
   const closed = await settle(() => state.close());
   return {
     closed,

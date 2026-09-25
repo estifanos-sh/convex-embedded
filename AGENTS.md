@@ -276,6 +276,18 @@ every deferred commit and runs its shutdown checkpoint, and rejects rather than 
 failed durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`,
 every later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
 
+A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
+every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`;
+`crash.rs` certifies kills and synced-only cuts, and the browser lane's OPFS sweep those and cuts
+that keep one file's unflushed writes and lose the other's, over one workload set):
+
+| Law       | Guarantee                                                                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fence     | A write is durable once `flush` or `close` returns, or once its FULL commit returns (the first on a connection too, fresh or after recovery).     |
+| Atomicity | Every image holds a prefix of committed transactions, each whole, and accepts, fences, and checkpoints later work.                                |
+| Order     | A checkpoint syncs the WAL before its first database write, and the database before it restarts, truncates, or publishes the log as backfilled.   |
+| Ownership | The statement that starts a checkpoint owns it: its reset, drop, interrupt, or failure drains the IO, then releases the guards; nothing else can. |
+
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell
 read by `connection.get` and observed by `connection.subscribe`. Diagnostics are spans published to
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener

@@ -196,6 +196,8 @@ enum Shape {
     Cancel,
     /// Every commit is followed by a `journal_mode` change to MVCC, which this build refuses.
     Refuse,
+    /// Every odd commit is left unfenced, so the checkpoint after it meets its WAL frames unsynced.
+    Loose,
 }
 
 impl Shape {
@@ -214,6 +216,7 @@ impl Workload {
             "rearrange" => (Durability::Fence, 12, 2, Shape::Rearrange),
             "async" => (Durability::Fence, 400, 7, Shape::Plain),
             "refuse" => (Durability::Fence, 9, 3, Shape::Refuse),
+            "loose" => (Durability::Fence, 12, 1, Shape::Loose),
             other => panic!("no crash workload {other}"),
         };
         Self {
@@ -373,13 +376,15 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
             .execute(format!("UPDATE c SET n = {key} WHERE id = 1"))
             .unwrap();
         connection.execute("COMMIT").unwrap();
-        if matches!(workload.durability, Durability::Fence) {
-            connection.wal_sync().unwrap();
+        if workload.shape != Shape::Loose || key % 2 == 0 {
+            if matches!(workload.durability, Durability::Fence) {
+                connection.wal_sync().unwrap();
+            }
+            // One write call per line: `writeln!` issues the digits and the newline separately,
+            // and a kill between them leaves a fragment the next child's first ack is appended to.
+            acks.write_all(format!("{key}\n").as_bytes()).unwrap();
+            acks.sync_all().unwrap();
         }
-        // One write call per line: `writeln!` issues the digits and the newline separately, and a
-        // kill between them leaves a fragment the next child's first ack is appended to.
-        acks.write_all(format!("{key}\n").as_bytes()).unwrap();
-        acks.sync_all().unwrap();
         if workload.shape == Shape::Refuse {
             let before = operations.load(Ordering::SeqCst);
             assert!(connection.execute("PRAGMA journal_mode = mvcc").is_err());
@@ -655,6 +660,14 @@ fn a_store_survives_asynchronous_kills() {
         recovered = certify(dir, workload, &format!("async round {round}"));
     }
     eprintln!("async: {rounds} kills, {recovered} rows recovered at the end");
+}
+
+#[test]
+fn a_store_whose_commits_reach_their_checkpoints_unfenced_survives_a_kill_at_every_file_operation()
+{
+    let (total, killed) = sweep("loose");
+    eprintln!("loose: {killed} kills over {total} file operations");
+    assert!(killed > 0);
 }
 
 #[test]

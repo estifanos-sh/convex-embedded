@@ -691,6 +691,25 @@ mod tests {
             .expect("row")
     }
 
+    /// Only a failed durable sync ends the driver: a statement that fails for its own reason on a
+    /// live connection answers its own error, and the next call runs.
+    #[test]
+    fn a_statement_failure_leaves_the_driver_live() {
+        let driver = Driver::open(":memory:storage-statement-failure").expect("open");
+        driver
+            .execute("CREATE TABLE t (k INTEGER PRIMARY KEY)", [])
+            .expect("schema");
+        driver
+            .execute("INSERT INTO t VALUES (1)", [])
+            .expect("insert");
+        let failed = driver.execute("INSERT INTO t VALUES (1)", []).unwrap_err();
+        assert_ne!(failed.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{failed}");
+        assert!(!driver.ended());
+        driver
+            .execute("INSERT INTO t VALUES (2)", [])
+            .expect("the next write runs");
+    }
+
     /// A failed durable sync — a FULL commit's or the WAL fence's — ends the driver: the call that
     /// issued it answers indeterminate, every later one answers ended, and a reopen of the
     /// same storage reads the acknowledged row with the doubtful one whole or absent.

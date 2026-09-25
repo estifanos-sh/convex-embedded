@@ -157,6 +157,7 @@ pub fn testkit_merge_author(kind: String, steps: String) -> napi::Result<Vec<Opt
 pub fn testkit_envelope(family: String, input: String) -> napi::Result<String> {
     match family.as_str() {
         "remote" => remote::testkit::envelope(&input),
+        #[cfg(not(target_arch = "wasm32"))]
         "mobile" => convex_embedded_mobile::testkit::envelope(&input),
         _ => Err(format!("no envelope family {family}")),
     }

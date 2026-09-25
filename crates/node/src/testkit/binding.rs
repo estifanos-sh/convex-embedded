@@ -2,7 +2,7 @@
 //! feature.
 
 use napi::bindgen_prelude::Uint8Array;
-use remote::{RemoteError, RemoteStore, RemoteTick};
+use remote::{RemoteError, RemoteTick};
 use storage::{
     ColValue, CommitResult, CountSpec, MergeFieldManifest, MergeMaterialization, ReadSpec,
     StoreSchema, WriteBatch,
@@ -81,8 +81,9 @@ pub fn col_keys(bytes: &Uint8Array) -> napi::Result<Vec<Vec<u8>>> {
     crate::batch::decode_encoded_col_keys(bytes)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
-pub fn lane_store(jobs: std::sync::mpsc::Sender<Job>) -> Box<dyn RemoteStore + Send> {
+pub fn lane_store(jobs: std::sync::mpsc::Sender<Job>) -> Box<dyn remote::RemoteStore + Send> {
     Box::new(crate::remote::LaneStore::new(jobs))
 }
 

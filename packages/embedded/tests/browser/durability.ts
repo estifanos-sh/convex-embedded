@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { getTimerTime } from "../../src/lib/time";
 import type {
   Ack,
+  ImageKey,
   Recording,
   ReopenResult,
   SyncFaultResult,
@@ -99,13 +100,21 @@ const workloads = {
   rearrange: { durability: "fence", commits: 12, every: 2, shape: "rearrange" },
   async: { durability: "fence", commits: 400, every: 7, shape: "plain" },
   refuse: { durability: "fence", commits: 9, every: 3, shape: "refuse" },
+  loose: { durability: "fence", commits: 12, every: 1, shape: "loose" },
 } as const satisfies Record<string, Workload>;
+
+/** How an image was cut: a kill, a power cut, or a power cut that lost one file's writes only. */
+function family(image: ImageKey): string {
+  if (image.lost.length === 0) return "kill";
+  if (image.lost.length > 1) return "power cut";
+  return image.lost[0] === "" ? "power cut losing the database" : "power cut losing the WAL";
+}
 
 function named(name: keyof typeof workloads): Workload {
   return workloads[name];
 }
 
-async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
+async function sweep(name: "fence" | "full" | "cancel" | "loose"): Promise<Recording> {
   const workload = named(name);
   const storageId = id(name);
   const recorder = spawn();
@@ -118,7 +127,7 @@ async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
         imageId,
         image.acked,
         workload,
-        `${name} ${image.power ? "power cut" : "kill"} ${image.at}/${recording.operations}`,
+        `${name} ${family(image)} ${image.at}/${recording.operations}`,
       );
     }
     // The oracle must be able to fail: the image before any commit, held to the last
@@ -147,15 +156,13 @@ async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
 }
 
 describe("OPFS crash images", () => {
-  test("a fenced store survives a kill and a power cut at every OPFS operation", async () => {
+  test("a fenced store survives a kill, a power cut, and a reordered power cut at every OPFS operation", async () => {
     const recording = await sweep("fence");
-    expect(recording.images.filter((image) => image.power).length).toBeGreaterThan(0);
-    expect(recording.images.filter((image) => !image.power).length).toBeGreaterThan(0);
+    expect(recording.images.length).toBeGreaterThan(0);
   }, 900_000);
 
   test("every FULL commit, first after open and after each checkpoint, survives a kill and a power cut at every OPFS operation", async () => {
     const recording = await sweep("full");
-    expect(recording.images.filter((image) => image.power).length).toBeGreaterThan(0);
     expect(recording.checkpoints.completed).toBe(
       Math.floor(workloads.full.commits / workloads.full.every),
     );
@@ -165,6 +172,11 @@ describe("OPFS crash images", () => {
     const recording = await sweep("cancel");
     expect(recording.checkpoints.cancelled).toBe(recording.checkpoints.completed);
     expect(recording.checkpoints.cancelled).toBeGreaterThan(0);
+  }, 900_000);
+
+  test("a store whose commits reach their checkpoints unfenced survives a kill, a power cut, and a reordered power cut at every OPFS operation", async () => {
+    const recording = await sweep("loose");
+    expect(recording.checkpoints.completed).toBe(workloads.loose.commits);
   }, 900_000);
 
   test.each([

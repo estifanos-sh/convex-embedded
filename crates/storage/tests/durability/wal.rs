@@ -535,6 +535,51 @@ fn first_full_commit_on_a_fresh_connection_is_durable() {
 }
 
 #[test]
+fn first_full_commit_after_crash_recovery_is_durable() {
+    let fixture = Fixture::new("NORMAL");
+    fixture.connection.wal_sync().unwrap();
+    let image = fixture.io.record.lock().unwrap().durable();
+    assert!(!image.wal.is_empty());
+    assert_eq!(image.values(), [1, 1]);
+
+    let io = Arc::new(CrashIo::default());
+    let path = format!("recovered-{}.db", uuid::Uuid::new_v4());
+    io.record.lock().unwrap().path.clone_from(&path);
+    for (file, bytes) in [(path.clone(), image.db), (format!("{path}-wal"), image.wal)] {
+        let file = io.open_file(&file, OpenFlags::Create, false).unwrap();
+        let written = file
+            .pwrite(
+                0,
+                Arc::new(Buffer::new(bytes)),
+                Completion::new_write(|_| {}),
+            )
+            .unwrap();
+        io.wait_for_completion(written).unwrap();
+        let synced = file
+            .sync(Completion::new_sync(|_| {}), FileSyncType::Fsync)
+            .unwrap();
+        io.wait_for_completion(synced).unwrap();
+    }
+    let db = Database::open_file_with_flags(
+        io.clone(),
+        &path,
+        OpenFlags::Create,
+        DatabaseOpts::new(),
+        None,
+    )
+    .unwrap();
+    let writer = db.connect().unwrap();
+    writer.wal_auto_actions_disable();
+    writer.execute("PRAGMA synchronous=FULL").unwrap();
+    assert_eq!(values(&writer), [1, 1]);
+    io.record.lock().unwrap().wal_syncs = 0;
+    writer.execute("UPDATE a SET value=3").unwrap();
+    let record = io.record.lock().unwrap();
+    assert!(record.wal_syncs > 0);
+    assert_eq!(record.durable().values(), [3, 1]);
+}
+
+#[test]
 fn multi_batch_wal_submission_failure_drains_before_rollback_and_frame_reuse() {
     for teardown in 0..4 {
         let fixture = Fixture::new("FULL");
