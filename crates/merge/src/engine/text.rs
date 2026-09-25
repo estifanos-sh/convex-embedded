@@ -17,7 +17,8 @@ use super::{
     text_keys::VisibleKeys,
     text_mark_index::{MarkIndex, Winners},
     text_mark_slot::MarkSlot,
-    text_marks::{MarkPlan, MarkSpan, MarkSweep},
+    text_mark_tree::{MarkTree, Point},
+    text_marks::MarkSweep,
     text_order::{TextOrder, TextOrderPosition},
     text_scalars::MarkedScalars,
     view::Author,
@@ -182,7 +183,6 @@ pub(super) struct TextState {
     retractors: PersistentMap<ScalarKey, PersistentVector<OpRef>>,
     marks: MarkIndex,
     order: TextOrder,
-    plan: OnceLock<Arc<MarkPlan>>,
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
     /// never projected, and after a mark or an order rebuild changed what any chunk renders.
     chunked: bool,
@@ -220,7 +220,6 @@ impl TextState {
     }
 
     fn changed(&mut self) {
-        self.plan = OnceLock::new();
         self.rendered = OnceLock::new();
         self.plain = OnceLock::new();
     }
@@ -300,12 +299,35 @@ impl TextState {
                     &self.visible_inserts,
                     &self.retracted,
                 );
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testkit"))]
                 self.work().schedule(moved);
-                #[cfg(not(test))]
+                #[cfg(not(any(test, feature = "testkit")))]
                 let _ = moved;
             }
         }
+    }
+
+    /// A window's boundaries as points of the order, or `None` when the order holds one of them
+    /// not: a window is frozen off the order, and a placed scalar is never unplaced, so that is a
+    /// boundary no insertion names.
+    fn placement(&self, window: &MarkWindow) -> Option<(Point, Point)> {
+        let start = match &window.start {
+            StartBound::At(id) => Point::At(self.bound(id)?, 0),
+            StartBound::After(None) => Point::First,
+            StartBound::After(Some(id)) => Point::At(self.bound(id)?, 1),
+        };
+        let end = match &window.end {
+            EndBound::Through(id) => Point::At(self.bound(id)?, 0),
+            EndBound::Before(None) => Point::Last,
+            EndBound::Before(Some(id)) => Point::At(self.bound(id)?, -1),
+        };
+        Some((start, end))
+    }
+
+    fn bound(&self, id: &str) -> Option<ScalarKey> {
+        let key = self.key(id)?;
+        self.order.place(&key)?;
+        Some(key)
     }
 
     /// Record a delivered retraction, whether or not its group is shown.
@@ -372,7 +394,8 @@ impl TextState {
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
-                self.marks.add(op, key, window);
+                let placement = self.placement(&window);
+                self.marks.add(op, key, window, placement, &self.order);
                 self.chunked = false;
             }
             _ => return,
@@ -400,7 +423,7 @@ impl TextState {
                 self.settle(&keys);
             }
             Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } => {
-                if !self.marks.remove(op) {
+                if !self.marks.remove(op, &self.order) {
                     return;
                 }
                 self.chunked = false;
@@ -446,10 +469,6 @@ impl TextState {
             && !self.retracted.contains_key(key)
     }
 
-    pub(super) fn insert_visible(&self, insert: &str) -> bool {
-        self.linked.contains(insert) && self.visible_inserts.contains(insert)
-    }
-
     fn parent(&self, key: &ScalarKey) -> Option<ScalarKey> {
         if key.offset > 0 {
             return Some(ScalarKey {
@@ -477,26 +496,17 @@ impl TextState {
         })
     }
 
-    fn child(&self, parent: Option<&ScalarKey>, bound: ChildBound<'_>) -> Option<ScalarKey> {
-        let external = self.external(parent).and_then(|children| match bound {
-            ChildBound::Highest => children.get_max().map(|(key, value)| (key, value)),
-            ChildBound::Lower(priority) => children.range(..priority).next_back(),
-            ChildBound::Higher(priority) => children
-                .range((
-                    std::ops::Bound::Excluded(priority),
-                    std::ops::Bound::Unbounded,
-                ))
-                .next(),
+    /// The child of `parent` with the least priority above `bound`: its next higher sibling.
+    fn child_above(&self, parent: Option<&ScalarKey>, bound: &Priority) -> Option<ScalarKey> {
+        let external = self.external(parent).and_then(|children| {
+            children
+                .range((std::ops::Bound::Excluded(bound), std::ops::Bound::Unbounded))
+                .next()
         });
         let continuation = parent.and_then(|parent| {
             self.continuation(parent).and_then(|key| {
                 let priority = &self.inserts[&key.insert].priority;
-                let within = match bound {
-                    ChildBound::Highest => true,
-                    ChildBound::Lower(bound) => priority < bound,
-                    ChildBound::Higher(bound) => priority > bound,
-                };
-                within.then_some((priority, key))
+                (priority > bound).then_some((priority, key))
             })
         });
         let external = external.map(|(priority, insert)| {
@@ -510,36 +520,21 @@ impl TextState {
         });
         match (external, continuation) {
             (Some((left_priority, left)), Some((right_priority, right))) => {
-                let left_wins = match bound {
-                    ChildBound::Higher(_) => left_priority <= right_priority,
-                    ChildBound::Highest | ChildBound::Lower(_) => left_priority >= right_priority,
-                };
-                Some(if left_wins { left } else { right })
+                Some(if left_priority <= right_priority {
+                    left
+                } else {
+                    right
+                })
             }
             (Some((_, key)), None) | (None, Some((_, key))) => Some(key),
             (None, None) => None,
         }
     }
 
-    fn successor(&self, key: &ScalarKey) -> Option<ScalarKey> {
-        if let Some(child) = self.child(Some(key), ChildBound::Highest) {
-            return Some(child);
-        }
-        let mut current = key.clone();
-        loop {
-            let priority = &self.inserts[&current.insert].priority;
-            let parent = self.parent(&current);
-            if let Some(sibling) = self.child(parent.as_ref(), ChildBound::Lower(priority)) {
-                return Some(sibling);
-            }
-            current = parent?;
-        }
-    }
-
     fn predecessor(&self, key: &ScalarKey) -> Option<ScalarKey> {
         let priority = &self.inserts[&key.insert].priority;
         let parent = self.parent(key);
-        if let Some(sibling) = self.child(parent.as_ref(), ChildBound::Higher(priority)) {
+        if let Some(sibling) = self.child_above(parent.as_ref(), priority) {
             return self.order.subtree_last(&sibling);
         }
         parent
@@ -630,57 +625,101 @@ impl TextState {
 
     /// Whether a mark's named run, walked from its first named scalar to its last, passes a scalar
     /// its author held without naming it. Such a mark is admitted and applies nothing.
+    ///
+    /// Read as the state stands, that is whether more scalars render between the ends than the
+    /// mark names there, counted by rank. An author's view walks the order a segment at a time and
+    /// passes over each insertion it never held whole, so hidden history costs its segments.
     pub(super) fn skips(
         &self,
         scalar_ids: &[String],
         (first, last): (&str, &str),
         author: Option<Author<'_>>,
     ) -> bool {
-        let named: HashSet<&str> = scalar_ids.iter().map(String::as_str).collect();
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
             return false;
         };
-        let mut at = from;
-        let mut skipped = false;
-        while at != to {
-            let Some(next) = self.successor(&at) else {
+        let named: HashSet<ScalarKey> = scalar_ids.iter().filter_map(|id| self.key(id)).collect();
+        let Some(author) = author else {
+            let (Some(start), Some(end)) = (
+                self.order.visible_before(&from),
+                self.order.visible_before(&to),
+            ) else {
                 return false;
             };
-            at = next;
-            if at != to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
-                skipped = true;
+            let between = end.saturating_sub(start + usize::from(self.shown(&from)));
+            let named = named
+                .iter()
+                .filter(|key| **key != from && **key != to && self.shown(key))
+                .count();
+            return between > named;
+        };
+        for segment in self.order.walk(&from, true) {
+            let first = if segment.contains(&from) {
+                from.offset + 1
+            } else {
+                segment.first
+            };
+            let ends = segment.contains(&to);
+            let end = if ends { to.offset } else { segment.last + 1 };
+            if author.held(&self.inserts[&segment.insert].source) {
+                for offset in first..end {
+                    let key = ScalarKey {
+                        insert: Arc::clone(&segment.insert),
+                        offset,
+                    };
+                    if !named.contains(&key) && self.held(&key, Some(author)) {
+                        return true;
+                    }
+                }
+            }
+            if ends {
+                return false;
             }
         }
-        skipped
+        false
     }
 
+    /// The scalars either side of the run `first..=last` that the mark's author held: read by rank
+    /// as the state stands, else walked a segment at a time past every insertion the author never
+    /// held.
     pub(super) fn neighbours(
         &self,
         first: &str,
         last: &str,
         author: Option<Author<'_>>,
     ) -> Option<(Option<String>, Option<String>)> {
+        let Some(author) = author else {
+            return self.visible_neighbours(first, last);
+        };
         let (first, last) = (self.key(first)?, self.key(last)?);
-        if let Some(author) = author {
-            let knew = |key: &ScalarKey| author.saw(&self.inserts[&key.insert].source);
-            if !knew(&first) || !knew(&last) {
-                return None;
-            }
+        let knew = |key: &ScalarKey| author.saw(&self.inserts[&key.insert].source);
+        if !knew(&first) || !knew(&last) {
+            return None;
         }
-        let visible = |key: &ScalarKey| self.held(key, author);
-        let mut left = self.predecessor(&first);
-        while left.as_ref().is_some_and(|key| !visible(key)) {
-            left = self.predecessor(left.as_ref()?);
-        }
-        let mut right = self.successor(&last);
-        while right.as_ref().is_some_and(|key| !visible(key)) {
-            right = self.successor(right.as_ref()?);
-        }
-        Some((left.map(|key| key.encode()), right.map(|key| key.encode())))
-    }
-
-    pub(super) fn segments(&self) -> Vec<TextSegment> {
-        self.order.segments()
+        let nearest = |from: &ScalarKey, forward: bool| {
+            self.order.walk(from, forward).find_map(|segment| {
+                if !author.held(&self.inserts[&segment.insert].source) {
+                    return None;
+                }
+                let (low, high) = match (segment.contains(from), forward) {
+                    (true, true) => (from.offset + 1, segment.last + 1),
+                    (true, false) => (segment.first, from.offset),
+                    (false, _) => (segment.first, segment.last + 1),
+                };
+                let key = |offset| ScalarKey {
+                    insert: Arc::clone(&segment.insert),
+                    offset,
+                };
+                let held = |offset: &u16| self.held(&key(*offset), Some(author));
+                if forward {
+                    (low..high).find(held)
+                } else {
+                    (low..high).rev().find(held)
+                }
+                .map(|offset| key(offset).encode())
+            })
+        };
+        Some((nearest(&first, false), nearest(&last, true)))
     }
 
     fn rebuild_order(&mut self) {
@@ -793,62 +832,41 @@ impl TextState {
         )
     }
 
-    /// The rendered characters alone, as one string: no scalar is named, so the cost is the
+    /// The rendered characters alone, as one string, read run by run off the order's weighted
+    /// segments: no scalar is named and no hidden one is visited, so the cost is the visible
     /// text's length in characters and a handful of allocations, not one per scalar.
     pub(super) fn plain_string(&self) -> String {
-        let mut out = String::new();
-        for segment in self.segments() {
-            if !self.insert_visible(&segment.insert) {
-                continue;
-            }
-            for offset in segment.first..=segment.last {
-                #[cfg(any(test, feature = "testkit"))]
-                self.work().visit(1);
-                let key = ScalarKey {
-                    insert: Arc::clone(&segment.insert),
-                    offset,
-                };
-                if self.shown(&key) {
-                    out.push(self.character(&key));
-                }
-            }
+        let mut out = String::with_capacity(self.length());
+        let mut position = self.order.position(0);
+        while let Some(segment) = self.order.next(&mut position) {
+            #[cfg(any(test, feature = "testkit"))]
+            self.work()
+                .visit(usize::from(segment.last - segment.first) + 1);
+            let insert = &self.inserts[&segment.insert];
+            out.push_str(&insert.characters.run(
+                &insert.source,
+                usize::from(segment.first),
+                usize::from(segment.last),
+            ));
         }
         out
     }
 
     fn derive_scalars(&self, marked: bool) -> Vec<MaterializedTextScalar> {
-        let mut out = Vec::new();
-        if !marked || self.marks.empty() {
-            for segment in self.segments() {
-                if !self.insert_visible(&segment.insert) {
-                    continue;
-                }
-                for offset in segment.first..=segment.last {
-                    #[cfg(any(test, feature = "testkit"))]
-                    self.work().visit(1);
-                    let key = ScalarKey {
-                        insert: Arc::clone(&segment.insert),
-                        offset,
-                    };
-                    if self.shown(&key) {
-                        out.push(self.materialized_plain(&key));
-                    }
-                }
-            }
-            return out;
+        if marked && !self.marks.empty() {
+            return self.marked(0).collect();
         }
-        out.extend(self.marked(0));
-        out
+        self.keys(0)
+            .map(|key| self.materialized_plain(&key))
+            .collect()
     }
 
     /// The visible scalars from rank `start` onward, with their marks.
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn marked(&self, start: usize) -> MarkedScalars<'_> {
-        let plan = self.plan();
         MarkedScalars {
             keys: self.keys(start),
-            sweep: MarkSweep::new(&plan, start),
-            plan,
+            sweep: MarkSweep::new(self, start),
             rank: start,
             winners: None,
         }
@@ -861,10 +879,8 @@ impl TextState {
         if !self.shown(&scalar) {
             return Some(MarkSlot::new(Vec::new()));
         }
-        let rank = self.order.visible_before(&scalar)?;
-        let plan = self.plan();
-        let sweep = MarkSweep::new(&plan, rank);
-        let covering = sweep.covering(&plan).map(|span| &span.priority);
+        let covering = self.stab(&scalar);
+        let covering = covering.into_iter();
         #[cfg(any(test, feature = "testkit"))]
         let covering = covering.inspect(|_| self.work().predicate(1));
         #[cfg(any(test, feature = "testkit"))]
@@ -884,9 +900,7 @@ impl TextState {
         if !self.shown(&key) {
             return None;
         }
-        let rank = self.order.visible_before(&key)?;
-        let plan = self.plan();
-        let winners = self.covering(&key, MarkSweep::new(&plan, rank).covering(&plan));
+        let winners = self.covering(&key, self.stab(&key).into_iter());
         let marks = self
             .named(&key, &winners)
             .unwrap_or_else(|| MarkIndex::render(&winners));
@@ -918,43 +932,48 @@ impl TextState {
         &self.order.work
     }
 
-    pub(super) fn plan(&self) -> Arc<MarkPlan> {
-        Arc::clone(self.plan.get_or_init(|| Arc::new(self.derive_plan())))
+    pub(super) fn mark_tree(&self) -> &MarkTree {
+        self.marks.tree()
     }
 
-    /// Each mark's frozen boundaries located in the current order. A boundary the order does not
-    /// hold drops the mark's window, as a boundary the document never rendered always has.
-    fn derive_plan(&self) -> MarkPlan {
-        let length = self.length();
-        let rank = |id: &str| {
-            let key = self.key(id)?;
-            let before = self.order.visible_before(&key)?;
-            Some((before, usize::from(self.shown(&key))))
-        };
-        let spans = self
+    pub(super) fn order(&self) -> &TextOrder {
+        &self.order
+    }
+
+    /// The marks whose windows cover `key`, found in the mark tree.
+    fn stab(&self, key: &ScalarKey) -> Vec<&Priority> {
+        let (covering, visited) = self
             .marks
-            .entries()
-            .filter_map(|(priority, mark)| {
-                #[cfg(any(test, feature = "testkit"))]
-                self.work().schedule(1);
-                let start = match &mark.window.start {
-                    StartBound::At(id) => rank(id).map(|(before, _)| before),
-                    StartBound::After(None) => Some(0),
-                    StartBound::After(Some(id)) => rank(id).map(|(before, shown)| before + shown),
-                }?;
-                let end = match &mark.window.end {
-                    EndBound::Through(id) => rank(id).map(|(before, shown)| before + shown),
-                    EndBound::Before(None) => Some(length),
-                    EndBound::Before(Some(id)) => rank(id).map(|(before, _)| before),
-                }?;
-                (start < end).then(|| MarkSpan {
-                    start,
-                    end,
-                    priority: priority.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
-        MarkPlan::new(spans)
+            .tree()
+            .covering(&Point::At(key.clone(), 0), &self.order);
+        #[cfg(any(test, feature = "testkit"))]
+        self.work().schedule(visited);
+        #[cfg(not(any(test, feature = "testkit")))]
+        let _ = visited;
+        covering.into_iter().map(|(mark, _)| mark).collect()
+    }
+
+    /// How many visible scalars stand before `point`: the rank a window starting there opens at.
+    pub(super) fn below(&self, point: &Point) -> Option<usize> {
+        match point {
+            Point::First => Some(0),
+            Point::At(key, side) => {
+                Some(self.order.visible_before(key)? + usize::from(*side > 0 && self.shown(key)))
+            }
+            Point::Last => Some(self.length()),
+        }
+    }
+
+    /// How many visible scalars stand at or before `point`: the rank a window ending there
+    /// closes at.
+    pub(super) fn through(&self, point: &Point) -> Option<usize> {
+        match point {
+            Point::First => Some(0),
+            Point::At(key, side) => {
+                Some(self.order.visible_before(key)? + usize::from(*side >= 0 && self.shown(key)))
+            }
+            Point::Last => Some(self.length()),
+        }
     }
 
     /// Per key, the highest covering mark whose author had not seen the insertion that wrote
@@ -962,9 +981,8 @@ impl TextState {
     pub(super) fn covering<'a, 's>(
         &'a self,
         key: &ScalarKey,
-        covering: impl Iterator<Item = &'s MarkSpan>,
+        covering: impl Iterator<Item = &'s Priority>,
     ) -> Winners<'a> {
-        let covering = covering.map(|span| &span.priority);
         #[cfg(any(test, feature = "testkit"))]
         let covering = covering.inspect(|_| self.work().predicate(1));
         self.marks
@@ -1059,13 +1077,6 @@ impl TextState {
         let key = self.key(id)?;
         self.shown(&key).then(|| self.materialized_plain(&key))
     }
-}
-
-#[derive(Clone, Copy)]
-enum ChildBound<'a> {
-    Highest,
-    Lower(&'a Priority),
-    Higher(&'a Priority),
 }
 
 #[cfg(test)]
@@ -1215,5 +1226,406 @@ mod tests {
             large <= 2 * small,
             "{large} steps at 30k scalars vs {small} at 2k"
         );
+    }
+
+    /// Scalars freezing one concurrent mark visits when its ends straddle `size` scalars its
+    /// author held hidden, in a history with visibility controls, so the author's view is rebuilt.
+    fn frozen_across_hidden(size: usize) -> usize {
+        let text = |id: &str, after: Option<&str>, text: String| Operation::TextInsert {
+            id: id.to_owned(),
+            container_id: "text".to_owned(),
+            after_scalar_id: after.map(str::to_owned),
+            text,
+        };
+        let group = |id: &str, dependencies: &[&str], operation: Operation| {
+            let (actor, counter) = id.split_once(':').expect("group id");
+            Group {
+                lineage: [0; 32],
+                id: id.to_owned(),
+                actor_id: actor.to_owned(),
+                counter: counter.to_owned(),
+                epoch: "1".to_owned(),
+                dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
+                context_root: None,
+                context: Vec::new(),
+                operations: vec![operation],
+            }
+        };
+        let mut engine = Engine::new(
+            "1",
+            &[Container {
+                id: "text".to_owned(),
+                kind: ContainerKind::Text,
+            }],
+        )
+        .expect("engine opens");
+        for (id, dependencies, operation) in [
+            ("a:1", vec![], text("a:1:0", None, "AB".to_owned())),
+            (
+                "a:2",
+                vec!["a:1"],
+                text("a:2:0", Some("a:1:0/0"), "h".repeat(size)),
+            ),
+            (
+                "a:3",
+                vec!["a:2"],
+                Operation::GroupVisibilityAssign {
+                    id: "a:3:0".to_owned(),
+                    group_id: "a:2".to_owned(),
+                    visible: false,
+                },
+            ),
+            (
+                "c:1",
+                vec!["a:1"],
+                text("c:1:0", Some("a:1:0/1"), "z".to_owned()),
+            ),
+        ] {
+            engine
+                .deliver(&group(id, &dependencies, operation))
+                .expect("setup delivers");
+        }
+        let state = |engine: &Engine| match &engine.slots.get("text").expect("text slot").out {
+            KindState::Text(state) => state.work().take(),
+            _ => panic!("text state"),
+        };
+        state(&engine);
+        engine
+            .deliver(&group(
+                "m:1",
+                &["a:3"],
+                Operation::TextMarkAssign {
+                    id: "m:1:0".to_owned(),
+                    container_id: "text".to_owned(),
+                    scalar_ids: vec!["a:1:0/0".to_owned(), "a:1:0/1".to_owned()],
+                    key: "k".to_owned(),
+                    value: crate::protocol::CanonicalValue::Boolean { value: true },
+                    affinity: Some(crate::protocol::TextMarkAffinity {
+                        start: crate::protocol::MarkBoundaryAffinity::Expand,
+                        end: crate::protocol::MarkBoundaryAffinity::Expand,
+                    }),
+                },
+            ))
+            .expect("mark delivers");
+        state(&engine).visits
+    }
+
+    #[test]
+    fn a_mark_frozen_across_hidden_history_visits_its_segments_not_the_hidden_scalars() {
+        let small = frozen_across_hidden(1_000);
+        let large = frozen_across_hidden(10_000);
+        assert!(
+            large <= small + small / 4 + 16,
+            "freezing a mark across hidden history grew with it: {small} visits, then {large}"
+        );
+    }
+
+    fn text_engine() -> Engine {
+        Engine::new(
+            "1",
+            &[Container {
+                id: "text".to_owned(),
+                kind: ContainerKind::Text,
+            }],
+        )
+        .expect("engine opens")
+    }
+
+    fn one(id: &str, dependencies: &[&str], operation: Operation) -> Group {
+        let (actor, counter) = id.split_once(':').expect("group id");
+        Group {
+            lineage: [0; 32],
+            id: id.to_owned(),
+            actor_id: actor.to_owned(),
+            counter: counter.to_owned(),
+            epoch: "1".to_owned(),
+            dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
+            context_root: None,
+            context: Vec::new(),
+            operations: vec![operation],
+        }
+    }
+
+    fn insert(id: &str, after: Option<&str>, text: &str) -> Operation {
+        Operation::TextInsert {
+            id: id.to_owned(),
+            container_id: "text".to_owned(),
+            after_scalar_id: after.map(str::to_owned),
+            text: text.to_owned(),
+        }
+    }
+
+    fn mark(id: &str, scalars: Vec<String>, key: &str, expand: (bool, bool)) -> Operation {
+        let affinity = |expand| {
+            if expand {
+                crate::protocol::MarkBoundaryAffinity::Expand
+            } else {
+                crate::protocol::MarkBoundaryAffinity::Fixed
+            }
+        };
+        Operation::TextMarkAssign {
+            id: id.to_owned(),
+            container_id: "text".to_owned(),
+            scalar_ids: scalars,
+            key: key.to_owned(),
+            value: crate::protocol::CanonicalValue::String {
+                value: id.to_owned(),
+            },
+            affinity: Some(crate::protocol::TextMarkAffinity {
+                start: affinity(expand.0),
+                end: affinity(expand.1),
+            }),
+        }
+    }
+
+    fn state(engine: &Engine) -> &super::TextState {
+        match &engine.slots.get("text").expect("text slot").out {
+            KindState::Text(state) => state,
+            _ => panic!("text state"),
+        }
+    }
+
+    /// Each visible scalar's character and the mark operations rendered on it.
+    fn rendered(engine: &Engine) -> Vec<(char, Vec<String>)> {
+        state(engine)
+            .marked(0)
+            .map(|scalar| {
+                let marks = scalar
+                    .marks
+                    .iter()
+                    .map(|mark| mark.operation_id.clone())
+                    .collect();
+                (scalar.value, marks)
+            })
+            .collect()
+    }
+
+    /// Ten base scalars `0`..`9`, fixed-window marks over drawn ranges on their own keys, then one
+    /// late scalar after every base scalar, written after the marks and so covered by windows
+    /// alone: every read of the text agrees with the windows the marks name, from every start.
+    #[test]
+    fn late_scalars_render_exactly_the_windows_over_them() {
+        let mut engine = text_engine();
+        engine
+            .deliver(&one("a:1", &[], insert("a:1:0", None, "0123456789")))
+            .expect("base delivers");
+        let base = |at: usize| format!("a:1:0/{at}");
+        let windows = [(1, 4), (0, 9), (3, 3), (5, 8), (2, 6), (7, 9), (4, 5)];
+        let mut last = "a:1".to_owned();
+        for (index, (from, to)) in windows.iter().enumerate() {
+            let id = format!("m:{}", index + 1);
+            engine
+                .deliver(&one(
+                    &id,
+                    &[&last],
+                    mark(
+                        &format!("{id}:0"),
+                        (*from..=*to).map(base).collect(),
+                        &format!("k{index}"),
+                        (false, false),
+                    ),
+                ))
+                .expect("mark delivers");
+            last = id;
+        }
+        for at in 0..10 {
+            let id = format!("l:{}", at + 1);
+            engine
+                .deliver(&one(
+                    &id,
+                    &[&last],
+                    insert(&format!("{id}:0"), Some(&base(at)), "x"),
+                ))
+                .expect("late scalar delivers");
+            last = id;
+        }
+        let whole = rendered(&engine);
+        assert_eq!(whole.len(), 20);
+        for (at, (value, marks)) in whole.iter().enumerate() {
+            let base = at / 2;
+            let expected: Vec<String> = windows
+                .iter()
+                .enumerate()
+                .filter(|(_, (from, to))| {
+                    if at % 2 == 0 {
+                        (*from..=*to).contains(&base)
+                    } else {
+                        *from <= base && base < *to
+                    }
+                })
+                .map(|(index, _)| format!("m:{}:0", index + 1))
+                .collect();
+            let mut marks = marks.clone();
+            marks.sort();
+            assert_eq!(marks, expected, "scalar {at} ({value})");
+        }
+        for start in 0..20 {
+            let page = rendered_from(&engine, start);
+            assert_eq!(page, whole[start..], "page from {start}");
+        }
+        for scalar in state(&engine).marked(0) {
+            assert_eq!(
+                state(&engine).marked_scalar(&scalar.scalar_id).as_ref(),
+                Some(&scalar),
+                "point read of {}",
+                scalar.scalar_id
+            );
+        }
+        assert_eq!(
+            state(&engine).plain_string(),
+            "0x1x2x3x4x5x6x7x8x9x",
+            "the value reads every visible scalar in order"
+        );
+    }
+
+    fn rendered_from(engine: &Engine, start: usize) -> Vec<(char, Vec<String>)> {
+        state(engine)
+            .marked(start)
+            .map(|scalar| {
+                let marks = scalar
+                    .marks
+                    .iter()
+                    .map(|mark| mark.operation_id.clone())
+                    .collect();
+                (scalar.value, marks)
+            })
+            .collect()
+    }
+
+    /// An expanding window ends before the scalar after its last one: a late scalar inserted
+    /// after that neighbour is outside it, one inserted before it is inside, and hiding the mark's
+    /// group takes its window out of every read.
+    #[test]
+    fn an_expanding_window_stops_at_its_neighbours_and_leaves_with_its_group() {
+        let mut engine = text_engine();
+        engine
+            .deliver(&one("a:1", &[], insert("a:1:0", None, "ABCD")))
+            .expect("base delivers");
+        engine
+            .deliver(&one(
+                "m:1",
+                &["a:1"],
+                mark(
+                    "m:1:0",
+                    vec!["a:1:0/1".to_owned(), "a:1:0/2".to_owned()],
+                    "k",
+                    (true, true),
+                ),
+            ))
+            .expect("mark delivers");
+        engine
+            .deliver(&one("l:1", &["m:1"], insert("l:1:0", Some("a:1:0/2"), "I")))
+            .expect("inside delivers");
+        engine
+            .deliver(&one("l:2", &["l:1"], insert("l:2:0", Some("a:1:0/3"), "O")))
+            .expect("outside delivers");
+        let marked: String = rendered(&engine)
+            .into_iter()
+            .map(|(value, marks)| {
+                if marks.is_empty() {
+                    value.to_ascii_lowercase()
+                } else {
+                    value
+                }
+            })
+            .collect();
+        assert_eq!(marked, "aBCIdo");
+        engine
+            .deliver(&one(
+                "m:2",
+                &["l:2"],
+                Operation::GroupVisibilityAssign {
+                    id: "m:2:0".to_owned(),
+                    group_id: "m:1".to_owned(),
+                    visible: false,
+                },
+            ))
+            .expect("hide delivers");
+        assert!(rendered(&engine).iter().all(|(_, marks)| marks.is_empty()));
+    }
+
+    /// A mark whose named run passes a scalar its author held without naming it applies nothing,
+    /// read by rank when its author saw the state as it stands.
+    #[test]
+    fn a_mark_skipping_a_held_scalar_applies_nothing() {
+        let mut engine = text_engine();
+        engine
+            .deliver(&one("a:1", &[], insert("a:1:0", None, "ABC")))
+            .expect("base delivers");
+        engine
+            .deliver(&one(
+                "m:1",
+                &["a:1"],
+                mark(
+                    "m:1:0",
+                    vec!["a:1:0/0".to_owned(), "a:1:0/2".to_owned()],
+                    "k",
+                    (false, false),
+                ),
+            ))
+            .expect("mark delivers");
+        assert!(rendered(&engine).iter().all(|(_, marks)| marks.is_empty()));
+        engine
+            .deliver(&one(
+                "m:2",
+                &["m:1"],
+                mark(
+                    "m:2:0",
+                    vec!["a:1:0/0".to_owned(), "a:1:0/1".to_owned()],
+                    "k",
+                    (false, false),
+                ),
+            ))
+            .expect("mark delivers");
+        let marked = rendered(&engine)
+            .into_iter()
+            .filter(|(_, marks)| !marks.is_empty())
+            .count();
+        assert_eq!(marked, 2);
+    }
+
+    /// A window whose every scalar is retracted is empty: the late scalar standing at the rank it
+    /// would open at lies after its end and stays unmarked.
+    #[test]
+    fn an_emptied_window_covers_nothing_at_the_rank_it_opens() {
+        let mut engine = text_engine();
+        engine
+            .deliver(&one("a:1", &[], insert("a:1:0", None, "ABCD")))
+            .expect("base delivers");
+        engine
+            .deliver(&one(
+                "m:1",
+                &["a:1"],
+                mark(
+                    "m:1:0",
+                    vec!["a:1:0/1".to_owned(), "a:1:0/2".to_owned()],
+                    "k",
+                    (false, false),
+                ),
+            ))
+            .expect("mark delivers");
+        engine
+            .deliver(&one(
+                "r:1",
+                &["m:1"],
+                Operation::TextRetract {
+                    id: "r:1:0".to_owned(),
+                    container_id: "text".to_owned(),
+                    scalar_ids: vec!["a:1:0/1".to_owned(), "a:1:0/2".to_owned()],
+                },
+            ))
+            .expect("retraction delivers");
+        engine
+            .deliver(&one("l:1", &["r:1"], insert("l:1:0", Some("a:1:0/2"), "X")))
+            .expect("late scalar delivers");
+        let whole = rendered(&engine);
+        assert_eq!(
+            whole.iter().map(|(value, _)| *value).collect::<String>(),
+            "AXD"
+        );
+        assert!(whole.iter().all(|(_, marks)| marks.is_empty()), "{whole:?}");
+        assert!(rendered_from(&engine, 1)
+            .iter()
+            .all(|(_, marks)| marks.is_empty()));
     }
 }

@@ -1252,7 +1252,7 @@ fn sorted_scalars(scalars: &[ScalarId]) -> Result<Vec<[u8; 27]>, EncodeError> {
     Ok(encoded)
 }
 
-fn operation_text(operation: &OperationId) -> String {
+pub(crate) fn operation_text(operation: &OperationId) -> String {
     let group = operation.group();
     format!(
         "{}:{}:{}",

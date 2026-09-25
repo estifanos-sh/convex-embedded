@@ -1,4 +1,5 @@
-//! A text field's paged projection, persisted beside its history.
+//! A text's paged projection, persisted beside its field's history: a root text field's, and
+//! each text container of a paged document's.
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
@@ -7,15 +8,31 @@
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{text_value, StorageError, Txn, Value};
 use crate::field::{Located, MergeField, PageStore, TextRoot};
 use crate::sql;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
-/// The container a text field's projection serves: its root.
-const ROOT: &str = "";
+/// Which text of a field a projection serves.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Projected {
+    /// A root text field's own text.
+    Root,
+    /// One text container of a paged document, by its identity.
+    Container(merge::ContainerId),
+}
+
+impl Projected {
+    /// The root row's container column: empty for the root, else the container's identity.
+    fn key(self) -> String {
+        match self {
+            Self::Root => String::new(),
+            Self::Container(container) => merge::bytes::hex(container.operation().as_bytes()),
+        }
+    }
+}
 
 /// The layout a root was written in: the storage binding contract, which moves with every change
 /// to the code that renders the pages. A root in any other layout is stale.
@@ -23,19 +40,32 @@ fn layout() -> &'static str {
     crate::contract::CURRENT_STORAGE_BINDING_CONTRACT_ID
 }
 
-/// One field's projection pages, read by digest.
+/// One text's projection pages, read by digest.
 pub(crate) struct StoredPages<'a, 'txn> {
     txn: &'a Txn<'txn>,
     manifest: &'a MergeFieldManifest,
+    /// The field a page is filed under: the field itself for its root text, and the field and a
+    /// container's identity for each text of a paged document, so no two texts share a page or
+    /// an insertion index row.
+    scope: String,
     /// Pages written in this transaction but not yet flushed, read before the table.
     fresh: Option<&'a HashMap<[u8; 32], Vec<u8>>>,
 }
 
 impl<'a, 'txn> StoredPages<'a, 'txn> {
-    pub(crate) fn new(txn: &'a Txn<'txn>, manifest: &'a MergeFieldManifest) -> Self {
+    pub(crate) fn new(
+        txn: &'a Txn<'txn>,
+        manifest: &'a MergeFieldManifest,
+        text: Projected,
+    ) -> Self {
+        let scope = match text {
+            Projected::Root => manifest.field.clone(),
+            Projected::Container(_) => format!("{}#{}", manifest.field, text.key()),
+        };
         Self {
             txn,
             manifest,
+            scope,
             fresh: None,
         }
     }
@@ -45,7 +75,7 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
             text_value(self.txn.identity_key),
             text_value(&self.manifest.table),
             text_value(&self.manifest.row_id),
-            text_value(&self.manifest.field),
+            text_value(&self.scope),
         ]
     }
 }
@@ -118,6 +148,7 @@ impl Txn<'_> {
     fn merge_projection_stored(
         &self,
         manifest: &MergeFieldManifest,
+        text: Projected,
     ) -> Result<Option<StoredRoot>, StorageError> {
         self.driver.run_row(
             sql::merge_state::READ_PROJECTION_ROOT,
@@ -126,22 +157,23 @@ impl Txn<'_> {
                 text_value(&manifest.table),
                 text_value(&manifest.row_id),
                 text_value(&manifest.field),
-                text_value(ROOT),
+                text_value(text.key()),
             ],
             |row| Ok((row.int(0)?, row.int(1)?, row.text(2)?, row.text(3)?)),
         )
     }
 
-    /// The projection root `manifest`'s field holds at exactly its epoch, version and the current
-    /// layout, or `None` when there is none that still describes it.
+    /// The projection root of `manifest`'s text `text` at exactly its epoch, version and the
+    /// current layout, or `None` when there is none that still describes it.
     pub(super) fn merge_projection_root(
         &self,
         manifest: &MergeFieldManifest,
+        text: Projected,
     ) -> Result<Option<TextRoot>, StorageError> {
-        if manifest.kind != MergeFieldKind::Text {
+        if !self.merge_projects(manifest, text)? {
             return Ok(None);
         }
-        Ok(self.merge_projection_stored(manifest)?.and_then(
+        Ok(self.merge_projection_stored(manifest, text)?.and_then(
             |(epoch, version, stored_layout, root)| {
                 (epoch == manifest.epoch
                     && version == manifest.version
@@ -152,18 +184,60 @@ impl Txn<'_> {
         ))
     }
 
-    /// Write the projection of `doc` at `manifest`'s version. When the stored root is the one this
-    /// engine last recorded, only the chunks written since then are rebuilt — their leaves, the
-    /// interiors grouping them and the root; otherwise every page is.
+    /// Whether `manifest`'s field keeps a projection of `text`: a root text field of its root, a
+    /// paged document of each of its texts.
+    fn merge_projects(
+        &self,
+        manifest: &MergeFieldManifest,
+        text: Projected,
+    ) -> Result<bool, StorageError> {
+        Ok(match (manifest.kind, text) {
+            (MergeFieldKind::Text, Projected::Root) => true,
+            (MergeFieldKind::Doc, Projected::Container(_)) => {
+                self.merge_paged(&manifest.table, &manifest.field)?
+            }
+            _ => false,
+        })
+    }
+
+    /// Write the projections of `doc` at `manifest`'s version: a root text field's text, or every
+    /// active text of a paged document.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
     ) -> Result<(), StorageError> {
-        if manifest.kind != MergeFieldKind::Text {
-            return Ok(());
+        let texts = match manifest.kind {
+            MergeFieldKind::Text => vec![(String::new(), Projected::Root)],
+            MergeFieldKind::Doc if self.merge_paged(&manifest.table, &manifest.field)? => doc
+                .with_materialized_engine(manifest.kind, |engine| {
+                    Ok(engine
+                        .materialized()
+                        .texts()
+                        .into_iter()
+                        .map(|(name, identity)| (name.to_owned(), Projected::Container(identity)))
+                        .collect())
+                })?,
+            _ => return Ok(()),
+        };
+        for (container, text) in &texts {
+            self.merge_projection_text(manifest, doc, container, *text)?;
         }
-        let stored = self.merge_projection_stored(manifest)?;
+        let names = texts.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        doc.text_projected(manifest.kind, &names, manifest.version)
+    }
+
+    /// Write the projection of text `container` of `doc`. When the stored root is the one this
+    /// engine last recorded, only the chunks written since then are rebuilt — their leaves, the
+    /// interiors grouping them and the root; otherwise every page is.
+    fn merge_projection_text(
+        &self,
+        manifest: &MergeFieldManifest,
+        doc: &MergeField,
+        container: &str,
+        text: Projected,
+    ) -> Result<(), StorageError> {
+        let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
             .as_ref()
             .and_then(|(_, _, _, root)| serde_json::from_str::<TextRoot>(root).ok());
@@ -174,15 +248,15 @@ impl Txn<'_> {
                     && stored_layout == layout()
                     && doc.projected_at() == Some(*version)
             });
-        let store = StoredPages::new(self, manifest);
+        let store = StoredPages::new(self, manifest, text);
         let mut pages = HashMap::new();
         let mut located = Located::default();
         let mut full = true;
-        let root = doc.with_materialized_engine(MergeFieldKind::Text, |engine| {
+        let root = doc.with_materialized_engine(manifest.kind, |engine| {
             let materialized = engine.materialized();
             let scalars = |start: usize, count: usize| {
                 materialized
-                    .text_scalars(ROOT, start)
+                    .text_scalars(container, start)
                     .into_iter()
                     .flatten()
                     .take(count)
@@ -190,14 +264,14 @@ impl Txn<'_> {
             };
             match (
                 superseded.as_ref().filter(|_| current),
-                materialized.text_written_chunks(ROOT).flatten(),
+                materialized.text_written_chunks(container).flatten(),
             ) {
                 (Some(previous), Some(chunks)) => {
                     full = false;
                     TextRoot::update(previous, &store, &chunks, scalars, &mut pages, &mut located)
                 }
                 _ => TextRoot::build(
-                    &materialized.text_chunks(ROOT).unwrap_or_default(),
+                    &materialized.text_chunks(container).unwrap_or_default(),
                     scalars,
                     &mut pages,
                     &mut located,
@@ -208,10 +282,14 @@ impl Txn<'_> {
         PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
         let named = StoredPages {
             fresh: Some(&pages),
-            ..StoredPages::new(self, manifest)
+            ..StoredPages::new(self, manifest, text)
         };
-        let kept: HashSet<[u8; 32]> = root.digests(&named)?.into_iter().collect();
-        self.merge_projection_release(&store, superseded, &kept)?;
+        // A superseded root whose pages cannot be read (corrupt or already swept) leaves them to
+        // a later rebuild rather than failing the commit.
+        let released = superseded
+            .and_then(|previous| root.released(&previous, &store, &named).ok())
+            .unwrap_or_default();
+        self.merge_projection_release(&store, released)?;
         self.merge_projection_index(&store, &located, full)?;
         for (digest, bytes) in pages {
             let mut params = store.key();
@@ -227,7 +305,7 @@ impl Txn<'_> {
                 text_value(&manifest.table),
                 text_value(&manifest.row_id),
                 text_value(&manifest.field),
-                text_value(ROOT),
+                text_value(text.key()),
                 Value::from_i64(manifest.epoch),
                 Value::from_i64(manifest.version),
                 text_value(layout()),
@@ -240,22 +318,16 @@ impl Txn<'_> {
                 })?),
             ],
         )?;
-        doc.text_projected(manifest.version)
+        Ok(())
     }
 
-    /// The superseded root's pages this root no longer names go with it. A root whose pages
-    /// cannot all be read (corrupt or already swept) leaves its unreadable remainder to a later
-    /// rebuild rather than failing the commit.
+    /// The superseded root's pages this root no longer names go with it.
     fn merge_projection_release(
         &self,
         store: &StoredPages<'_, '_>,
-        superseded: Option<TextRoot>,
-        kept: &HashSet<[u8; 32]>,
+        released: Vec<[u8; 32]>,
     ) -> Result<(), StorageError> {
-        let released = superseded
-            .map(|root| root.digests(store).unwrap_or_default())
-            .unwrap_or_default();
-        for digest in released.into_iter().filter(|digest| !kept.contains(digest)) {
+        for digest in released {
             let mut params = store.key();
             params.push(Value::Blob(digest.to_vec()));
             self.driver

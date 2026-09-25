@@ -1,7 +1,8 @@
 //! A page of a paged field's text costs the page, not the field: from 1x to 256x retained
-//! scalars, the bytes a first page read allocates on a freshly opened store stay flat. Every byte
-//! read from the store lands in an allocated buffer, so the allocation count bounds both peak
-//! memory and bytes read.
+//! scalars, the bytes a first page read allocates on a freshly opened store stay flat. Each group
+//! marks its own run, so the first run is the same 4,096 scalars at every size. Every byte read
+//! from the store lands in an allocated buffer, so the allocation count bounds both peak memory
+//! and bytes read.
 
 use crate::support;
 
@@ -128,13 +129,15 @@ fn seeded(groups: usize) -> (String, Value) {
         let letter = char::from(b'a' + u8::try_from(group % 26).expect("letter"));
         author(
             &store,
-            &json!({"commands": [{
-                "type": "textInsert",
-                "slot": 0,
-                "target": {"type": "external", "token": text},
-                "anchor": {"type": "end"},
-                "text": letter.to_string().repeat(GROUP_SCALARS),
-            }], "result": {"type": "null"}}),
+            &json!({"commands": [
+                {"type": "textInsert", "slot": 0, "target": {"type": "external", "token": text},
+                 "anchor": {"type": "end"}, "text": letter.to_string().repeat(GROUP_SCALARS)},
+                {"type": "textMarkAssign", "slot": 1, "target": {"type": "external", "token": text},
+                 "scalars": [{"ref": {"type": "slot", "slot": 0, "output": "scalar", "scalarOffset": 0},
+                              "count": GROUP_SCALARS}],
+                 "key": "group", "value": {"type": "integer", "value": group.to_string()},
+                 "affinity": {"start": "fixed", "end": "fixed"}},
+            ], "result": {"type": "null"}}),
             &format!("fill{group}"),
         );
     }
@@ -152,7 +155,7 @@ fn first_page(store: &EmbeddedStore, text: &Value) -> Value {
                 &json!({
                     "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
                     "method": "list",
-                    "args": {"paginationOpts": {"numItems": 64, "cursor": null}},
+                    "args": {"paginationOpts": {"numItems": 1, "cursor": null}},
                 })
                 .to_string(),
             )
@@ -163,7 +166,7 @@ fn first_page(store: &EmbeddedStore, text: &Value) -> Value {
     serde_json::from_str(&result.into_json()).expect("json")
 }
 
-/// Bytes a fresh store allocates to answer the first 64-run page, and bytes a warm repeat costs.
+/// Bytes a fresh store allocates to answer the first one-run page, and bytes a warm repeat costs.
 fn page_cost(groups: usize) -> (u64, u64) {
     let (path, text) = seeded(groups);
     let store = open(&path);
@@ -175,22 +178,22 @@ fn page_cost(groups: usize) -> (u64, u64) {
         .iter()
         .map(|run| run["text"].as_str().expect("text"))
         .collect();
-    assert!(
-        first.starts_with('a'),
-        "the page starts at the text's start"
+    assert_eq!(
+        first,
+        "a".repeat(GROUP_SCALARS),
+        "the page is the first group's run"
     );
     let (warm, _) = HEAP.measure(|| first_page(&store, &text));
     (cold.allocated, warm.allocated)
 }
 
 #[test]
-#[ignore = "red on 2026-09-24 (release): the first 64-run page allocates cold/warm 9.1M/0.5M B at 1x, 17.9M/7.6M at 16x, 69.3M/30.5M at 256x; a paged read still hydrates the whole field"]
 fn a_paged_text_page_costs_the_page_from_1x_to_256x_state() {
     let (cold_1, warm_1) = page_cost(1);
     let (cold_16, warm_16) = page_cost(16);
     let (cold_256, warm_256) = page_cost(256);
     println!(
-        "first 64-run page of a paged text, bytes allocated cold/warm: \
+        "first one-run page of a paged text, bytes allocated cold/warm: \
          1x={cold_1}/{warm_1} 16x={cold_16}/{warm_16} 256x={cold_256}/{warm_256}"
     );
     for (label, small, large) in [

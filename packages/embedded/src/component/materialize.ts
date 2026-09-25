@@ -1,3 +1,5 @@
+import { fits } from "../merge/limits";
+import { inadmissible } from "../merge/inadmissible";
 import { Fields } from "./merge/field";
 import {
   MAX_MATERIALIZE_FIELDS,
@@ -61,7 +63,9 @@ export class Materialize {
             "merge materialization exhausted its row budget across the requested fields; materialize fewer fields per read.",
           );
         }
-        values[field.field] = entry.engine.materialize(field.kind);
+        const value = entry.engine.materialize(field.kind);
+        if (!fits(value)) throw inadmissible("limitExceeded");
+        values[field.field] = value;
       }
       return { table: request.table, rowId: request.rowId, values };
     });

@@ -1,3 +1,6 @@
+import { inadmissible } from "../merge/inadmissible";
+import { ADMISSION_CODES } from "../merge/refusal";
+
 /** @internal */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -102,6 +105,10 @@ export class EmbeddedError extends Error {
 export function storageError(error: unknown): Error {
   const message = errorMessage(error);
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
+  // The store refused an append by the one vocabulary both engines share: it surfaces as the
+  // deployment's own typed refusal, so a caller branches on one shape wherever it ran.
+  const refusal = ADMISSION_CODES.find((known) => known === /refused (\w+)$/.exec(message)?.[1]);
+  if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined) return inadmissible(refusal);
   const code = embeddedErrorCode(marker);
   if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
     return new IndeterminateMutationError(message, { cause: error });

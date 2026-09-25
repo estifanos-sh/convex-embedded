@@ -5,6 +5,7 @@ use imbl::{HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as Persist
 use super::{
     order::{Chunk, Cursor, Item, Order},
     text::ScalarKey,
+    text_walk::TextWalk,
     TextSegment,
 };
 
@@ -13,11 +14,15 @@ use super::order::CHUNK_MAX;
 
 #[derive(Clone)]
 pub(super) struct OrderEntry {
-    segment: TextSegment,
+    pub(super) segment: TextSegment,
     visible: usize,
 }
 
 impl Item for OrderEntry {
+    /// A text's paged projection rewrites every chunk an edit writes, so a chunk of many long
+    /// runs would make each keystroke in it rewrite them all.
+    const CHUNK_WEIGHT: usize = 4096;
+
     fn weight(&self) -> usize {
         self.visible
     }
@@ -188,18 +193,22 @@ impl TextOrder {
         })
     }
 
-    pub(super) fn segments(&self) -> Vec<TextSegment> {
-        self.order
-            .chunks()
-            .into_iter()
-            .flat_map(|chunk| {
-                chunk
-                    .entries
-                    .iter()
-                    .map(|entry| entry.segment.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+    /// Every segment from the one holding `key` toward the text's end, or its start, hidden ones
+    /// included.
+    pub(super) fn walk(&self, key: &ScalarKey, forward: bool) -> TextWalk<'_> {
+        let chunk = Self::label(&self.locations, key).and_then(|label| self.order.find(label));
+        let at = chunk.and_then(|chunk| {
+            chunk
+                .entries
+                .iter()
+                .position(|entry| entry.segment.contains(key))
+        });
+        TextWalk::new(
+            self,
+            chunk.filter(|_| at.is_some()),
+            at.unwrap_or_default(),
+            forward,
+        )
     }
 
     pub(super) fn position(&self, start: usize) -> TextOrderPosition<'_> {
@@ -460,7 +469,7 @@ impl TextOrder {
 }
 
 impl TextSegment {
-    fn contains(&self, key: &ScalarKey) -> bool {
+    pub(super) fn contains(&self, key: &ScalarKey) -> bool {
         self.insert == key.insert && self.first <= key.offset && key.offset <= self.last
     }
 
@@ -480,7 +489,7 @@ mod tests {
 
     use imbl::{HashMap, HashSet};
 
-    use super::{ScalarKey, TextOrder, TextSegment, CHUNK_MAX};
+    use super::{Item as _, ScalarKey, TextOrder, TextSegment, CHUNK_MAX};
 
     #[test]
     fn visible_continuation_skips_zero_weight_subtrees() {
@@ -768,5 +777,75 @@ mod tests {
         assert!(dense.1 < 100_000 / 4);
         assert!(large_front.0 * 10_000 < small_front.0.max(1) * 100_000 * 4);
         assert!(large_middle.0 * 10_000 < small_middle.0.max(1) * 100_000 * 4);
+    }
+
+    /// Long runs appended one after another split their chunks by visible weight, never past
+    /// `CHUNK_WEIGHT` across more than one run, and a walk from any run visits every segment in
+    /// order, forward and back, across the chunks they split into.
+    #[test]
+    fn heavy_runs_split_by_weight_and_walk_across_chunks() {
+        let mut order = TextOrder::default();
+        let mut visible = HashSet::new();
+        let mut previous: Option<ScalarKey> = None;
+        let runs = 12;
+        for index in 0..runs {
+            let insert: Arc<str> = Arc::from(format!("run:{index}"));
+            visible.insert(insert.to_string());
+            order.insert_after(
+                previous.as_ref(),
+                &TextSegment {
+                    insert: Arc::clone(&insert),
+                    first: 0,
+                    last: 999,
+                    depth: index,
+                },
+                &visible,
+                &HashMap::new(),
+            );
+            previous = Some(ScalarKey {
+                insert,
+                offset: 999,
+            });
+        }
+        let chunks = order.chunks();
+        assert!(
+            chunks.len() > 1,
+            "twelve thousand-scalar runs fill more than one chunk"
+        );
+        for (_, weight) in &chunks {
+            assert!(
+                *weight <= super::OrderEntry::CHUNK_WEIGHT,
+                "a chunk weighs {weight}"
+            );
+        }
+        assert_eq!(
+            chunks.iter().map(|(_, weight)| weight).sum::<usize>(),
+            runs * 1000
+        );
+        let names = |walk: super::TextWalk<'_>| {
+            walk.map(|segment| segment.insert.to_string())
+                .collect::<Vec<_>>()
+        };
+        let key = |index: usize| ScalarKey {
+            insert: Arc::from(format!("run:{index}")),
+            offset: 500,
+        };
+        for from in 0..runs {
+            let forward = names(order.walk(&key(from), true));
+            let back = names(order.walk(&key(from), false));
+            assert_eq!(
+                forward,
+                (from..runs)
+                    .map(|index| format!("run:{index}"))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                back,
+                (0..=from)
+                    .rev()
+                    .map(|index| format!("run:{index}"))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }

@@ -1,97 +1,106 @@
-use super::Priority;
+use super::{
+    text_mark_tree::{After, Point},
+    Priority, TextState,
+};
 
-/// One mark's frozen window resolved to the visible ranks `[start, end)` it covers now.
-#[derive(Clone)]
-pub(super) struct MarkSpan {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) priority: Priority,
-}
-
-/// Every mark's window as visible ranks, as page events: spans ordered by start, and the same
-/// spans ordered by end, so a read from one rank opens exactly the marks that cover it and meets
-/// the rest as it reaches their starts and ends.
-#[derive(Default)]
-pub(super) struct MarkPlan {
-    spans: Vec<MarkSpan>,
-    ends: Vec<usize>,
-}
-
-impl MarkPlan {
-    pub(super) fn new(mut spans: Vec<MarkSpan>) -> Self {
-        spans.sort_by_key(|span| span.start);
-        let mut ends = (0..spans.len()).collect::<Vec<_>>();
-        ends.sort_by_key(|index| spans[*index].end);
-        Self { spans, ends }
-    }
-}
-
-/// The marks covering the rank a read has reached, advanced one rank at a time. Its generation
+/// The marks covering the rank a read has reached, advanced one rank at a time: the windows
+/// covering its first scalar found once in the mark tree, then each later window met as the read
+/// reaches its start, so a page touches the windows over it and none elsewhere. Its generation
 /// changes exactly when the covering set does, so a winner derived under one generation holds for
 /// every scalar of the same source until the next.
-pub(super) struct MarkSweep {
-    opened: usize,
-    closed: usize,
-    active: Vec<usize>,
+pub(super) struct MarkSweep<'a> {
+    upcoming: After<'a>,
+    /// The next window to open: the rank it starts at, its mark and its end.
+    next: Option<(usize, &'a Priority, &'a Point)>,
+    /// The open windows, each with the rank it closes at.
+    active: Vec<(usize, &'a Priority)>,
+    /// The least rank an open window closes at.
+    closes: usize,
     pub(super) generation: usize,
-    /// Plan entries opened, closed or searched since the last read of this counter.
+    /// Tree nodes and windows visited since the last read of this counter.
     #[cfg(any(test, feature = "testkit"))]
     pub(super) examined: usize,
 }
 
-impl MarkSweep {
-    /// The sweep standing at `rank`: every span that opened at or before it and has not closed.
-    pub(super) fn new(plan: &MarkPlan, rank: usize) -> Self {
-        let opened = plan.spans.partition_point(|span| span.start <= rank);
-        let closed = plan
-            .ends
-            .partition_point(|index| plan.spans[*index].end <= rank);
-        let active = (0..opened)
-            .filter(|index| plan.spans[*index].end > rank)
-            .collect();
-        Self {
-            opened,
-            closed,
+impl<'a> MarkSweep<'a> {
+    /// The sweep standing at `rank`: every window covering the scalar there.
+    pub(super) fn new(state: &'a TextState, rank: usize) -> Self {
+        let at = state
+            .scalar_key(rank)
+            .map_or(Point::Last, |key| Point::At(key, 0));
+        let (covering, visited) = state.mark_tree().covering(&at, state.order());
+        let active = covering
+            .into_iter()
+            .filter_map(|(mark, end)| {
+                let closes = state.through(end)?;
+                (closes > rank).then_some((closes, mark))
+            })
+            .collect::<Vec<_>>();
+        let mut sweep = Self {
+            upcoming: state.mark_tree().after(&at, state.order()),
+            next: None,
+            closes: active
+                .iter()
+                .map(|(closes, _)| *closes)
+                .min()
+                .unwrap_or(usize::MAX),
             active,
             generation: 0,
             #[cfg(any(test, feature = "testkit"))]
-            examined: opened,
+            examined: visited,
+        };
+        #[cfg(not(any(test, feature = "testkit")))]
+        let _ = visited;
+        sweep.next = sweep.upcoming(state);
+        sweep
+    }
+
+    fn upcoming(&mut self, state: &TextState) -> Option<(usize, &'a Priority, &'a Point)> {
+        for (mark, start, end) in self.upcoming.by_ref() {
+            #[cfg(any(test, feature = "testkit"))]
+            {
+                self.examined += 1;
+            }
+            if let Some(opens) = state.below(start) {
+                return Some((opens, mark, end));
+            }
         }
+        None
     }
 
     /// Stand at `rank`, which must not be below the rank the sweep last stood at.
-    pub(super) fn advance(&mut self, plan: &MarkPlan, rank: usize) {
-        while let Some(span) = plan.spans.get(self.opened) {
-            if span.start > rank {
+    pub(super) fn advance(&mut self, state: &TextState, rank: usize) {
+        while let Some((opens, mark, end)) = self.next {
+            if opens > rank {
                 break;
             }
-            if span.end > rank {
-                self.active.push(self.opened);
+            if let Some(closes) = state.through(end).filter(|closes| *closes > rank) {
+                self.active.push((closes, mark));
+                self.closes = self.closes.min(closes);
                 self.generation += 1;
             }
-            self.opened += 1;
-            #[cfg(any(test, feature = "testkit"))]
-            {
-                self.examined += 1;
-            }
+            self.next = self.upcoming(state);
         }
-        while let Some(index) = plan.ends.get(self.closed) {
-            if plan.spans[*index].end > rank {
-                break;
-            }
-            if let Some(at) = self.active.iter().position(|active| active == index) {
-                self.active.swap_remove(at);
-                self.generation += 1;
-            }
-            self.closed += 1;
+        if self.closes <= rank {
+            let open = self.active.len();
+            self.active.retain(|(closes, _)| *closes > rank);
             #[cfg(any(test, feature = "testkit"))]
             {
-                self.examined += 1;
+                self.examined += open;
             }
+            if self.active.len() != open {
+                self.generation += 1;
+            }
+            self.closes = self
+                .active
+                .iter()
+                .map(|(closes, _)| *closes)
+                .min()
+                .unwrap_or(usize::MAX);
         }
     }
 
-    pub(super) fn covering<'a>(&'a self, plan: &'a MarkPlan) -> impl Iterator<Item = &'a MarkSpan> {
-        self.active.iter().map(|index| &plan.spans[*index])
+    pub(super) fn covering(&self) -> impl Iterator<Item = &'a Priority> + '_ {
+        self.active.iter().map(|(_, mark)| *mark)
     }
 }

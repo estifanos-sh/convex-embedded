@@ -347,7 +347,12 @@ impl Txn<'_> {
         let text = match projection {
             Projection::Docs => {
                 let fields = page_merge_fields(&table, spec.merge.as_deref());
-                let rows = self.materialize_merge_rows_fields(&table, &fields, &scan.docs)?;
+                let rows = self.materialize_merge_rows_fields(
+                    &table,
+                    &fields,
+                    &scan.docs,
+                    super::dirty::Reader::Caller,
+                )?;
                 format!("[{}]", rows.join(","))
             }
             Projection::Keys => format!("{{\"ids\":{}],\"cts\":{}]}}", scan.ids, scan.cts),
@@ -462,7 +467,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        self.doc_read_fields(table, id, None)
+        self.doc_read_fields(table, id, None, super::dirty::Reader::Store)
     }
 
     pub(super) fn doc_read_fields(
@@ -470,6 +475,7 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         fields: Option<&[String]>,
+        reader: super::dirty::Reader,
     ) -> Result<Option<String>, StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
@@ -482,7 +488,7 @@ impl Txn<'_> {
         let selected = page_merge_fields(&table.def, fields);
         stored
             .as_deref()
-            .map(|row| self.materialize_merge_row_fields(&table.def, &selected, id, row))
+            .map(|row| self.materialize_merge_row_fields(&table.def, &selected, (id, row), reader))
             .transpose()
     }
 

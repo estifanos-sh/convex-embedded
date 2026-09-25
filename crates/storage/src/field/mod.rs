@@ -5,6 +5,7 @@ mod change;
 pub(crate) mod corpus;
 mod cursor;
 mod hydrate;
+mod limits;
 mod member;
 mod project;
 mod read;
@@ -43,6 +44,7 @@ pub(crate) use hydrate::{
     update_change_origin, update_frames,
 };
 
+pub(crate) use limits::Bounds;
 pub(crate) use member::MemberSchema;
 pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_equal_iteratively};
 pub(crate) use read::MergeMaterializedReader;

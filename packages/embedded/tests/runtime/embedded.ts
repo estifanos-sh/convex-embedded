@@ -50,6 +50,7 @@ import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { afterImages } from "../../src/runtime/push-envelope";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
+import { MAX_PROJECTION_BYTES } from "../../src/merge/limits";
 import { bytesHash, hashValue as textBase } from "../../src/lib/hash";
 import { TextField } from "../../src/text";
 import { nativeModule, openNativeStore } from "../testkit/native";
@@ -1656,6 +1657,77 @@ describe("runtime", () => {
       "replace cannot write embedded merge fields on docs",
     );
   });
+
+  test(
+    "an inline field that would cross a Convex document's bound is refused typed and lands nothing",
+    { timeout: 120_000 },
+    async () => {
+      const boundSchema = defineSchema({
+        docs: defineTable({ body: e.text(), tags: e.set(v.string()) }),
+      });
+      type BoundDataModel = DataModelFromSchemaDefinition<typeof boundSchema>;
+      const { mutation: boundMutation, query: boundQuery } =
+        defineFunctions<BoundDataModel>().replicated;
+      const docs = {
+        seed: boundMutation({
+          args: {},
+          handler: (ctx) =>
+            ctx.db.insert("docs", { body: "x".repeat(MAX_PROJECTION_BYTES - 40_000), tags: [] }),
+        }),
+        seedPast: boundMutation({
+          args: {},
+          handler: (ctx) =>
+            ctx.db.insert("docs", { body: "", tags: Array.from({ length: 8_193 }, String) }),
+        }),
+        grow: boundMutation({
+          args: { id: v.id("docs") },
+          handler: async (ctx, args) => {
+            for (let step = 0; step < 2; step += 1) {
+              const index = MAX_PROJECTION_BYTES - 40_000 + step * 32_768;
+              await ctx.db.text.splice("docs", args.id, "body", {
+                delete: 0,
+                index,
+                insert: "y".repeat(32_768),
+              });
+            }
+          },
+        }),
+        tag: boundMutation({
+          args: { id: v.id("docs"), from: v.number(), to: v.number() },
+          handler: async (ctx, args) => {
+            for (let tag = args.from; tag < args.to; tag += 1)
+              await ctx.db.set.add("docs", args.id, "tags", String(tag));
+          },
+        }),
+        get: boundQuery({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) => ctx.db.get(args.id),
+        }),
+      };
+      const { r } = await nativeFixture(
+        "rt_merge_bounds.db",
+        { docs },
+        embedded(boundSchema).store,
+      );
+      const limitExceeded = (error: unknown) =>
+        error instanceof ConvexError &&
+        error.data.code === "EMBEDDED_INADMISSIBLE" &&
+        error.data.refusal === "limitExceeded";
+      const id = text(await r.mutation("docs:seed", {}));
+      await expect(r.mutation("docs:grow", { id })).rejects.toSatisfy(limitExceeded);
+      const kept = (await r.query("docs:get", { id })) as { body: string; tags: string[] };
+      expect(kept.body.length).toBe(MAX_PROJECTION_BYTES - 40_000);
+      for (let from = 0; from < 8_192; from += 1_024) {
+        await r.mutation("docs:tag", { id, from, to: from + 1_024 });
+      }
+      await expect(r.mutation("docs:tag", { id, from: 8_192, to: 8_193 })).rejects.toSatisfy(
+        limitExceeded,
+      );
+      const tagged = (await r.query("docs:get", { id })) as { tags: string[] };
+      expect(tagged.tags).toHaveLength(8_192);
+      await expect(r.mutation("docs:seedPast", {})).rejects.toSatisfy(limitExceeded);
+    },
+  );
 
   test("text.splice enforces an optional whole-base fingerprint", { timeout: 30_000 }, async () => {
     const mergeSchema = defineSchema({

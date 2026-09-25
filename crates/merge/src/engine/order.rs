@@ -1,6 +1,7 @@
 //! One persistent chunked order with weighted ranks, shared by every ordered container.
 //!
-//! Entries sit in chunks of at most [`CHUNK_MAX`], and chunks in a balanced tree keyed by a
+//! Entries sit in chunks of at most [`CHUNK_MAX`] entries (and an item's weight cap across more
+//! than one entry), and chunks in a balanced tree keyed by a
 //! `u128` label that only grows between neighbours. A locator from an entry to its chunk label
 //! survives every edit that does not relabel that chunk, so a container keeps its own identity →
 //! label index and asks this order only by label. Each subtree carries its total weight and its
@@ -19,6 +20,9 @@ const TAIL_STEP: u128 = 1 << 64;
 /// What one ordered entry contributes: how many visible items it stands for, and how deep it
 /// sits in its container's anchor forest.
 pub(crate) trait Item: Clone {
+    /// The most weight a chunk of more than one entry holds.
+    const CHUNK_WEIGHT: usize = usize::MAX;
+
     fn weight(&self) -> usize;
     fn depth(&self) -> usize;
 }
@@ -122,6 +126,16 @@ impl<E: Item> Order<E> {
         }
     }
 
+    /// The chunk after the one labelled `label`.
+    pub(crate) fn after(&self, label: u128) -> Option<&Arc<Chunk<E>>> {
+        Self::successor(self.root.as_ref()?, label)
+    }
+
+    /// The chunk before the one labelled `label`.
+    pub(crate) fn before(&self, label: u128) -> Option<&Arc<Chunk<E>>> {
+        Self::preceding_in(self.root.as_ref()?, label)
+    }
+
     pub(crate) fn first(&self) -> Option<&Arc<Chunk<E>>> {
         let mut root = self.root.as_ref()?;
         while let Some(left) = root.left.as_ref() {
@@ -149,7 +163,8 @@ impl<E: Item> Order<E> {
             self.root = Self::remove(root, label);
             return 0;
         }
-        if entries.len() <= CHUNK_MAX {
+        let weight = entries.iter().map(Item::weight).sum::<usize>();
+        if entries.len() <= CHUNK_MAX && (entries.len() < 2 || weight <= E::CHUNK_WEIGHT) {
             let chunk = Self::chunk(label, entries);
             self.root = Some(Self::write(root, Arc::clone(&chunk)));
             index(&chunk);
@@ -170,7 +185,20 @@ impl<E: Item> Order<E> {
                 gap
             };
             if let Some(right) = label.checked_add(gap).filter(|at| *at > label) {
-                let right_entries = entries.split_off(entries.len() / 2);
+                let at = if entries.len() > CHUNK_MAX {
+                    entries.len() / 2
+                } else {
+                    let mut before = 0;
+                    entries
+                        .iter()
+                        .position(|entry| {
+                            before += entry.weight();
+                            before * 2 >= weight
+                        })
+                        .map_or(1, |at| at + 1)
+                        .clamp(1, entries.len() - 1)
+                };
+                let right_entries = entries.split_off(at);
                 let left = Self::chunk(label, entries);
                 let right = Self::chunk(right, right_entries);
                 let root = Self::write(root, Arc::clone(&left));

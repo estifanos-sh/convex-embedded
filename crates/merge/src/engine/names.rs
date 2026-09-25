@@ -12,9 +12,10 @@ pub struct Names<'a> {
 impl<'a> Names<'a> {
     #[must_use]
     pub fn container(self, container_id: &ContainerId) -> Option<&'a str> {
-        self.engine.creates.iter().find_map(|(name, record)| {
-            (record.identity.as_ref() == Some(container_id)).then_some(name.as_str())
-        })
+        self.engine
+            .container_names
+            .get(container_id)
+            .map(String::as_str)
     }
 
     #[must_use]

@@ -36,7 +36,8 @@ impl Doc<'_> {
     }
 
     pub fn read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| txn.doc_read_fields(table, id, None))
+        self.store
+            .read(|txn| txn.doc_read_fields(table, id, None, crate::store::dirty::Reader::Caller))
     }
 
     /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
@@ -48,7 +49,7 @@ impl Doc<'_> {
         fields: Option<&[String]>,
     ) -> Result<Option<String>, StorageError> {
         self.store
-            .read(|txn| txn.doc_read_fields(table, id, fields))
+            .read(|txn| txn.doc_read_fields(table, id, fields, crate::store::dirty::Reader::Caller))
     }
 }
 

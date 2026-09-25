@@ -4,6 +4,8 @@ use imbl::{HashMap as PersistentMap, OrdMap as PersistentOrdMap, Vector as Persi
 
 use super::{
     text::{MarkWindow, ScalarKey},
+    text_mark_tree::{MarkTree, Point},
+    text_order::TextOrder,
     MaterializedTextMark, OpRef, Operation, Priority,
 };
 
@@ -12,17 +14,20 @@ pub(super) struct MarkEntry {
     pub(super) op: OpRef,
     pub(super) key: String,
     pub(super) window: Arc<MarkWindow>,
+    /// Where the window starts in the mark tree, or `None` when it covers only what it names.
+    start: Option<Point>,
 }
 
 /// Per key, the mark that renders on a scalar.
 pub(super) type Winners<'a> = BTreeMap<&'a str, &'a MarkEntry>;
 
-/// A text's marks by priority, and the marks naming each scalar, kept as marks come and go so no
-/// read rebuilds either.
+/// A text's marks by priority, their windows by where they start, and the marks naming each
+/// scalar, kept as marks come and go so no read rebuilds any of them.
 #[derive(Clone, Default)]
 pub(super) struct MarkIndex {
     marks: PersistentOrdMap<Priority, MarkEntry>,
     named: PersistentMap<ScalarKey, PersistentVector<Priority>>,
+    tree: MarkTree,
 }
 
 impl MarkIndex {
@@ -30,28 +35,43 @@ impl MarkIndex {
         self.marks.is_empty()
     }
 
-    pub(super) fn entries(&self) -> impl Iterator<Item = (&Priority, &MarkEntry)> {
-        self.marks.iter()
+    pub(super) fn tree(&self) -> &MarkTree {
+        &self.tree
     }
 
-    pub(super) fn add(&mut self, op: &OpRef, key: &str, window: Arc<MarkWindow>) {
+    /// Index `op`'s window at `placement` in `order`, when it has one.
+    pub(super) fn add(
+        &mut self,
+        op: &OpRef,
+        key: &str,
+        window: Arc<MarkWindow>,
+        placement: Option<(Point, Point)>,
+        order: &TextOrder,
+    ) {
+        let priority = op.priority();
         for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
             self.named
                 .entry(target)
                 .or_default()
-                .push_back(op.priority());
+                .push_back(priority.clone());
         }
+        let start = placement.map(|(start, end)| {
+            self.tree
+                .insert(priority.clone(), (start.clone(), end), order);
+            start
+        });
         self.marks.insert(
-            op.priority(),
+            priority,
             MarkEntry {
                 op: op.clone(),
                 key: key.to_owned(),
                 window,
+                start,
             },
         );
     }
 
-    pub(super) fn remove(&mut self, op: &OpRef) -> bool {
+    pub(super) fn remove(&mut self, op: &OpRef, order: &TextOrder) -> bool {
         let priority = op.priority();
         let Some(mark) = self.marks.remove(&priority) else {
             return false;
@@ -68,6 +88,9 @@ impl MarkIndex {
                     self.named.remove(&target);
                 }
             }
+        }
+        if let Some(start) = &mark.start {
+            self.tree.remove(&priority, start, order);
         }
         true
     }

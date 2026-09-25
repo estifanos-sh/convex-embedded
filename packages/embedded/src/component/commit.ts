@@ -5,7 +5,8 @@ import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
 import { SEED_ACTOR, unhex, hostedWriter, hostedActor } from "../merge/identity";
-import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import { inadmissible } from "../merge/inadmissible";
+import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
@@ -156,7 +157,7 @@ export class Commit {
       const carried = request.merge.map(({ payload }) => groupIds(payload));
       for (const [index, effect] of request.merge.entries()) {
         if (hostedActor(effect.actorId) !== undefined) {
-          throw this.#inadmissible("actorMismatch");
+          throw inadmissible("actorMismatch");
         }
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
         const ordinal = ordinals.get(key) ?? 0;
@@ -246,10 +247,10 @@ export class Commit {
     try {
       authored = await engine.author(request.kind, unhex(actorId), request.intent);
     } catch (error) {
-      if (error instanceof Refusal) throw this.#inadmissible("intentMismatch");
+      if (error instanceof Refusal) throw inadmissible("intentMismatch");
       throw error;
     }
-    if (authored === undefined) throw this.#inadmissible("intentMismatch");
+    if (authored === undefined) throw inadmissible("intentMismatch");
     const payload = authored.bytes.slice().buffer;
     const written = await this.#write(
       {
@@ -396,7 +397,7 @@ export class Commit {
     following: ReadonlySet<string>,
   ): Promise<{ fold: boolean; field: Field }> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
-    if (effect.payload.byteLength === 0) throw this.#inadmissible("truncated");
+    if (effect.payload.byteLength === 0) throw inadmissible("truncated");
     if (effect.effectId.length === 0 || effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES) {
       throw new Error(`merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`);
     }
@@ -421,7 +422,7 @@ export class Commit {
     }
     // A deleted row's field is detached: its root is no longer live, so an append is refused in
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
-    if (found?.detached) throw this.#inadmissible("targetNotLive");
+    if (found?.detached) throw inadmissible("targetNotLive");
     const field =
       found ??
       (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0, {
@@ -440,7 +441,7 @@ export class Commit {
       ),
     ]);
     if (effect.actorId !== SEED_ACTOR && (await this.#effects.foreign(field, effect.actorId))) {
-      throw this.#inadmissible("foreignField");
+      throw inadmissible("foreignField");
     }
     if (prior) {
       if (!Effects.same(prior, effect)) {
@@ -450,11 +451,12 @@ export class Commit {
     }
     if (!("groups" in placement)) throw placement.error;
     const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
-    // Rows bound the projection from above; only a field they cannot clear is measured exactly.
-    if (slots instanceof Slots && !slots.within) {
+    // Rows bound the projection from above; only a field they cannot clear is measured exactly. A
+    // paged field is never projected into its row, so no projection bound applies to it.
+    if (field.paged !== true && slots instanceof Slots && !slots.within) {
       const folded = await this.#fields.fold(field);
       folded.engine.replay(effect.payload);
-      if (!fits(folded.engine.materialize(effect.kind))) throw this.#inadmissible("limitExceeded");
+      if (!fits(folded.engine.materialize(effect.kind))) throw inadmissible("limitExceeded");
     }
     await this.#effects.write(field, effect, ordinal, placement.groups);
     if (slots === "unrecorded")
@@ -488,7 +490,7 @@ export class Commit {
         // A count or set intent authors the same operations whatever the field holds, so its bytes
         // are checked against the derivation and placed like any structural group, by the rows
         // they name rather than the field's history.
-        if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
+        if (effect.actorId === SEED_ACTOR) throw inadmissible("actorMismatch");
         let frame;
         try {
           frame = Frame.decode(new Uint8Array(effect.payload));
@@ -497,11 +499,11 @@ export class Commit {
             (known) => error instanceof Refusal && known === error.code,
           );
           if (code === undefined) throw error;
-          throw this.#inadmissible(code);
+          throw inadmissible(code);
         }
-        if (frame.group.actorId !== effect.actorId) throw this.#inadmissible("actorMismatch");
+        if (frame.group.actorId !== effect.actorId) throw inadmissible("actorMismatch");
         if (stateless === null || !FieldEngine.carries(stateless, frame)) {
-          throw this.#inadmissible("intentMismatch");
+          throw inadmissible("intentMismatch");
         }
         return await this.#admit(field, effect.kind, [frame], targets, following);
       }
@@ -511,17 +513,17 @@ export class Commit {
         (initialize || ("seed" in effect.intent && effect.intent.seed !== undefined)) &&
         (await this.#fields.occupied(field))
       ) {
-        throw this.#inadmissible("intentMismatch");
+        throw inadmissible("intentMismatch");
       }
       const folded = await this.#fields.fold(field);
       if (initialize && (folded.checkpoint !== undefined || folded.tail !== 0)) {
-        throw this.#inadmissible("intentMismatch");
+        throw inadmissible("intentMismatch");
       }
       const verdict = await folded.engine.verify(
         { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
         effect.payload,
       );
-      if (verdict === "refused") throw this.#inadmissible("intentMismatch");
+      if (verdict === "refused") throw inadmissible("intentMismatch");
       if (verdict === "deferred") throw this.#deferred(targets);
       const placed = folded.engine.placed();
       if (placed === undefined) {
@@ -529,8 +531,8 @@ export class Commit {
       }
       return [placed];
     }
-    if (effect.intent.updateHash !== effect.hash) throw this.#inadmissible("intentMismatch");
-    if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
+    if (effect.intent.updateHash !== effect.hash) throw inadmissible("intentMismatch");
+    if (effect.actorId === SEED_ACTOR) throw inadmissible("actorMismatch");
     let frames;
     try {
       frames = Update.decode(new Uint8Array(effect.payload)).frames;
@@ -539,11 +541,11 @@ export class Commit {
         (known) => error instanceof Refusal && known === error.code,
       );
       if (code === undefined) throw error;
-      throw this.#inadmissible(code);
+      throw inadmissible(code);
     }
-    if (frames.length === 0) throw this.#inadmissible("emptyGroup");
+    if (frames.length === 0) throw inadmissible("emptyGroup");
     if (frames.some((frame) => frame.group.actorId !== effect.actorId)) {
-      throw this.#inadmissible("actorMismatch");
+      throw inadmissible("actorMismatch");
     }
     return await this.#admit(field, effect.kind, frames, targets, following);
   }
@@ -569,7 +571,7 @@ export class Commit {
           ).judge(frames, following);
     if (required && "placed" in quick) {
       const verdict = await slots.judge(rootKind(kind), frames, quick.placed);
-      if (verdict === "notHeld") throw this.#inadmissible("requirementNotHeld");
+      if (verdict === "notHeld") throw inadmissible("requirementNotHeld");
       if (verdict === "held") return quick.placed;
     }
     const admitted =
@@ -577,12 +579,8 @@ export class Commit {
         ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
         : quick;
     if ("deferred" in admitted) throw this.#deferred(targets);
-    if ("refused" in admitted) throw this.#inadmissible(admitted.refused);
+    if ("refused" in admitted) throw inadmissible(admitted.refused);
     return admitted.placed;
-  }
-
-  #inadmissible(refusal: AdmissionCode): ConvexError<Value> {
-    return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
   }
 
   #deferred(targets: readonly Target[]): ConvexError<Value> {

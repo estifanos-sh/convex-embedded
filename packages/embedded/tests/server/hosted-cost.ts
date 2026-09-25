@@ -288,6 +288,40 @@ test("a keystroke anchored in a paste reads what the paste names, never its text
   expect(large).toBeLessThan(small + 8_000);
 });
 
+// Read cost laws: the hosted value read costs the visible text, never the history behind it.
+// Materialize folds the whole checkpoint and tail and rebuilds every scalar ever inserted, so it is
+// open until it reads the arena's persisted projection (the C2 lane's values index); `test.fails`
+// keeps the gate counted and flips red the moment the law holds, to be made a plain `test`.
+test.fails("materializing a text costs its visible text, not ten times the history behind it", async () => {
+  const at: Address = { table: "documents", rowId: "documents:history", field: "body" };
+  const costs: Cost[] = [];
+  for (const history of [256, 2_560]) {
+    const host = new Host();
+    const typist = new Typist(at);
+    await grow(host, typist, history);
+    for (let left = typist.length; left > 64; left = typist.length) {
+      const step = await typist.splice(0, Math.min(left - 64, 1_024), "", "merge");
+      expect((await host.push([step.effect])).result.outcome).toBe("applied");
+      step.commit();
+    }
+    await host.folds();
+    const read = await host.measure((ctx) =>
+      ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+      }),
+    );
+    expect(read.result).toEqual([
+      { table: at.table, rowId: at.rowId, values: { body: "a".repeat(64) } },
+    ]);
+    record("materialize.history", history, read);
+    costs.push(read.cost);
+  }
+  const [small, large] = costs;
+  if (small === undefined || large === undefined) throw new Error("samples missing");
+  expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
+  expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
+});
+
 afterAll(() => {
   if (report.length > 0) new Console(process.stdout).table(report);
 });

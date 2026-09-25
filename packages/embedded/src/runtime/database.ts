@@ -1,4 +1,6 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
+import { fits } from "../merge/limits";
+import { inadmissible } from "../merge/inadmissible";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
@@ -663,6 +665,7 @@ export class Writer<DM extends GenericDataModel>
     seed: unknown,
   ): MergeOp {
     const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
+    if (!pagedMerge(def, field) && !fits(next)) throw inadmissible("limitExceeded");
     this.stage(
       def,
       current._id,
@@ -877,6 +880,9 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
       throw new Error(
         `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
       );
+    }
+    if (!(meta.kind === "doc" && meta.paged === true) && !fits(initial)) {
+      throw inadmissible("limitExceeded");
     }
     if (
       meta.kind === "doc" &&

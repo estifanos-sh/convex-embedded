@@ -3,6 +3,8 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 
 mod support;
 
+#[path = "field/bounds.rs"]
+mod bounds;
 #[path = "field/divergence.rs"]
 mod divergence;
 #[path = "field/fork.rs"]

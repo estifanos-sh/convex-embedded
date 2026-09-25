@@ -11,7 +11,7 @@
 //! the grouping of every other chunk stays where it was. A read from rank `start` walks root →
 //! interior → leaf, skipping whole interiors, chunks and leaves by their counts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use merge::engine::{MaterializedTextMark, MaterializedTextScalar};
 use merge::protocol::CanonicalValue;
@@ -432,19 +432,53 @@ impl TextRoot {
             .find(|scalar| scalar.scalar_id == id))
     }
 
-    /// Every page this root names, as digests.
-    pub(crate) fn digests(&self, store: &dyn PageStore) -> Result<Vec<PageDigest>, StorageError> {
-        let mut out = Vec::new();
-        for interior in &self.interiors {
-            out.push(named(&interior.digest)?);
-            for entry in fetch::<Vec<Entry>>(store, &interior.digest)? {
-                out.push(named(&entry.digest)?);
-                for leaf in fetch::<Vec<Child>>(store, &entry.digest)? {
-                    out.push(named(&leaf.digest)?);
+    /// The pages `previous` names that this root does not, found by walking only the subtrees
+    /// whose digests changed: an update releases the pages it rewrote, never the whole text.
+    /// `old` answers `previous`'s pages and `new` this root's.
+    pub(crate) fn released(
+        &self,
+        previous: &Self,
+        old: &dyn PageStore,
+        new: &dyn PageStore,
+    ) -> Result<Vec<PageDigest>, StorageError> {
+        let changed = |from: &Self, to: &Self| -> Vec<String> {
+            let kept: HashSet<&str> = to
+                .interiors
+                .iter()
+                .map(|child| child.digest.as_str())
+                .collect();
+            from.interiors
+                .iter()
+                .filter(|child| !kept.contains(child.digest.as_str()))
+                .map(|child| child.digest.clone())
+                .collect()
+        };
+        let mut entries = HashSet::new();
+        let mut leaves = HashSet::new();
+        for interior in changed(self, previous) {
+            for entry in fetch::<Vec<Entry>>(new, &interior)? {
+                for leaf in fetch::<Vec<Child>>(new, &entry.digest)? {
+                    leaves.insert(leaf.digest);
+                }
+                entries.insert(entry.digest);
+            }
+        }
+        let mut released = Vec::new();
+        for interior in changed(previous, self) {
+            released.push(named(&interior)?);
+            for entry in fetch::<Vec<Entry>>(old, &interior)? {
+                if entries.contains(&entry.digest) {
+                    continue;
+                }
+                released.push(named(&entry.digest)?);
+                for leaf in fetch::<Vec<Child>>(old, &entry.digest)? {
+                    if !leaves.contains(&leaf.digest) {
+                        released.push(named(&leaf.digest)?);
+                    }
                 }
             }
         }
-        Ok(out)
+        Ok(released)
     }
 
     /// The scalars from rank `start` onward, read from `store` a page at a time. Each page is

@@ -42,6 +42,9 @@ impl Engine {
                 .or_default()
                 .insert(id.clone());
             let depth = self.nesting(&op.group.operations).creates.get(id).copied();
+            if let Some(identity) = identity {
+                self.container_names.insert(identity, id.clone());
+            }
             self.creates.insert(
                 id.clone(),
                 CreateRecord {
@@ -85,7 +88,11 @@ impl Engine {
         }
         self.resync(&key);
         if let Operation::ContainerCreate { id, owner, .. } = operation {
-            self.creates.remove(id);
+            if let Some(identity) = self.creates.remove(id).and_then(|record| record.identity) {
+                if self.container_names.get(&identity) == Some(id) {
+                    self.container_names.remove(&identity);
+                }
+            }
             if let Some(created) = self.created_by.get_mut(&owner.operation_id) {
                 created.remove(id);
             }

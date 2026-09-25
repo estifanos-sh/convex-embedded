@@ -603,11 +603,19 @@ impl MergeField {
         self.projected.get()
     }
 
-    /// Record that the root text's projection at manifest `version` is written.
-    pub(crate) fn text_projected(&self, version: i64) -> Result<(), StorageError> {
-        self.materialize(MergeFieldKind::Text)?;
+    /// Record that the projections of the texts `containers` names, read as `kind`, are written
+    /// at manifest `version`.
+    pub(crate) fn text_projected(
+        &self,
+        kind: MergeFieldKind,
+        containers: &[String],
+        version: i64,
+    ) -> Result<(), StorageError> {
+        self.materialize(kind)?;
         if let Some((_, engine)) = self.engine.borrow_mut().as_mut() {
-            engine.text_projected(ROOT);
+            for container in containers {
+                engine.text_projected(container);
+            }
         }
         self.projected.set(Some(version));
         Ok(())

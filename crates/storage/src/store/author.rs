@@ -220,7 +220,7 @@ impl Txn<'_> {
             .map(|declared| declared.kind))
     }
 
-    fn merge_paged(&self, table: &str, field: &str) -> Result<bool, StorageError> {
+    pub(super) fn merge_paged(&self, table: &str, field: &str) -> Result<bool, StorageError> {
         Ok(self
             .store()
             .def(table)?

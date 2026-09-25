@@ -174,12 +174,13 @@ fn report(label: &str, rows: &[(usize, usize, usize, Spent)]) {
 }
 
 /// A page's work is bounded by what it returns and the marks over it: `take` scalars, each
-/// source run the page crosses tested once per covering mark, and each covering mark opened once.
+/// source run the page crosses tested once per covering mark, and each covering mark opened once,
+/// its window's end placed by rank within one order chunk.
 fn assert_bounded(label: &str, rows: &[(usize, usize, usize, Spent)]) {
     for (size, marks, take, spent) in rows {
         let runs = take.div_ceil(64) + 2;
         assert!(
-            spent.visits <= 2 * take + 64,
+            spent.visits <= 2 * take + 64 + 64 * marks,
             "{label} N={size} M={marks} k={take}: visited {} scalars",
             spent.visits
         );

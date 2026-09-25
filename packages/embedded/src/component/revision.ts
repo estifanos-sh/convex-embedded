@@ -1,9 +1,9 @@
 import type { PaginationOptions } from "convex/server";
-import { ConvexError } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { bytesHash, hashValue } from "../lib/hash";
-import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import { inadmissible } from "../merge/inadmissible";
+import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import type { Frame } from "../merge/frame";
 import { unhex } from "../merge/identity";
 import { Blobs } from "./blob";
@@ -377,10 +377,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_table_and_rowid_and_createdat", (q) => q.eq("table", table).eq("rowId", rowId))
       .order("desc");
   }
-}
-
-function inadmissible(refusal: AdmissionCode): ConvexError<{ code: string; refusal: string }> {
-  return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
 }
 
 /** `run`'s value, with a codec or admission refusal it throws raised as a typed inadmissible one. */

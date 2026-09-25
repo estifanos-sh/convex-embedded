@@ -1,6 +1,7 @@
 use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
 use crate::field::{PageStore, TextRoot};
+use crate::store::projection::Projected;
 use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
 use merge::{
@@ -313,17 +314,30 @@ struct TextMarkListArgs {
 pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
-    /// Whether a paged text projection answers this request: a root text listed from its start,
-    /// or one of its scalars read by identity.
-    pub(crate) fn projectable(&self) -> bool {
-        self.address.kind == ContainerKind::Text
-            && self.address.reference.is_none()
+    /// The text whose paged projection answers this request — a text listed from its start, or
+    /// one of its scalars read by identity — or `None` when only the field does.
+    pub(crate) fn projected(&self, scope: CausalScope) -> Option<Projected> {
+        let answered = self.address.kind == ContainerKind::Text
             && (self.method == "get"
                 || self.method == "list"
                     && self
                         .args
                         .get("position")
-                        .is_none_or(serde_json::Value::is_null))
+                        .is_none_or(serde_json::Value::is_null));
+        if !answered {
+            return None;
+        }
+        match &self.address.reference {
+            None => Some(Projected::Root),
+            Some(reference) if reference.kind == ContainerKind::Text => reference
+                .id
+                .identity(scope, IdentityKind::Container)
+                .ok()?
+                .container_id()
+                .ok()
+                .map(Projected::Container),
+            Some(_) => None,
+        }
     }
 
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
@@ -759,7 +773,7 @@ impl<'a> MergeMaterializedReader<'a> {
         };
         let entries = self
             .field
-            .ok_or_else(|| read_error("a paged projection answers only a root text list"))?
+            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
             .inert(self.root_kind)?
             .into_iter()
             .map(|(raw_identity, reason)| {
@@ -1243,9 +1257,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<Option<MergeReadTextScalar>, StorageError> {
         let id = self.checked_scalar_id(id)?;
         let scalar = match (self.pages, address) {
-            (Some((root, store)), MergeReadContainer::Root { .. }) => {
-                root.scalar(store, &scalar_name(&id)?)?
-            }
+            (Some((root, store)), _) => root.scalar(store, &scalar_name(&id)?)?,
             _ => self.with_engine(|engine| {
                 let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
                 engine
@@ -1268,10 +1280,12 @@ impl<'a> MergeMaterializedReader<'a> {
         if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
             return Err(read_error("page item bound is invalid"));
         }
-        if let (Some((root, store)), MergeReadContainer::Root { .. }, None) =
-            (self.pages, address, position)
-        {
-            let selector = "root:text.list:start";
+        if let (Some((root, store)), None) = (self.pages, position) {
+            let selector = match address {
+                MergeReadContainer::Root { .. } => "root:text.list:start".to_owned(),
+                MergeReadContainer::Dynamic { id, .. } => format!("{}:text.list:start", id.key),
+            };
+            let selector = selector.as_str();
             let length = root.length();
             let offset = self.page_offset(selector, pagination.cursor, length)?;
             return self.text_page(
@@ -1608,7 +1622,7 @@ impl<'a> MergeMaterializedReader<'a> {
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         self.field
-            .ok_or_else(|| read_error("a paged projection answers only a root text list"))?
+            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
             .with_materialized_engine(self.root_kind, read)
     }
 

@@ -247,8 +247,9 @@ rejects.
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
-  A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
-  and stages as `limitExceeded`, never as an untyped error. A paged field is never projected into
+  A projection that crosses one anyway (a device's pending groups merged with pulled ones, or a
+  hosted field whose slot rows a restore or visibility group ended) reads and stages as
+  `limitExceeded`, never as an untyped error. A paged field is never projected into
   its row, so it has no projection bound; its reads are paged.
 
 ### Admission laws

@@ -19,6 +19,8 @@ exclude_globs = [
   "crates/*/src/testkit.rs",
   "crates/storage/src/store/testkit.rs",
   "crates/storage/src/field/corpus.rs",
+  # The drawn text builder the read-cost gates write their documents with, behind `testkit`.
+  "crates/merge/src/regions.rs",
 ]
 exclude_re = [
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate
@@ -27,4 +29,17 @@ exclude_re = [
   # Test-only VM step counter behind `testkit`: only the page-write bench reads it, which the
   # mutants profile drops.
   'replace Driver::vm_steps -> u64 with',
+  # Test-only mark sweep and tree counters: the read-cost gates read them; nothing else does.
+  'replace \+= with \*= in MarkTree::covering',
+  'replace \+= with \*= in MarkSweep<.a>::upcoming',
+  # The treap's heap order needs only a deterministic spread of its marks' priorities: another
+  # mix changes the tree's shape, never what it answers.
+  'in MarkTree::weight',
+  'replace >= with < in MarkTree::join',
+  # A marked page re-derives its winners whenever the insertion changes, and a window whose mark
+  # did not see an insertion can neither open nor close inside that insertion's scalars (its ends
+  # are scalars the mark saw, which the later insertion cannot straddle), so the generation's
+  # changes never change a winner the insertion check had not already re-derived.
+  'replace \+= with \*= in MarkSweep<.a>::advance',
+  'replace != with == in MarkSweep<.a>::advance',
 ]

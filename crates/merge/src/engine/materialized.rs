@@ -185,6 +185,21 @@ impl<'a> Materialized<'a> {
         dormant
     }
 
+    /// Every active text container a create published, by name with its production identity:
+    /// the texts a paged field projects.
+    #[must_use]
+    pub fn texts(self) -> Vec<(&'a str, crate::ContainerId)> {
+        let engine = self.engine;
+        engine
+            .creates
+            .iter()
+            .filter(|(name, record)| {
+                record.kind == ContainerKind::Text && engine.active.contains(name.as_str())
+            })
+            .filter_map(|(name, record)| Some((name.as_str(), record.identity?)))
+            .collect()
+    }
+
     #[must_use]
     pub fn cell(self, container_id: &str) -> Option<Option<MaterializedCellEntry>> {
         let slot = self.slot(container_id, ContainerKind::Cell)?;

@@ -4,6 +4,15 @@ use super::{
     Value, WriteBatch,
 };
 
+/// Who a row is materialized for: a caller, who is answered the typed `limitExceeded` in place of
+/// an inline merge field past a Convex document's bounds, or the store itself, which reads what
+/// it holds so a pull or a commit never stalls on a projection the deployment's order produced.
+#[derive(Clone, Copy)]
+pub(super) enum Reader {
+    Caller,
+    Store,
+}
+
 impl Txn<'_> {
     pub(super) fn materialize_dirty_head_for_row(
         &self,
@@ -212,15 +221,21 @@ impl Txn<'_> {
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        stored: &str,
+        (id, stored): (&str, &str),
+        reader: Reader,
     ) -> Result<String, StorageError> {
         if fields.is_empty() {
             return Ok(stored.to_owned());
         }
         let ids = [id.to_owned()];
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        self.materialize_merge_row_with_manifests(&table.name, fields, id, stored, &manifests)
+        self.materialize_merge_row_with_manifests(
+            &table.name,
+            fields,
+            (id, stored),
+            &manifests,
+            reader,
+        )
     }
 
     pub(super) fn materialize_merge_rows_fields(
@@ -228,6 +243,7 @@ impl Txn<'_> {
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
         docs: &[(String, String)],
+        reader: Reader,
     ) -> Result<Vec<String>, StorageError> {
         if fields.is_empty() {
             return Ok(docs.iter().map(|(_, stored)| stored.clone()).collect());
@@ -239,9 +255,9 @@ impl Txn<'_> {
                 self.materialize_merge_row_with_manifests(
                     &table.name,
                     fields,
-                    id,
-                    stored,
+                    (id, stored),
                     &manifests,
+                    reader,
                 )
             })
             .collect()
@@ -251,9 +267,9 @@ impl Txn<'_> {
         &self,
         table: &str,
         fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        stored: &str,
+        (id, stored): (&str, &str),
         manifests: &super::MergeManifestIndex,
+        reader: Reader,
     ) -> Result<String, StorageError> {
         if fields.is_empty() {
             return Ok(stored.to_owned());
@@ -286,7 +302,12 @@ impl Txn<'_> {
             let value = manifest
                 .map(|manifest| self.merge_repository_value_for_manifest(manifest, field.kind))
                 .transpose()?
-                .flatten();
+                .flatten()
+                .map(|value| match reader {
+                    Reader::Caller => crate::field::Bounds::checked(value),
+                    Reader::Store => Ok(value),
+                })
+                .transpose()?;
             let Some(value) = value else {
                 if !field.optional && map_json_path(&object, &field.field).is_none() {
                     let empty = crate::field::merge_doc_value(&MergeField::default(), field.kind)?;

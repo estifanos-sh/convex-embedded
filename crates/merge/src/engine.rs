@@ -52,9 +52,11 @@ mod text_cursor;
 mod text_keys;
 mod text_mark_index;
 mod text_mark_slot;
+mod text_mark_tree;
 mod text_marks;
 mod text_order;
 mod text_scalars;
+mod text_walk;
 #[cfg(any(test, feature = "testkit"))]
 mod text_work;
 pub use text_cursor::TextCursor;
@@ -431,6 +433,9 @@ pub struct Engine {
     skipped: PersistentMap<String, OpRef>,
     slots: PersistentMap<String, Slot>,
     creates: PersistentMap<String, CreateRecord>,
+    /// Each bound create's name by its production identity, so a read resolves a container token
+    /// without scanning every create.
+    container_names: PersistentMap<crate::ContainerId, String>,
     op_container: PersistentMap<String, String>,
     references: PersistentMap<String, PersistentSet<OpKey>>,
     active: PersistentSet<String>,
@@ -491,6 +496,7 @@ impl Engine {
             skipped: PersistentMap::new(),
             slots: PersistentMap::new(),
             creates: PersistentMap::new(),
+            container_names: PersistentMap::new(),
             op_container: PersistentMap::new(),
             references: PersistentMap::new(),
             active: PersistentSet::new(),

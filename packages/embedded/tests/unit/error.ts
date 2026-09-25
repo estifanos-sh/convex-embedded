@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { expect, test } from "vitest";
 
 import {
@@ -45,6 +46,18 @@ test("does not infer indeterminate outcomes from diagnostic text or ordinary sto
       name: "ConvexEmbeddedError",
     },
   );
+});
+
+test("a store's admission refusal surfaces as the deployment's typed refusal", () => {
+  const refused = storageError(
+    new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused limitExceeded"),
+  );
+  expect(refused).toBeInstanceOf(ConvexError);
+  expect(refused).toMatchObject({
+    data: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
+  });
+  const unknown = new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused ???");
+  expect(storageError(unknown)).toBe(unknown);
 });
 
 test("recognizes only the typed remote commit uncertainty category", () => {

@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
+import { api } from "../../src/component/_generated/api";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { bytesHash } from "../../src/lib/hash";
 import type { ContextLeaf } from "../../src/merge/clock";
@@ -211,7 +212,7 @@ const keys = (from: number, to: number): AuthoredOperation[] =>
     value: { kind: "string" as const, value: "v" },
   }));
 
-async function effect(authored: Frame, id: string): Promise<MergeEffect> {
+async function effect(authored: Frame, id: string, paged = false): Promise<MergeEffect> {
   const payload = authored.bytes.slice().buffer;
   const hash = await bytesHash(payload);
   return {
@@ -219,16 +220,16 @@ async function effect(authored: Frame, id: string): Promise<MergeEffect> {
     actorId: authored.group.actorId,
     ...at,
     kind: "doc",
-    paged: false,
+    paged,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
   };
 }
 
-async function push(host: Host, authored: Frame, id: string): Promise<string> {
+async function push(host: Host, authored: Frame, id: string, paged = false): Promise<string> {
   try {
-    const pushed = await host.push([await effect(authored, id)]);
+    const pushed = await host.push([await effect(authored, id, paged)]);
     return pushed.result.outcome;
   } catch (error) {
     if (!(error instanceof ConvexError)) throw error;
@@ -293,6 +294,67 @@ describe("a push whose field would project past a Convex document's bounds is re
     ).toBe(groups);
     const fits = frame(ACTOR, counter, leaves, keys(1_020, 1_024));
     expect(await push(host, fits, "limit:fits")).toBe("applied");
+  }, 120_000);
+
+  /** Push `groups` in order as one actor's chain, each answered by its outcome. */
+  async function chain(
+    host: Host,
+    groups: ReadonlyArray<(counter: bigint) => AuthoredOperation[]>,
+    paged = false,
+  ): Promise<string[]> {
+    const leaves: ContextLeaf[] = [];
+    const outcomes: string[] = [];
+    for (const [index, operations] of groups.entries()) {
+      const counter = BigInt(index);
+      const authored = frame(ACTOR, counter, leaves, operations(counter));
+      const outcome = await push(host, authored, `chain:${index}`, paged);
+      outcomes.push(outcome);
+      if (outcome !== "applied") break;
+      leaves.splice(0, leaves.length, { actor: ACTOR, counter, height: counter + 1n });
+    }
+    return outcomes;
+  }
+
+  const batches = (to: number) =>
+    Array.from(
+      { length: Math.ceil(to / 204) },
+      (_, index) => () => keys(index * 204, Math.min(to, (index + 1) * 204)),
+    );
+
+  // A visibility group ends a field's slot rows, so nothing bounds its pushes from above and the
+  // push past the key bound lands; the row projection still answers the typed refusal.
+  test("a field past a bound its slot rows no longer record reads as limitExceeded", async () => {
+    const host = new Host();
+    const shown = (): AuthoredOperation[] => [
+      {
+        type: "groupVisibilityAssign",
+        groupId: operationId(ACTOR, 0n, 0).slice(0, 24),
+        visible: true,
+      },
+    ];
+    const outcomes = await chain(host, [
+      batches(204)[0] ?? (() => []),
+      shown,
+      ...batches(1_025).slice(1),
+    ]);
+    expect(outcomes.every((outcome) => outcome === "applied")).toBe(true);
+    expect(await slotted(host)).toBe(false);
+    await expect(
+      host.convex.query(api.protocol.materialize, {
+        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError &&
+        error.data.code === "EMBEDDED_INADMISSIBLE" &&
+        error.data.refusal === "limitExceeded",
+    );
+  }, 120_000);
+
+  test("a paged field is never projected into its row, so no projection bound refuses it", async () => {
+    const outcomes = await chain(new Host(), batches(2_048), true);
+    expect(outcomes.every((outcome) => outcome === "applied")).toBe(true);
+    expect(outcomes).toHaveLength(Math.ceil(2_048 / 204));
   }, 120_000);
 });
 

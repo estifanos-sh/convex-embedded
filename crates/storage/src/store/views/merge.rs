@@ -336,6 +336,7 @@ impl ProjectedValue<'_> {
             txn.merge_forked_field(at.table, at.row_id, definition, ops, &replica_id)?
                 .map(|doc| {
                     crate::field::merge_doc_value(&doc, definition.kind)
+                        .and_then(crate::field::Bounds::checked)
                         .map(crate::types::MergeProjectedValue::decode)
                 })
                 .transpose()
@@ -442,16 +443,22 @@ impl Materialized<'_> {
                     ));
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
-                // A root text listed from its start is answered from its paged projection when one
-                // describes this exact version; any refusal — a stale, missing or corrupt page, a
-                // mark naming a container — falls back to hydrating the field.
-                if crate::store::projection::paged_reads()
-                    && requests
-                        .iter()
-                        .all(crate::field::MergeMaterializedReadRequest::projectable)
+                // A text listed from its start, or read by scalar, is answered from its paged
+                // projection when one describes this exact version; any refusal — a stale, missing
+                // or corrupt page, a mark naming a container — falls back to hydrating the field.
+                let texts = requests
+                    .iter()
+                    .map(|request| request.projected(scope))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|texts| texts.windows(2).all(|pair| pair[0] == pair[1]));
+                if let Some(&text) = texts
+                    .as_ref()
+                    .and_then(|texts| texts.first())
+                    .filter(|_| crate::store::projection::paged_reads())
                 {
-                    if let Some(root) = txn.merge_projection_root(&manifest)? {
-                        let store = crate::store::projection::StoredPages::new(txn, &manifest);
+                    if let Some(root) = txn.merge_projection_root(&manifest, text)? {
+                        let store =
+                            crate::store::projection::StoredPages::new(txn, &manifest, text);
                         let reader = crate::field::MergeMaterializedReader::paged(
                             &root,
                             &store,
