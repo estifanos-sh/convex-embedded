@@ -44,7 +44,9 @@ export const browserProject = {
       enabled: true,
       headless: true,
       instances: [{ browser: "chromium" }],
-      provider: playwright() as never,
+      // The memory gates collect before they sample: a closed store's napi wrappers keep their
+      // few bytes of Rust state until the JS collector finalizes them.
+      provider: playwright({ launchOptions: { args: ["--js-flags=--expose-gc"] } }) as never,
     },
     fileParallelism: false,
     include: [

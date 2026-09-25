@@ -84,12 +84,19 @@ describe("release WASM memory", () => {
 /**
  * Counted gates on the `--testkit` artifact, whose counting allocator reports every thread's live
  * heap bytes. A leak in a browser store is permanent: linear memory grows and is never returned.
+ * Samples follow a full JS collection, so a napi wrapper awaiting finalization is not counted as
+ * retained; `close` itself must release the store, leaving only those wrappers. Linear memory is
+ * judged by its plateau, never by its size after a fixed cycle: where the allocator's first pages
+ * settle moves with the static data's layout, so a few bytes of rodata can add a page early, but a
+ * leak keeps adding them.
  */
 describe("testkit WASM heap", () => {
-  const CYCLES = 8;
+  const CYCLES = 32;
+  const SETTLED = 16;
   const GROUPS = 50;
   const WATCHES = 200;
-  const LIVE_SLACK = 16 * 1024;
+  /** What a closed store's napi wrappers hold until they are finalized. */
+  const WRAPPERS = 1024;
 
   test("a store opened and closed again in one instance leaves nothing behind", async () => {
     const samples = await inWorker<CycleSample[]>({
@@ -100,15 +107,23 @@ describe("testkit WASM heap", () => {
     });
     console.info("testkit WASM open/close cycles", JSON.stringify(samples));
     expect(samples).toHaveLength(CYCLES);
-    const [, second] = samples;
-    const last = samples.at(-1);
-    if (second === undefined || last === undefined) throw new Error("no cycle samples");
-    expect(last.liveBytes - second.liveBytes, "live heap growth after cycle 2").toBeLessThanOrEqual(
-      LIVE_SLACK,
-    );
-    expect(last.linearBytes, "linear memory after the last cycle").toBeLessThanOrEqual(
-      second.linearBytes + 64 * 1024,
-    );
+    const settled = samples[CYCLES - SETTLED - 1];
+    if (settled === undefined) throw new Error("no settled cycle sample");
+    const later = samples.slice(CYCLES - SETTLED);
+    expect(
+      later.map((sample) => sample.liveBytes - settled.liveBytes),
+      "live heap growth over the last cycles",
+    ).toEqual(later.map(() => 0));
+    expect(
+      later.map((sample) => sample.linearBytes - settled.linearBytes),
+      "linear memory growth over the last cycles",
+    ).toEqual(later.map(() => 0));
+    expect(
+      samples
+        .map((sample) => sample.closedBytes - sample.liveBytes)
+        .filter((awaiting) => awaiting > WRAPPERS),
+      "bytes a closed store holds until its wrappers are collected",
+    ).toEqual([]);
   }, 180_000);
 
   test("a watched query subscribed and stopped returns the heap to its baseline", async () => {
@@ -119,9 +134,11 @@ describe("testkit WASM heap", () => {
       storageId: `watch-${crypto.randomUUID()}`,
     });
     console.info("testkit WASM watch cycles", JSON.stringify(sample));
-    expect(sample.liveBytes - sample.baselineBytes, "live heap growth").toBeLessThanOrEqual(
-      LIVE_SLACK,
-    );
+    expect(sample.liveBytes - sample.baselineBytes, "live heap growth").toBeLessThanOrEqual(0);
+    expect(
+      sample.linearBytes - sample.settledLinearBytes,
+      "linear memory growth over the second half",
+    ).toBe(0);
   }, 180_000);
 });
 

@@ -49,13 +49,19 @@ interface WatchRequest {
 
 export interface CycleSample {
   linearBytes: number;
+  /** Live heap bytes after a full collection. */
   liveBytes: number;
+  /** Live heap bytes as `close` resolved, before any collection. */
+  closedBytes: number;
 }
 
 export interface WatchSample {
   baselineBytes: number;
   liveBytes: number;
   peakBytes: number;
+  /** Linear memory after the first half of the cycles, and after all of them. */
+  settledLinearBytes: number;
+  linearBytes: number;
 }
 
 type Request = CandidateRequest | CyclesRequest | MemoryRequest | SeedRequest | WatchRequest;
@@ -107,6 +113,19 @@ class Heap {
 }
 
 /**
+ * A full JS collection, so every napi wrapper a closed store or stopped watch left unreachable is
+ * finalized and its Rust side freed before the heap is read. The browser lane exposes `gc`.
+ */
+async function collect(): Promise<void> {
+  const gc: unknown = Reflect.get(globalThis, "gc");
+  if (typeof gc !== "function") throw new Error("the memory gates need --js-flags=--expose-gc");
+  for (let pass = 0; pass < 2; pass += 1) {
+    Reflect.apply(gc, globalThis, []);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/**
  * One artifact over one OPFS root opens the same store `cycles` times, writes `groups` commits,
  * and closes it. Linear memory never shrinks, so whatever a cycle leaves behind in the instance
  * every later cycle adds to; each sample is taken with the store closed.
@@ -146,7 +165,13 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
       } finally {
         await store.close();
       }
-      samples.push({ linearBytes: memory.buffer.byteLength, liveBytes: heap.read().live });
+      const closedBytes = heap.read().live;
+      await collect();
+      samples.push({
+        linearBytes: memory.buffer.byteLength,
+        liveBytes: heap.read().live,
+        closedBytes,
+      });
     }
     return samples;
   } finally {
@@ -158,6 +183,7 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
 
 /** A watched query subscribed until its first result, then stopped, `cycles` times over. */
 async function watch(request: WatchRequest): Promise<WatchSample> {
+  const capture = installMemoryCapture();
   const { modules, storeSchema } = await loadWorkerFixture();
   const state = await openWithSchema(request.storageId, storeSchema, modules, testkitWasm());
   try {
@@ -173,12 +199,26 @@ async function watch(request: WatchRequest): Promise<WatchSample> {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     };
+    const { memory } = capture.read();
     for (let warm = 0; warm < 8; warm += 1) await once();
+    await collect();
     const baseline = heap.read();
-    for (let cycle = 0; cycle < request.cycles; cycle += 1) await once();
+    const half = Math.floor(request.cycles / 2);
+    for (let cycle = 0; cycle < half; cycle += 1) await once();
+    await collect();
+    const settledLinearBytes = memory.buffer.byteLength;
+    for (let cycle = half; cycle < request.cycles; cycle += 1) await once();
+    await collect();
     const after = heap.read();
-    return { baselineBytes: baseline.live, liveBytes: after.live, peakBytes: after.peak };
+    return {
+      baselineBytes: baseline.live,
+      liveBytes: after.live,
+      peakBytes: after.peak,
+      settledLinearBytes,
+      linearBytes: memory.buffer.byteLength,
+    };
   } finally {
+    capture.restore();
     await close(state);
   }
 }
