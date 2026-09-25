@@ -284,6 +284,7 @@ impl FieldCut {
             clear: false,
             hash: Some(merge::bytes::hex(&Sha256::digest(&self.state))),
             bytes: Some(self.state.clone()),
+            recovery: true,
         }
     }
 }

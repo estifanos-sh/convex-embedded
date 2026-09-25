@@ -346,10 +346,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None, recovery: false }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None, recovery: false }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -369,10 +369,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\"), recovery: false }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\"), recovery: false }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -463,7 +463,7 @@
         "error": "unknown field `epoch`, expected one of `table`, `id`, `field`, `kind`, `clear`, `bytes`, `hash`"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None, recovery: false }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {

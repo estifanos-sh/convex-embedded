@@ -657,6 +657,34 @@ fn documents_merge_store(name: &str) -> Arc<storage::EmbeddedStore> {
     store
 }
 
+/// The first group of `srv1`'s body, authored on a replica that learned the row from a pull, so
+/// it names the field's canonical lineage.
+fn minted_initial(name: &str) -> Vec<u8> {
+    let mint = documents_merge_store(name);
+    mint.remote()
+        .page()
+        .write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = mint
+        .id()
+        .local()
+        .read("documents", "srv1")
+        .unwrap()
+        .unwrap();
+    storage::testkit::intent_write(
+        &mint,
+        &storage::FieldAt::new("documents", &local_id, "body"),
+        storage::MergeFieldKind::Text,
+        &storage::MergeOperation::TextSplice {
+            index: 0,
+            delete: 0,
+            insert: "hi".to_owned(),
+        },
+        1,
+    )
+    .unwrap()
+}
+
 fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "documents:read:{}".to_owned(),
@@ -1023,19 +1051,7 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
         .page()
         .write(&documents_page_write("srv1"))
         .unwrap();
-    let mint = documents_merge_store(&format!("{name}-mint"));
-    let payload = storage::testkit::intent_write(
-        &mint,
-        &storage::FieldAt::new("documents", "seed", "body"),
-        storage::MergeFieldKind::Text,
-        &storage::MergeOperation::TextSplice {
-            index: 0,
-            delete: 0,
-            insert: "hi".to_owned(),
-        },
-        1,
-    )
-    .unwrap();
+    let payload = minted_initial(&format!("{name}-mint"));
     store
         .remote()
         .page()

@@ -1287,16 +1287,19 @@ fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
     store
         .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
         .unwrap();
-    commit(
-        &store,
-        WriteBatch {
-            fresh_ids: vec![RowKey {
-                table: "notes".into(),
-                document_id: "n1".into(),
-            }],
-            ..note_write(&store, r#"{"body":{},"title":"draft"}"#)
-        },
-    );
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                fresh_ids: vec![RowKey {
+                    table: "notes".into(),
+                    document_id: "n1".into(),
+                }],
+                ..note_write(&store, r#"{"body":{},"title":"draft"}"#)
+            },
+            &inserting("m-n1"),
+        )
+        .unwrap();
     store
         .id()
         .write(&IdMapping {

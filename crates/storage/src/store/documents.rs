@@ -696,6 +696,59 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// A revision's snapshot restores only as a consistent cut of history this store holds for
+    /// its field at the snapshot's epoch: what the store does not hold, it cannot vouch for.
+    fn merge_restore_certify(
+        &self,
+        restore: &crate::types::MergeRestore,
+    ) -> Result<(), StorageError> {
+        let snapshot = crate::field::Snapshot::decode(restore_checkpoint(restore)?)?;
+        let Some(epoch) = snapshot.epoch()? else {
+            return Ok(());
+        };
+        snapshot.certify(&self.merge_held_frames(&restore.at(), restore.kind, epoch)?)
+    }
+
+    /// Every group this store holds for the field at `epoch` — its checkpoint's and every effect's
+    /// but a rejected one's — by group id.
+    fn merge_held_frames(
+        &self,
+        at: &FieldAt<'_>,
+        kind: crate::types::MergeFieldKind,
+        epoch: i64,
+    ) -> Result<FxHashMap<String, Vec<u8>>, StorageError> {
+        let mut held = FxHashMap::default();
+        let mut hold = |bytes: &[u8]| {
+            let refused = |error: merge::WireError| StorageError::Inadmissible(error.refusal());
+            for frame in merge::Update::decode(bytes).map_err(refused)?.frames() {
+                held.insert(
+                    merge::decode_group(frame).map_err(refused)?.id,
+                    frame.to_vec(),
+                );
+            }
+            Ok::<_, StorageError>(())
+        };
+        if let Some(checkpoint) = self.merge_checkpoint_read(at, epoch)? {
+            if !checkpoint.bytes.is_empty() {
+                hold(&checkpoint.bytes)?;
+            }
+        }
+        let mut after = None;
+        loop {
+            let page =
+                self.merge_effect_epoch_page_read(at, epoch, kind, after.as_ref(), READ_CAP)?;
+            for effect in &page.entries {
+                if effect.status != crate::types::MergeEffectStatus::Rejected {
+                    hold(&effect.payload)?;
+                }
+            }
+            if page.is_done {
+                return Ok(held);
+            }
+            after = page.cursor;
+        }
+    }
+
     fn merge_restore(
         &self,
         restore: &crate::types::MergeRestore,
@@ -704,6 +757,9 @@ impl Txn<'_> {
         self.restore_declared(restore)?;
         if restore.clear {
             return self.merge_restore_clear(restore);
+        }
+        if !restore.recovery {
+            self.merge_restore_certify(restore)?;
         }
         let existing = self.merge_manifest_read(&restore.at())?;
         let before = existing
@@ -829,6 +885,7 @@ impl Txn<'_> {
                 clear: true,
                 bytes: None,
                 hash: None,
+                recovery: false,
             })?;
             cleared += 1;
         }

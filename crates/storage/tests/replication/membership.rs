@@ -538,9 +538,13 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
                         insert: text.into(),
                     },
                 }],
+                fresh_ids: vec![RowKey {
+                    table: "issues".into(),
+                    document_id: "source".into(),
+                }],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &inserting("m-source"),
         )
         .unwrap();
     // A checkpoint is the whole field, not one effect: the store's own materialization is what a

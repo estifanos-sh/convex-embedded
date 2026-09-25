@@ -57,9 +57,15 @@ fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
             WriteBatch {
                 doc_writes,
                 merge_ops,
+                fresh_ids: (0..count)
+                    .map(|i| RowKey {
+                        table: "issues".into(),
+                        document_id: format!("doc{i:05}"),
+                    })
+                    .collect(),
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &inserting("m-seed"),
         )
         .unwrap();
 }

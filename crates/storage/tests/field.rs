@@ -21,5 +21,7 @@ mod reference;
 mod rejection;
 #[path = "field/repository.rs"]
 mod repository;
+#[path = "field/restore.rs"]
+mod restore;
 #[path = "field/token.rs"]
 mod token;

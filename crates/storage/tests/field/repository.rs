@@ -96,7 +96,7 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
                 fresh_ids: vec![row],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &support::inserting("m-insert-splice"),
         )
         .expect("commit an insert and a splice in one batch");
 
@@ -158,7 +158,7 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
                 fresh_ids: vec![row],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &support::inserting("m-two-splices"),
         )
         .expect("commit two splices on the first collaborative write");
 
@@ -172,6 +172,68 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
         document_body(&store, "read the twice-spliced row"),
         serde_json::json!("hello first second")
     );
+}
+
+fn splice_batch(fresh: bool) -> WriteBatch {
+    let row = RowKey {
+        table: "issues".to_owned(),
+        document_id: "row-1".to_owned(),
+    };
+    WriteBatch {
+        doc_writes: vec![DocWrite {
+            table: "issues".to_owned(),
+            id: "row-1".to_owned(),
+            data: r#"{"body":"x","title":"draft"}"#.to_owned(),
+            cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+            creation_time: 1.0,
+        }],
+        merge_ops: vec![MergeOp {
+            row: row.clone(),
+            field: "body".to_owned(),
+            seed: None,
+            operation: MergeOperation::TextSplice {
+                index: 0,
+                delete: 0,
+                insert: "x".to_owned(),
+            },
+        }],
+        fresh_ids: if fresh { vec![row] } else { Vec::new() },
+        ..WriteBatch::default()
+    }
+}
+
+/// A field neither this replica's insert nor a pull disclosed has no canonical lineage, and a
+/// group written there would name no field every deployment admits: the commit refuses it
+/// before anything lands, whether the row is written fresh without its inserting mutation or
+/// updated without ever having been learned.
+#[test]
+fn a_commit_on_a_field_whose_lineage_is_pending_is_refused_and_lands_nothing() {
+    for fresh in [true, false] {
+        let path = storage::testkit::Scratch::path(&format!("merge_lineage_pending_{fresh}.db"));
+        let store = document_store(&path, MergeFieldKind::Text);
+        let refused = store
+            .doc()
+            .commit(splice_batch(fresh), &CommitOptions::default());
+        assert!(
+            matches!(
+                &refused,
+                Err(error @ storage::StorageError::LineagePending(_))
+                    if error.code() == "EMBEDDED_LINEAGE_PENDING"
+            ),
+            "fresh={fresh}: {refused:?}",
+        );
+        assert_eq!(store.doc().read("issues", "row-1").expect("read"), None);
+        assert!(!store
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .has_pending()
+            .expect("read the field"));
+        let inserted = store
+            .doc()
+            .commit(splice_batch(true), &support::inserting("m-1"))
+            .expect("the inserting mutation discloses the field's lineage");
+        assert_eq!(inserted.merge_ops.len(), 1);
+    }
 }
 
 fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
@@ -201,6 +263,10 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
 }
 
 fn seed_text_document(store: &EmbeddedStore) {
+    let row = RowKey {
+        table: "issues".to_owned(),
+        document_id: "row-1".to_owned(),
+    };
     store
         .doc()
         .commit(
@@ -213,10 +279,7 @@ fn seed_text_document(store: &EmbeddedStore) {
                     creation_time: 1.0,
                 }],
                 merge_ops: vec![MergeOp {
-                    row: RowKey {
-                        table: "issues".to_owned(),
-                        document_id: "row-1".to_owned(),
-                    },
+                    row: row.clone(),
                     field: "body".to_owned(),
                     seed: None,
                     operation: MergeOperation::TextSplice {
@@ -225,9 +288,10 @@ fn seed_text_document(store: &EmbeddedStore) {
                         insert: "history".to_owned(),
                     },
                 }],
+                fresh_ids: vec![row],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &support::inserting("m-seed"),
         )
         .expect("commit seed document");
 }

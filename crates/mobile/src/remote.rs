@@ -415,19 +415,20 @@ mod tests {
                     store
                         .setup(&storage::testkit::schema())
                         .expect("test schema should install");
-                    storage::testkit::intent_apply(
+                    storage::testkit::manifest_write(
                         store,
-                        &storage::MergeRepositoryIntent {
-                            effect_id: "seed".to_owned(),
-                            actor_id: storage::SEED_ACTOR_ID.to_owned(),
+                        &storage::MergeFieldManifest {
                             table: "issues".to_owned(),
                             row_id: "row-1".to_owned(),
                             field: "body".to_owned(),
                             kind: storage::MergeFieldKind::Text,
-                            intent: storage::MergeRepositoryIntentKind::Initializer {
-                                value: serde_json::json!("hello"),
-                            },
-                            created_time: 1,
+                            epoch: 0,
+                            version: 1,
+                            frontier: Vec::new(),
+                            accepted_frontier: Vec::new(),
+                            accepted_cursor: None,
+                            checkpoint: None,
+                            held: true,
                         },
                     )
                     .is_ok()

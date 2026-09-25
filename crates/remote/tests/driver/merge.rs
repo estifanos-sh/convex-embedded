@@ -412,19 +412,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         .unwrap()
         .to_owned();
 
-    let mint = documents_merge_store("remote-merge-rebase-mint.db");
-    let initial_payload = storage::testkit::intent_write(
-        &mint,
-        &storage::FieldAt::new("documents", "seed", "body"),
-        storage::MergeFieldKind::Text,
-        &storage::MergeOperation::TextSplice {
-            index: 0,
-            delete: 0,
-            insert: "hi".to_owned(),
-        },
-        1,
-    )
-    .unwrap();
+    let initial_payload = minted_initial("remote-merge-rebase-mint.db");
     let pending = storage::testkit::intent_apply(
         &store,
         &storage::MergeRepositoryIntent {
@@ -612,19 +600,7 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         .unwrap()
         .to_owned();
 
-    let mint = documents_merge_store("remote-merge-applied-replay-mint.db");
-    let initial_payload = storage::testkit::intent_write(
-        &mint,
-        &storage::FieldAt::new("documents", "seed", "body"),
-        storage::MergeFieldKind::Text,
-        &storage::MergeOperation::TextSplice {
-            index: 0,
-            delete: 0,
-            insert: "hi".to_owned(),
-        },
-        1,
-    )
-    .unwrap();
+    let initial_payload = minted_initial("remote-merge-applied-replay-mint.db");
     store
         .remote()
         .page()

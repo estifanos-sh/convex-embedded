@@ -208,6 +208,19 @@ impl Txn<'_> {
                 "merge effect page epoch does not match its manifest".to_owned(),
             ));
         }
+        self.merge_effect_epoch_page_read(at, epoch, manifest.kind, after, limit)
+    }
+
+    /// The field's effects at `epoch`, current or ended, in append order, `limit` per page after
+    /// `after`; every one must be of `kind`.
+    pub(super) fn merge_effect_epoch_page_read(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        kind: crate::types::MergeFieldKind,
+        after: Option<&crate::types::MergeEffectCursor>,
+        limit: usize,
+    ) -> Result<crate::types::MergeEffectPage, StorageError> {
         let mut entries = Vec::with_capacity(limit.saturating_add(1));
         self.driver.run_rows(
             sql::merge_state::READ_EFFECTS,
@@ -224,7 +237,7 @@ impl Txn<'_> {
             ],
             |row| {
                 let effect = effect_record(row, at, epoch)?;
-                if effect.kind != manifest.kind {
+                if effect.kind != kind {
                     return Err(StorageError::Unsatisfiable(
                         "merge effect repository kind does not match its manifest".to_owned(),
                     ));

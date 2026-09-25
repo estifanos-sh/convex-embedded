@@ -658,6 +658,10 @@ pub struct MergeRestore {
     pub clear: bool,
     pub bytes: Option<Vec<u8>>,
     pub hash: Option<String>,
+    /// A field cut reinstated by recovery, certified by the history the cut itself carries. Every
+    /// other restore is a revision's, and reinstates only a consistent cut of history the field
+    /// holds; no binding can ask for a recovery.
+    pub recovery: bool,
 }
 
 impl MergeRestore {
@@ -709,6 +713,7 @@ impl<'de> Deserialize<'de> for MergeRestore {
             clear: wire.clear,
             bytes: wire.bytes,
             hash: wire.hash,
+            recovery: false,
         })
     }
 }

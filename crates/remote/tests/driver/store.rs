@@ -70,19 +70,20 @@ async fn a_job_the_host_never_ran_fails_instead_of_hanging() {
 }
 
 fn seed_text_field(store: &EmbeddedStore) {
-    let _ = storage::testkit::intent_apply(
+    let _ = storage::testkit::manifest_write(
         store,
-        &storage::MergeRepositoryIntent {
-            effect_id: "seed".to_owned(),
-            actor_id: storage::SEED_ACTOR_ID.to_owned(),
+        &storage::MergeFieldManifest {
             table: "issues".to_owned(),
             row_id: "row-1".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            intent: storage::MergeRepositoryIntentKind::Initializer {
-                value: serde_json::json!("hello"),
-            },
-            created_time: 1,
+            epoch: 0,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: None,
+            checkpoint: None,
+            held: true,
         },
     )
     .expect("test field repository should initialize");

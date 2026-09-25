@@ -307,17 +307,14 @@ impl Txn<'_> {
     }
 
     /// The canonical lineage key every group of the field names: the recorded one, else the one
-    /// its first write will record, derived without recording it. A field whose lineage no pull
-    /// has disclosed is unscoped: what it holds names no field, and no deployment admits it.
+    /// its first write will record, derived without recording it. A field neither this replica's
+    /// insert nor a pull disclosed is `LineagePending`: nothing is written or read under a key no
+    /// deployment would admit.
     pub(super) fn merge_lineage_key(&self, at: &FieldAt<'_>) -> Result<[u8; 32], StorageError> {
         if let Some(record) = self.lineage_record_read(at)? {
             return Ok(record.scope.lineage_key);
         }
-        match self.lineage_derive(at) {
-            Ok(lineage) => Ok(lineage.key()),
-            Err(StorageError::LineagePending(_)) => Ok([0; 32]),
-            Err(error) => Err(error),
-        }
+        Ok(self.lineage_derive(at)?.key())
     }
 
     fn lineage_derive(&self, at: &FieldAt<'_>) -> Result<FieldLineage, StorageError> {

@@ -183,9 +183,13 @@ fn create(store: &EmbeddedStore, row: &str) {
                     cols: vec![],
                     creation_time: store.clock().read().unwrap(),
                 }],
+                fresh_ids: vec![RowKey {
+                    table: "issues".into(),
+                    document_id: row.into(),
+                }],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &inserting(format!("create-{row}")),
         )
         .unwrap();
 }

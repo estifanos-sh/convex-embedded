@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
+use sha2::Digest;
 use storage::{
     ColValue, CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeOp, MergeOperation, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeRestore, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RowKey, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 fn store() -> EmbeddedStore {
@@ -48,7 +49,7 @@ fn store() -> EmbeddedStore {
                 }],
                 ..WriteBatch::default()
             },
-            &CommitOptions::default(),
+            &crate::support::inserting("m-insert"),
         )
         .expect("insert the row");
     store
@@ -192,4 +193,61 @@ fn a_rejected_groups_contributions_leave_every_listing() {
     assert_eq!(after["total"], "1");
     assert_eq!(groups(&after), vec![kept]);
     assert_eq!(after["page"][0]["disposition"], "current");
+}
+
+/// A rejected group is not the field's history, so a revision whose snapshot still holds it cannot
+/// be restored: the store refuses it as `unadmitted` and the field stands as it was.
+#[test]
+fn a_snapshot_holding_a_rejected_group_is_refused() {
+    let store = store();
+    title(&store, "kept", "kept");
+    let (_, commit_seq) = title(&store, "refused", "refused");
+    let snapshot = store
+        .merge()
+        .materialization()
+        .read("issues", "row-1", &[])
+        .expect("snapshot")
+        .into_iter()
+        .find(|value| value.field == "body")
+        .expect("body")
+        .bytes;
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "refused".to_owned(),
+            expected_commit_seq: commit_seq,
+            now_ms: 20,
+            outcome: RemoteSettlementOutcome::Rejected {
+                rejection: storage::Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            },
+        })
+        .expect("settle the refused group rejected");
+    let before = listing(&store);
+    let refused = store.doc().commit(
+        WriteBatch {
+            merge_restores: vec![MergeRestore {
+                row: RowKey {
+                    table: "issues".to_owned(),
+                    document_id: "row-1".to_owned(),
+                },
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+                clear: false,
+                hash: Some(merge::bytes::hex(&sha2::Sha256::digest(&snapshot))),
+                bytes: Some(snapshot),
+                recovery: false,
+            }],
+            ..WriteBatch::default()
+        },
+        &CommitOptions::default(),
+    );
+    assert!(
+        matches!(&refused, Err(StorageError::Inadmissible(refusal)) if refusal.code() == "unadmitted"),
+        "{refused:?}",
+    );
+    assert_eq!(listing(&store), before);
 }

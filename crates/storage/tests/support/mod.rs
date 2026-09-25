@@ -357,6 +357,23 @@ pub(crate) fn existing_options(
     .expect("existing commit options decode")
 }
 
+/// A local commit under `mutation_id`: the rows it inserts carry that insert's provenance, and so
+/// their collaborative fields their canonical lineage.
+pub(crate) fn inserting(mutation_id: impl Into<String>) -> CommitOptions {
+    CommitOptions::decode(
+        None,
+        Some(mutation_id.into()),
+        Some("issues:create".to_owned()),
+        Some("{}".to_owned()),
+        Some("null".to_owned()),
+        None,
+        None,
+        true,
+        true,
+    )
+    .expect("inserting commit options decode")
+}
+
 pub(crate) fn terminal_options(
     call: MutationCall,
     result: impl Into<String>,
