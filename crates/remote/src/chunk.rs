@@ -296,6 +296,45 @@ mod tests {
         assert!(error.to_string().contains("input limit"));
     }
 
+    /// Each ceiling admits exactly its own size: a frame, an assembly and a part count at the
+    /// limit are judged on their content, never refused as over it.
+    #[test]
+    fn a_raw_frame_at_the_message_ceiling_is_not_over_it() {
+        let mut decoder = TransitionChunkDecoder::new();
+        let error = decoder.accept(&"a".repeat(MESSAGE_BYTES)).unwrap_err();
+        assert!(!error.to_string().contains("input limit"));
+    }
+
+    #[test]
+    fn chunks_assembling_to_the_message_ceiling_are_not_over_it() {
+        let mut decoder = TransitionChunkDecoder::new();
+        let half = "a".repeat(MESSAGE_BYTES / 2);
+        decoder.accept(&chunk_frame(&half, 0, 3, "t1")).unwrap();
+        decoder.accept(&chunk_frame(&half, 1, 3, "t1")).unwrap();
+        let error = decoder.accept(&chunk_frame("", 2, 3, "t1")).unwrap_err();
+        assert!(!error.to_string().contains("input limit"));
+    }
+
+    #[test]
+    fn two_small_chunks_sum_their_sizes() {
+        let mut decoder = TransitionChunkDecoder::new();
+        let part = "a".repeat(5_000);
+        decoder.accept(&chunk_frame(&part, 0, 3, "t1")).unwrap();
+        assert!(decoder
+            .accept(&chunk_frame(&part, 1, 3, "t1"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn the_largest_part_count_is_admitted() {
+        let mut decoder = TransitionChunkDecoder::new();
+        assert!(decoder
+            .accept(&chunk_frame("a", 0, TOTAL_PARTS, "t1"))
+            .unwrap()
+            .is_none());
+    }
+
     #[test]
     fn a_rejected_chunk_leaves_nothing_behind_for_the_next_sequence() {
         let frame = transition_frame();
