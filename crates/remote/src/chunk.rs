@@ -59,7 +59,7 @@ impl TransitionChunkDecoder {
 
     fn decode(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
         if raw.len() > MESSAGE_BYTES {
-            return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
+            return Err(RemoteError::protocol(INPUT_LIMIT));
         }
         match decode_frame(raw)? {
             SyncServerMessage::TransitionChunk {
@@ -83,8 +83,7 @@ impl TransitionChunkDecoder {
         transition_id: &str,
     ) -> RemoteResult<Option<ServerMessage>> {
         let next_part = self.pending.as_ref().map_or(Ok(0), |pending| {
-            u32::try_from(pending.parts.len())
-                .map_err(|_| RemoteError::Protocol(INPUT_LIMIT.to_owned()))
+            u32::try_from(pending.parts.len()).map_err(|_| RemoteError::protocol(INPUT_LIMIT))
         })?;
         let continues = self.pending.as_ref().is_none_or(|pending| {
             pending.total_parts == total_parts && pending.transition_id == transition_id
@@ -97,7 +96,7 @@ impl TransitionChunkDecoder {
             )));
         }
         if total_parts > TOTAL_PARTS {
-            return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
+            return Err(RemoteError::protocol(INPUT_LIMIT));
         }
         let pending = self.pending.get_or_insert_with(|| Pending {
             bytes: 0,
@@ -106,7 +105,7 @@ impl TransitionChunkDecoder {
             transition_id: transition_id.to_owned(),
         });
         if pending.bytes + chunk.len() > MESSAGE_BYTES {
-            return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
+            return Err(RemoteError::protocol(INPUT_LIMIT));
         }
         pending.bytes += chunk.len();
         pending.parts.push(chunk);

@@ -242,9 +242,7 @@ impl PushLane {
                 Ok(None)
             }
             Err(oneshot::error::TryRecvError::Closed) if self.replay.is_discarding() => Ok(None),
-            Err(oneshot::error::TryRecvError::Closed) => Err(RemoteError::Protocol(
-                "remote push response channel closed".to_owned(),
-            )),
+            Err(oneshot::error::TryRecvError::Closed) => Err(RemoteError::protocol("remote push response channel closed")),
         }
     }
 
@@ -448,9 +446,7 @@ impl PushLane {
                 if self.replay.is_discarding() {
                     return Ok(());
                 }
-                return Err(RemoteError::Protocol(
-                    "progress response channel closed".to_owned(),
-                ));
+                return Err(RemoteError::protocol("progress response channel closed"));
             }
         };
         session.mutation_ts.remove(&inflight.request_id);
@@ -520,9 +516,7 @@ fn prepare_envelope(
                     }
                 }
                 if range.members.len() != range.member_hashes.len() {
-                    return Err(RemoteError::Protocol(
-                        "range witness member hashes are incomplete".to_owned(),
-                    ));
+                    return Err(RemoteError::protocol("range witness member hashes are incomplete"));
                 }
                 let digest = range
                     .members
@@ -537,9 +531,7 @@ fn prepare_envelope(
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
         if codec::sha256_hex(&effect.payload) != effect.hash {
-            return Err(RemoteError::Protocol(
-                "queued merge effect payload hash does not match its reference".to_owned(),
-            ));
+            return Err(RemoteError::protocol("queued merge effect payload hash does not match its reference"));
         }
         if let Some(hosted) = hosted_id_of(store, &local_id)? {
             effect.row_id = hosted;

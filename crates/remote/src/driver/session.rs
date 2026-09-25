@@ -55,7 +55,7 @@ pub fn parse_identity_response(
             str::to_owned,
         );
     let identity = json.get("identity").ok_or_else(|| {
-        RemoteError::Protocol("embedded:identity result missing identity".to_owned())
+        RemoteError::protocol("embedded:identity result missing identity")
     })?;
     let identity_json = if identity.is_null() {
         None
@@ -65,9 +65,7 @@ pub fn parse_identity_response(
             .and_then(serde_json::Value::as_str)
             .filter(|value| value.len() <= 1024)
             .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "embedded:identity snapshot has invalid tokenIdentifier".to_owned(),
-                )
+                RemoteError::protocol("embedded:identity snapshot has invalid tokenIdentifier")
             })?;
         Some(serde_json::to_string(identity).map_err(|error| {
             RemoteError::Protocol(format!("embedded:identity snapshot was not JSON: {error}"))
@@ -150,7 +148,7 @@ impl Session {
 
     pub fn replica(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
-            .ok_or_else(|| RemoteError::Protocol("the store has no replica identity".to_owned()))
+            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
     pub fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
@@ -272,9 +270,7 @@ impl Session {
                 Err(oneshot::error::TryRecvError::Closed) => {
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     self.carry_tick(tick);
-                    return Err(RemoteError::Protocol(
-                        "mutation response channel closed".to_owned(),
-                    ));
+                    return Err(RemoteError::protocol("mutation response channel closed"));
                 }
             }
             let received = match self.ensure_before(deadline, "mutation") {

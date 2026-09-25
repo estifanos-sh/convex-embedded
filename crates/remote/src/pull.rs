@@ -131,8 +131,8 @@ impl TryFrom<PullMergeWire> for PullMerge {
         if lazy
             && (wire.checkpoint.is_some() || wire.latest_cursor.is_some() || wire.recent.is_some())
         {
-            return Err(RemoteError::Protocol(
-                "embedded:pull merge lazy manifest carries history".to_owned(),
+            return Err(RemoteError::protocol(
+                "embedded:pull merge lazy manifest carries history",
             ));
         }
         if let Some(recent) = &wire.recent {
@@ -146,9 +146,8 @@ impl TryFrom<PullMergeWire> for PullMerge {
                     .is_some_and(|(first, after)| first.cursor.as_str() <= after)
                 || effects.last().map(|last| last.cursor.as_str()) != wire.latest_cursor.as_deref()
             {
-                return Err(RemoteError::Protocol(
-                    "embedded:pull merge recent window is not ordered up to the latest cursor"
-                        .to_owned(),
+                return Err(RemoteError::protocol(
+                    "embedded:pull merge recent window is not ordered up to the latest cursor",
                 ));
             }
         }
@@ -170,8 +169,8 @@ impl TryFrom<PullMergeWire> for PullMerge {
             })
             .flatten()
             .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "embedded:pull merge lineage must be a lowercase 32-byte hex key".to_owned(),
+                RemoteError::protocol(
+                    "embedded:pull merge lineage must be a lowercase 32-byte hex key",
                 )
             })?;
         Ok(Self {
@@ -386,13 +385,13 @@ impl CursorPage {
 /// Build the retained pull request. The app query runs under normal Convex auth.
 pub fn args(runtime: &RuntimeWireIdentity, pull_args: &JsonValue) -> RemoteResult<ConvexArgs> {
     let JsonValue::Object(mut args) = pull_args.clone() else {
-        return Err(RemoteError::Protocol(
-            "retained query arguments must be an object".to_owned(),
+        return Err(RemoteError::protocol(
+            "retained query arguments must be an object",
         ));
     };
     if args.contains_key("embeddedTransport") {
-        return Err(RemoteError::Protocol(
-            "retained query arguments use Embedded's reserved transport field".to_owned(),
+        return Err(RemoteError::protocol(
+            "retained query arguments use Embedded's reserved transport field",
         ));
     }
     args.insert(

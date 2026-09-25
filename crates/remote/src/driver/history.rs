@@ -119,7 +119,7 @@ impl History {
             .into_iter()
             .map(|entry| {
                 entry.ok_or_else(|| {
-                    RemoteError::Protocol("merge prefetch left a field unresolved".to_owned())
+                    RemoteError::protocol("merge prefetch left a field unresolved")
                 })
             })
             .collect()
@@ -144,7 +144,7 @@ impl History {
                     break;
                 };
                 let fetch = fetches.get(&index).ok_or_else(|| {
-                    RemoteError::Protocol("merge prefetch scheduled a settled field".to_owned())
+                    RemoteError::protocol("merge prefetch scheduled a settled field")
                 })?;
                 let key = merge_request_key(&merges[index], fetch);
                 // The window is the only guard against two identical requests being outstanding at
@@ -196,7 +196,7 @@ impl History {
                 self.inflight.remove(&subscriber_id);
                 session.base.unsubscribe(subscriber_id);
                 let fetch = fetches.get_mut(&index).ok_or_else(|| {
-                    RemoteError::Protocol("merge prefetch harvested a settled field".to_owned())
+                    RemoteError::protocol("merge prefetch harvested a settled field")
                 })?;
                 if apply_merge_history_page(fetch, merges[index].checkpoint.as_ref(), result)? {
                     let fetch = fetches
@@ -286,9 +286,7 @@ pub fn plan(
 ) -> RemoteResult<MergePlan> {
     if let Some(local) = &local {
         if local.kind != merge.kind {
-            return Err(RemoteError::Protocol(
-                "remote merge field changed kind".to_owned(),
-            ));
+            return Err(RemoteError::protocol("remote merge field changed kind"));
         }
         if local.epoch > merge.epoch {
             return Ok(MergePlan::Converged);
@@ -331,9 +329,7 @@ pub fn plan(
     }
     if let Some(checkpoint) = install_checkpoint {
         if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
-            return Err(RemoteError::Protocol(
-                "checkpoint exceeds the hosted compaction maximum".to_owned(),
-            ));
+            return Err(RemoteError::protocol("checkpoint exceeds the hosted compaction maximum"));
         }
     }
     // The result carries the field's newest effects. When this replica's observation reaches
@@ -463,51 +459,37 @@ pub fn apply_merge_history_page(
         append_causal_effects(page.effects, effects)?;
         if page.is_done {
             if page.continue_cursor.is_some() {
-                return Err(RemoteError::Protocol(
-                    "completed causal pull returned a continuation cursor".to_owned(),
-                ));
+                return Err(RemoteError::protocol("completed causal pull returned a continuation cursor"));
             }
             return Ok(true);
         }
         let Some(next) = page.continue_cursor else {
-            return Err(RemoteError::Protocol(
-                "incomplete causal pull omitted a continuation cursor".to_owned(),
-            ));
+            return Err(RemoteError::protocol("incomplete causal pull omitted a continuation cursor"));
         };
         if cursor.as_deref() == Some(next.as_str()) {
-            return Err(RemoteError::Protocol(
-                "causal pull repeated its continuation cursor".to_owned(),
-            ));
+            return Err(RemoteError::protocol("causal pull repeated its continuation cursor"));
         }
         *cursor = Some(next);
         return Ok(false);
     };
     let page = pull::CheckpointPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
     if page.checkpoint != *checkpoint {
-        return Err(RemoteError::Protocol(
-            "checkpoint changed during immutable transfer".to_owned(),
-        ));
+        return Err(RemoteError::protocol("checkpoint changed during immutable transfer"));
     }
     append_checkpoint_chunks(page.chunks, bytes, ordinal, chunk_count)?;
     append_causal_effects(page.effects, effects)?;
     if page.is_done {
         if page.continue_cursor.is_some() {
-            return Err(RemoteError::Protocol(
-                "completed checkpoint pull returned a continuation cursor".to_owned(),
-            ));
+            return Err(RemoteError::protocol("completed checkpoint pull returned a continuation cursor"));
         }
         if bytes.len() != checkpoint.bytes || codec::sha256_hex(bytes) != checkpoint.hash {
-            return Err(RemoteError::Protocol(
-                "assembled checkpoint does not match its manifest".to_owned(),
-            ));
+            return Err(RemoteError::protocol("assembled checkpoint does not match its manifest"));
         }
         return Ok(true);
     }
     let next_cursor = page.continue_cursor;
     if next_cursor.is_none() || next_cursor == *cursor {
-        return Err(RemoteError::Protocol(
-            "incomplete checkpoint pull omitted or repeated its continuation cursor".to_owned(),
-        ));
+        return Err(RemoteError::protocol("incomplete checkpoint pull omitted or repeated its continuation cursor"));
     }
     *cursor = next_cursor;
     Ok(false)
@@ -600,14 +582,10 @@ pub fn append_checkpoint_chunks(
             || chunk.bytes.len() > MAX_CHECKPOINT_CHUNK_BYTES
             || bytes.len().saturating_add(chunk.bytes.len()) > MAX_CHECKPOINT_BYTES
         {
-            return Err(RemoteError::Protocol(
-                "checkpoint pull returned unexpected or excessive chunks".to_owned(),
-            ));
+            return Err(RemoteError::protocol("checkpoint pull returned unexpected or excessive chunks"));
         }
         if chunk.ordinal != *ordinal || codec::sha256_hex(&chunk.bytes) != chunk.hash {
-            return Err(RemoteError::Protocol(
-                "checkpoint chunk failed sequence or hash verification".to_owned(),
-            ));
+            return Err(RemoteError::protocol("checkpoint chunk failed sequence or hash verification"));
         }
         bytes.extend_from_slice(&chunk.bytes);
         *ordinal = ordinal.saturating_add(1);
@@ -629,9 +607,7 @@ pub fn append_causal_effects(
                 .iter()
                 .any(|existing| existing.effect_id == effect.effect_id)
         {
-            return Err(RemoteError::Protocol(
-                "causal effect failed cursor, bound, or hash verification".to_owned(),
-            ));
+            return Err(RemoteError::protocol("causal effect failed cursor, bound, or hash verification"));
         }
         effects.push(storage::RemoteMergeEffect {
             effect_id: effect.effect_id,

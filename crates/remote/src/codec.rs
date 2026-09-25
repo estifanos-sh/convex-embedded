@@ -50,9 +50,7 @@ pub(crate) fn args(request: &impl Serialize) -> RemoteResult<ConvexArgs> {
 pub(crate) fn object(json: JsonValue) -> RemoteResult<ConvexArgs> {
     match Value::try_from(json) {
         Ok(Value::Object(fields)) => Ok(fields),
-        Ok(_) => Err(RemoteError::Protocol(
-            "request must be an object".to_owned(),
-        )),
+        Ok(_) => Err(RemoteError::protocol("request must be an object")),
         Err(error) => Err(RemoteError::Protocol(format!(
             "not a Convex value: {error}"
         ))),

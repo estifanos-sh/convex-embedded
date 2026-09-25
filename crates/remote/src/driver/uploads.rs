@@ -184,9 +184,7 @@ impl Uploads {
             })
             .await?;
         if receipt.storage_id.is_empty() {
-            return Err(RemoteError::Protocol(
-                "upload response returned empty storageId".to_owned(),
-            ));
+            return Err(RemoteError::protocol("upload response returned empty storageId"));
         }
         Self::renew_lease(session, upload, owner)?;
         Ok((receipt.storage_id, result_tick))

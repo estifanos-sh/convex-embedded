@@ -336,9 +336,7 @@ impl PullLane {
         };
         let mut args = subscription.pull_args.clone();
         let slot = args.pointer_mut(&request.path).ok_or_else(|| {
-            RemoteError::Protocol(
-                "pagination cursor path is missing from query arguments".to_owned(),
-            )
+            RemoteError::protocol("pagination cursor path is missing from query arguments")
         })?;
         *slot = serde_json::Value::String(hosted.clone());
         Ok((Some((args, Some(hosted))), tick))
@@ -400,7 +398,7 @@ impl PullLane {
             return Ok(RemoteTick::default());
         }
         let descriptor = self.descriptor(subscription).cloned().ok_or_else(|| {
-            RemoteError::Protocol("pull result has no active descriptor".to_owned())
+            RemoteError::protocol("pull result has no active descriptor")
         })?;
         match self
             .stage_result(session, pushes, result.clone(), subscription, &descriptor)
@@ -548,17 +546,13 @@ impl PullLane {
                 Err(RemoteError::StaleCheckpoint) => {
                     stale_restarts += 1;
                     if stale_restarts > 4 {
-                        return Err(RemoteError::Protocol(
-                            "checkpoint manifest kept changing during bounded restart".to_owned(),
-                        ));
+                        return Err(RemoteError::protocol("checkpoint manifest kept changing during bounded restart"));
                     }
                     let refreshed = self
                         .refresh_stale_result(session, pushes, subscription, descriptor, &result)
                         .await?;
                     if refreshed == result {
-                        return Err(RemoteError::Protocol(
-                            "live pull returned the same stale checkpoint manifest".to_owned(),
-                        ));
+                        return Err(RemoteError::protocol("live pull returned the same stale checkpoint manifest"));
                     }
                     result = refreshed;
                     continue 'manifest;
@@ -695,7 +689,7 @@ impl PullLane {
         pulled_at: i64,
     ) -> RemoteResult<storage::ResultEntry> {
         let descriptor = self.descriptor(subscription).ok_or_else(|| {
-            RemoteError::Protocol("retained result has no live subscription descriptor".to_owned())
+            RemoteError::protocol("retained result has no live subscription descriptor")
         })?;
         let args_key = serde_json::to_string(&codec::canonical_json(&descriptor.pull_args))
             .map_err(|error| {
@@ -790,7 +784,7 @@ impl PullLane {
         #[cfg(feature = "testkit")]
         session.trace("remote_write");
         let active = self.writes.active.take().ok_or_else(|| {
-            RemoteError::Protocol("remote write completed without active work".to_owned())
+            RemoteError::protocol("remote write completed without active work")
         })?;
         let apply = match apply {
             Ok(apply) => apply,

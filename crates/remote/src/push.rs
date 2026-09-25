@@ -42,8 +42,8 @@ impl ReplicaId {
             runtime: &'a RuntimeWireIdentity,
         }
         if consumed_seq < 0 {
-            return Err(RemoteError::Protocol(
-                "replica consumed sequence must be non-negative".to_owned(),
+            return Err(RemoteError::protocol(
+                "replica consumed sequence must be non-negative",
             ));
         }
         codec::args(&Request {
@@ -163,8 +163,8 @@ impl PushEnvelope {
             .iter()
             .any(|effect| codec::sha256_hex(&effect.payload) != effect.hash)
         {
-            return Err(RemoteError::Protocol(
-                "merge effect payload hash does not match its causal bytes".to_owned(),
+            return Err(RemoteError::protocol(
+                "merge effect payload hash does not match its causal bytes",
             ));
         }
         Ok(envelope)
@@ -172,13 +172,13 @@ impl PushEnvelope {
 
     fn request(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<JsonValue> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
-            return Err(RemoteError::Protocol(
-                "replica progress does not precede the mutation commit sequence".to_owned(),
+            return Err(RemoteError::protocol(
+                "replica progress does not precede the mutation commit sequence",
             ));
         }
         if !self.args.is_object() {
-            return Err(RemoteError::Protocol(
-                "Embedded mutation arguments must be an object".to_owned(),
+            return Err(RemoteError::protocol(
+                "Embedded mutation arguments must be an object",
             ));
         }
         Ok(serde_json::to_value(Wire {
@@ -702,8 +702,8 @@ impl PushResponse {
             (PushOutcome::Applied, Some(_), None) => (PushVerdict::Applied, None),
             (outcome, None, Some(failure)) => Self::failure(outcome, failure)?,
             _ => {
-                return Err(RemoteError::Protocol(
-                    "embedded:push settlement carries the wrong payload for its outcome".to_owned(),
+                return Err(RemoteError::protocol(
+                    "embedded:push settlement carries the wrong payload for its outcome",
                 ))
             }
         };
@@ -732,9 +732,7 @@ impl PushResponse {
             .as_deref()
             .map(|code| {
                 storage::Refusal::decode(code).ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "embedded:push settlement names an unknown admission law".to_owned(),
-                    )
+                    RemoteError::protocol("embedded:push settlement names an unknown admission law")
                 })
             })
             .transpose()?;
@@ -751,8 +749,8 @@ impl PushResponse {
             }
             (PushOutcome::Rebase, "EMBEDDED_REBASE", None, None) => PushVerdict::Rebase,
             _ => {
-                return Err(RemoteError::Protocol(
-                    "embedded:push settlement error does not match its outcome".to_owned(),
+                return Err(RemoteError::protocol(
+                    "embedded:push settlement error does not match its outcome",
                 ))
             }
         };

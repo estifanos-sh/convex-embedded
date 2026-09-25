@@ -44,9 +44,7 @@ fn validate(
 ) -> RemoteResult<Validated> {
     let queued = queued_front(store, &envelope, "settlement")?;
     if response.mutation_id != envelope.mutation_id {
-        return Err(RemoteError::Protocol(
-            "remote push settlement mutation ID does not match its queued envelope".to_owned(),
-        ));
+        return Err(RemoteError::protocol("remote push settlement mutation ID does not match its queued envelope"));
     }
     let ids = validate_insert_settlement(&queued, &response)?;
     let schedules = validate_schedule_settlement(&queued, &response)?
@@ -126,9 +124,7 @@ impl PushLane {
             },
             PushOutcome::Conflict | PushOutcome::Rejected => {
                 if !response.merge.is_empty() {
-                    return Err(RemoteError::Protocol(
-                        "non-applied settlement carried merge acknowledgements".to_owned(),
-                    ));
+                    return Err(RemoteError::protocol("non-applied settlement carried merge acknowledgements"));
                 }
                 let rejection = match response.verdict {
                     crate::push::PushVerdict::Rejected(code) => code.rejection(),
@@ -292,9 +288,7 @@ impl PushLane {
                     queued.mutation_id == mutation_id && queued.commit_seq == commit_seq
                 })
                 .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "remote push rejection is not at the durable queue front".to_owned(),
-                    )
+                    RemoteError::protocol("remote push rejection is not at the durable queue front")
                 })?;
             let settlement = storage::RemoteSettlementWrite {
                 mutation_id,
@@ -414,9 +408,7 @@ pub fn authoritative_projections(
             AuthoritativeLocalAddress::AdoptHosted => projection.server_document_id.clone(),
             AuthoritativeLocalAddress::SoleDurable(local_id) => {
                 if unresolved_by_table.get(projection.table.as_str()).copied() != Some(1) {
-                    return Err(RemoteError::Protocol(
-                        "authoritative rows have an ambiguous durable local address".to_owned(),
-                    ));
+                    return Err(RemoteError::protocol("authoritative rows have an ambiguous durable local address"));
                 }
                 local_id
             }
@@ -429,9 +421,7 @@ pub fn authoritative_projections(
         .map(|projection| (&projection.table, &projection.local_document_id))
         .collect::<BTreeSet<_>>();
     if claimed.len() != projections.len() {
-        return Err(RemoteError::Protocol(
-            "authoritative rows resolved to the same local address".to_owned(),
-        ));
+        return Err(RemoteError::protocol("authoritative rows resolved to the same local address"));
     }
     Ok(projections)
 }
@@ -492,9 +482,7 @@ fn authoritative_insert_local_id(
         .cloned()
         .map(Some)
         .ok_or_else(|| {
-            RemoteError::Protocol(
-                "authoritative insert has no matching local allocation".to_owned(),
-            )
+            RemoteError::protocol("authoritative insert has no matching local allocation")
         })
 }
 
@@ -638,9 +626,7 @@ fn validate_revision_settlement(
         PushOutcome::Applied | PushOutcome::Rebase
     ) {
         if !response.revisions.is_empty() {
-            return Err(RemoteError::Protocol(
-                "an applied or rebase settlement cannot retain rejected revisions".to_owned(),
-            ));
+            return Err(RemoteError::protocol("an applied or rebase settlement cannot retain rejected revisions"));
         }
         return Ok(BTreeMap::new());
     }
@@ -649,29 +635,21 @@ fn validate_revision_settlement(
     let mut rev_ids = BTreeSet::new();
     for receipt in &response.revisions {
         if receipt.table.is_empty() || receipt.row_id.is_empty() || receipt.rev_id.is_empty() {
-            return Err(RemoteError::Protocol(
-                "retained revision receipts require a table, row ID, and rev ID".to_owned(),
-            ));
+            return Err(RemoteError::protocol("retained revision receipts require a table, row ID, and rev ID"));
         }
         if !rev_ids.insert(receipt.rev_id.clone()) {
-            return Err(RemoteError::Protocol(
-                "retained revision receipts contain a duplicate rev ID".to_owned(),
-            ));
+            return Err(RemoteError::protocol("retained revision receipts contain a duplicate rev ID"));
         }
 
         let local_id = after_image_local_id(store, envelope, &receipt.table, &receipt.row_id)?
             .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "retained revision receipt does not address an offered after-image".to_owned(),
-                )
+                RemoteError::protocol("retained revision receipt does not address an offered after-image")
             })?;
         if settled
             .insert((receipt.table.clone(), local_id), receipt.rev_id.clone())
             .is_some()
         {
-            return Err(RemoteError::Protocol(
-                "retained revision receipts contain a duplicate row address".to_owned(),
-            ));
+            return Err(RemoteError::protocol("retained revision receipts contain a duplicate row address"));
         }
     }
     Ok(settled)
@@ -682,7 +660,7 @@ fn sole(candidates: BTreeSet<&str>, ambiguous: &str) -> RemoteResult<Option<Stri
     let mut candidates = candidates.into_iter();
     match (candidates.next(), candidates.next()) {
         (Some(only), None) => Ok(Some(only.to_owned())),
-        (Some(_), Some(_)) => Err(RemoteError::Protocol(ambiguous.to_owned())),
+        (Some(_), Some(_)) => Err(RemoteError::protocol(ambiguous)),
         (None, _) => Ok(None),
     }
 }
@@ -695,9 +673,7 @@ fn applied_merge_writes(
     response: &PushResponse,
 ) -> RemoteResult<Vec<storage::MergeRemoteWrite>> {
     if response.merge.len() != prepared.merge.len() || prepared.merge.len() != queued.merge.len() {
-        return Err(RemoteError::Protocol(
-            "applied settlement merge acknowledgements do not match the envelope".to_owned(),
-        ));
+        return Err(RemoteError::protocol("applied settlement merge acknowledgements do not match the envelope"));
     }
     response
         .merge
@@ -718,9 +694,7 @@ fn applied_merge_writes(
                 || settled.kind != prepared.kind
                 || settled.hash != prepared.hash
             {
-                return Err(RemoteError::Protocol(
-                    "applied settlement merge acknowledgement changed identity".to_owned(),
-                ));
+                return Err(RemoteError::protocol("applied settlement merge acknowledgement changed identity"));
             }
             Ok(storage::MergeRemoteWrite {
                 table: local.table.clone(),
@@ -825,15 +799,11 @@ fn validate_insert_settlement(
     response: &crate::push::PushResponse,
 ) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
     if envelope.inserts.len() != envelope.id_allocations.len() {
-        return Err(RemoteError::Protocol(
-            "queued push insert declarations do not match its local ID allocations".to_owned(),
-        ));
+        return Err(RemoteError::protocol("queued push insert declarations do not match its local ID allocations"));
     }
     for (ordinal, allocation) in envelope.id_allocations.iter().enumerate() {
         if allocation.is_empty() || envelope.id_allocations[..ordinal].contains(allocation) {
-            return Err(RemoteError::Protocol(
-                "queued push contains an empty or duplicate local ID allocation".to_owned(),
-            ));
+            return Err(RemoteError::protocol("queued push contains an empty or duplicate local ID allocation"));
         }
     }
     let settled = settled_in_order(
@@ -848,17 +818,13 @@ fn validate_insert_settlement(
     let mut mappings = Vec::with_capacity(settled.len());
     for (ordinal, settled) in settled.iter().enumerate() {
         if settled.table != envelope.inserts[ordinal].table || settled.id.is_empty() {
-            return Err(RemoteError::Protocol(
-                "applied push inserts must match their declarations in ordinal order".to_owned(),
-            ));
+            return Err(RemoteError::protocol("applied push inserts must match their declarations in ordinal order"));
         }
         if response.inserts[..ordinal]
             .iter()
             .any(|prior| prior.table == settled.table && prior.id == settled.id)
         {
-            return Err(RemoteError::Protocol(
-                "applied push contains a duplicate hosted insert ID".to_owned(),
-            ));
+            return Err(RemoteError::protocol("applied push contains a duplicate hosted insert ID"));
         }
         mappings.push(storage::RemoteIdMapping {
             table: settled.table.clone(),
@@ -874,15 +840,11 @@ fn validate_schedule_settlement(
     response: &crate::push::PushResponse,
 ) -> RemoteResult<Vec<(String, String)>> {
     if envelope.schedules.len() != envelope.local_schedule_ids.len() {
-        return Err(RemoteError::Protocol(
-            "queued push schedule declarations do not match its local schedule IDs".to_owned(),
-        ));
+        return Err(RemoteError::protocol("queued push schedule declarations do not match its local schedule IDs"));
     }
     for (ordinal, local) in envelope.local_schedule_ids.iter().enumerate() {
         if envelope.local_schedule_ids[..ordinal].contains(local) {
-            return Err(RemoteError::Protocol(
-                "queued push contains a duplicate local schedule ID".to_owned(),
-            ));
+            return Err(RemoteError::protocol("queued push contains a duplicate local schedule ID"));
         }
     }
     let settled = settled_in_order(
@@ -901,9 +863,7 @@ fn validate_schedule_settlement(
                 .iter()
                 .any(|prior| prior.id == settled.id)
         {
-            return Err(RemoteError::Protocol(
-                "applied push contains an empty or duplicate hosted schedule ID".to_owned(),
-            ));
+            return Err(RemoteError::protocol("applied push contains an empty or duplicate hosted schedule ID"));
         }
         mappings.push((
             envelope.local_schedule_ids[ordinal].clone(),
@@ -932,9 +892,7 @@ fn validate_upload_settlement(
                 .iter()
                 .any(|prior| prior.url == settled.url)
         {
-            return Err(RemoteError::Protocol(
-                "applied push contains an empty or duplicate hosted upload URL".to_owned(),
-            ));
+            return Err(RemoteError::protocol("applied push contains an empty or duplicate hosted upload URL"));
         }
     }
     Ok(())

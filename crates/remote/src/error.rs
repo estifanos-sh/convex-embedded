@@ -30,12 +30,22 @@ pub enum RemoteError {
 }
 
 impl From<serde_json::Error> for RemoteError {
+    #[cold]
+    #[inline(never)]
     fn from(error: serde_json::Error) -> Self {
         Self::Protocol(error.to_string())
     }
 }
 
 impl RemoteError {
+    /// Every refusal the driver authors is built here, out of line, so a call site passes a
+    /// pointer and a length rather than inlining the allocation and copy.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn protocol(message: &str) -> Self {
+        Self::Protocol(message.to_owned())
+    }
+
     /// Whether retrying the failed operation may succeed. Network failures and temporary local
     /// storage contention/resource failures are transient; invalid protocol data, configuration,
     /// corruption, and lifecycle errors are permanent.

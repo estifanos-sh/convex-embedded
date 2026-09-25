@@ -88,9 +88,7 @@ impl RemoteUploader for HttpRemoteUploader {
                 .as_object()
                 .and_then(|object| object.get("storageId"))
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    RemoteError::Protocol("upload response missing storageId".to_owned())
-                })?;
+                .ok_or_else(|| RemoteError::protocol("upload response missing storageId"))?;
             Ok(RemoteUploadReceipt {
                 storage_id: storage_id.to_owned(),
             })
@@ -115,8 +113,8 @@ pub(crate) fn args(
     }
     const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
     if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
-        return Err(RemoteError::Protocol(
-            "pending upload size must be a nonnegative safe integer".to_owned(),
+        return Err(RemoteError::protocol(
+            "pending upload size must be a nonnegative safe integer",
         ));
     }
     codec::args(&Upload {

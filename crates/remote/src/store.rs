@@ -214,8 +214,6 @@ impl RemoteClock for SystemClock {
         let wall = storage::clock::wall_ms().map_err(crate::RemoteError::Storage)?;
         crate::codec::Number::decode(wall.floor())
             .filter(|millis| *millis >= 0)
-            .ok_or_else(|| {
-                crate::RemoteError::Protocol("current time is outside i64 milliseconds".to_owned())
-            })
+            .ok_or_else(|| crate::RemoteError::protocol("current time is outside i64 milliseconds"))
     }
 }
