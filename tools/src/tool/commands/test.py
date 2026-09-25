@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, override
 from tool.commands.build import Build
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.dist import Dist
 from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
 from tool.suite.bun import Bun
@@ -141,7 +142,7 @@ class Test(Command):
         return Vitest.evidenced(name, tally)
 
     def default(self) -> Outcome:
-        self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
+        self.pack()
         outcome = Outcome()
         for name in self.DEFAULT:
             outcome += self.lane(name)
@@ -156,7 +157,7 @@ class Test(Command):
         unhosted = hosted.unhosted()
         if unhosted is not None:
             self.shell.say(f"Hosted browser tests are skipped: {unhosted}")
-        self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
+        self.pack()
         build = Build(self.workspace, self.shell, self.output)
         build.wasm()
         build.wasm(testkit=True)
@@ -175,7 +176,13 @@ class Test(Command):
         return outcome
 
     def smoke(self) -> None:
-        self.shell.run("node", "tests/node/smoke.ts", cwd=self.workspace.package)
+        with Dist.open(self.workspace).read(self.shell, "smoke") as reading:
+            reading.run("node", "tests/node/smoke.ts", cwd=self.workspace.package)
 
     def stress(self) -> None:
-        self.shell.run("node", "tests/node/stress.ts", cwd=self.workspace.package)
+        with Dist.open(self.workspace).read(self.shell, "stress") as reading:
+            reading.run("node", "tests/node/stress.ts", cwd=self.workspace.package)
+
+    def pack(self) -> None:
+        with Dist.open(self.workspace).write(self.shell, "vp pack") as writing:
+            writing.run(self.workspace.vp, "pack", cwd=self.workspace.package)

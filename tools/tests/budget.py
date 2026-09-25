@@ -122,13 +122,13 @@ def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> 
     assert budget.holders() == []
 
 
-def test_whole_waits_for_every_slot_and_says_so_once(env: dict[str, str], tmp_path: Path) -> None:
+def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_path: Path) -> None:
     holder = _holder(env, "slot", 1.0, tmp_path / "one.jsonl")
     _held(holder)
     log = tmp_path / "log.txt"
     log.write_text("")
     started = time.monotonic()
-    with Budget.open(env).acquire(Shell(tmp_path, env, log), "validate", whole=True) as leased:
+    with Budget.open(env).acquire(Shell(tmp_path, env, log), "mutants", slots=SLOTS) as leased:
         waited = time.monotonic() - started
         assert Lease.decode(leased.env) == Lease(CORES * SLOTS)
         assert len(Budget.open(env).holders()) == SLOTS
@@ -138,7 +138,7 @@ def test_whole_waits_for_every_slot_and_says_so_once(env: dict[str, str], tmp_pa
     assert waited > HELD
     said = log.read_text().splitlines()
     assert len(said) == 1
-    assert said[0].startswith("budget: validate waits for slot")
+    assert said[0].startswith("budget: mutants waits for slot")
     assert f"(pid {holder.pid})" in said[0]
 
 
@@ -189,3 +189,19 @@ def test_a_child_inherits_the_build_lock(env: dict[str, str], tmp_path: Path) ->
     finally:
         child.kill()
         child.wait()
+
+
+def test_a_share_leaves_the_other_slots_to_other_lanes(env: dict[str, str], tmp_path: Path) -> None:
+    share = 2
+    wide = {**env, "CONVEX_EMBEDDED_BUDGET_SLOTS": str(2 * share)}
+    budget = Budget.open(wide)
+    with budget.acquire(Shell(tmp_path, wide), "mutants", slots=share) as leased:
+        assert Lease.decode(leased.env) == Lease(share * CORES)
+        started = time.monotonic()
+        others = [_holder(wide, "slot", 0.1, tmp_path / "others.jsonl") for _ in range(share)]
+        for other in others:
+            assert other.wait(timeout=30) == 0
+        assert time.monotonic() - started < PROMPT
+        assert len(budget.holders()) == share
+    with budget.acquire(Shell(tmp_path, wide), "everything", slots=99) as leased:
+        assert Lease.decode(leased.env) == Lease(2 * share * CORES)

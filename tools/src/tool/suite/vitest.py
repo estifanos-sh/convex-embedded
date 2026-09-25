@@ -1,8 +1,8 @@
-from pathlib import Path
-import tempfile
+import os
 from typing import TYPE_CHECKING
 
 from tool.core.budget import Budget, Lease
+from tool.core.dist import Dist
 from tool.core.outcome import Outcome
 from tool.core.tally import Tally
 
@@ -21,15 +21,22 @@ class Vitest:
         self.shell = shell
 
     def run(self, project: str, *extra: str, env: Env | None = None) -> Tally | None:
-        """Run one project; the tally is `None` when it wrote no report."""
+        """Run one project; the tally is `None` when it wrote no report.
+
+        The report is kept as `target/tool/vitest/<project>.json` in this checkout.
+        """
+        what = f"vitest {project}"
+        reports = self.workspace.scratch / "vitest"
+        reports.mkdir(exist_ok=True)
+        report = reports / f"{project}.{os.getpid()}.json"
+        report.unlink(missing_ok=True)
         with (
-            Budget.open(self.shell.env).acquire(self.shell, f"vitest {project}") as leased,
-            tempfile.TemporaryDirectory(prefix=f"embedded-{project}-") as scratch,
+            Budget.open(self.shell.env).acquire(self.shell, what) as leased,
+            Dist.open(self.workspace).read(leased, what) as reading,
         ):
             sized = any("maxWorkers" in arg for arg in extra)
-            lease = Lease.decode(leased.env)
-            report = Path(scratch) / f"{project}.json"
-            leased.run(
+            lease = Lease.decode(reading.env)
+            reading.run(
                 self.workspace.vp,
                 "test",
                 "run",
@@ -45,7 +52,10 @@ class Vitest:
                 env={**self.workspace.environment(), **(env or {})},
                 check=False,
             )
-            return Tally.open(report)
+        tally = Tally.open(report)
+        if report.exists():
+            report.replace(reports / f"{project}.json")
+        return tally
 
     @staticmethod
     def evidenced(lane: str, tally: Tally | None, *, skips: bool = False) -> Outcome:

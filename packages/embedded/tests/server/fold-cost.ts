@@ -14,7 +14,8 @@ import { LEAF_BYTES, Tree } from "../../src/component/merge/tree";
 
 const FOLD_EVERY_HEIGHT = 32;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
-// 16k groups spends ~20 minutes in convex-test's in-memory store, so it runs beside 100k on demand.
+// 16k groups adds over a minute to the lane (80 s against 4096's 19 s), so it runs beside 100k on
+// demand.
 const sizes = [
   1_024,
   4_096,

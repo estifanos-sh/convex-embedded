@@ -159,6 +159,9 @@ overrides:
   vite: npm:@voidzero-dev/vite-plus-core@^0.3.0
   vitest: ^4.1.11
 
+patchedDependencies:
+  convex-test@0.0.59: b904383ecf5d5f0426f552b635f39519e239457d6f7ee06f7c9b9d3bd27584ff
+
 importers:
 
   .:
@@ -373,7 +376,7 @@ importers:
         version: 1.46.0(react@19.2.8)
       convex-test:
         specifier: 'catalog:'
-        version: 0.0.59(convex@1.46.0(react@19.2.8))
+        version: 0.0.59(patch_hash=b904383ecf5d5f0426f552b635f39519e239457d6f7ee06f7c9b9d3bd27584ff)(convex@1.46.0(react@19.2.8))
       expo:
         specifier: 'catalog:'
         version: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
@@ -11197,7 +11200,7 @@ snapshots:
       react: 19.2.8
       typescript: 7.0.2
 
-  convex-test@0.0.59(convex@1.46.0(react@19.2.8)):
+  convex-test@0.0.59(patch_hash=b904383ecf5d5f0426f552b635f39519e239457d6f7ee06f7c9b9d3bd27584ff)(convex@1.46.0(react@19.2.8)):
     dependencies:
       convex: 1.46.0(react@19.2.8)
 

@@ -43,7 +43,7 @@ class Release(Command):
             case "verify-tarball":
                 Tarball(args.tarball.resolve()).verify(args.mode)
             case "qualify":
-                Tarball(args.tarball.resolve()).qualify(self.shell, args.mode)
+                Tarball(args.tarball.resolve()).qualify(self.workspace, self.shell, args.mode)
             case _:
                 self.package(args)
 

@@ -480,6 +480,7 @@ test.each(KINDS)(
     }, settings(1));
     vi.useRealTimers();
   },
-  // A push is slow under convex-test at this size, not under Convex: its index reads scan.
+  // State materializes 16k text scalars in minutes, in the equivalence check and the arena's
+  // observations alike; the harness's reads are indexed.
   3_600_000,
 );

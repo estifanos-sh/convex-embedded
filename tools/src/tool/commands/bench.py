@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, override
 
 from tool.commands.build import Build
 from tool.core.command import Command
+from tool.core.dist import Dist
 from tool.core.error import InvalidError
 from tool.core.outcome import Outcome
 from tool.size.report import Sizes
@@ -244,7 +245,8 @@ class Bench(Command):
         A traced run builds the artifact with function names, so its profile can name them.
         """
         workspace = self.workspace
-        self.shell.run(workspace.vp, "pack", cwd=workspace.package)
+        with Dist.open(workspace).write(self.shell, "vp pack") as writing:
+            writing.run(workspace.vp, "pack", cwd=workspace.package)
         Build(workspace, self.shell, self.output).wasm(names=names)
         for variable in ("EMBEDDED_LINEAR_OUT", "EMBEDDED_LINEAR_TRACE"):
             if path := flags.get(variable):

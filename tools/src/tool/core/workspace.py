@@ -94,14 +94,42 @@ class Workspace:
         return name
 
     @cached_property
+    def key(self) -> str:
+        """Name this checkout among the lanes sharing the machine's temporary directory."""
+        # The key hashes the root with its trailing separator, as the TypeScript scripts did, so
+        # artifact builds keep landing in the target directory they already warmed.
+        return hashlib.sha256(f"{self.root}{os.sep}".encode()).hexdigest()[:16]
+
+    @cached_property
     def target_dir(self) -> Path:
         configured = self.value("CARGO_TARGET_DIR")
         if configured:
             return self.root / configured
-        # The key hashes the root with its trailing separator, as the TypeScript scripts did, so
-        # artifact builds keep landing in the target directory they already warmed.
-        key = hashlib.sha256(f"{self.root}{os.sep}".encode()).hexdigest()[:16]
-        return Path(tempfile.gettempdir()) / "embedded-target" / key
+        return Path(tempfile.gettempdir()) / "embedded-target" / self.key
+
+    @property
+    def scratch(self) -> Path:
+        """This checkout's own directory for `tool` logs, reports and locks, which git ignores."""
+        directory = self.root / "target/tool"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def temporary(self, prefix: str) -> tempfile.TemporaryDirectory[str]:
+        """Return a fresh directory of this checkout's, removed on exit.
+
+        It sits outside the checkout, so nothing in it resolves a module from the workspace.
+        """
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=self.outside)
+
+    def private(self, prefix: str) -> Path:
+        """Return a fresh directory like `temporary`'s that the caller removes."""
+        return Path(tempfile.mkdtemp(prefix=prefix, dir=self.outside))
+
+    @property
+    def outside(self) -> Path:
+        directory = Path(tempfile.gettempdir()) / "convex-embedded" / self.key
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
 
     def contract(self, source: str, name: str) -> str:
         """Return a generated contract id, read from the TypeScript module the generator wrote."""

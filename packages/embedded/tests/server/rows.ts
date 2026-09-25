@@ -159,9 +159,7 @@ describe("row deletion against live references", () => {
 
   test("hosted counted cost of a link and a delete does not follow the number of rows", async () => {
     const costs: Record<number, { link: Cost; delete: Cost }> = {};
-    // convex-test answers every index range by scanning every stored document, so seeding is
-    // quadratic in wall time while the counted cost per push stays flat; 2,000 rows keep the gate
-    // twentyfold apart without spending the lane's time in the harness.
+    // The counted cost per push stays flat; 2,000 rows keep the gate twentyfold apart.
     for (const size of [100, 2_000]) {
       const host = new Host();
       await seed(

@@ -92,3 +92,5 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - convex
   - "@hegeldev/hegel"
+patchedDependencies:
+  convex-test@0.0.59: patches/convex-test@0.0.59.patch

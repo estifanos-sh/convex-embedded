@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import tempfile
 import time
 from typing import TYPE_CHECKING, override
 
@@ -59,7 +58,7 @@ class Validate(Command):
         parser.add_argument(
             "--out",
             type=Path,
-            help="report directory (default: $TMPDIR/convex-embedded-validate/<name>)",
+            help="report directory (default: target/tool/validate/<name> in this checkout)",
         )
         parser.add_argument(
             "--changed",
@@ -81,13 +80,11 @@ class Validate(Command):
         chosen = {step: bodies[step] for step in args.only or bodies if step not in skipped}
         name = args.name or time.strftime("%Y%m%d-%H%M%S")
         scope = "validate --changed" if args.changed else "validate"
-        directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-validate" / name
+        directory = args.out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
-        if args.changed:
-            report.run(chosen, self.shell)
-        else:
-            with Budget.open(self.shell.env).acquire(self.shell, "validate", whole=True) as leased:
-                report.run(chosen, leased)
+        # Steps run one at a time, and each that runs tests takes its own slot, so validation
+        # holds one slot while it tests and none while it builds or checks.
+        report.run(chosen, self.shell)
         self.output.result(report.summary(), end="")
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(

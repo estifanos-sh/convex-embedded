@@ -5,7 +5,6 @@ from pathlib import Path
 import platform
 import shutil
 import sys
-import tempfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, override
 import uuid
@@ -13,6 +12,7 @@ import uuid
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.dist import Dist
 from tool.core.error import FailureError, InvalidError, MissingError
 from tool.mobile.artifacts import Artifacts
 from tool.mobile.prepare import Toolchain
@@ -155,9 +155,10 @@ class Build(Command):
             self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        with Dist.open(self.workspace).write(self.shell, "native build"):
+            shutil.copyfile(source, destination)
         probe = (
-            Path(tempfile.gettempdir())
+            self.workspace.scratch
             / f"convex-embedded-native-probe-{os.getpid()}-{uuid.uuid4()}.node"
         )
         shutil.copyfile(destination, probe)
@@ -190,7 +191,10 @@ class Build(Command):
         if shutil.which(napi) is None:
             raise MissingError(what="@napi-rs/cli", fix="run `vp install` before building WASM")
         rustc = self.shell.read("rustup", "which", "rustc").strip()
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "wasm build") as built:
+        with (
+            Dist.open(self.workspace).write(self.shell, "wasm build") as writing,
+            Budget.open(writing.env).jobserver.acquire(writing, "wasm build") as built,
+        ):
             built.run(
                 napi,
                 "build",
@@ -290,7 +294,8 @@ class Build(Command):
         """Build everything `npm pack` ships: checked contracts, the TS build, every artifact."""
         [contract] = Contract.open(self.workspace, self.shell)
         contract.check(self.workspace)
-        self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
+        with Dist.open(self.workspace).write(self.shell, "vp pack") as writing:
+            writing.run(self.workspace.vp, "pack", cwd=self.workspace.package)
         self.wasm()
         self.native()
         artifacts = Artifacts(self.workspace, self.shell)

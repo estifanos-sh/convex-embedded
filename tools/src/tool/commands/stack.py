@@ -1,5 +1,8 @@
+from dataclasses import dataclass
+import json
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+import re
+from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.conflicts import Conflicts
 from tool.core.command import Command
@@ -9,12 +12,32 @@ if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
 
 
+@dataclass(frozen=True, slots=True)
+class Node:
+    """One commit of a move: its ids, its parents' commit ids, and whether other work needs it."""
+
+    commit: str
+    change: str
+    parents: tuple[str, ...]
+    held: bool
+
+
 class Stack(Command):
     name = "stack"
     summary = (
         "Stack lanes or revisions linearly onto --onto (default: trunk()), in the order given, "
-        "then resolve the stack bottom-up: regenerate generated files at each conflicted commit; "
-        "stop at the first hand-written conflict and name it."
+        "moving each and only its ancestors the destination lacks; a commit other work builds on "
+        "is copied, never moved. Then resolve the stack bottom-up: regenerate generated files at "
+        "each conflicted commit; stop at the first hand-written conflict and name it."
+    )
+    DUPLICATED: ClassVar[re.Pattern[str]] = re.compile(r"^Duplicated \S+ as (\S+) ", re.MULTILINE)
+    PATCH: ClassVar[tuple[str, ...]] = (
+        "diff --git",
+        "new file",
+        "deleted file",
+        "rename",
+        "+",
+        "-",
     )
 
     @override
@@ -41,32 +64,151 @@ class Stack(Command):
     def run(self, args: Namespace) -> None:
         self.shell = self.shell.at(args.workspace or self.workspace.root)
         self.shell.run("jj", "workspace", "update-stale", check=False)
-        changes = [self.change(revision) for revision in args.revisions]
-        destination = args.onto
-        for change in changes:
-            self.shell.run("jj", "rebase", "-b", change, "-d", destination)
-            destination = change
-        self.resolve(args.onto, changes[-1])
+        destination = self.commit(args.onto)
+        for revision in args.revisions:
+            destination = self.move(self.commit(self.revset(revision)), destination)
+        self.resolve(args.onto, destination)
 
-    def change(self, revision: str) -> str:
-        """Return the change id a workspace name or a revision names."""
-        workspaces = {
-            line.split(":", 1)[0]
-            for line in self.shell.read("jj", "workspace", "list").splitlines()
-        }
-        revset = f"{revision}@" if revision in workspaces else revision
-        found = self.shell.read(
+    def revset(self, revision: str) -> str:
+        """Return the revset a workspace name or a revision names."""
+        workspaces = self.shell.read("jj", "workspace", "list", "-T", 'name ++ "\\n"').split()
+        return f"{revision}@" if revision in workspaces else revision
+
+    def commit(self, revset: str) -> str:
+        """Return the commit id of the one commit `revset` names."""
+        found = self.shell.read("jj", "log", "-r", revset, "--no-graph", "-T", 'commit_id ++ "\\n"')
+        ids = found.split()
+        if len(ids) != 1:
+            raise InvalidError(what=revset, expected="exactly one change", received=len(ids))
+        return ids[0]
+
+    def nodes(self, revision: str, destination: str) -> list[Node]:
+        """Return the commits to move, parents first.
+
+        A commit is held when a commit outside the move descends from it, or when it is another
+        workspace's working copy: rewriting it would carry or strand that work.
+        """
+        moved = f"({destination})..({revision})"
+        outside = f"(({moved})::) ~ ({moved})"
+        held = f"({moved}) & ::(({outside}) | (working_copies() ~ {revision}))"
+        template = (
+            f'if(self.contained_in("{held}"), "held", "free") ++ " " ++ commit_id ++ " " ++ '
+            'change_id ++ " " ++ parents.map(|p| p.commit_id()).join(",") ++ "\\n"'
+        )
+        listed = self.shell.read(
             "jj",
             "log",
             "-r",
-            revset,
+            moved,
+            "--reversed",
             "--no-graph",
             "-T",
-            'change_id.short() ++ "\\n"',
+            template,
+        )
+        nodes = []
+        for line in listed.splitlines():
+            kind, commit, change, parents = line.split(" ")
+            nodes.append(Node(commit, change, tuple(parents.split(",")), held=kind == "held"))
+        return nodes
+
+    def move(self, revision: str, destination: str) -> str:
+        """Put `revision` and its ancestors `destination` lacks onto it; return the new top.
+
+        A free commit is rebased and keeps its change id; a held one is duplicated, so the work
+        building on it keeps the original. Nothing outside the move is rewritten.
+        """
+        nodes = self.nodes(revision, destination)
+        stacked = self.stacked(nodes, revision, destination)
+        if len(stacked) == len(nodes):
+            self.shell.say(f"stack: {revision[:12]} is already on {destination[:12]}")
+            return destination
+        self.warn(revision, [node.commit for node in nodes if node.held])
+        placed = dict.fromkeys(stacked, destination)
+        free = {node.commit for node in nodes if not node.held}
+        for node in nodes:
+            if node.commit in stacked:
+                continue
+            parents = dict.fromkeys(placed.get(parent, destination) for parent in node.parents)
+            onto = [arg for parent in parents for arg in ("-o", parent)]
+            if node.held:
+                placed[node.commit] = self.duplicate(node.commit, onto)
+            else:
+                if not free.issuperset(node.parents) or stacked.intersection(node.parents):
+                    self.shell.run("jj", "rebase", "--quiet", "-s", node.change, *onto)
+                placed[node.commit] = node.change
+        top = self.commit(placed[revision])
+        # A free original an earlier stack already copied has nothing left building on it.
+        spent = [node.change for node in nodes if node.commit in stacked and not node.held]
+        if spent:
+            self.shell.run("jj", "abandon", "--quiet", *spent)
+            self.shell.say(f"stack: abandoned {len(spent)} commits the stack already holds")
+        return top
+
+    def stacked(self, nodes: list[Node], revision: str, destination: str) -> set[str]:
+        """Return the leading commits of the move whose changes `destination` already holds.
+
+        An earlier stack may have copied them there; a copy has its original's description and
+        patch, ignoring line numbers and context.
+        """
+        listed = self.shell.read(
+            "jj",
+            "log",
+            "-r",
+            f"(::({destination}) ~ ::({revision})) ~ root()",
+            "--no-graph",
+            "-T",
+            'commit_id ++ " " ++ json(description) ++ "\\n"',
+        )
+        described: dict[str, list[str]] = {}
+        for line in listed.splitlines():
+            commit, text = line.split(" ", 1)
+            described.setdefault(json.loads(text), []).append(commit)
+        stacked: set[str] = set()
+        for node in nodes:
+            if not stacked.issuperset(set(node.parents) & {n.commit for n in nodes}):
+                break
+            candidates = described.get(self.description(node.commit), [])
+            patch = self.patch(node.commit)
+            if not any(self.patch(candidate) == patch for candidate in candidates):
+                break
+            stacked.add(node.commit)
+        return stacked
+
+    def description(self, commit: str) -> str:
+        found = self.shell.read("jj", "log", "-r", commit, "--no-graph", "-T", "json(description)")
+        return json.loads(found)
+
+    def patch(self, commit: str) -> str:
+        """Return what `commit` changes, without the line numbers and context a base moves."""
+        diff = self.shell.read("jj", "diff", "--git", "--color", "never", "-r", commit)
+        return "\n".join(line for line in diff.splitlines() if line.startswith(self.PATCH))
+
+    def duplicate(self, commit: str, onto: list[str]) -> str:
+        """Copy `commit` onto `onto`; return the copy's change id."""
+        result = self.shell.capture("jj", "duplicate", "--color", "never", "-r", commit, *onto)
+        copied = self.DUPLICATED.search(result.stdout + result.stderr)
+        if result.returncode != 0 or copied is None:
+            raise FailureError(what=f"`jj duplicate {commit[:12]}`", detail=result.stderr.strip())
+        return copied.group(1)
+
+    def warn(self, revision: str, held: list[str]) -> None:
+        """Name every other workspace whose work builds on a commit this move copies."""
+        if not held:
+            return
+        building = self.shell.read(
+            "jj",
+            "log",
+            "-r",
+            f"(working_copies() & ({'|'.join(held)})::) ~ {revision}",
+            "--no-graph",
+            "-T",
+            'working_copies ++ "\\n"',
         ).split()
-        if len(found) != 1:
-            raise InvalidError(what=revision, expected="exactly one change", received=len(found))
-        return found[0]
+        for workspace in sorted(set(building)):
+            self.output.warning(
+                f"stack: {workspace} builds on what {revision[:12]} stacks; it keeps the "
+                f"originals, and the stack takes copies of {len(held)} shared commits",
+            )
 
     def resolve(self, base: str, top: str) -> None:
         """Resolve a rebased stack bottom-up, the way jj documents it."""

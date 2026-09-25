@@ -1,6 +1,6 @@
 import json
 import re
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
@@ -15,9 +15,10 @@ class Mutants(Command):
     name = "mutants"
     summary = (
         "cargo-mutants over the working-copy change (`jj diff`, written to target/change.diff), or "
-        "whole files with --file, each mutant judged by its own crate's tests and survivors again "
-        "by merge and storage together. Assumes green tests (the baseline is skipped). Trailing "
-        "arguments go to cargo-mutants."
+        "whole files with --file, each mutant judged by its own crate's tests, survivors again by "
+        "merge and storage together, and what survives both by their cost and bench binaries too. "
+        "Holds --jobs budget slots (default: half). Assumes green tests (the baseline is skipped). "
+        "Trailing arguments go to cargo-mutants."
     )
     passthrough = True
     # cargo-mutants exits 2 when a mutant survived and 3 when the only failures were timeouts.
@@ -26,19 +27,34 @@ class Mutants(Command):
     # A tree copy builds merge and storage cold, about what six incremental mutant builds in the
     # warm checkout cost; each copy gets this many of the lease's cores.
     COPY_CORES = 3
+    # Each pass judges only what the one before missed. A mutant is judged by its own crate's
+    # tests first, so a merge mutant rebuilds only merge; then with storage, whose corpus
+    # exercises merge's admission; and last with the cost and bench binaries too, whose work
+    # counters take minutes in a debug build, so only a mutant every other test missed pays them.
+    STORAGE: ClassVar[tuple[str, ...]] = ("--test-package", "merge", "--test-package", "storage")
+    PASSES: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
+        ("mutants", ()),
+        ("mutants", STORAGE),
+        ("mutants-cost", STORAGE),
+    )
 
     @classmethod
     @override
     def arguments(cls, parser: ArgumentParser) -> None:
         parser.add_argument("--file", action="append", help="score this file instead of the diff")
+        parser.add_argument(
+            "--jobs",
+            type=int,
+            help="budget slots to hold (default: half the budget's slots)",
+        )
 
     @override
     def run(self, args: Namespace) -> None:
         if args.file:
             files = [arg for file in args.file for arg in ("-f", file)]
-            self.score(files, args.args, whole=True)
+            self.score(files, args.args, args.jobs)
         else:
-            self.diff(args.args)
+            self.diff(args.args, args.jobs)
 
     def change(self) -> Path:
         """Write the working-copy change to `target/change.diff`.
@@ -50,33 +66,32 @@ class Mutants(Command):
         path.write_text(self.shell.read("jj", "diff", "--git"))
         return path
 
-    def diff(self, extra: list[str] | None = None) -> None:
+    def diff(self, extra: list[str] | None = None, jobs: int | None = None) -> None:
         patch = self.change()
         if not re.search(r"^diff --git a/crates/\S+\.rs ", patch.read_text(), re.MULTILINE):
             self.shell.say("No Rust source changed in the working-copy change.")
             return
-        self.score(["--in-diff", str(patch)], extra or [])
+        self.score(["--in-diff", str(patch)], extra or [], jobs)
 
-    def score(self, scope: list[str], extra: list[str], *, whole: bool = False) -> None:
-        """Score `scope`, assuming its tests are green: `tool verify` runs them first."""
+    def score(self, scope: list[str], extra: list[str], jobs: int | None = None) -> None:
+        """Score `scope`, assuming its tests are green: `tool verify` runs them first.
+
+        It holds `jobs` of the budget's slots, half by default, so other lanes keep testing; the
+        jobserver bounds its builds.
+        """
         budget = Budget.open(self.shell.env)
+        slots = jobs or max(1, budget.slots // 2)
         with (
-            budget.acquire(self.shell, "mutants", whole=whole) as leased,
+            budget.acquire(self.shell, "mutants", slots=slots) as leased,
             budget.jobserver.acquire(leased, "mutants") as built,
         ):
             Mutants(self.workspace, built, self.output).judge(scope, extra)
 
     def judge(self, scope: list[str], extra: list[str]) -> None:
         shell = self.shell
-        mutants = shell.with_env(
-            {
-                "NEXTEST_PROFILE": "mutants",
-                # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only
-                # workspace crates, so dependencies still come from the cache and a mutant
-                # rebuilds in seconds.
-                "CARGO_BUILD_INCREMENTAL": "true",
-            },
-        )
+        # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only workspace crates,
+        # so dependencies still come from the cache and a mutant rebuilds in seconds.
+        mutants = shell.with_env({"CARGO_BUILD_INCREMENTAL": "true"})
         # With nothing to mutate in a diff, cargo-mutants prints no JSON at all rather than `[]`.
         listed = mutants.read("cargo", "mutants", "--list", "--json", *scope).strip()
         count = len(json.loads(listed)) if listed else 0
@@ -93,7 +108,7 @@ class Mutants(Command):
         mutants = mutants.with_env({"NEXTEST_TEST_THREADS": str(max(1, cores // copies))})
         shell.say(f"{count} mutants, {'in place' if count <= copies else f'{copies} copies'}")
 
-        def run(*judge: str) -> int:
+        def run(profile: str, *judge: str) -> int:
             return mutants.run(
                 "cargo",
                 "mutants",
@@ -109,22 +124,20 @@ class Mutants(Command):
                 *judge,
                 *extra,
                 *scope,
+                env={"NEXTEST_PROFILE": profile},
                 check=False,
             )
 
-        # A mutant is judged by its own crate's tests first, so a merge mutant rebuilds only
-        # merge; the few that survive are judged again with storage, whose corpus exercises
-        # merge's admission.
-        status = run()
-        if status == self.SURVIVED:
-            missed = (self.workspace.root / "target/mutants.out/missed.txt").read_text().split()
-            status = run(
-                "--test-package",
-                "merge",
-                "--test-package",
-                "storage",
-                *[arg for name in missed for arg in ("--re", f"^{re.escape(name)}$")],
-            )
+        status = self.SURVIVED
+        chosen: list[str] = []
+        for profile, packages in self.PASSES:
+            status = run(profile, *packages, *chosen)
+            if status != self.SURVIVED:
+                break
+            # One mutant a line; its name has spaces.
+            missed = (self.workspace.root / "target/mutants.out/missed.txt").read_text()
+            missed = missed.splitlines()
+            chosen = [arg for name in missed for arg in ("--re", f"^{re.escape(name)}$")]
         # A mutant that runs the suite past the timeout (an unbounded loop) was detected, not
         # missed.
         if status == self.TIMED_OUT:

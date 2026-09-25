@@ -12,10 +12,17 @@ threads-required = "num-test-threads"
 [profile.ci]
 failure-output = "immediate-final"
 
-# The mutants profile drops the release-scale work-counter gates, which assert cost rather than
-# semantics and take minutes in a debug build; every law and convergence test still runs.
+# The mutants profile judges semantics: it leaves out the cost and bench binaries, whose work
+# counters take minutes in a debug build; every law and convergence test still runs. `tool mutants`
+# judges a mutant every other test missed again under mutants-cost, which runs those binaries too
+# and still drops the release-scale gates.
 [profile.mutants]
-default-filter = "not (test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | binary(bench) | (binary(cost) & test(/^(pull|sequence|checkpoint)::/)))"
+default-filter = "not (binary(bench) | binary(cost) | test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/))"
+fail-fast = true
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+[profile.mutants-cost]
+default-filter = "not (test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | (binary(cost) & test(/^(pull|sequence|checkpoint)::/)))"
 fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 3 }
 

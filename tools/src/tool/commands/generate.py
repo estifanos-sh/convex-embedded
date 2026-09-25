@@ -2,9 +2,12 @@ from typing import TYPE_CHECKING, override
 
 from tool.contract.contract import Contract
 from tool.core.command import Command
+from tool.core.dist import Dist
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
+
+    from tool.core.shell import Shell
 
 
 class Generate(Command):
@@ -23,7 +26,11 @@ class Generate(Command):
 
     def write(self) -> None:
         """Regenerate the contracts and the component API, then rebuild `dist`."""
-        workspace, shell = self.workspace, self.shell
+        with Dist.open(self.workspace).write(self.shell, "generate") as shell:
+            self.rewrite(shell)
+
+    def rewrite(self, shell: Shell) -> None:
+        workspace = self.workspace
         [generated] = Contract.open(workspace, shell)
         generated.write(workspace, shell)
         shell.run(

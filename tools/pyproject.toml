@@ -47,6 +47,8 @@ ignore = [
 "src/tool/core/shell.py" = ["TID251", "S603"]
 "src/tool/core/output.py" = ["T201", "TID251"]
 "src/tool/cli.py" = ["TID251"]
+# `Workspace` places every temporary directory in this lane's own space.
+"src/tool/core/workspace.py" = ["TID251"]
 # pytest's assertions are `assert`; the budget tests drive child processes from outside `tool`.
 "tests/**" = ["S101", "TID251", "S603"]
 
@@ -58,6 +60,7 @@ ban-relative-imports = "all"
 "subprocess".msg = "run processes through `tool.core.shell.Shell`"
 "os.path".msg = "use `pathlib`"
 "sys.exit".msg = "only `tool.cli.main` exits"
+"tempfile".msg = "take a lane's own directory from `Workspace` (`scratch`, `temporary`, `private`)"
 
 [tool.ruff.lint.pydocstyle]
 convention = "pep257"

@@ -2,7 +2,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 from typing import TYPE_CHECKING
 
 from tool.core.error import MissingError
@@ -32,7 +31,7 @@ class Expo:
         self.shell = shell
 
     def compile(self, platform: str) -> None:
-        with tempfile.TemporaryDirectory(prefix="convex-embedded-expo-") as scratch:
+        with self.workspace.temporary("convex-embedded-expo-") as scratch:
             work = Path(scratch)
             self.scaffold(work)
             self.shell.run("pnpm", "install", "--ignore-workspace", cwd=work)

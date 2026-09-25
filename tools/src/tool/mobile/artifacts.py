@@ -3,7 +3,6 @@ from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
@@ -237,7 +236,7 @@ class Artifacts:
                 expected="arm64",
                 found=architecture,
             )
-        with tempfile.TemporaryDirectory(prefix="convex-embedded-mobile-") as scratch:
+        with self.workspace.temporary("convex-embedded-mobile-") as scratch:
             work = Path(scratch)
             members = [
                 member
@@ -252,7 +251,7 @@ class Artifacts:
                 symbols += self.shell.read("xcrun", "nm", "-gUj", work / member, cwd=work)
             self.require_symbols(symbols, self.C_SYMBOLS, f"{library} ({architecture})")
         deployment = Deployment(Sdk.IOS_DEPLOYMENT_TARGET)
-        with tempfile.TemporaryDirectory(prefix="convex-embedded-deployment-") as scratch:
+        with self.workspace.temporary("convex-embedded-deployment-") as scratch:
             work = Path(scratch)
             self.shell.read("xcrun", "ar", "-x", library, cwd=work)
             objects = sorted(work.glob("*.o"))

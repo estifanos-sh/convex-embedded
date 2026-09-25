@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import shutil
 import tarfile
-import tempfile
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import InvalidError, MissingError
@@ -12,6 +11,7 @@ from tool.release.platform import Platform
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
     from tool.release.mode import Mode
 
 
@@ -50,7 +50,7 @@ class Tarball:
                 received="catalog:",
             )
 
-    def qualify(self, shell: Shell, mode: Mode) -> None:
+    def qualify(self, workspace: Workspace, shell: Shell, mode: Mode) -> None:
         """Install the exact archive into a fresh consumer outside the workspace, and import it.
 
         Neither a relative import nor a dependency can be satisfied by the checkout. It needs
@@ -61,7 +61,7 @@ class Tarball:
             "convex",
         )
         package = Platform.PACKAGE
-        with tempfile.TemporaryDirectory(prefix="convex-embedded-tarball-qualification-") as out:
+        with workspace.temporary("convex-embedded-tarball-qualification-") as out:
             consumer = Path(out)
             dependencies = {package: f"file:{self.path}", **({"convex": convex} if convex else {})}
             Manifest(

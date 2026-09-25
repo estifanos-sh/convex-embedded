@@ -3,7 +3,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import tempfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Self
 
@@ -163,7 +162,7 @@ class Surfaces:
         """Return the declarations tsc emits for each TypeScript side, by relative path."""
         typescript: dict[str, dict[str, str]] = {}
         for name, roots in cls.DECLARATIONS.items():
-            with tempfile.TemporaryDirectory(prefix="embedded-contract-") as out:
+            with workspace.temporary("embedded-contract-") as out:
                 shell.run(
                     workspace.bin("tsc"),
                     *cls.TSC,

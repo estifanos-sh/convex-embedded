@@ -1,7 +1,5 @@
-from pathlib import Path
 import re
 import shutil
-import tempfile
 from typing import TYPE_CHECKING
 
 from tool.commands.mutants import Mutants
@@ -66,7 +64,7 @@ class Rust:
         """Run `command` under a private TMPDIR; fail if it fails or leaves anything there."""
         # The build runs under the usual TMPDIR first: compiler temporaries are not the tests'.
         self.shell.run(*command, "--no-run", *extra)
-        root = Path(tempfile.mkdtemp(prefix="convex-embedded-hygiene-"))
+        root = self.workspace.private("convex-embedded-hygiene-")
         try:
             code = self.shell.run(*command, *extra, env={"TMPDIR": str(root)}, check=False)
             left = sorted(entry.name for entry in root.iterdir())

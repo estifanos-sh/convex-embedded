@@ -7,7 +7,6 @@ import platform
 import re
 import shlex
 import sys
-import tempfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 import urllib.request
@@ -125,7 +124,7 @@ class Toolchain:
         self.shell.output.result(f"+ curl {url}")
         if self.dry_run:
             return
-        with tempfile.TemporaryDirectory(prefix="convex-embedded-rustup-") as scratch:
+        with self.workspace.temporary("convex-embedded-rustup-") as scratch:
             installer = Path(scratch) / "rustup-init"
             with urllib.request.urlopen(url, timeout=120) as response:
                 installer.write_bytes(response.read())

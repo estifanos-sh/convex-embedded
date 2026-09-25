@@ -3,8 +3,8 @@
 Builds draw their jobs from its `Jobserver`. Work that does not speak the jobserver (nextest's test
 threads, vitest's workers, cargo-mutants' copies, fuzzing) takes a slot instead: a `Lock` on
 `slot-<n>.lock` sized `cores`, which the kernel drops when its holder exits, crashes or is killed.
-`gate.lock` keeps a step that needs every slot from being starved: it holds the gate exclusively
-while it collects the slots, and a one-slot step takes the gate shared only while it tries them.
+`gate.lock` keeps a step that needs several slots from being starved: it holds the gate exclusively
+while it collects them, and a one-slot step takes the gate shared only while it tries them.
 """
 
 import contextlib
@@ -140,21 +140,26 @@ class Budget:
             wait()
             time.sleep(POLL)
 
-    def _every(self, wait: Callable[[], None]) -> dict[int, Lock]:
+    def _many(self, wait: Callable[[], None], count: int) -> dict[int, Lock]:
+        """Collect `count` slots, keeping each as it frees until all are held."""
         locks: dict[int, Lock] = {}
         try:
             with self._gate(wait, shared=False):
-                for slot in range(self.slots):
-                    lock = Lock.open(self._path(slot), block=False)
-                    if lock is None:
-                        wait()
-                        lock = Lock.open(self._path(slot))
-                    locks[slot] = lock
+                while True:
+                    for slot in range(self.slots):
+                        if slot in locks or len(locks) == count:
+                            continue
+                        lock = Lock.open(self._path(slot), block=False)
+                        if lock is not None:
+                            locks[slot] = lock
+                    if len(locks) == count:
+                        return locks
+                    wait()
+                    time.sleep(POLL)
         except BaseException:
             for lock in locks.values():
                 lock.close()
             raise
-        return locks
 
     @contextlib.contextmanager
     def acquire(
@@ -162,14 +167,15 @@ class Budget:
         shell: Shell,
         what: str = "this step",
         *,
-        whole: bool = False,
+        slots: int = 1,
     ) -> Iterator[Shell]:
-        """Hold one slot, or with `whole` every slot; the shell it yields sizes nextest to them."""
+        """Hold `slots` slots, at most every one; the shell it yields sizes nextest to them."""
         if Lease.decode(shell.env) is not None:
             yield shell
             return
         wait = self._waiting(shell, what)
-        locks = self._every(wait) if whole else self._one(wait)
+        count = min(max(1, slots), self.slots)
+        locks = self._one(wait) if count == 1 else self._many(wait, count)
         try:
             for slot, lock in locks.items():
                 lock.write(

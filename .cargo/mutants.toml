@@ -1,7 +1,8 @@
 # `vp run mutants:diff` scores the working-copy change, `vp run mutants:module <file>` one file.
 # A mutant is judged by its own crate's tests first; merge's wire admission is also exercised by
 # storage's corpus harness, so `tool mutants` judges what survives again with both crates'.
-# The nextest `mutants` profile drops the release-scale cost gates.
+# The nextest `mutants` profile leaves out the cost and bench binaries; `tool mutants` runs them
+# (`mutants-cost`) only for a mutant every other test missed.
 test_tool = "nextest"
 timeout_multiplier = 3.0
 exclude_globs = [
