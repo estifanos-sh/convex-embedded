@@ -208,3 +208,19 @@ def test_a_second_stack_of_a_lane_reuses_the_copies_the_first_one_made(
         "first",
         "second",
     ]
+
+
+def test_a_moved_top_is_named_by_its_change_so_a_later_rewrite_keeps_it_current(
+    repo: Repo,
+) -> None:
+    trunk = repo.commit("trunk")
+    base = repo.commit("base", trunk)
+    lane = repo.commit("lane", base)
+    target = repo.commit("target", trunk)
+    repo.jj("new", "--quiet", target)
+    command = Stack(Workspace(repo.root), Shell(repo.root, repo.env), Output())
+
+    top = command.move(command.commit(lane), command.commit(target))
+    repo.jj("describe", "--quiet", "-r", base, "-m", "base, amended")
+
+    assert repo.described(f"{target}..({top})") == ["base, amended", "lane"]

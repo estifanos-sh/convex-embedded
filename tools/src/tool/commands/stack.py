@@ -64,7 +64,7 @@ class Stack(Command):
     def run(self, args: Namespace) -> None:
         self.shell = self.shell.at(args.workspace or self.workspace.root)
         self.shell.run("jj", "workspace", "update-stale", check=False)
-        destination = self.commit(args.onto)
+        destination = self.change(args.onto)
         for revision in args.revisions:
             destination = self.move(self.commit(self.revset(revision)), destination)
         self.resolve(args.onto, destination)
@@ -76,7 +76,18 @@ class Stack(Command):
 
     def commit(self, revset: str) -> str:
         """Return the commit id of the one commit `revset` names."""
-        found = self.shell.read("jj", "log", "-r", revset, "--no-graph", "-T", 'commit_id ++ "\\n"')
+        return self.one(revset, "commit_id")
+
+    def change(self, revset: str) -> str:
+        """Return the change id of the one commit `revset` names.
+
+        Resolution squashes into the stack, so a commit id taken before it names a hidden commit
+        whose ancestors are the unresolved originals; a change id follows each rewrite.
+        """
+        return self.one(revset, "change_id")
+
+    def one(self, revset: str, field: str) -> str:
+        found = self.shell.read("jj", "log", "-r", revset, "--no-graph", "-T", f'{field} ++ "\\n"')
         ids = found.split()
         if len(ids) != 1:
             raise InvalidError(what=revset, expected="exactly one change", received=len(ids))
@@ -136,7 +147,7 @@ class Stack(Command):
                 if not free.issuperset(node.parents) or stacked.intersection(node.parents):
                     self.shell.run("jj", "rebase", "--quiet", "-s", node.change, *onto)
                 placed[node.commit] = node.change
-        top = self.commit(placed[revision])
+        top = self.change(placed[revision])
         # A free original an earlier stack already copied has nothing left building on it.
         spent = [node.change for node in nodes if node.commit in stacked and not node.held]
         if spent:
