@@ -710,6 +710,33 @@ mod tests {
             .expect("the next write runs");
     }
 
+    /// Prepared statements survive a write of the generation they were prepared under and are
+    /// dropped by a change of it, so a schema change never leaves stale plans resident.
+    #[test]
+    fn only_a_changed_generation_drops_prepared_statements() {
+        let driver = Driver::open(":memory:storage-generation-cache").expect("open");
+        driver
+            .execute("CREATE TABLE t (k INTEGER PRIMARY KEY)", [])
+            .expect("schema");
+        keys(&driver);
+        let cached = driver.stmts.lock().len();
+        assert!(cached > 0);
+
+        driver.generation_write(driver.generation());
+        assert_eq!(
+            driver.stmts.lock().len(),
+            cached,
+            "same generation keeps the cache"
+        );
+
+        driver.generation_write(driver.generation() + 1);
+        assert_eq!(
+            driver.stmts.lock().len(),
+            0,
+            "a new generation drops the cache"
+        );
+    }
+
     /// A failed durable sync — a FULL commit's or the WAL fence's — ends the driver: the call that
     /// issued it answers indeterminate, every later one answers ended, and a reopen of the
     /// same storage reads the acknowledged row with the doubtful one whole or absent.
