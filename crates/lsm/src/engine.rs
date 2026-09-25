@@ -390,14 +390,17 @@ impl Engine {
             .map_or(1, |newest| newest + 1)
     }
 
-    /// The newest segments to merge: the longest newest run whose bytes reach the next older
-    /// segment's, when that is at least two. Sizes then at least double with age, like a binary
-    /// counter, so a store keeps about log2(bytes) segments and rewrites each byte about as often.
+    /// The newest segments to merge: the longest newest run whose bytes reach half the next older
+    /// segment's, when that is at least two. Afterwards every segment holds more than twice the
+    /// bytes of all newer ones together, so a store keeps at most log3(bytes / fold) + 1 segments
+    /// whatever the sizes of its folds, and rewrites each byte about as often. A run must only
+    /// reach half: one that had to reach the whole would never merge a fold slightly smaller than
+    /// the one before, and a store of shrinking folds would keep one segment per fold.
     fn tier(segments: &[Segment]) -> Option<std::ops::Range<usize>> {
         let mut total = segments.first()?.size;
         let mut end = 1;
         while let Some(older) = segments.get(end) {
-            if total < older.size {
+            if total.saturating_mul(2) < older.size {
                 break;
             }
             total += older.size;

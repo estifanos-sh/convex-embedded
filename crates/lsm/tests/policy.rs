@@ -137,11 +137,33 @@ fn checkpoints_of_one_size_merge_so_segments_stay_few() {
             round + 1
         );
     }
-    assert_eq!(
-        segments(&io),
-        1,
-        "16 equal checkpoints left more than one segment"
+    assert!(
+        segments(&io) <= 3,
+        "16 equal checkpoints left {} segments, past log3(16) + 1",
+        segments(&io)
     );
+}
+
+/// Checkpoints that each hold a little less than the one before: a policy that merges only a
+/// run reaching the next older segment's bytes never merges them, and a pool of files fills.
+#[test]
+fn checkpoints_that_shrink_a_little_each_time_merge_so_segments_stay_few() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut next = 0;
+    for round in 0..64u32 {
+        let rows = 200 - round;
+        write(&engine, next, rows, 256);
+        next += rows;
+        engine.checkpoint().expect("checkpoint");
+        let bound = 3 + (round + 1).ilog2() as usize;
+        assert!(
+            segments(&io) <= bound,
+            "{} segments after {} shrinking checkpoints (bound {bound})",
+            segments(&io),
+            round + 1
+        );
+    }
 }
 
 #[test]
