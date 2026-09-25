@@ -15,6 +15,13 @@ use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
+/// Bytes a scan's first read of uncached blocks takes; each later read doubles it, up to
+/// `READAHEAD_MAX`.
+const READAHEAD: usize = 64 * 1024;
+const READAHEAD_MAX: usize = 512 * 1024;
+/// Blocks a scan caches like a point read's before it caches the rest cold: a short scan repeats
+/// like a point read, and a long one must not evict the working set.
+const CACHED: usize = 2;
 const FOOTER: usize = 20;
 const MAGIC: u32 = 0x4c53_4d31;
 
@@ -377,7 +384,7 @@ impl Segment {
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
         let block = Arc::new(Block::decode(bytes)?);
-        self.cache.write(self.id, number, &block);
+        self.cache.write(self.id, number, &block, false);
         Ok(block)
     }
 
@@ -413,27 +420,126 @@ impl Segment {
         if self.index.is_empty() || first > last {
             return Box::new(std::iter::empty());
         }
-        let blocks: Box<dyn Iterator<Item = usize>> = if descending {
-            Box::new((first..=last).rev())
-        } else {
-            Box::new(first..=last)
+        let blocks = Blocks {
+            segment: self,
+            low: first,
+            high: last,
+            descending,
+            window: READAHEAD,
+            buffer: Vec::new(),
+            buffered: 0..0,
+            read: 0,
         };
-        Box::new(blocks.map(move |number| self.block(number)).flat_map(
-            move |block| -> Source<'a> {
-                match block {
-                    Err(error) => Box::new(std::iter::once(Err(error))),
-                    Ok(block) => {
-                        let mut entries: Vec<Entry> = (0..block.len())
-                            .filter(|&at| inside(block.key(at)))
-                            .map(|at| (block.key(at).to_vec(), block.value(at).map(<[u8]>::to_vec)))
-                            .collect();
-                        if descending {
-                            entries.reverse();
-                        }
-                        Box::new(entries.into_iter().map(Ok))
+        Box::new(blocks.flat_map(move |block| -> Source<'a> {
+            match block {
+                Err(error) => Box::new(std::iter::once(Err(error))),
+                Ok(block) => {
+                    let mut entries: Vec<Entry> = (0..block.len())
+                        .filter(|&at| inside(block.key(at)))
+                        .map(|at| (block.key(at).to_vec(), block.value(at).map(<[u8]>::to_vec)))
+                        .collect();
+                    if descending {
+                        entries.reverse();
                     }
+                    Box::new(entries.into_iter().map(Ok))
                 }
-            },
-        ))
+            }
+        }))
+    }
+}
+
+/// The blocks a scan reads, in its order. A run of uncached blocks comes in one file read, the run
+/// growing from `READAHEAD` to `READAHEAD_MAX` bytes; past its first `CACHED` blocks the scan
+/// caches what it reads cold.
+struct Blocks<'a> {
+    segment: &'a Segment,
+    /// The blocks still to yield, `low..=high`.
+    low: usize,
+    high: usize,
+    descending: bool,
+    window: usize,
+    /// Bytes of the blocks `buffered` read ahead.
+    buffer: Vec<u8>,
+    buffered: std::ops::Range<usize>,
+    /// Blocks yielded so far.
+    read: usize,
+}
+
+impl Blocks<'_> {
+    fn fetch(&mut self, number: usize) -> Result<Arc<Block>, Error> {
+        let segment = self.segment;
+        if let Some(block) = segment.cache.read(segment.id, number) {
+            return Ok(block);
+        }
+        if !self.buffered.contains(&number) {
+            let (first, last) = self.run(number);
+            let start = segment.index[first].at;
+            let end = segment.index[last].at + u64::from(segment.index[last].size);
+            self.buffer
+                .resize(usize::try_from(end - start).unwrap_or(0), 0);
+            segment.file.read(start, &mut self.buffer)?;
+            self.buffered = first..last + 1;
+            self.window = (self.window * 2).min(READAHEAD_MAX);
+        }
+        let base = segment.index[self.buffered.start].at;
+        let place = &segment.index[number];
+        let from = usize::try_from(place.at - base).unwrap_or(0);
+        let bytes = self
+            .buffer
+            .get(from..from + place.size as usize)
+            .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?
+            .to_vec();
+        let block = Arc::new(Block::decode(bytes)?);
+        segment
+            .cache
+            .write(segment.id, number, &block, self.read >= CACHED);
+        Ok(block)
+    }
+
+    /// The blocks one read takes to reach `number`, in the scan's direction: consecutive blocks
+    /// within the window, `number` among them.
+    fn run(&self, number: usize) -> (usize, usize) {
+        let index = &self.segment.index;
+        let mut bytes = index[number].size as usize;
+        let (mut first, mut last) = (number, number);
+        if self.descending {
+            while first > self.low && bytes + index[first - 1].size as usize <= self.window {
+                first -= 1;
+                bytes += index[first].size as usize;
+            }
+        } else {
+            while last < self.high && bytes + index[last + 1].size as usize <= self.window {
+                last += 1;
+                bytes += index[last].size as usize;
+            }
+        }
+        (first, last)
+    }
+}
+
+impl Iterator for Blocks<'_> {
+    type Item = Result<Arc<Block>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.low > self.high {
+            return None;
+        }
+        let number = if self.descending {
+            let number = self.high;
+            if number == 0 {
+                self.low = 1;
+                self.high = 0;
+            } else {
+                self.high -= 1;
+            }
+            number
+        } else {
+            let number = self.low;
+            self.low += 1;
+            number
+        };
+        let block = self.fetch(number);
+        self.read += 1;
+        Some(block)
     }
 }

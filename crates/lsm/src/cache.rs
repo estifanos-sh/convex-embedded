@@ -3,17 +3,25 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::segment::Block;
 
-/// Decoded segment blocks shared by every segment of one engine, bounded by the bytes they hold:
-/// past the budget, the blocks decoded first are dropped first.
+/// Decoded segment blocks shared by every segment of one engine, bounded by the bytes they hold,
+/// evicted by CLOCK: the ring's front is next to go, a block hit since it was last passed goes to
+/// the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
+/// stay for a scan that repeats; when full, a scan evicts only what it read itself, never the
+/// blocks that point reads keep hitting.
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
 }
 
+struct Entry {
+    block: Arc<Block>,
+    referenced: bool,
+}
+
 #[derive(Default)]
 struct Held {
-    blocks: HashMap<(u64, usize), Arc<Block>>,
-    order: VecDeque<(u64, usize)>,
+    blocks: HashMap<(u64, usize), Entry>,
+    ring: VecDeque<(u64, usize)>,
     bytes: usize,
 }
 
@@ -26,26 +34,44 @@ impl Cache {
     }
 
     pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
-        let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        held.blocks.get(&(segment, block)).map(Arc::clone)
+        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = held.blocks.get_mut(&(segment, block))?;
+        entry.referenced = true;
+        Some(Arc::clone(&entry.block))
     }
 
-    pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
+    /// Caches a decoded block: `cold` when a long scan read it, so it is the first to go.
+    pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .blocks
-            .insert((segment, block), Arc::clone(decoded))
-            .is_none()
-        {
-            held.order.push_back((segment, block));
-            held.bytes += decoded.size();
+        let key = (segment, block);
+        if held.blocks.contains_key(&key) {
+            return;
         }
+        held.blocks.insert(
+            key,
+            Entry {
+                block: Arc::clone(decoded),
+                referenced: false,
+            },
+        );
+        if cold {
+            held.ring.push_front(key);
+        } else {
+            held.ring.push_back(key);
+        }
+        held.bytes += decoded.size();
         while held.bytes > self.budget {
-            let Some(oldest) = held.order.pop_front() else {
+            let Some(oldest) = held.ring.pop_front() else {
                 break;
             };
-            if let Some(dropped) = held.blocks.remove(&oldest) {
-                held.bytes -= dropped.size();
+            let Some(entry) = held.blocks.get_mut(&oldest) else {
+                continue;
+            };
+            if entry.referenced {
+                entry.referenced = false;
+                held.ring.push_back(oldest);
+            } else if let Some(dropped) = held.blocks.remove(&oldest) {
+                held.bytes -= dropped.block.size();
             }
         }
     }
@@ -62,15 +88,15 @@ impl Cache {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Held {
             blocks,
-            order,
+            ring,
             bytes,
         } = &mut *held;
-        blocks.retain(|(owner, _), block| {
+        blocks.retain(|(owner, _), entry| {
             if *owner == segment {
-                *bytes -= block.size();
+                *bytes -= entry.block.size();
             }
             *owner != segment
         });
-        order.retain(|(owner, _)| *owner != segment);
+        ring.retain(|(owner, _)| *owner != segment);
     }
 }
