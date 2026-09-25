@@ -25,6 +25,8 @@ declare const __LINEAR_BENCH__: {
   readonly out: string | null;
   /** A directory to write one Chromium trace per measured workload into; timings then skew. */
   readonly trace: string | null;
+  /** The workloads to measure beside `load`, which runs untraced unless named; all when null. */
+  readonly workloads: readonly string[] | null;
 };
 
 interface Row {
@@ -97,6 +99,7 @@ async function measureSubject(
     await subject.io();
     const traced =
       config.trace !== null &&
+      (config.workloads === null || config.workloads.includes(workload)) &&
       (await commands.linearTraceStart(
         `${config.trace}/${config.browser}-${scale}-${subject.name}-${workload}-${phase}.json`,
       ));
@@ -145,11 +148,13 @@ async function measureSubject(
     ["detail", plan.details.length, () => sequence(plan.details, (p) => subject.detail(p))],
   ];
   for (const [workload, ops, work] of workloads) {
+    if (!wanted(workload)) continue;
     await record("open", "cold", 1, () => subject.open());
     await record(workload, "cold", ops, work);
     await record(workload, "warm", ops, work);
     await subject.close();
   }
+  if (!wanted("write")) return;
   await subject.open();
   await record("write", "once", plan.writes.length, () =>
     sequence(plan.writes, (p, index) => subject.update(p, index % 5, Date.now())),
@@ -175,6 +180,10 @@ async function measureSubject(
       await variant.close();
     }
   }
+}
+
+function wanted(workload: string): boolean {
+  return config.workloads === null || config.workloads.includes(workload);
 }
 
 async function sequence<T>(

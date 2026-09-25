@@ -25,6 +25,7 @@ export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
           ),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
+          workloads: process.env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,
         }),
       },
       plugins: [
