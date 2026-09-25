@@ -25,7 +25,7 @@ class Node:
 class Stack(Command):
     name = "stack"
     summary = (
-        "Stack lanes or revisions linearly onto --onto (default: trunk()), in the order given, "
+        "Stack lanes or revisions linearly onto --onto (default: main), in the order given, "
         "moving each and only its ancestors the destination lacks; a commit other work builds on "
         "is copied, never moved. Then resolve the stack bottom-up: regenerate generated files at "
         "each conflicted commit; stop at the first hand-written conflict and name it."
@@ -51,8 +51,8 @@ class Stack(Command):
         )
         parser.add_argument(
             "--onto",
-            default="trunk()",
-            help="the revision the stack starts from (default: trunk())",
+            default="main",
+            help="the revision the stack starts from (default: the local main)",
         )
         parser.add_argument(
             "--workspace",

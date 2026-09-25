@@ -1,18 +1,23 @@
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 import json
+import threading
 import time
 from typing import TYPE_CHECKING
 
 from tool.core.error import ToolError
 from tool.core.outcome import Outcome
 from tool.core.shell import Shell
+from tool.core.verdicts import Verdict
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
+    from concurrent.futures import Future
     from pathlib import Path
 
     from tool.core.tally import Tally
+    from tool.core.verdicts import Verdicts
 
 type Body = Callable[[Shell], Outcome | None]
 
@@ -25,9 +30,11 @@ class Step:
     log: str | None
     tally: Tally | None
     problems: tuple[str, ...]
+    # Skipped because its inputs are unchanged since it last passed; `seconds` is that run's.
+    cached: bool = False
 
     def line(self) -> str:
-        status = "ok  " if self.ok else "FAIL"
+        status = "hit " if self.cached else "ok  " if self.ok else "FAIL"
         tests = ""
         if self.tally is not None:
             tally = self.tally
@@ -42,18 +49,97 @@ class Report:
     name: str
     directory: Path
     steps: list[Step] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @classmethod
     def open(cls, name: str, directory: Path) -> Report:
         directory.mkdir(parents=True, exist_ok=True)
         return cls(name, directory)
 
-    def run(self, bodies: Mapping[str, Body], shell: Shell) -> None:
-        """Run each body as a step, its output logged to the step's own file."""
-        for name, body in bodies.items():
-            shell.output.step(name)
-            done = self.step(name, lambda log, body=body: body(shell.logged(log)))
-            shell.output.progress(done.line())
+    def run(
+        self,
+        bodies: Mapping[str, Body],
+        shell: Shell,
+        needs: Mapping[str, tuple[str, ...]] | None = None,
+        cache: tuple[Verdicts, Callable[[str], str | None]] | None = None,
+    ) -> None:
+        """Run each body as a step, its output logged to the step's own file.
+
+        A step starts once every step it needs has passed, so independent steps run at once; the
+        budget, the jobserver and the `dist` lock bound what they do concurrently. A step whose
+        dependency failed is recorded as failed without running. With `cache`, a step whose input
+        key, taken when the step would start (after the steps it needs), matches the verdict of its
+        last pass is recorded as a hit without running.
+        """
+        graph = {
+            name: tuple(n for n in (needs or {}).get(name, ()) if n in bodies) for name in bodies
+        }
+        order = list(bodies)
+        pending = dict.fromkeys(order)
+        keys: dict[str, str | None] = {}
+        running: dict[Future[Step], str] = {}
+        with ThreadPoolExecutor(max_workers=len(order) or 1) as pool:
+            while pending or running:
+                for name in [n for n in order if n in pending]:
+                    blocked = [n for n in graph[name] if n in pending or n in running.values()]
+                    if blocked:
+                        continue
+                    del pending[name]
+                    failed = [n for n in graph[name] if not self.passed(n)]
+                    if failed:
+                        self.record(
+                            name,
+                            0.0,
+                            None,
+                            Outcome(problems=(f"needs {', '.join(failed)}",)),
+                        )
+                        continue
+                    keys[name] = None if cache is None else cache[1](name)
+                    if cache is not None and self.hit(name, cache[0], keys[name]):
+                        continue
+                    shell.output.step(name)
+                    body = bodies[name]
+                    running[
+                        pool.submit(self.step, name, lambda log, body=body: body(shell.logged(log)))
+                    ] = name
+                if not running:
+                    continue
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in done:
+                    del running[future]
+                    step = future.result()
+                    shell.output.progress(step.line())
+                    if cache is not None:
+                        self.remember(step, cache[0], keys.get(step.name))
+        self.steps.sort(
+            key=lambda step: order.index(step.name) if step.name in order else len(order),
+        )
+        self.write()
+
+    def hit(self, name: str, verdicts: Verdicts, key: str | None) -> bool:
+        verdict = None if key is None else verdicts.read(name, key)
+        if verdict is None:
+            return False
+        step = Step(
+            name,
+            ok=True,
+            seconds=verdict.seconds,
+            log=None,
+            tally=verdict.tally,
+            problems=(),
+            cached=True,
+        )
+        with self.lock:
+            self.steps.append(step)
+            self.write()
+        return True
+
+    def remember(self, step: Step, verdicts: Verdicts, key: str | None) -> None:
+        if step.ok and key is not None:
+            verdicts.write(step.name, Verdict(key, step.seconds, step.tally))
+
+    def passed(self, name: str) -> bool:
+        return any(step.name == name and step.ok for step in self.steps)
 
     def step(self, name: str, body: Callable[[Path], Outcome | None]) -> Step:
         log = self.directory / f"{name}.txt"
@@ -63,16 +149,13 @@ class Report:
             outcome = body(log) or Outcome()
         except ToolError as failure:
             outcome = Outcome(problems=(str(failure),))
-        step = Step(
-            name,
-            outcome.ok,
-            round(time.monotonic() - started, 1),
-            str(log),
-            outcome.tally,
-            outcome.problems,
-        )
-        self.steps.append(step)
-        self.write()
+        return self.record(name, round(time.monotonic() - started, 1), str(log), outcome)
+
+    def record(self, name: str, seconds: float, log: str | None, outcome: Outcome) -> Step:
+        step = Step(name, outcome.ok, seconds, log, outcome.tally, outcome.problems)
+        with self.lock:
+            self.steps.append(step)
+            self.write()
         return step
 
     @property

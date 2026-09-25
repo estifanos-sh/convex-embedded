@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from enum import StrEnum
 import hashlib
 import json
@@ -204,15 +205,21 @@ class Build(Command):
         `testkit` adds the counting allocator, and its artifact is never packed. `names` keeps the
         function names a profiler shows, so that artifact is for profiling and is never packed.
         """
-        output = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
+        dist = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
+        output = self.workspace.scratch / "size/wasm" if names else dist
+        profile = "release-wasm-names" if names else "release-wasm"
         artifact = output / "index.wasm"
         emnapi = self.shell.read("node", "-p", self.EMNAPI, cwd=self.workspace.package).strip()
         rustc = self.shell.read("rustup", "which", "rustc").strip()
         log = self.log("wasm")
-        target_dir = self.workspace.target_dir
-        overrides = {"CARGO_PROFILE_RELEASE_WASM_STRIP": "none"} if names else {}
+        target_dir = self.workspace.target_dir / "wasm"
+        # The names build writes outside `dist`, so it takes no lock the test lanes wait on.
         with (
-            Dist.open(self.workspace).write(self.shell, "wasm build") as writing,
+            (
+                nullcontext(self.shell)
+                if names
+                else Dist.open(self.workspace).write(self.shell, "wasm build")
+            ) as writing,
             Budget.open(writing.env).jobserver.acquire(writing, "wasm build") as built,
         ):
             built.logged(log).run(
@@ -223,7 +230,7 @@ class Build(Command):
                 *self.LIBRARY,
                 "cdylib",
                 "--profile",
-                "release-wasm",
+                profile,
                 "--target",
                 "wasm32-wasip1-threads",
                 "--locked",
@@ -237,15 +244,14 @@ class Build(Command):
                     # panic_abort must be listed or the build fails with a duplicate lang item.
                     "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
                     "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
-                    **overrides,
                 },
             )
             manifest = self.workspace.root / "Cargo.toml"
             Flags(log, "node", "node").verify(
-                Flags.profile(manifest, "release-wasm", {**built.env, **overrides}),
+                Flags.profile(manifest, profile, built.env),
                 std="optimize_for_size",
             )
-            built_module = target_dir / "wasm32-wasip1-threads/release-wasm/node.wasm"
+            built_module = target_dir / f"wasm32-wasip1-threads/{profile}/node.wasm"
             if not built_module.exists():
                 raise FailureError(what="WASM build", detail=f"produced no {built_module}")
             output.mkdir(parents=True, exist_ok=True)

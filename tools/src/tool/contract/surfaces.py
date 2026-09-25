@@ -121,6 +121,8 @@ class Surfaces:
 
     @classmethod
     def open(cls, workspace: Workspace, shell: Shell) -> Self:
+        # Its own target directory, so rustdoc never waits on cargo's lock behind a test build.
+        shell = shell.with_env({"CARGO_TARGET_DIR": str(workspace.target_dir / "contract")})
         frames = hashlib.sha256(shell.read("cargo", *cls.DRAWN).encode()).hexdigest()
         return cls(cls.crates(shell), cls.declarations(workspace, shell), frames)
 

@@ -108,6 +108,12 @@ inherits = "release"
 lto = "fat"
 opt-level = "z"
 
+# The browser module with function names kept, for size attribution; its own profile so it
+# never replaces the shipped module's build.
+[profile.release-wasm-names]
+inherits = "release-wasm"
+strip = "none"
+
 [patch.crates-io]
 convex = { path = "vendor/convex" }
 turso_core = { path = "vendor/turso-core" }

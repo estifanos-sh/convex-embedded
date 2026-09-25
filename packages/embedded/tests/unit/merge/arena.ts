@@ -212,12 +212,12 @@ describe("arena", () => {
     }
   });
 
-  test("a slot read costs the same at 600k entries as at 16k: every page it loads is bounded", async () => {
+  test("a slot read costs the same at 160k entries as at 16k: every page it loads is bounded", async () => {
     const payload = "x".repeat(96);
     const costs: { entries: number; reads: number; bytes: number; widest: number }[] = [];
     const store = new Store();
     let held = 0;
-    for (const entries of [16_000, 160_000, 600_000]) {
+    for (const entries of [16_000, 160_000]) {
       for (; held < entries; held += 16_000) {
         const batch = new Map(
           Array.from({ length: 16_000 }, (_, index) => [

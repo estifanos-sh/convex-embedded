@@ -1,7 +1,8 @@
+from itertools import filterfalse
 import json
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.commands.build import Build
 from tool.commands.check import Check
@@ -12,9 +13,11 @@ from tool.commands.test import Test
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import InvalidError
+from tool.core.fingerprint import Fingerprint
 from tool.core.outcome import Outcome
 from tool.core.report import Report
 from tool.core.tally import Tally
+from tool.core.verdicts import Verdicts
 from tool.suite.rust import Rust
 
 if TYPE_CHECKING:
@@ -26,6 +29,7 @@ if TYPE_CHECKING:
 class Validate(Command):
     name = "validate"
     LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit")
+    BROWSER = Test.BROWSER
     STEPS = (
         "install",
         "generate",
@@ -40,9 +44,43 @@ class Validate(Command):
         "deploy",
         "rust",
         *LANES,
-        "browser",
+        *BROWSER,
         "smoke",
     )
+    # The development loop: one host build and what it proves, cached like the full run. The WASM,
+    # size, deploy, hosted and browser steps prove the other targets and run before main moves.
+    TARGETS: ClassVar[frozenset[str]] = frozenset({"wasm", "size", "deploy", "remote", *BROWSER})
+    DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
+    # What each step needs to have passed first; everything else runs at once.
+    NEEDS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "generate": ("install",),
+        **dict.fromkeys(("contract", "fmt", "check", "dead", "clippy"), ("generate",)),
+        **dict.fromkeys(("native", "wasm", "deploy", "rust"), ("generate",)),
+        "size": ("wasm",),
+        **dict.fromkeys(LANES, ("native",)),
+        "remote": ("native", "deploy"),
+        **dict.fromkeys(BROWSER, ("wasm", "deploy")),
+        "smoke": ("native",),
+    }
+    # The tracked files a step's verdict depends on. Rust-only steps key on the Rust sources and the
+    # tool; every other cached step keys on the whole tree. install, generate and deploy always run.
+    RUST: ClassVar[tuple[str, ...]] = (
+        "crates/",
+        "vendor/",
+        "tools/",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain",
+        ".config/",
+    )
+    INPUTS: ClassVar[dict[str, tuple[str, ...]]] = {
+        **dict.fromkeys(("rust", "clippy", "native"), RUST),
+        "wasm": (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
+        **dict.fromkeys(
+            ("contract", "fmt", "check", "dead", "size", *LANES, *BROWSER, "smoke"),
+            (),
+        ),
+    }
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
     CHANGED = ("contract", "check", "affected", "mutants")
     summary = (
@@ -68,6 +106,16 @@ class Validate(Command):
             help="only what the working-copy change touches",
         )
         parser.add_argument("--no-deploy", action="store_true", help="skip the deploy step")
+        parser.add_argument(
+            "--dev",
+            action="store_true",
+            help=f"the development loop, host only: {', '.join(cls.DEV)}",
+        )
+        parser.add_argument(
+            "--no-cache",
+            action="store_true",
+            help="run every step, even one whose inputs are unchanged since it last passed",
+        )
         parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
         parser.add_argument("--only", nargs="+", default=[], metavar="STEP")
 
@@ -78,20 +126,36 @@ class Validate(Command):
         if unknown:
             expected = f"among {', '.join(bodies)}"
             raise InvalidError(what="steps", expected=expected, received=sorted(unknown))
-        skipped = {*args.skip, *(["deploy"] if args.no_deploy else [])}
+        skipped = {
+            *args.skip,
+            *(["deploy"] if args.no_deploy else []),
+            *(step for step in self.STEPS if args.dev and step not in self.DEV),
+        }
         chosen = {step: bodies[step] for step in args.only or bodies if step not in skipped}
         name = args.name or time.strftime("%Y%m%d-%H%M%S")
         scope = "validate --changed" if args.changed else "validate"
         directory = args.out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
-        # Steps run one at a time, and each that runs tests takes its own slot, so validation
-        # holds one slot while it tests and none while it builds or checks.
-        report.run(chosen, self.shell)
+        cache = (
+            None
+            if args.changed or args.no_cache
+            else (
+                Verdicts(self.workspace.scratch / "validate/cache"),
+                self.key,
+            )
+        )
+        report.run(chosen, self.shell, {} if args.changed else self.NEEDS, cache)
         self.output.result(report.summary(), end="")
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(
             problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",),
         )
+
+    def key(self, step: str) -> str | None:
+        """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""
+        if step not in self.INPUTS:
+            return None
+        return Fingerprint.open(self.shell, self.workspace.root).of(*self.INPUTS[step])
 
     def full(self) -> dict[str, Body]:
         workspace = self.workspace
@@ -109,7 +173,7 @@ class Validate(Command):
             "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
             "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
             **{lane: self.lane(lane) for lane in self.LANES},
-            "browser": lambda shell: Test(workspace, shell, self.output).browser(),
+            **{name: self.project(name) for name in self.BROWSER},
             "smoke": lambda shell: Test(workspace, shell, self.output).smoke(),
         }
         return {step: bodies[step] for step in self.STEPS}
@@ -123,6 +187,9 @@ class Validate(Command):
             "mutants": lambda shell: Mutants(workspace, shell, self.output).diff(),
         }
 
+    def project(self, name: str) -> Body:
+        return lambda shell: Test(self.workspace, shell, self.output).project(name)
+
     def lane(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).lane(name)
 
@@ -130,7 +197,9 @@ class Validate(Command):
         self.shell.run("pnpm", "install")
 
     def wasm(self) -> None:
-        Build(self.workspace, self.shell, self.output).wasm()
+        build = Build(self.workspace, self.shell, self.output)
+        build.wasm()
+        build.wasm(testkit=True)
 
     def size(self) -> None:
         sizes = Size(self.workspace, self.shell, self.output)

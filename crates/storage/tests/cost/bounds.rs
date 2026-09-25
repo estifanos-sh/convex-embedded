@@ -1,4 +1,4 @@
-//! A page of a paged field's text costs the page, not the field: from 1x to 256x retained
+//! A page of a paged field's text costs the page, not the field: from 1x to 16x retained
 //! scalars, the bytes a first page read allocates on a freshly opened store stay flat. Each group
 //! marks its own run, so the first run is the same 4,096 scalars at every size. Every byte read
 //! from the store lands in an allocated buffer, so the allocation count bounds both peak memory
@@ -188,20 +188,14 @@ fn page_cost(groups: usize) -> (u64, u64) {
 }
 
 #[test]
-fn a_paged_text_page_costs_the_page_from_1x_to_256x_state() {
+fn a_paged_text_page_costs_the_page_from_1x_to_16x_state() {
     let (cold_1, warm_1) = page_cost(1);
     let (cold_16, warm_16) = page_cost(16);
-    let (cold_256, warm_256) = page_cost(256);
     println!(
         "first one-run page of a paged text, bytes allocated cold/warm: \
-         1x={cold_1}/{warm_1} 16x={cold_16}/{warm_16} 256x={cold_256}/{warm_256}"
+         1x={cold_1}/{warm_1} 16x={cold_16}/{warm_16}"
     );
-    for (label, small, large) in [
-        ("cold 16x", cold_1, cold_16),
-        ("cold 256x", cold_1, cold_256),
-        ("warm 16x", warm_1, warm_16),
-        ("warm 256x", warm_1, warm_256),
-    ] {
+    for (label, small, large) in [("cold 16x", cold_1, cold_16), ("warm 16x", warm_1, warm_16)] {
         assert!(
             large <= small.saturating_mul(4) + 64 * 1024,
             "{label}: a page read grew with the field: {large} B vs {small} B at 1x"

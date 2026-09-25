@@ -107,12 +107,20 @@ fn plan(driver: &RemoteDriver, merge: &pull::PullMerge) -> RemoteResult<MergePla
     remote::driver::history::plan(merge, local.as_ref())
 }
 
+/// A deployment config whose operation deadline is short: a fake transport never answers a
+/// progress probe, so close would otherwise wait out the product's 30 s deadline.
+fn test_config() -> RemoteConfig {
+    let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
+    config.timing.operation_timeout = Duration::from_millis(200);
+    config
+}
+
 fn test_driver(
     store: Arc<storage::EmbeddedStore>,
     transport: impl RemoteTransport + Send + 'static,
 ) -> RemoteDriver {
     RemoteDriver::open(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_config(),
         NativeStore::new(store),
         transport,
         SystemClock::default(),
@@ -574,8 +582,12 @@ impl RemoteTransport for WaitingTransport {
         async { Ok(()) }.boxed()
     }
 
-    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        async { Ok(TransportEvent::Timeout) }.boxed()
+    fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        async move {
+            tokio::time::sleep(timeout).await;
+            Ok(TransportEvent::Timeout)
+        }
+        .boxed()
     }
 
     fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {

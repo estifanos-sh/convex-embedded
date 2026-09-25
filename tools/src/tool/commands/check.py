@@ -114,7 +114,9 @@ class Check(Command):
         self.shell.run("cargo", "fmt", "--check")
 
     def clippy(self) -> None:
-        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "clippy") as built:
+        # Its own target directory, so clippy never waits on cargo's lock behind a test build.
+        shell = self.shell.with_env({"CARGO_TARGET_DIR": str(self.workspace.target_dir / "clippy")})
+        with Budget.open(shell.env).jobserver.acquire(shell, "clippy") as built:
             for features in (("--all-features",), ()):
                 built.run(
                     "cargo",

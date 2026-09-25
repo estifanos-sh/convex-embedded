@@ -148,27 +148,32 @@ class Test(Command):
             outcome += self.lane(name)
         return outcome
 
-    def browser(self) -> Outcome:
-        """Run the Chromium and WebKit lanes.
+    def browser(self, *, build: bool = True) -> Outcome:
+        """Run the Chromium and WebKit lanes, building the WASM artifacts unless `build` is off.
 
         Hosted tests run only against a deployment on this contract.
         """
+        if build:
+            builder = Build(self.workspace, self.shell, self.output)
+            builder.wasm()
+            builder.wasm(testkit=True)
+        outcome = Outcome()
+        for name in self.BROWSER:
+            outcome += self.project(name)
+        return outcome
+
+    def project(self, name: str) -> Outcome:
+        """Run one browser project over the built WASM artifacts."""
         hosted = Hosted(self.workspace, self.shell)
         unhosted = hosted.unhosted()
         if unhosted is not None:
             self.shell.say(f"Hosted browser tests are skipped: {unhosted}")
         self.pack()
-        build = Build(self.workspace, self.shell, self.output)
-        build.wasm()
-        build.wasm(testkit=True)
         env: Env = {} if unhosted is None else {"CONVEX_EMBEDDED_HOSTED": "off"}
-        vitest = Vitest(self.workspace, self.shell)
-        outcome = Outcome()
-        for name in self.BROWSER:
-            tally = vitest.run(name, env=env)
-            skips = unhosted is not None and name in self.HOSTED
-            outcome += Vitest.evidenced(name, tally, skips=skips)
-        if unhosted is not None and outcome.tally is not None:
+        tally = Vitest(self.workspace, self.shell).run(name, env=env)
+        skips = unhosted is not None and name in self.HOSTED
+        outcome = Vitest.evidenced(name, tally, skips=skips)
+        if skips and outcome.tally is not None:
             self.shell.say(
                 f"{outcome.tally.skipped} hosted browser tests did not run: {unhosted} Set "
                 f"VITE_CONVEX_URL to a deployment at contract {hosted.contract} to run them.",

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use remote::NativeStore;
 use remote::RemoteClient;
-use remote::{config::RemoteConfig, NativeStore};
 
 #[test]
 fn native_client_owns_its_runtime() {
@@ -9,7 +9,7 @@ fn native_client_owns_its_runtime() {
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&storage::testkit::schema()).unwrap();
     let client = RemoteClient::open(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        super::test_config(),
         NativeStore::new(store),
         |_| {},
         |_| {},

@@ -98,13 +98,14 @@ class Size(Command):
         self.output.result(f"\nReport: {out}")
 
     def wasm(self, *, build: bool) -> dict[str, Any]:
-        """Profile a names build, then rebuild the shipped artifact it replaced in `dist`."""
+        """Profile a names build beside the shipped artifact, building it too when it is missing."""
         shipped = self.workspace.package / "dist/wasm/index.wasm"
         if build:
             builder = Build(self.workspace, self.shell, self.output)
             self.names.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(builder.wasm(names=True), self.names)
-            builder.wasm()
+            if not shipped.exists():
+                builder.wasm()
         for artifact in (self.names, shipped):
             if not artifact.exists():
                 raise MissingError(what=artifact, fix="run `uv run tool size wasm` to build it")
