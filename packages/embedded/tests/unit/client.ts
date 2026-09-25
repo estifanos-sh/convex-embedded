@@ -1,6 +1,6 @@
 import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { failed, type ConnectionFrame } from "../../src/runtime/connection";
-import type { Span } from "../../src/runtime/trace";
+import { Trace, type Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
@@ -608,6 +608,7 @@ describe("connection invariants", () => {
       { ...runner, close: () => void cleanup.push("owner") },
       { hosted: HOSTED },
     );
+    client.trace.subscribe(() => undefined);
     try {
       await expect(client.open()).rejects.toThrow("identity partition unavailable");
       expect(cleanup).toEqual(["trace", "connection"]);
@@ -636,6 +637,7 @@ describe("connection invariants", () => {
       close: () => void cleanup.push("owner"),
     });
     const client = prebuiltClient({ ...runner, open: () => pendingOpen });
+    client.trace.subscribe(() => undefined);
     await Promise.resolve();
     const closing = client.close();
     let closed = false;
@@ -648,6 +650,37 @@ describe("connection invariants", () => {
     resolveOpen();
     await closing;
     expect(cleanup).toEqual(["trace", "connection", "owner"]);
+  });
+
+  /**
+   * A runtime behind a worker posts every span it produces while it is observed, two messages per
+   * span, so a client nobody watches must leave its runner unobserved.
+   */
+  test("the client observes its runner's spans only while its own trace has a listener", async () => {
+    const trace = new Trace("runner");
+    const runner = new FakeRunner({
+      local: { configured: false },
+      identity: { read: async () => undefined, write: async () => undefined },
+      trace,
+    });
+    const client = prebuiltClient(runner);
+    try {
+      await client.open();
+      expect(trace.observed).toBe(false);
+
+      const spans: Span[] = [];
+      const stop = client.trace.subscribe((span) => spans.push(span));
+      expect(trace.observed).toBe(true);
+      trace.close(trace.open("runner.query", {}));
+      expect(spans.map((span) => span.name)).toEqual(["runner.query", "runner.query"]);
+
+      stop();
+      expect(trace.observed).toBe(false);
+      trace.close(trace.open("runner.query", {}));
+      expect(spans).toHaveLength(2);
+    } finally {
+      await client.close();
+    }
   });
 
   test("local mutations do not allocate replication metadata", async () => {

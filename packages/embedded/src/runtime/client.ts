@@ -245,8 +245,15 @@ export class EmbeddedClient {
   // A reopen that could not close the uncertain store leaves it open and untrusted; operations
   // refuse with this failure instead of committing into it.
   private stranded: { error: unknown } | undefined;
-  /** The client's own spans and every runtime span published through it. */
-  protected readonly tracer: Trace = new Trace("client");
+  /**
+   * The client's own spans and every runtime span published through it. The runner's spans are
+   * forwarded only while this trace has a listener: a worker runtime posts each span it produces
+   * while observed, so an unwatched client must leave its runner unobserved.
+   */
+  protected readonly tracer: Trace = new Trace("client", {
+    observe: (observed) => this.forward(observed),
+  });
+  private forwarding: { runner: EmbeddedRunner; stop: (() => void) | undefined } | undefined;
 
   /** Observes every diagnostic span this client and its runtime produce. */
   readonly trace: { subscribe(listener: (span: Span) => void): () => void } = {
@@ -839,13 +846,14 @@ export class EmbeddedClient {
   }
 
   private async adopt(runner: EmbeddedRunner): Promise<ClientState> {
-    const stops = [
-      runner.trace === this.tracer
-        ? undefined
-        : runner.trace.subscribe((span) => this.tracer.publish(span)),
-      runner.connection?.subscribe((frame) => this.apply(frame)),
-    ];
+    const forwarding: NonNullable<typeof this.forwarding> = { runner, stop: undefined };
+    this.forwarding = forwarding;
+    this.forward(this.tracer.observed);
+    const stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
     const stop = (): void => {
+      forwarding.stop?.();
+      forwarding.stop = undefined;
+      if (this.forwarding === forwarding) this.forwarding = undefined;
       for (const stop of stops) stop?.();
     };
     try {
@@ -988,6 +996,17 @@ export class EmbeddedClient {
         return result;
       },
     );
+  }
+
+  private forward(observed: boolean): void {
+    const forwarding = this.forwarding;
+    if (forwarding === undefined || forwarding.runner.trace === this.tracer) return;
+    if (!observed) {
+      forwarding.stop?.();
+      forwarding.stop = undefined;
+      return;
+    }
+    forwarding.stop ??= forwarding.runner.trace.subscribe((span) => this.tracer.publish(span));
   }
 
   /** Applies one ordered connection frame; a closed client accepts only its closing frame. */
