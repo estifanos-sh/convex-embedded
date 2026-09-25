@@ -718,7 +718,7 @@ impl Txn<'_> {
         epoch: i64,
     ) -> Result<FxHashMap<String, Vec<u8>>, StorageError> {
         let mut held = FxHashMap::default();
-        let mut hold = |bytes: &[u8]| {
+        let mut admit = |bytes: &[u8]| {
             let refused = |error: merge::WireError| StorageError::Inadmissible(error.refusal());
             for frame in merge::Update::decode(bytes).map_err(refused)?.frames() {
                 held.insert(
@@ -730,7 +730,7 @@ impl Txn<'_> {
         };
         if let Some(checkpoint) = self.merge_checkpoint_read(at, epoch)? {
             if !checkpoint.bytes.is_empty() {
-                hold(&checkpoint.bytes)?;
+                admit(&checkpoint.bytes)?;
             }
         }
         let mut after = None;
@@ -739,7 +739,7 @@ impl Txn<'_> {
                 self.merge_effect_epoch_page_read(at, epoch, kind, after.as_ref(), READ_CAP)?;
             for effect in &page.entries {
                 if effect.status != crate::types::MergeEffectStatus::Rejected {
-                    hold(&effect.payload)?;
+                    admit(&effect.payload)?;
                 }
             }
             if page.is_done {

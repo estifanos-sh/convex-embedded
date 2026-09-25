@@ -268,7 +268,7 @@ impl PowerFile {
         let file = self.inner.clone();
         let pending = completion.clone();
         queue.lock().unwrap().push_back(Box::new(move || {
-            operation(file, pending).unwrap();
+            drop(operation(file, pending).unwrap());
         }));
         Ok(completion)
     }

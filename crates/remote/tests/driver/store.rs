@@ -70,7 +70,7 @@ async fn a_job_the_host_never_ran_fails_instead_of_hanging() {
 }
 
 fn seed_text_field(store: &EmbeddedStore) {
-    let _ = storage::testkit::manifest_write(
+    storage::testkit::manifest_write(
         store,
         &storage::MergeFieldManifest {
             table: "issues".to_owned(),
