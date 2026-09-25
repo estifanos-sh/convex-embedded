@@ -3,7 +3,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
-use crate::frame::{Entry, Op, Place, Source};
+use crate::frame::{Entry, Held, Op, Place, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
@@ -68,7 +68,7 @@ pub struct Engine {
 
 struct State {
     /// Where in the current log each key's newest value sits.
-    memtable: Layer<Place>,
+    memtable: Layer<Held>,
     /// Newest first.
     segments: Vec<Segment>,
     log: Log,
@@ -149,7 +149,7 @@ impl Engine {
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let state = self.state()?;
         if let Some(place) = state.memtable.read(key) {
-            return place.map(|place| state.log.read(place)).transpose();
+            return place.map(|place| state.log.read(&place)).transpose();
         }
         for segment in &state.segments {
             match segment.read(key)? {
@@ -207,7 +207,7 @@ impl Engine {
 
     /// The memtable's entries within the bounds, each value read from the log.
     fn logged<'a>(
-        entries: &'a BTreeMap<Vec<u8>, Option<Place>>,
+        entries: &'a BTreeMap<Vec<u8>, Option<Held>>,
         log: &'a Log,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
@@ -216,7 +216,10 @@ impl Engine {
         let range = entries
             .range::<[u8], _>((lower, upper))
             .map(move |(key, place)| {
-                Ok((key.clone(), place.map(|place| log.read(place)).transpose()?))
+                Ok((
+                    key.clone(),
+                    place.as_ref().map(|place| log.read(place)).transpose()?,
+                ))
             });
         if descending {
             Box::new(range.rev())
@@ -287,7 +290,10 @@ impl Engine {
     pub fn memory(&self) -> Result<Memory, Error> {
         let state = self.state()?;
         Ok(Memory {
-            memtable: state.memtable.bytes(|_| std::mem::size_of::<Place>()),
+            memtable: state.memtable.bytes(|held| match held {
+                Held::Value(value) => value.len(),
+                Held::At(_) => std::mem::size_of::<Place>(),
+            }),
             cache: self.cache.bytes(),
             indexes: state.segments.iter().map(Segment::index_bytes).sum(),
         })
@@ -349,7 +355,10 @@ impl Engine {
             state.memtable.points.iter().map(|(key, place)| {
                 Ok((
                     key.clone(),
-                    place.map(|place| state.log.read(place)).transpose()?,
+                    place
+                        .as_ref()
+                        .map(|place| state.log.read(place))
+                        .transpose()?,
                 ))
             }),
             state.memtable.ranges.clone(),

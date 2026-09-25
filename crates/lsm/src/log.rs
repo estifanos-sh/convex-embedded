@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::frame::{self, Op, Place};
+use crate::frame::{self, Held, Op, Place, SEPARATE};
 use crate::range::Layer;
 use crate::{Error, File, Io};
 
@@ -19,7 +19,7 @@ impl Log {
     }
 
     /// The log, and a memtable of every frame it holds applied in commit order.
-    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Layer<Place>), Error> {
+    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Layer<Held>), Error> {
         let file = io.open(name)?;
         let size = file.size()?;
         let mut bytes = vec![0; usize::try_from(size).map_err(|_| Error::corrupt("log", "size"))?];
@@ -42,16 +42,19 @@ impl Log {
     }
 
     /// Applies one frame, written at `base`, to `memtable`.
-    fn apply(memtable: &mut Layer<Place>, base: u64, ops: Vec<Op>) {
+    fn apply(memtable: &mut Layer<Held>, base: u64, ops: Vec<Op>) {
         let places: Vec<_> = frame::places(&ops).collect();
         for (op, place) in ops.into_iter().zip(places) {
             match (op, place) {
+                (Op::Write(key, value), _) if value.len() < SEPARATE => {
+                    memtable.write(key, Held::Value(value));
+                }
                 (Op::Write(key, _), Some((at, len))) => memtable.write(
                     key,
-                    Place {
+                    Held::At(Place {
                         at: base + at as u64,
                         len,
-                    },
+                    }),
                 ),
                 (Op::Delete(key), _) | (Op::Write(key, _), None) => memtable.delete(key),
                 (Op::Range(lower, upper), _) => memtable.delete_range(lower, upper),
@@ -63,7 +66,7 @@ impl Log {
     pub(crate) fn append(
         &mut self,
         ops: Vec<Op>,
-        memtable: &mut Layer<Place>,
+        memtable: &mut Layer<Held>,
         durable: bool,
     ) -> Result<(), Error> {
         let frame = frame::encode(self.next, &ops);
@@ -78,8 +81,12 @@ impl Log {
         Ok(())
     }
 
-    /// The value at `place`.
-    pub(crate) fn read(&self, place: Place) -> Result<Vec<u8>, Error> {
+    /// The value the memtable holds, read from the log when it holds only its place.
+    pub(crate) fn read(&self, held: &Held) -> Result<Vec<u8>, Error> {
+        let place = match held {
+            Held::Value(value) => return Ok(value.clone()),
+            Held::At(place) => place,
+        };
         let mut value = vec![0; place.len as usize];
         if self.file.read(place.at, &mut value)? != value.len() {
             return Err(Error::corrupt("log", "a value past the log's end"));

@@ -74,3 +74,33 @@ fn a_scan_larger_than_the_cache_leaves_the_point_working_set_cached() {
         "a scan evicted the working set: {reads} reads for 200 point reads"
     );
 }
+
+#[test]
+fn reads_and_scans_of_small_recent_values_read_no_file() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut batch = Batch::new();
+    for index in 0..2_000 {
+        batch.write(key(index), vec![b'v'; 300]);
+    }
+    batch.write(b"large".to_vec(), vec![b'l'; 4_096]);
+    engine.commit(batch, false).expect("commit");
+    let before = io.reads();
+    for index in 0..2_000 {
+        engine.read(&key(index)).expect("read");
+    }
+    assert_eq!(scan(&engine), 2_001);
+    let reads = io.reads() - before;
+    eprintln!("SCAN small recent values: {reads} file reads for 2,000 reads and a scan");
+    assert!(
+        reads <= 2,
+        "reads of small values the memtable holds read {reads} times"
+    );
+    assert_eq!(
+        engine
+            .read(b"large")
+            .expect("read")
+            .map(|value| value.len()),
+        Some(4_096)
+    );
+}

@@ -21,6 +21,18 @@ pub(crate) enum Op {
     Range(Vec<u8>, Vec<u8>),
 }
 
+/// Values this long or longer stay in the log, and the memtable holds only where: a large value
+/// (a text page, a checkpoint) would otherwise sit twice in memory until a fold, while a small one
+/// costs less held than a file read does to fetch.
+pub(crate) const SEPARATE: usize = 1024;
+
+/// Where the memtable finds one value: held, or at its place in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    Value(Vec<u8>),
+    At(Place),
+}
+
 /// Where one value sits in the log: its offset and length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
