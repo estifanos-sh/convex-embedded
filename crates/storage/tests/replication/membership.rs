@@ -1247,3 +1247,43 @@ fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x2d; 32]);
 }
+
+/// A field's lineage belongs to the row, not to the local id a replica first gave it: when a later
+/// page reconciles the pulled row onto the local id its creator proposed, the disclosed canonical
+/// key moves with it, and nothing is re-derived from the hosted id.
+#[test]
+fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("membership_reconciled_lineage.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+    let generated = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let proposed = "issues|000000000000400080000000000000ff";
+    assert_ne!(generated, proposed);
+    let mut reconciled = projection(SERVER_ID, "remote", 2.0, 11);
+    reconciled.local_document_id = Some(proposed.to_owned());
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            "issues:merge:{}",
+            vec![member(SERVER_ID)],
+            vec![reconciled],
+            "cursor:reconciled",
+            11,
+        ))
+        .unwrap();
+    assert_eq!(rows(&store)[0]["_id"], proposed);
+    assert_eq!(authored_lineage(&store, proposed).unwrap(), [0x1c; 32]);
+}

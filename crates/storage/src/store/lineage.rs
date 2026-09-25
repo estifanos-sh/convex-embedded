@@ -119,6 +119,17 @@ impl Txn<'_> {
         if from == to {
             return Ok(());
         }
+        for prefix in ["merge_insert:", "merge_local:"] {
+            let inserted = |row| {
+                self.store()
+                    .lineage_key(prefix, &FieldAt::new(table, row, ""))
+            };
+            if let Some(bytes) = self.bootstrap_read(&inserted(from))? {
+                if self.bootstrap_read(&inserted(to))?.is_none() {
+                    self.write_bootstrap(&inserted(to), &bytes)?;
+                }
+            }
+        }
         for field in &self.store().def(table)?.merge_fields {
             for prefix in ["merge_lineage:", "merge_insert:"] {
                 let source =
@@ -159,25 +170,12 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         // A device's pushed insert records its mutation on the push, not as a ledger mutation, and
         // its collaborative fields need that insert's lineage before any settlement arrives.
-        let Some(mutation_id) = options
-            .mutation_id()
-            .or_else(|| options.push().map(|push| push.mutation_id.as_str()))
-        else {
-            return Ok(());
-        };
         if !options.is_local() || batch.fresh_ids.is_empty() {
             return Ok(());
         }
-        if batch
-            .fresh_ids
-            .iter()
-            .map(|row| self.store().def(&row.table))
-            .collect::<Result<Vec<_>, _>>()?
-            .iter()
-            .all(|table| table.merge_fields.is_empty())
-        {
-            return Ok(());
-        }
+        let mutation_id = options
+            .mutation_id()
+            .or_else(|| options.push().map(|push| push.mutation_id.as_str()));
         let state = self
             .read_meta_for_identity(&self.store().selector_key, IDENTITY_STATE_META)?
             .map(|state| serde_json::from_str::<(String, Option<String>)>(&state))
@@ -213,18 +211,33 @@ impl Txn<'_> {
             }
             merge::checkpoint::unauthenticated_identity_key()
         };
+        // Every insert is recorded, whatever its table declares now: the deployment records every
+        // pushed insert, so a field a later schema adds derives the key it will. An insert no
+        // mutation carries is never pushed, so its row alone names it.
         for (ordinal, row) in batch.fresh_ids.iter().enumerate() {
-            let insert_ordinal = u32::try_from(ordinal)
-                .map_err(|_| StorageError::Unsatisfiable("insert ordinal overflow".into()))?;
-            for field in &self.store().def(&row.table)?.merge_fields {
+            let at = FieldAt::new(&row.table, &row.document_id, "");
+            let Some(mutation_id) = mutation_id else {
                 let provenance = InsertProvenance {
                     identity_key,
-                    mutation_id: mutation_id.to_owned(),
-                    insert_ordinal,
+                    mutation_id: format!("local:{}", row.document_id),
+                    insert_ordinal: 0,
                 };
-                let at = FieldAt::new(&row.table, &row.document_id, &field.field);
-                self.merge_insert_provenance_write(&at, &provenance)?;
-                self.merge_lineage_ensure(&at)?;
+                self.merge_provenance_write("merge_local:", &at, &provenance)?;
+                continue;
+            };
+            let provenance = InsertProvenance {
+                identity_key,
+                mutation_id: mutation_id.to_owned(),
+                insert_ordinal: u32::try_from(ordinal)
+                    .map_err(|_| StorageError::Unsatisfiable("insert ordinal overflow".into()))?,
+            };
+            self.merge_provenance_write("merge_insert:", &at, &provenance)?;
+            for field in &self.store().def(&row.table)?.merge_fields {
+                self.merge_lineage_ensure(&FieldAt::new(
+                    &row.table,
+                    &row.document_id,
+                    &field.field,
+                ))?;
             }
         }
         Ok(())
@@ -317,43 +330,51 @@ impl Txn<'_> {
         Ok(self.lineage_derive(at)?.key())
     }
 
+    /// The field's lineage: its row's inserting mutation's provisional key, else the final key of
+    /// the hosted row a pull mapped it to, else, for a row this replica inserted outside any
+    /// mutation and so never pushes, the key that insert alone names.
     fn lineage_derive(&self, at: &FieldAt<'_>) -> Result<FieldLineage, StorageError> {
-        Ok(
-            if let Some(bytes) =
-                self.bootstrap_read(&self.store().lineage_key("merge_insert:", at))?
-            {
-                let provenance: InsertProvenance =
-                    serde_json::from_slice(&bytes).map_err(|error| {
-                        StorageError::Unsatisfiable(format!(
-                            "invalid merge insert provenance: {error}"
-                        ))
-                    })?;
-                FieldLineage::from_insert_provenance(
-                    &provenance.identity_key,
-                    &provenance.mutation_id,
-                    provenance.insert_ordinal,
-                    at.table,
-                    at.field,
-                )
-                .map_err(|error| {
-                    StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
-                })?
-            } else {
-                // A row this replica did not insert is known only through a pull, and a pull that
-                // disclosed the field recorded its canonical lineage above. A pulled row whose field
-                // the deployment has never recorded is canonical under its final key.
-                let pending = || {
-                    StorageError::LineagePending(format!("{}.{}:{}", at.table, at.field, at.row_id))
-                };
-                let mapping = self.id_read(at.table, at.row_id)?.ok_or_else(pending)?;
-                let hosted_row_id = mapping.convex_id().ok_or_else(pending)?;
-                FieldLineage::Final {
-                    table: at.table.to_owned(),
-                    hosted_row_id: hosted_row_id.to_owned(),
-                    field: at.field.to_owned(),
-                }
-            },
+        let row = FieldAt::new(at.table, at.row_id, "");
+        let inserted = match self.bootstrap_read(&self.store().lineage_key("merge_insert:", at))? {
+            Some(bytes) => Some(bytes),
+            None => self.bootstrap_read(&self.store().lineage_key("merge_insert:", &row))?,
+        };
+        if let Some(bytes) = inserted {
+            return Self::lineage_provisional(&bytes, at);
+        }
+        if let Some(hosted_row_id) = self
+            .id_read(at.table, at.row_id)?
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+        {
+            return Ok(FieldLineage::Final {
+                table: at.table.to_owned(),
+                hosted_row_id,
+                field: at.field.to_owned(),
+            });
+        }
+        match self.bootstrap_read(&self.store().lineage_key("merge_local:", &row))? {
+            Some(bytes) => Self::lineage_provisional(&bytes, at),
+            None => Err(StorageError::LineagePending(format!(
+                "{}.{}:{}",
+                at.table, at.field, at.row_id
+            ))),
+        }
+    }
+
+    fn lineage_provisional(bytes: &[u8], at: &FieldAt<'_>) -> Result<FieldLineage, StorageError> {
+        let invalid = |error: &dyn std::fmt::Display| {
+            StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
+        };
+        let provenance: InsertProvenance =
+            serde_json::from_slice(bytes).map_err(|error| invalid(&error))?;
+        FieldLineage::from_insert_provenance(
+            &provenance.identity_key,
+            &provenance.mutation_id,
+            provenance.insert_ordinal,
+            at.table,
+            at.field,
         )
+        .map_err(|error| invalid(&error))
     }
 
     /// Adopt the canonical lineage a pull disclosed for the field, replacing a key this replica
@@ -432,12 +453,13 @@ impl Txn<'_> {
         Ok(Some(record.scope))
     }
 
-    pub(super) fn merge_insert_provenance_write(
+    pub(super) fn merge_provenance_write(
         &self,
+        prefix: &str,
         at: &FieldAt<'_>,
         provenance: &InsertProvenance,
     ) -> Result<(), StorageError> {
-        let key = self.store().lineage_key("merge_insert:", at);
+        let key = self.store().lineage_key(prefix, at);
         let bytes = serde_json::to_vec(provenance).map_err(|error| {
             StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
         })?;

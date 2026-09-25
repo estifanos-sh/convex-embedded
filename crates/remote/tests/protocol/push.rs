@@ -51,6 +51,7 @@ fn envelope_with_merge(actor_id: &str) -> String {
             "rowId": "documents|1",
             "field": "body",
             "kind": "text",
+            "paged": false,
             "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "payload": { "$bytes": "" },
             "intent": { "type": "operation" },

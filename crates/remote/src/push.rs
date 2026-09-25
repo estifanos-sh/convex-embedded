@@ -365,6 +365,7 @@ pub struct MergeEffect {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
+    pub paged: bool,
     #[serde(deserialize_with = "Bytes::decode", serialize_with = "Bytes::encode")]
     pub payload: Vec<u8>,
     #[serde(deserialize_with = "Sha256Hex::decode")]

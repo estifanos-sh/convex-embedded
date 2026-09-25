@@ -2112,12 +2112,23 @@ describe("runtime", () => {
     );
 
     // A pull page, not an insert: a staged write is validated against the table's own document
-    // validator, so only the remote path can land a row whose required merge field is absent.
+    // validator, so only the remote path can land a row whose required merge field is absent. The
+    // pull maps the row to its hosted id, which names the field's canonical lineage.
     const id = "docs|0123456789abcdef0123456789abcdef";
     await store.commit(
       {
         docWrites: [{ table: "docs", id, data: { title: "remote" }, cols: [], creationTime: 100 }],
         deletes: [],
+        idMappings: [
+          {
+            table: "docs",
+            localId: id,
+            convexId: "docs:remote",
+            mapping: "mapped",
+            createdTime: 100,
+            updatedTime: 100,
+          },
+        ],
       },
       { changes: "include", source: "remote" },
     );

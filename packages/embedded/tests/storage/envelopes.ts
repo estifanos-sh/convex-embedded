@@ -312,6 +312,7 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
               rowId: row,
               field: "body",
               kind: "text",
+              paged: false,
               epoch,
               payload: { $bytes: Buffer.from(payload).toString("base64") },
               hash: sha256Bytes(payload),

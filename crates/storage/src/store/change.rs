@@ -1446,7 +1446,8 @@ mod tests {
         store
             .read(|txn| {
                 txn.atomic(|| {
-                    txn.merge_insert_provenance_write(
+                    txn.merge_provenance_write(
+                        "merge_insert:",
                         &FieldAt::new("issues", "one", "body"),
                         &InsertProvenance {
                             identity_key: [0x55; 32],
@@ -1799,7 +1800,8 @@ mod tests {
         store
             .read(|txn| {
                 txn.atomic(|| {
-                    txn.merge_insert_provenance_write(
+                    txn.merge_provenance_write(
+                        "merge_insert:",
                         &FieldAt::new("issues", "one", "body"),
                         &InsertProvenance {
                             identity_key: [0x55; 32],

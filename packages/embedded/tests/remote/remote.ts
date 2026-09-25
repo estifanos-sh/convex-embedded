@@ -1826,7 +1826,10 @@ describe("current real Convex vertical slice", () => {
       slug: prefix,
       updatedAt: readTime(),
     });
-    const rows = await client.query(api.documents.read, { limit: 40 });
+    // The newest row is the one just seeded: the shared deployment keeps rows earlier runs left,
+    // under whatever frame format was current then, and the range must read only what this test
+    // wrote. The hosted write below moves the row, so the range's contents move whatever else lands.
+    const rows = await client.query(api.documents.read, { limit: 1 });
     const membersHash = await hashValue(
       await Promise.all(
         rows.map(async (row: Record<string, unknown> & { _id: string }) => ({
@@ -1854,7 +1857,7 @@ describe("current real Convex vertical slice", () => {
             table: "documents",
             index: "by_updatedAt",
             equality: [],
-            limit: 40,
+            limit: 1,
             order: "desc",
             membersHash,
           },

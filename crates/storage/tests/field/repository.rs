@@ -204,36 +204,71 @@ fn splice_batch(fresh: bool) -> WriteBatch {
 
 /// A field neither this replica's insert nor a pull disclosed has no canonical lineage, and a
 /// group written there would name no field every deployment admits: the commit refuses it
-/// before anything lands, whether the row is written fresh without its inserting mutation or
-/// updated without ever having been learned.
+/// before anything lands.
 #[test]
 fn a_commit_on_a_field_whose_lineage_is_pending_is_refused_and_lands_nothing() {
-    for fresh in [true, false] {
-        let path = storage::testkit::Scratch::path(&format!("merge_lineage_pending_{fresh}.db"));
-        let store = document_store(&path, MergeFieldKind::Text);
-        let refused = store
-            .doc()
-            .commit(splice_batch(fresh), &CommitOptions::default());
-        assert!(
-            matches!(
-                &refused,
-                Err(error @ storage::StorageError::LineagePending(_))
-                    if error.code() == "EMBEDDED_LINEAGE_PENDING"
-            ),
-            "fresh={fresh}: {refused:?}",
-        );
-        assert_eq!(store.doc().read("issues", "row-1").expect("read"), None);
-        assert!(!store
-            .merge()
-            .field(FieldAt::new("issues", "row-1", "body"))
-            .has_pending()
-            .expect("read the field"));
-        let inserted = store
-            .doc()
-            .commit(splice_batch(true), &support::inserting("m-1"))
-            .expect("the inserting mutation discloses the field's lineage");
-        assert_eq!(inserted.merge_ops.len(), 1);
-    }
+    let path = storage::testkit::Scratch::path("merge_lineage_pending.db");
+    let store = document_store(&path, MergeFieldKind::Text);
+    let refused = store
+        .doc()
+        .commit(splice_batch(false), &CommitOptions::default());
+    assert!(
+        matches!(
+            &refused,
+            Err(error @ storage::StorageError::LineagePending(_))
+                if error.code() == "EMBEDDED_LINEAGE_PENDING"
+        ),
+        "{refused:?}",
+    );
+    assert_eq!(store.doc().read("issues", "row-1").expect("read"), None);
+    assert!(!store
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .has_pending()
+        .expect("read the field"));
+}
+
+/// The frames of `committed`'s one merge effect all name `lineage`.
+fn names(committed: &storage::CommitResult, lineage: [u8; 32]) -> bool {
+    let at = merge::Prelude::offset("fieldLineage").expect("a lineage part");
+    let payload = &committed.merge_ops[0].payload;
+    merge::Update::decode(payload)
+        .expect("an update")
+        .frames()
+        .iter()
+        .all(|frame| frame[at..at + 32] == lineage)
+}
+
+/// A replica knows the lineage of every row it inserts itself. An insert its mutation carries is
+/// the provisional key the deployment derives from that mutation, and an insert no mutation
+/// carries is never pushed, so the replica's own key for it names no field but that one.
+#[test]
+fn a_replica_writes_the_field_of_a_row_it_inserted_under_that_insert_s_lineage() {
+    let path = storage::testkit::Scratch::path("merge_lineage_inserted.db");
+    let store = document_store(&path, MergeFieldKind::Text);
+    let pushed = store
+        .doc()
+        .commit(splice_batch(true), &support::inserting("m-1"))
+        .expect("an insert its mutation carries");
+    let provisional = merge::checkpoint::FieldLineage::from_insert_provenance(
+        &merge::checkpoint::unauthenticated_identity_key(),
+        "m-1",
+        0,
+        "issues",
+        "body",
+    )
+    .expect("provenance")
+    .key();
+    assert!(names(&pushed, provisional));
+
+    let path = storage::testkit::Scratch::path("merge_lineage_local.db");
+    let store = document_store(&path, MergeFieldKind::Text);
+    let local = store
+        .doc()
+        .commit(splice_batch(true), &CommitOptions::default())
+        .expect("an insert no mutation carries");
+    assert!(!names(&local, [0; 32]));
+    assert!(!names(&local, provisional));
 }
 
 fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
