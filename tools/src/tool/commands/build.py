@@ -262,6 +262,10 @@ class Build(Command):
         self.shell.run(
             wasm_opt,
             "-Oz",
+            # LLVM has already inlined; binaryen inlining each one-caller function again unrolls
+            # distinct call sites into bodies brotli cannot share (-7% brotli, +3% raw).
+            "--one-caller-inline-max-function-size",
+            "0",
             *(("-g", "--strip-dwarf") if names else ("--strip-debug", "--strip-dwarf")),
             "--strip-producers",
             "--enable-threads",
