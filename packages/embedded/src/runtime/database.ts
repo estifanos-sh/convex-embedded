@@ -163,10 +163,8 @@ const SEP = "\u0000";
 
 /** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
 export class Reader<DM extends GenericDataModel> implements GenericDatabaseReader<DM> {
-  private readonly bases = new Map<
-    string,
-    Promise<{ contentHash: string; stored: StoredDoc | undefined; version: number }>
-  >();
+  private readonly bases = new Map<string, Promise<StoredDoc | undefined>>();
+  private readonly versions = new Map<string, Promise<{ contentHash: string; version: number }>>();
 
   constructor(
     protected readonly store: ReaderStore,
@@ -262,37 +260,31 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       throw new Error(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
-    const base = await this.base(
-      def,
-      localId,
-      typeof witness === "object" ? witness.field : undefined,
-    );
-    tracker?.authority?.readPoint(base.stored !== undefined, localId);
+    const field = typeof witness === "object" ? witness.field : undefined;
+    const stored = await this.base(def, localId, field);
+    tracker?.authority?.readPoint(stored !== undefined, localId);
     const available =
       witness === "none"
         ? []
-        : await this.witnesses(
-            def,
-            base.stored,
-            typeof witness === "object" ? [witness.field] : undefined,
-          );
+        : await this.witnesses(def, stored, field === undefined ? undefined : [field]);
     const observed = typeof witness === "object" ? available : [];
-    tracker?.point?.({
-      table: def.name,
-      id: localId,
-      version: base.version,
-      contentHash: base.contentHash,
-      merge: observed,
-    });
+    if (tracker?.point !== undefined) {
+      tracker.point({
+        table: def.name,
+        id: localId,
+        ...(await this.version(def, localId, stored, field)),
+        merge: observed,
+      });
+    }
     if (staged !== undefined) return staged;
-    if (!base.stored) return null;
+    if (!stored) return null;
     const fields =
       view === "device" && def.placement === "replicated"
         ? await store.local?.fields.read(def.name, localId)
         : undefined;
     const document = disclosed
-      ? shown(def, base.stored, fields, this.disclosure)
-      : { ...base.stored, ...fields };
+      ? shown(def, stored, fields, this.disclosure)
+      : { ...stored, ...fields };
     return tracker === undefined || witness !== "observed" || available.length === 0
       ? document
       : observeMergeReads(document, available, observed);
@@ -313,17 +305,26 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       this.disclosure === undefined ? undefined : disclosedFields(this.disclosure, def.name, all);
     if (field !== undefined && selected !== undefined && !selected.includes(field))
       selected.push(field);
-    pending = (async () => {
-      const stored = await store.doc.read(def.name, id, selected);
-      return {
-        stored,
-        version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
-        // Causality metadata for the push envelope: witnesses cover every declared field
-        // regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
-        contentHash: await hashDocument(stored ?? null, all),
-      };
-    })();
+    pending = store.doc.read(def.name, id, selected);
     this.bases.set(key, pending);
+    return pending;
+  }
+
+  /**
+   * The row's causality metadata for a push envelope, read only when one witnesses the get:
+   * witnesses cover every declared field regardless of disclosure, or a push for an undisclosed
+   * field has no base to rebase on.
+   */
+  private version(def: TableDef, id: string, stored: StoredDoc | undefined, field?: string) {
+    const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
+    let pending = this.versions.get(key);
+    if (pending) return pending;
+    const { store } = this;
+    pending = (async () => ({
+      version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
+      contentHash: await hashDocument(stored ?? null, mergeFields(def)),
+    }))();
+    this.versions.set(key, pending);
     return pending;
   }
 
