@@ -66,9 +66,30 @@ export function delivery(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[]
 }
 
 /**
+ * Three groups that close a tree cycle by concurrency alone: the first publishes a tree (value
+ * 160) and places two nodes at its top, then two other authors who learned only it each move one
+ * node under the other. Authoring refuses a cycle its author can see, so free draws reach a
+ * concurrent one too rarely for the cycle law to be exercised.
+ */
+const CYCLE = [
+  [
+    0,
+    0,
+    [
+      [0, 0, 0, 0, 160],
+      [1, 0, 0, 0, 0],
+      [1, 0, 0, 0, 8],
+    ],
+  ],
+  [1, 0, [[1, 1, 2, 0, 0]]],
+  [2, 0, [[1, 1, 1, 1, 0]]],
+];
+
+/**
  * A group's edits are drawn freely or as one publication retracted in its own group: a root-map
  * key assigned a tree (value 160) or a map (164) the group creates, then retracted, which free
- * draws reach too rarely for the retraction-coverage law to be exercised.
+ * draws reach too rarely for the retraction-coverage law to be exercised. A drawn history may open
+ * with the concurrent tree cycle.
  */
 function authored(
   tc: hegel.TestCase,
@@ -80,7 +101,8 @@ function authored(
   const author = (nativeModule() as unknown as { testkitMergeAuthor?: Author }).testkitMergeAuthor;
   if (author === undefined) throw new Error("build the native artifact with testkit");
   const kind = tc.draw(gs.sampledFrom(KINDS));
-  const steps = tc.draw(
+  const opening = size === undefined && tc.draw(gs.booleans()) ? CYCLE : [];
+  const drawn = tc.draw(
     gs.arrays(
       gs.tuples(
         byte(),
@@ -96,7 +118,7 @@ function authored(
       { minSize: size ?? 1, maxSize: size ?? GROUPS },
     ),
   );
-  const frames = author(kind, JSON.stringify(steps)).flatMap((frame, index) =>
+  const frames = author(kind, JSON.stringify([...opening, ...drawn])).flatMap((frame, index) =>
     frame === null ? [] : [{ frame: unhex(frame), index }],
   );
   return { kind, frames };

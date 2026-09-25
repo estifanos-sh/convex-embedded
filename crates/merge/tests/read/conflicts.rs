@@ -179,7 +179,7 @@ fn lawful(engine: &Engine, named: &Named, pages: usize) {
             );
         }
     }
-    rendered(engine, named, &all, current.first().copied());
+    rendered(engine, named, current.first().copied());
     for maximal_only in [false, true] {
         let (total, whole) = materialized
             .contributions(named.container(), named.name(), maximal_only, 0, usize::MAX)
@@ -207,12 +207,7 @@ fn lawful(engine: &Engine, named: &Named, pages: usize) {
 }
 
 /// The projection renders the slot's `current` contribution, and nothing when it has none.
-fn rendered(
-    engine: &Engine,
-    named: &Named,
-    all: &[MaterializedContribution],
-    current: Option<&MaterializedContribution>,
-) {
+fn rendered(engine: &Engine, named: &Named, current: Option<&MaterializedContribution>) {
     let materialized = engine.materialized();
     let assigned = current
         .filter(|entry| entry.value.is_some())
@@ -248,13 +243,7 @@ fn rendered(
                     .unwrap_or_default()
                     .iter()
                     .any(|entry| entry.node_id == *key);
-                // A node renders at its current placement, or at the root once the cycle law
-                // refused every placement it has.
-                let fallen = all
-                    .iter()
-                    .all(|entry| entry.disposition == Disposition::Discarded);
-                assert!(current.is_none() || shown, "{named:?}: {all:?}");
-                assert!(!shown || current.is_some() || fallen, "{named:?}: {all:?}");
+                assert_eq!(shown, current.is_some(), "{named:?}");
             }
             _ => {}
         },

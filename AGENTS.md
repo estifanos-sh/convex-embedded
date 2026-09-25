@@ -226,6 +226,8 @@ rejects.
 - Dangling: an operation whose target was retracted is inert (`structuralIdentityNotLive`,
   `unknownReference`); a retracted element still anchors its neighbours.
 - Identity: concurrent moves converge on one winner; a tree cycle is broken as `treeCycle`.
+- Tree cycle: authoring refuses a move whose cycle the author can see; a cycle that arrives
+  concurrently or forged renders by the cycle law (`treeCycle`).
 - Epoch: a restore re-keys content into a new epoch; a token or group from another epoch rejects
   (`foreignEpoch`), and a device behind installs the new checkpoint and settles as
   `EMBEDDED_REBASE`.

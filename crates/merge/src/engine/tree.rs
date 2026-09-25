@@ -6,8 +6,8 @@
 //!
 //! What a sequence cannot produce is a cycle of parents: two authors concurrently moving each
 //! other's node into the other's subtree each author a legal placement, and only together do they
-//! describe a loop. The law rejects a causally known cycle at authoring, so a cycle that
-//! survives to here was created by concurrency alone. It is resolved rather than dropped — the
+//! describe a loop. Authoring refuses a cycle its author can see, so a cycle that survives to
+//! here was created by concurrency or forged. It is resolved rather than dropped — the
 //! lowest-priority placement in the loop falls back to that node's next-best placement, and the
 //! walk repeats until no loop remains. Every operation and position is kept, so a losing move
 //! stays addressable by later operations instead of the last arrival winning.

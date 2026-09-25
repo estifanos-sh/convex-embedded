@@ -123,7 +123,68 @@ fn a_node_may_not_move_under_itself() {
         .expect("position under the node");
     assert_eq!(
         author.tree_move_at(Some(&tree), &first, &under_itself),
-        Err(EncodeError::InvalidReference)
+        Err(EncodeError::TreeCycle)
+    );
+}
+
+#[test]
+fn a_node_may_not_move_under_a_descendant_its_author_placed() {
+    let Tree {
+        mut author,
+        container: tree,
+        first,
+        second,
+    } = tree();
+    let child = author
+        .tree_insert(Some(&tree), Some(&first), None, string("child"))
+        .expect("child");
+    let grandchild = author
+        .tree_insert(Some(&tree), Some(&child), None, string("grandchild"))
+        .expect("grandchild");
+    for parent in [&child, &grandchild] {
+        let under = author
+            .position_end(Some(&tree), Some(parent), PositionKind::Tree)
+            .expect("position under a descendant");
+        assert_eq!(
+            author.tree_move_at(Some(&tree), &first, &under),
+            Err(EncodeError::TreeCycle)
+        );
+    }
+    let under_second = author
+        .position_end(Some(&tree), Some(&second), PositionKind::Tree)
+        .expect("position under the sibling");
+    author
+        .tree_move_at(Some(&tree), &child, &under_second)
+        .expect("a subtree moves out from under its parent");
+    let under_grandchild = author
+        .position_end(Some(&tree), Some(&grandchild), PositionKind::Tree)
+        .expect("position under the moved subtree");
+    author
+        .tree_move_at(Some(&tree), &first, &under_grandchild)
+        .expect("once the subtree left, its old parent may move under it");
+    let under_first = author
+        .position_end(Some(&tree), Some(&first), PositionKind::Tree)
+        .expect("position under the node now below the subtree");
+    assert_eq!(
+        author.tree_move_at(Some(&tree), &second, &under_first),
+        Err(EncodeError::TreeCycle)
+    );
+}
+
+/// A later group of the same author sees the subtree its earlier group placed, and refuses a move
+/// into it; the step authors nothing.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_later_group_may_not_move_a_node_under_a_descendant_it_saw() {
+    use merge::testkit::{Edit, History, Step};
+    let frames = History::new(ContainerKind::Tree).author(&[
+        Step(0, 0, vec![Edit(0, 0, 0, 0, 0), Edit(0, 0, 1, 0, 0)]),
+        Step(0, 0, vec![Edit(0, 1, 2, 0, 0)]),
+    ]);
+    assert!(frames[0].is_some());
+    assert!(
+        frames[1].is_none(),
+        "a move under its own descendant authored a group"
     );
 }
 

@@ -39,7 +39,6 @@ export function refuse(code: string, meter?: ValueMeter): never {
 export const ADMISSION_CODES = [
   "actorChain",
   "actorMismatch",
-  "authorTreeCycle",
   "containerKindMismatch",
   "contextMismatch",
   "crossActorVisibility",

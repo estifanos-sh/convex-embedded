@@ -52,12 +52,28 @@ pub(crate) fn settings(cases: u64) -> Settings {
 
 /// A history drawn as a collection of steps, so the shrinker removes whole groups and edits.
 ///
+/// Three groups that close a tree cycle by concurrency alone: the first publishes a tree (value
+/// 160) and places two nodes at its top, then two other authors who learned only it each move one
+/// node under the other. Authoring refuses a cycle its author can see, so free draws reach a
+/// concurrent one too rarely for the cycle law to be exercised.
+const CYCLE: [(u8, u8, &[(u8, u8, u8, u8, u8)]); 3] = [
+    (0, 0, &[(0, 0, 0, 0, 160), (1, 0, 0, 0, 0), (1, 0, 0, 0, 8)]),
+    (1, 0, &[(1, 1, 2, 0, 0)]),
+    (2, 0, &[(1, 1, 1, 1, 0)]),
+];
+
 /// A group's edits are drawn freely or as one publication retracted in its own group: a root-map
 /// key assigned a tree (value 160) or a map (164) the group creates, then retracted. Free draws
-/// reach that pair too rarely for the retraction-coverage law to be exercised.
+/// reach that pair too rarely for the retraction-coverage law to be exercised. A drawn history
+/// may open with the concurrent tree cycle.
 pub(crate) fn steps(tc: &TestCase) -> Vec<Step> {
     let most = usize::try_from(setting("HEGEL_GROUPS", 16)).expect("a group bound");
-    tc.draw(
+    let cycle = tc.draw(gs::booleans());
+    let opening = CYCLE
+        .iter()
+        .filter(|_| cycle)
+        .map(|(author, peer, edits)| (*author, *peer, edits.to_vec()));
+    let drawn = tc.draw(
         gs::vecs(tuples!(
             gs::integers::<u8>(),
             gs::integers::<u8>(),
@@ -77,19 +93,20 @@ pub(crate) fn steps(tc: &TestCase) -> Vec<Step> {
         ))
         .min_size(1)
         .max_size(most),
-    )
-    .into_iter()
-    .map(|(author, peer, edits)| {
-        Step(
-            author,
-            peer,
-            edits
-                .into_iter()
-                .map(|(target, action, a, b, value)| Edit(target, action, a, b, value))
-                .collect(),
-        )
-    })
-    .collect()
+    );
+    opening
+        .chain(drawn)
+        .map(|(author, peer, edits)| {
+            Step(
+                author,
+                peer,
+                edits
+                    .into_iter()
+                    .map(|(target, action, a, b, value)| Edit(target, action, a, b, value))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// The frames a drawn history authors into a field whose root is `root`, in authored order.

@@ -23,7 +23,6 @@ use crate::protocol::CanonicalValue;
 pub enum Refusal {
     ActorChain,
     ActorMismatch,
-    AuthorTreeCycle,
     ContainerKindMismatch,
     ContextMismatch,
     CrossActorVisibility,
@@ -62,10 +61,9 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 36] = [
         Self::ActorChain,
         Self::ActorMismatch,
-        Self::AuthorTreeCycle,
         Self::ContainerKindMismatch,
         Self::ContextMismatch,
         Self::CrossActorVisibility,
@@ -114,7 +112,6 @@ impl Refusal {
         match self {
             Self::ActorChain => "actorChain",
             Self::ActorMismatch => "actorMismatch",
-            Self::AuthorTreeCycle => "authorTreeCycle",
             Self::ContainerKindMismatch => "containerKindMismatch",
             Self::ContextMismatch => "contextMismatch",
             Self::CrossActorVisibility => "crossActorVisibility",

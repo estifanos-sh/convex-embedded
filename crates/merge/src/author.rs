@@ -808,9 +808,10 @@ impl Author {
         let Some(Container::Tree(tree)) = self.containers.get_mut(&scope(container)) else {
             unreachable!("the container kind was checked")
         };
-        if position.parent == Some(node_raw)
-            || after.is_some_and(|anchor| tree.current(&node_raw) == Some(&anchor))
-        {
+        if tree.encloses(&node_raw, position.parent.as_ref()) {
+            return Err(EncodeError::TreeCycle);
+        }
+        if after.is_some_and(|anchor| tree.current(&node_raw) == Some(&anchor)) {
             return Err(EncodeError::InvalidReference);
         }
         if after.is_some_and(|anchor| !tree.children(position.parent.as_ref()).holds(&anchor)) {

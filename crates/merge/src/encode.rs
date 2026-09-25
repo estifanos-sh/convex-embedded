@@ -187,6 +187,8 @@ pub enum EncodeError {
     /// Evidence the group itself contributes: admission judges a requirement before the group
     /// lands, so it never holds, and authoring refuses it with admission's `requirementNotHeld`.
     RequirementNotHeld,
+    /// A move of a node under itself or under a descendant its author can see.
+    TreeCycle,
 }
 
 fn vu32(value: u32, out: &mut Vec<u8>) {

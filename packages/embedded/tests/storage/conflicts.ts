@@ -147,14 +147,6 @@ test("device listings agree with the component's holders, coverage and discards"
       const current = listing.entries.flatMap((entry) =>
         entry.disposition === "current" ? [entry.operationId] : [],
       );
-      // A node whose every placement the cycle law refused renders at the root on both engines,
-      // at no placement of its own; the component judges no requirement on it.
-      if (
-        containerKind === "tree" &&
-        listing.entries.every((entry) => entry.disposition === "discarded")
-      ) {
-        continue;
-      }
       const holders = state.holders(delivered, listing.container, slot);
       expect(holders, JSON.stringify({ listing, holders })).toEqual(current);
       if (containerKind === "map") {
