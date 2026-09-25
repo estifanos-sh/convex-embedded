@@ -387,8 +387,7 @@ export class Runnable {
   }
 
   result(value: unknown, allowPending = false): unknown {
-    const checked = Value.check(value);
-    if (!allowPending) Value.settled(checked, "function return value");
+    const checked = Value.check(value, allowPending ? undefined : "function return value");
     if (this.returnsJson) validateJson(checked, this.returnsJson, "return value");
     return checked;
   }

@@ -103,11 +103,12 @@ export class Value {
    * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
    * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
-  static check(value: unknown): ConvexValue {
+  static check(value: unknown, settled?: string): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
     const copied = walk.visit(value, "value", 0, true);
     walk.visited(copied);
+    if (settled !== undefined && walk.pending) Value.unsettled(settled);
     if (copied === value) return copied;
     if (walk.aliasable) Value.freeze(copied);
     return copied;
@@ -176,9 +177,11 @@ export class Value {
   }
 
   static settled(value: unknown, surface: string): void {
-    if (Value.pending(value)) {
-      throw new Error(`${surface} cannot contain db.vars.commitTs outside a mutation write.`);
-    }
+    if (Value.pending(value)) Value.unsettled(surface);
+  }
+
+  private static unsettled(surface: string): never {
+    throw new Error(`${surface} cannot contain db.vars.commitTs outside a mutation write.`);
   }
 
   /** The tree with every pending commit timestamp replaced by the one the commit assigned. */
@@ -265,6 +268,7 @@ function revived(value: unknown): unknown {
 class Walk {
   aliasable = true;
   binary = false;
+  pending = false;
   views = false;
 
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
@@ -277,7 +281,11 @@ class Walk {
    * the rest. Sharing is what keeps a result of stored rows from costing a copy of every row.
    */
   visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
-    if (value === null || value === commitTsPlaceholder) return value;
+    if (value === null) return value;
+    if (value === commitTsPlaceholder) {
+      this.pending = true;
+      return value;
+    }
     switch (typeof value) {
       case "string":
         if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {

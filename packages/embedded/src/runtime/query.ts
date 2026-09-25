@@ -365,23 +365,22 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const after = start?.key;
     const endKey = end?.end === false ? end.key : undefined;
     const page: StoredDoc[] = [];
-    let lastKey: KeyTuple | undefined;
     let exhausted = true;
     outer: for await (const batch of query.batches(after, options.numItems)) {
       for (const doc of batch) {
-        const key = query.key(doc, orderFields);
-        if (endKey !== undefined && query.compareKeys(key, endKey) > 0) {
+        if (endKey !== undefined && query.compareKeys(query.key(doc, orderFields), endKey) > 0) {
           exhausted = false;
           break outer;
         }
         page.push(doc);
-        lastKey = key;
         if (end === undefined && page.length >= options.numItems) {
           exhausted = false;
           break outer;
         }
       }
     }
+    const last = page.at(-1);
+    const lastKey = last === undefined ? undefined : query.key(last, orderFields);
     const continueCursor =
       end !== undefined
         ? (options.endCursor ?? PageCursor.END)

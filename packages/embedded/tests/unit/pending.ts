@@ -26,6 +26,20 @@ describe("pending commit timestamps", () => {
     expect(resolved.bytes).toBe(bytes);
   });
 
+  test("a check that names its surface refuses a pending timestamp anywhere in the tree", () => {
+    const frozen = { rows: [{ stamp: commitTsPlaceholder }] };
+    Value.freeze(frozen);
+    for (const value of [{ rows: [{ stamp: commitTsPlaceholder }] }, frozen]) {
+      expect(() => Value.check(value, "function return value")).toThrow(
+        "function return value cannot contain db.vars.commitTs",
+      );
+      expect(Value.pending(Value.check(value))).toBe(true);
+    }
+    expect(Value.check({ rows: [{ stamp: 1n }] }, "function return value")).toEqual({
+      rows: [{ stamp: 1n }],
+    });
+  });
+
   test("rejects a marker revived from durable storage", () => {
     const persisted = { stamp: { $commitTs: null } };
     Value.revive(persisted);
