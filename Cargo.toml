@@ -96,6 +96,13 @@ strip = "symbols"
 [profile.dev.package.sha2]
 opt-level = 3
 
+# The shipped native addon and mobile libraries: one LTO unit across every crate, so dead code
+# across crate boundaries goes and hot calls into turso and merge inline. `release` stays the
+# profile the cost gates and benches build, where a fat link would cost minutes a run.
+[profile.release-native]
+inherits = "release"
+lto = "fat"
+
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"

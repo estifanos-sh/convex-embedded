@@ -1,4 +1,5 @@
 from enum import StrEnum
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import FailureError, InvalidError, MissingError
+from tool.core.flags import Flags
 from tool.mobile.artifacts import Artifacts
 from tool.mobile.prepare import Toolchain
 from tool.wasm import Wasm
@@ -50,6 +52,14 @@ class Build(Command):
     )
     PROBE: ClassVar[Path] = Path(__file__).parents[1] / "node/probe.mts"
     MOBILE: ClassVar[frozenset[str]] = frozenset({Target.IOS, Target.ANDROID})
+    # `cargo rustc` builds the library as this one crate type: beside the `rlib` the crates' own
+    # tests link, cargo would drop the profile's LTO.
+    LIBRARY: ClassVar[tuple[str, ...]] = ("--lib", "--verbose", "--crate-type")
+    EMNAPI: ClassVar[str] = (
+        "require('path').join(require.resolve('emnapi/package.json', "
+        "{ paths: [require.resolve('@napi-rs/cli/package.json')] }), '..', 'lib', "
+        "'wasm32-wasip1-threads')"
+    )
 
     @override
     @classmethod
@@ -130,20 +140,26 @@ class Build(Command):
         # A testkit addon only runs tests, so it takes the test profile: its dependencies are the
         # ones nextest already built, where the shipped profile's single codegen unit rebuilds
         # turso and convex from scratch for minutes.
-        profile = "dev" if features and "testkit" in features.split(",") else "release"
+        profile = "dev" if features and "testkit" in features.split(",") else "release-native"
         target_dir = self.workspace.target_dir
+        log = self.log("native")
         with Budget.open(self.shell.env).jobserver.acquire(self.shell, "native build") as built:
-            built.run(
+            built.logged(log).run(
                 "cargo",
-                "build",
+                "rustc",
                 "-p",
                 "node",
+                *self.LIBRARY,
+                "cdylib",
                 "--profile",
                 profile,
                 "--locked",
                 *(["--features", features] if features else []),
                 env={"CARGO_TARGET_DIR": str(target_dir)},
             )
+        if profile != "dev":
+            manifest = self.workspace.root / "Cargo.toml"
+            Flags(log, "node", "node").verify(Flags.profile(manifest, profile, self.shell.env))
         output = "debug" if profile == "dev" else profile
         source = target_dir / output / self.LIBRARIES.get(sys.platform, "libnode.so")
         if not source.exists():
@@ -190,54 +206,50 @@ class Build(Command):
         """
         output = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
         artifact = output / "index.wasm"
-        napi = self.workspace.bin("napi")
-        if shutil.which(napi) is None:
-            raise MissingError(what="@napi-rs/cli", fix="run `vp install` before building WASM")
+        emnapi = self.shell.read("node", "-p", self.EMNAPI, cwd=self.workspace.package).strip()
         rustc = self.shell.read("rustup", "which", "rustc").strip()
+        log = self.log("wasm")
+        target_dir = self.workspace.target_dir
+        overrides = {"CARGO_PROFILE_RELEASE_WASM_STRIP": "none"} if names else {}
         with (
             Dist.open(self.workspace).write(self.shell, "wasm build") as writing,
             Budget.open(writing.env).jobserver.acquire(writing, "wasm build") as built,
         ):
-            built.run(
-                napi,
-                "build",
+            built.logged(log).run(
+                "cargo",
+                "rustc",
+                "-p",
+                "node",
+                *self.LIBRARY,
+                "cdylib",
                 "--profile",
                 "release-wasm",
                 "--target",
                 "wasm32-wasip1-threads",
-                "--no-js",
-                "--manifest-path",
-                self.workspace.root / "crates/node/Cargo.toml",
-                "--output-dir",
-                output,
+                "--locked",
                 *(["--features", "testkit"] if testkit else []),
                 env={
-                    "CARGO_TARGET_DIR": str(self.workspace.target_dir),
+                    "CARGO_TARGET_DIR": str(target_dir),
+                    # The emnapi archive napi-build links; napi's own CLI resolved it the same way.
+                    "EMNAPI_LINK_DIR": emnapi,
                     "RUSTC": rustc,
                     # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
                     # panic_abort must be listed or the build fails with a duplicate lang item.
                     "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
                     "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
-                    **({"CARGO_PROFILE_RELEASE_WASM_STRIP": "none"} if names else {}),
+                    **overrides,
                 },
             )
-        # napi names the module for its WASI target and writes loader glue beside it; the package
-        # ships only the module, loaded by its own worker.
-        # napi writes a stripped module beside the linker's; only the latter keeps names.
-        built = output / ("index.wasm32-wasi.debug.wasm" if names else "index.wasm32-wasi.wasm")
-        if not built.exists():
-            raise FailureError(what="WASM build", detail=f"produced no {built}")
-        built.replace(artifact)
-        for glue in (
-            "index.wasm32-wasi.wasm",
-            "index.wasm32-wasi.debug.wasm",
-            "index.d.ts",
-            "index.wasi.d.cts",
-            "index.wasi.cjs",
-            "index.wasi-browser.js",
-            "browser.js",
-        ):
-            (output / glue).unlink(missing_ok=True)
+            manifest = self.workspace.root / "Cargo.toml"
+            Flags(log, "node", "node").verify(
+                Flags.profile(manifest, "release-wasm", {**built.env, **overrides}),
+                std="optimize_for_size",
+            )
+            built_module = target_dir / "wasm32-wasip1-threads/release-wasm/node.wasm"
+            if not built_module.exists():
+                raise FailureError(what="WASM build", detail=f"produced no {built_module}")
+            output.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(built_module, artifact)
         self.optimize(artifact, names=names)
         pages = Wasm(artifact.read_bytes()).memory()
         (output / "memory.json").write_text(
@@ -259,6 +271,7 @@ class Build(Command):
                     "CONVEX_EMBEDDED_SKIP_WASM_OPT=1 for an explicitly unoptimized build"
                 ),
             )
+        linked = hashlib.sha256(artifact.read_bytes()).digest()
         self.shell.run(
             wasm_opt,
             "-Oz",
@@ -276,6 +289,16 @@ class Build(Command):
             "-o",
             artifact,
         )
+        if hashlib.sha256(artifact.read_bytes()).digest() == linked:
+            raise FailureError(what="wasm-opt", detail=f"left {artifact} byte-identical")
+
+    def log(self, artifact: str) -> Path:
+        """Return a fresh log for an artifact's cargo output, which `Flags` reads settings from."""
+        log = self.workspace.scratch / f"build/{artifact}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)
+        self.shell.say(f"cargo output: {log}")
+        return log
 
     def mobile(self, target: str, *, prepare: bool, dry_run: bool) -> None:
         shell = self.shell

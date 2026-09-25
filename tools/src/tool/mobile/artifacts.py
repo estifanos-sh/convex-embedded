@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError, ToolError
+from tool.core.flags import Flags
 from tool.mobile.apple import AppleSlice
 from tool.mobile.deployment import Deployment
 from tool.mobile.sdk import Sdk
@@ -20,6 +21,19 @@ class Artifacts:
     """Builds and verifies the mobile libraries under `packages/embedded/native`."""
 
     LIBRARY: ClassVar[str] = "libconvex_embedded_mobile"
+    PROFILE: ClassVar[str] = "release-native"
+    # `cargo rustc` builds the library as the one crate type a platform links: beside the `rlib`
+    # the crate's own tests link, cargo would drop the profile's LTO.
+    CRATE: ClassVar[tuple[str, ...]] = (
+        "--package",
+        "mobile",
+        "--lib",
+        "--profile",
+        PROFILE,
+        "--locked",
+        "--verbose",
+        "--crate-type",
+    )
     ANDROID_API: ClassVar[str] = "24"
     ANDROID_MACHINES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
         {
@@ -90,17 +104,17 @@ class Artifacts:
             raise RefusalError(action="build iOS XCFrameworks", reason="they need Xcode on macOS")
         chosen = self.apple_slices()
         for entry in chosen:
-            self.shell.run(
+            log = self.log(entry.triple)
+            self.shell.logged(log).run(
                 "cargo",
-                "build",
-                "--package",
-                "mobile",
-                "--release",
-                "--locked",
+                "rustc",
+                *self.CRATE,
+                "staticlib",
                 "--target",
                 entry.triple,
                 env={"IPHONEOS_DEPLOYMENT_TARGET": Sdk.IOS_DEPLOYMENT_TARGET},
             )
+            self.flags(log)
         work = self.target_dir / "mobile-xcframework"
         headers = work / "headers"
         destination = self.native / "apple/ConvexEmbedded.xcframework"
@@ -113,7 +127,7 @@ class Artifacts:
         )
         libraries: list[str] = []
         for entry in chosen:
-            library = self.target_dir / entry.triple / "release" / f"{self.LIBRARY}.a"
+            library = self.target_dir / entry.triple / self.PROFILE / f"{self.LIBRARY}.a"
             self.require(library)
             libraries += ["-library", str(library), "-headers", str(headers)]
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -127,21 +141,23 @@ class Artifacts:
         abis = self.sdk.slices(Sdk.ANDROID_ABIS)
         output = self.target_dir / "mobile-android"
         shutil.rmtree(output, ignore_errors=True)
-        self.shell.run(
-            "cargo",
-            "ndk",
-            "--platform",
-            self.ANDROID_API,
-            *[arg for abi in abis for arg in ("--target", abi)],
-            "--output-dir",
-            output,
-            "build",
-            "--package",
-            "mobile",
-            "--release",
-            "--locked",
-            env={"ANDROID_NDK_HOME": str(ndk), "ANDROID_NDK_ROOT": str(ndk)},
-        )
+        for abi in abis:
+            log = self.log(abi)
+            self.shell.logged(log).run(
+                "cargo",
+                "ndk",
+                "--platform",
+                self.ANDROID_API,
+                "--target",
+                abi,
+                "--output-dir",
+                output,
+                "rustc",
+                *self.CRATE,
+                "cdylib",
+                env={"ANDROID_NDK_HOME": str(ndk), "ANDROID_NDK_ROOT": str(ndk)},
+            )
+            self.flags(log)
         for abi in abis:
             source = output / abi / f"{self.LIBRARY}.so"
             self.require(source)
@@ -149,6 +165,18 @@ class Artifacts:
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.replace(destination)
         self.verify_android()
+
+    def log(self, slice_: str) -> Path:
+        """Return a fresh log for one slice's cargo output, which `Flags` reads settings from."""
+        log = self.workspace.scratch / f"build/mobile-{slice_}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)
+        self.shell.say(f"cargo output: {log}")
+        return log
+
+    def flags(self, log: Path) -> None:
+        settings = Flags.profile(self.workspace.root / "Cargo.toml", self.PROFILE, self.shell.env)
+        Flags(log, "mobile", self.LIBRARY.removeprefix("lib")).verify(settings)
 
     def verify(self) -> None:
         self.verify_apple()
