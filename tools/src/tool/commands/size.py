@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, override
 
 from tool.commands.build import Build
 from tool.core.command import Command
-from tool.core.error import MissingError
+from tool.core.error import MissingError, OutcomeError
 from tool.size.attribution import Attribution
+from tool.size.baseline import Baseline
 from tool.size.bundle import Bundles
 from tool.size.entry import Entry
 
@@ -47,6 +48,19 @@ class Size(Command):
             action="store_true",
             help="wasm: profile the names build a previous run kept, and the dist artifact",
         )
+        parser.add_argument(
+            "--check",
+            action="store_true",
+            help=(
+                "wasm: fail when a crate grows over 2%% past tools/size.json or a function crosses "
+                "16 KiB; ratchet the baseline down to anything that shrank"
+            ),
+        )
+        parser.add_argument(
+            "--accept",
+            action="store_true",
+            help="wasm: record the current sizes as tools/size.json, growth included",
+        )
         parser.add_argument("--out", type=Path, help="where the JSON report goes")
         parser.add_argument("--compare", type=Path, help="a previous JSON report")
 
@@ -59,6 +73,8 @@ class Size(Command):
         report: dict[str, Any] = {}
         if args.part in {Part.WASM, Part.ALL}:
             report["wasm"] = self.wasm(build=not args.no_build)
+            if args.check or args.accept:
+                self.gate(accept=args.accept)
         if args.part in {Part.JS, Part.ALL}:
             report["js"] = Bundles(self.workspace, self.shell).read()
         if args.part in {Part.NATIVE, Part.ALL}:
@@ -84,6 +100,25 @@ class Size(Command):
         if shutil.which("twiggy", path=self.shell.env.get("PATH")) is None:
             raise MissingError(what="twiggy", fix="run `cargo install twiggy --locked`")
         return Attribution(self.shell, self.workspace.root).read(self.names, shipped)
+
+    def gate(self, *, accept: bool) -> None:
+        """Hold the browser module's code to its baseline, ratcheting it down on any shrink."""
+        path = self.workspace.root / "tools/size.json"
+        now = Baseline.measure(Attribution(self.shell, self.workspace.root).symbols(self.names))
+        if accept:
+            now.write(path)
+            self.output.result(f"Recorded the current sizes in {path}")
+            return
+        baseline = Baseline.open(path)
+        problems = baseline.problems(now)
+        if problems:
+            raise OutcomeError(problems=tuple(problems))
+        lowered = baseline.ratchet(now)
+        if lowered != baseline:
+            lowered.write(path)
+            self.output.result(f"Size gate passed; lowered the baseline in {path}")
+        else:
+            self.output.result("Size gate passed.")
 
     def native(self) -> list[dict[str, Any]]:
         """Return each native library's raw size; an app store or npm compresses them itself."""

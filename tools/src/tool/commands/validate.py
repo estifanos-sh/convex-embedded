@@ -7,6 +7,7 @@ from tool.commands.build import Build
 from tool.commands.check import Check
 from tool.commands.generate import Generate
 from tool.commands.mutants import Mutants
+from tool.commands.size import Size
 from tool.commands.test import Test
 from tool.core.budget import Budget
 from tool.core.command import Command
@@ -35,6 +36,7 @@ class Validate(Command):
         "clippy",
         "native",
         "wasm",
+        "size",
         "deploy",
         "rust",
         *LANES,
@@ -103,6 +105,7 @@ class Validate(Command):
             "clippy": lambda shell: Check(workspace, shell, self.output).clippy(),
             "native": lambda shell: Validate(workspace, shell, self.output).native(),
             "wasm": lambda shell: Validate(workspace, shell, self.output).wasm(),
+            "size": lambda shell: Validate(workspace, shell, self.output).size(),
             "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
             "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
             **{lane: self.lane(lane) for lane in self.LANES},
@@ -128,6 +131,11 @@ class Validate(Command):
 
     def wasm(self) -> None:
         Build(self.workspace, self.shell, self.output).wasm()
+
+    def size(self) -> None:
+        sizes = Size(self.workspace, self.shell, self.output)
+        sizes.wasm(build=True)
+        sizes.gate(accept=False)
 
     def deploy(self) -> None:
         self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once")

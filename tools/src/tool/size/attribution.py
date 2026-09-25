@@ -25,8 +25,7 @@ class Attribution:
 
     def read(self, artifact: Path, shipped: Path) -> dict[str, Any]:
         """Attribute every byte of `artifact`, a names build, and size `shipped` beside it."""
-        items = json.loads(self.shell.read("twiggy", "top", "--format", "json", artifact))
-        symbols = [Symbol(item["name"], item["shallow_size"]) for item in items]
+        symbols = self.symbols(artifact)
         functions = [symbol for symbol in symbols if symbol.kind == "function"]
         by = self.by
         standard = [symbol for symbol in functions if symbol.family == "std"]
@@ -51,6 +50,10 @@ class Attribution:
                 if symbol.kind != "function"
             ][:20],
         }
+
+    def symbols(self, artifact: Path) -> list[Symbol]:
+        items = json.loads(self.shell.read("twiggy", "top", "--format", "json", artifact))
+        return [Symbol(item["name"], item["shallow_size"]) for item in items]
 
     @staticmethod
     def entry(file: Path) -> dict[str, int]:
