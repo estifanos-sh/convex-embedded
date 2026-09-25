@@ -10,6 +10,8 @@ members = [
   "crates/mobile",
   "crates/testkit",
   "crates/lsm",
+  "crates/binding",
+  "crates/value",
 ]
 exclude = ["vendor/convex", "vendor/turso-core"]
 
@@ -53,6 +55,8 @@ missing_panics_doc = "allow"
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"
+binding = { path = "crates/binding" }
+value = { path = "crates/value" }
 convex = { version = "0.10.4", default-features = false }
 convex_sync_types = "0.10.4"
 futures-util = "0.3"

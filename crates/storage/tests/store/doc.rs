@@ -1426,3 +1426,50 @@ fn a_store_written_under_another_layout_contract_is_refused_and_preserved() {
     );
     assert!(support::stored_bytes(&path) > 0);
 }
+
+#[test]
+fn a_document_batch_answers_each_read_in_order_and_fails_each_alone() {
+    let path = storage::testkit::Scratch::path("rs_doc_batch.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let a = issue(&store, "a", "A", "open");
+    let b = issue(&store, "b", "B", "closed");
+    commit(&store, doc_writes(vec![a, b]));
+    let spec = ReadSpec {
+        table: "issues".into(),
+        ..ReadSpec::default()
+    };
+    let reads = [
+        DocRead::Doc {
+            table: "issues".into(),
+            id: "b".into(),
+            fields: None,
+        },
+        DocRead::Page(spec.clone()),
+        DocRead::Doc {
+            table: "missing".into(),
+            id: "a".into(),
+            fields: None,
+        },
+        DocRead::Version {
+            table: "issues".into(),
+            id: "a".into(),
+        },
+    ];
+    let answers = store.doc().read_batch(&reads).unwrap();
+    assert_eq!(answers.len(), reads.len());
+    assert_eq!(
+        answers[0].as_ref().unwrap(),
+        &DocAnswer::Doc(store.doc().read("issues", "b").unwrap())
+    );
+    assert_eq!(
+        answers[1].as_ref().unwrap(),
+        &DocAnswer::Page(store.doc().page().read(&spec).unwrap())
+    );
+    assert!(answers[2].is_err());
+    assert_eq!(
+        answers[3].as_ref().unwrap(),
+        &DocAnswer::Version(store.doc().version().read("issues", "a").unwrap())
+    );
+    assert!(store.doc().read_batch(&[]).unwrap().is_empty());
+}

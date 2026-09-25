@@ -24,6 +24,7 @@ class Fuzz(Command):
         "checkpoint_page",
         "cross_index",
         "device_restore",
+        "value_decode",
     )
     SECONDS: ClassVar[int] = 60
 
@@ -68,8 +69,15 @@ class Fuzz(Command):
                 seeds += frames
                 histories.append(self.checkpoint(frames))
         indexed = [b"\0\0\0" + history for history in histories]
+        # Encoded values: an object with ascending fields, nested arrays, and every scalar tag.
+        values = [
+            bytes.fromhex("080201610002016201"),
+            bytes.fromhex("07010700"),
+            bytes.fromhex("07080001020200000000000000f03f03040501610601ff09"),
+        ]
         special = {
             "checkpoint_page": seeds + histories,
+            "value_decode": values + seeds,
             "cross_index": indexed,
             "device_restore": indexed,
         }

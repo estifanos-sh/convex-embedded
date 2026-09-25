@@ -10,7 +10,7 @@ import { defineFunctions } from "../testkit/functions";
 import type { NativeBinding } from "../../src/storage/native";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openBinding } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 
 /** The release under which the collaborative history is authored. */
@@ -142,7 +142,7 @@ type Row = { _id: string; body?: string; note?: unknown; title: string };
 type ClientOptions = ConvexEmbeddedClientOptions;
 type Client = ConvexEmbeddedClient;
 function openStore(path: string): Promise<NativeBinding> {
-  return nativeModule().Store.open(path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
+  return openBinding(nativeModule().Store, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
 }
 
 function client(

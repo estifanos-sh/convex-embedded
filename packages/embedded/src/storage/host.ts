@@ -1,0 +1,65 @@
+import type { HostHandler, Tick, Upload } from "./call";
+import { decodeTick } from "./shape";
+import type { RemoteStartOptions, RemoteTransportHost } from "./types";
+
+/**
+ * What a store calls back on its host: the auth, notify and transport of the remote client it was
+ * started with. Before a start, and after its client stops, each call answers as having nothing.
+ */
+export class Host implements HostHandler {
+  private options: RemoteStartOptions | undefined;
+
+  start(options: RemoteStartOptions): void {
+    this.options = options;
+  }
+
+  stop(): void {
+    this.options = undefined;
+  }
+
+  async auth(forceRefreshToken: boolean): Promise<string | null> {
+    const auth = this.options?.auth;
+    if (auth === undefined) throw new Error("the remote client was started without auth");
+    return (await auth({ forceRefreshToken })) ?? null;
+  }
+
+  notify(tick: Tick): void {
+    this.options?.notify?.(decodeTick(tick));
+  }
+
+  connect(url: string): Promise<void> {
+    return this.transport().connect({ url });
+  }
+
+  send(message: string): Promise<void> {
+    return this.transport().send({ message });
+  }
+
+  sleep(timeoutMs: number): Promise<void> {
+    return this.transport().sleep({ timeoutMs });
+  }
+
+  armWake(delayMs: number): void {
+    this.transport().armWake({ delayMs });
+  }
+
+  close(): Promise<void> {
+    return this.transport().close();
+  }
+
+  async upload(upload: Upload): Promise<string> {
+    const { contentType, ...rest } = upload;
+    const receipt = await this.transport().upload({
+      ...rest,
+      ...(contentType === undefined ? {} : { contentType }),
+    });
+    return receipt.storageId;
+  }
+
+  private transport(): RemoteTransportHost {
+    const transport = this.options?.transport;
+    if (transport === undefined)
+      throw new Error("the remote client was started without a transport");
+    return transport;
+  }
+}

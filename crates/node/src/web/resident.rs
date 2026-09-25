@@ -1,0 +1,207 @@
+//! The browser's replication client: a resident actor the worker drives frame by frame, answering
+//! the call table's remote operations.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use binding::{Failure, HostRequest, RemoteOptions, Tick};
+use convex::AuthenticationToken;
+use remote::{
+    HostIngress, RemoteAuth, RemoteConfig, RemoteDriver, RemoteError, RemoteHandle, RemoteResult,
+    RemoteScope, RemoteTick,
+};
+use storage::EmbeddedStore;
+
+use crate::jobs::LaneStore;
+use crate::web::host::Port;
+use crate::web::transport::{Transport, Uploader};
+
+/// Bounds the browser transport's queued actor frames and bytes before it refuses more.
+const REMOTE_INGRESS_FRAMES: usize = 128;
+const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The resident actor: its ingress channel, and the driver until `run` claims it.
+#[derive(Clone)]
+pub(crate) struct Resident {
+    pub(crate) ingress: Arc<HostIngress>,
+    state: Arc<Mutex<ActorState>>,
+}
+
+struct ActorState {
+    /// The driver until `run` claims it; `None` once the actor owns it.
+    driver: Option<RemoteDriver>,
+    handle: Option<RemoteHandle>,
+}
+
+impl Resident {
+    fn open(store: &Arc<EmbeddedStore>, options: RemoteOptions) -> Result<Self, Failure> {
+        let wants_auth = options.auth;
+        let mut config = RemoteConfig::try_from(options)?;
+        if wants_auth {
+            config.auth = RemoteAuth::Fetcher(Arc::new(Box::new(|force_refresh| {
+                Box::pin(async move {
+                    let token = binding::Host { port: Port }
+                        .auth(force_refresh)
+                        .await
+                        .map_err(|Failure(message)| {
+                            anyhow::anyhow!("auth.fetchToken failed: {message}")
+                        })?;
+                    Ok(token.map_or(AuthenticationToken::None, AuthenticationToken::User))
+                })
+            })));
+        }
+        let (ingress, signals) = HostIngress::new(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
+        let driver = RemoteDriver::open(
+            config,
+            LaneStore::new(Arc::clone(store)),
+            Transport::new(signals),
+            remote::SystemClock::default(),
+            Uploader::new(),
+        );
+        Ok(Self {
+            ingress: Arc::new(ingress),
+            state: Arc::new(Mutex::new(ActorState {
+                handle: Some(driver.handle()),
+                driver: Some(driver),
+            })),
+        })
+    }
+
+    /// The command end of the resident actor, or the error a closed actor reports.
+    fn handle(&self) -> RemoteResult<RemoteHandle> {
+        lock(&self.state)
+            .handle
+            .clone()
+            .ok_or_else(|| RemoteError::Command("browser remote actor is closed".to_owned()))
+    }
+
+    pub(crate) async fn close(self) -> RemoteResult<()> {
+        let (handle, driver) = {
+            let mut state = lock(&self.state);
+            // A driver still in state is an actor that never claimed it: dropping the command
+            // stream retires the handle, and this close owns the driver itself.
+            (state.handle.take(), state.driver.take())
+        };
+        if let Some(mut driver) = driver {
+            return driver.close().await;
+        }
+        match handle {
+            Some(handle) => handle.close().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Runs the driver as the actor, alone on a thread of its own, and answers once it exits.
+    ///
+    /// A wasm panic aborts, so the actor's thread traps without unwinding: the answer comes from
+    /// the exit its panic hook published, never from a thread that no longer runs.
+    pub(crate) fn run(&self) -> Result<impl Future<Output = RemoteResult<()>>, Failure> {
+        let driver = lock(&self.state)
+            .driver
+            .take()
+            .ok_or_else(|| Failure("browser remote actor is already running".to_owned()))?;
+        let end = driver.end();
+        std::thread::Builder::new()
+            .name("convex-embedded-remote".to_owned())
+            .spawn(move || {
+                crate::web::executor::block_on(driver.run(|tick: RemoteTick| {
+                    binding::Host { port: Port }.notify(&Tick::from(tick));
+                }))
+                .ok();
+            })
+            .map_err(|error| Failure(error.to_string()))?;
+        Ok(async move { end.finished().await })
+    }
+}
+
+/// One open store in the browser: the store and the replication client it runs.
+pub(crate) struct Web {
+    pub(crate) store: Arc<EmbeddedStore>,
+    pub(crate) remote: Mutex<Option<Resident>>,
+}
+
+impl Web {
+    pub(crate) fn resident(&self) -> Result<Resident, Failure> {
+        lock(&self.remote)
+            .clone()
+            .ok_or_else(|| Failure("remote client is not started".to_owned()))
+    }
+
+    pub(crate) fn take(&self) -> Option<Resident> {
+        lock(&self.remote).take()
+    }
+
+    fn start(&self, options: RemoteOptions) -> Result<(), Failure> {
+        let mut remote = lock(&self.remote);
+        if remote.is_some() {
+            return Err(Failure("remote client is already started".to_owned()));
+        }
+        *remote = Some(Resident::open(&self.store, options)?);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn polled() -> Failure {
+        Failure("the browser module calls its host directly; nothing polls for its calls".into())
+    }
+}
+
+impl binding::Remote for Web {
+    fn remote_start(
+        &self,
+        options: RemoteOptions,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.start(options))
+    }
+
+    fn remote_close(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        let remote = self.take();
+        async move {
+            if let Some(remote) = remote {
+                remote.close().await?;
+            }
+            Ok(())
+        }
+    }
+
+    fn remote_pull(
+        &self,
+        local_progress: bool,
+    ) -> impl Future<Output = Result<Tick, Failure>> + Send {
+        let handle = self.resident().map(|remote| remote.handle());
+        async move { Ok(handle??.pull_ready(local_progress).await?.into()) }
+    }
+
+    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send {
+        let handle = self.resident().map(|remote| remote.handle());
+        async move { Ok(handle??.identity().await?) }
+    }
+
+    fn remote_scope_write(
+        &self,
+        scope: String,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        let handle = self.resident().map(|remote| remote.handle());
+        async move {
+            let scope = RemoteScope::decode(&scope)?;
+            Ok(handle??.queue_scope_write(scope)?)
+        }
+    }
+
+    fn remote_next(&self) -> impl Future<Output = Result<Vec<HostRequest>, Failure>> + Send {
+        std::future::ready(Err(Web::polled()))
+    }
+
+    fn remote_answer(
+        &self,
+        _id: u32,
+        _reply: Vec<u8>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(Err(Web::polled()))
+    }
+}

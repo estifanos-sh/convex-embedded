@@ -12,7 +12,8 @@ import {
   WIRE_REPLAY_WINDOW_MS,
   WIRE_SURFACE,
 } from "../../src/contract/generated";
-import { MOBILE_DECLARATION, WIRE_DECLARATION } from "../../src/contract/declaration";
+import { BINDING_DECLARATION } from "../../src/contract/binding";
+import { WIRE_DECLARATION } from "../../src/contract/declaration";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema } from "../../src/schema";
 import { defineEmbedded } from "../../src/server";
@@ -21,7 +22,7 @@ import { component } from "../testkit/component";
 import { Scratch } from "../testkit/scratch";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const declared = JSON.stringify({ ...WIRE_DECLARATION, mobile: MOBILE_DECLARATION });
+const declared = JSON.stringify({ ...WIRE_DECLARATION, binding: BINDING_DECLARATION });
 
 type Contract = "wire" | "storage" | "mobile" | "browser";
 type Ids = Record<Contract, string>;
@@ -30,7 +31,7 @@ interface Declaration {
   surface: { validators: Record<string, string> } & Record<string, unknown>;
   checkpoint: { chunkBytes: number; maxBytes: number };
   replay: { windowMs: number };
-  mobile: { operations: string[] };
+  binding: { operations: Record<string, unknown> };
 }
 
 const contracts: Contract[] = ["wire", "storage", "mobile", "browser"];
@@ -99,26 +100,32 @@ const inert = [
 const rotations = [
   {
     name: "the replay window",
-    contract: "wire" as const,
+    rotated: ["wire"],
     text: edited((value) => {
       value.replay.windowMs += 1;
     }),
   },
   {
     name: "a pinned transport validator",
-    contract: "wire" as const,
+    rotated: ["wire"],
     text: edited((value) => {
       value.surface.validators.pushReturns = `sha256:${"0".repeat(64)}`;
     }),
   },
   {
-    name: "a mobile operation",
-    contract: "mobile" as const,
+    name: "a binding operation",
+    rotated: ["storage", "mobile"],
     text: edited((value) => {
-      value.mobile.operations = value.mobile.operations.slice(1);
+      const { ["clock.read"]: _dropped, ...rest } = value.binding.operations;
+      value.binding.operations = rest;
     }),
   },
-].map(({ name, contract, text }) => ({ name, contract, ids: variants.of(text) }));
+].map(({ name, rotated, text }) => ({
+  name,
+  rotated: rotated as Contract[],
+  label: rotated.join(" and "),
+  ids: variants.of(text),
+}));
 
 describe("contract identities", () => {
   beforeAll(() => variants.run(), 900_000);
@@ -137,9 +144,9 @@ describe("contract identities", () => {
     expect(ids()).toEqual(baseline());
   });
 
-  test.each(rotations)("$name rotates only the $contract contract", ({ contract, ids }) => {
+  test.each(rotations)("$name rotates only the $label contracts", ({ rotated, ids }) => {
     for (const other of contracts) {
-      if (other === contract) expect(ids()[other]).not.toBe(baseline()[other]);
+      if (rotated.includes(other)) expect(ids()[other]).not.toBe(baseline()[other]);
       else expect(ids()[other]).toBe(baseline()[other]);
     }
   });

@@ -14,11 +14,10 @@ doctest = false
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
+binding = { workspace = true }
 convex = { workspace = true }
 convex_sync_types = { workspace = true }
 futures-util = { workspace = true }
-napi = { workspace = true, features = ["napi6", "async", "serde-json"] }
-napi-derive = { workspace = true }
 remote = { workspace = true }
 serde_json = { workspace = true }
 merge = { workspace = true, optional = true }
@@ -29,21 +28,21 @@ tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true, features = ["release_max_level_off"] }
 testkit = { workspace = true, optional = true }
 
-# The mobile bridge links the native Convex client, which does not build for wasm32.
+# Node and Bun load the addon through N-API; the browser calls the module's own exports.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-mobile = { workspace = true, optional = true }
+napi = { workspace = true, features = ["napi6", "async"] }
+napi-derive = { workspace = true }
 
 [features]
 # Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
 # export for the memory gates' artifact.
 testkit = [
+  "binding/testkit",
   "storage/testkit",
   "dep:merge",
   "merge/testkit",
   "dep:testkit",
   "remote/testkit",
-  "dep:mobile",
-  "mobile/testkit",
 ]
 
 [build-dependencies]

@@ -17,7 +17,6 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
 import type { MutationRecord } from "../../src/storage/types";
-import { Value } from "../../src/runtime/value";
 import { Pool } from "./harness/pool";
 
 import { WasmArtifact } from "../../src/browser/artifact";
@@ -410,7 +409,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
     if (request.recover) {
       const { mutationId, index } = request.recover;
       const args = seedFields(index);
-      const call = { mutationId, name: "documents:write", args: Value.encode(args) };
+      const call = { mutationId, name: "documents:write", args };
       const record = await state.store.mutation.write(call);
       const result = await state.runner.mutation(createDocument, args, { mutationId });
       const replay = await state.runner.mutation(createDocument, args, { mutationId });

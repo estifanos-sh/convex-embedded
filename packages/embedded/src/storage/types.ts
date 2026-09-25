@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import type { JSONValue, ValidatorJSON } from "convex/values";
+import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/values";
 
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
@@ -167,15 +167,15 @@ export type CommitOptions = CommitChanges &
         source: "local";
         mutation: "existing";
         mutationId: string;
-        mutationResult?: string;
+        mutationResult?: ConvexValue;
       }
     | {
         source: "local";
         mutation: "terminal";
         mutationId: string;
         mutationName: string;
-        mutationArgs: string;
-        mutationResult: string;
+        mutationArgs: ConvexValue;
+        mutationResult: ConvexValue;
         mutationIsFresh: boolean;
         push?: CommitPush;
       }
@@ -188,7 +188,7 @@ export interface OneDocWriteCommit {
 }
 
 export interface MutationCall {
-  args: string;
+  args: ConvexValue;
   mutationId: string;
   name: string;
 }
@@ -197,7 +197,7 @@ export interface MutationRecord {
   commitSeq?: number;
   error?: string;
   mutationId: string;
-  result?: string;
+  result?: ConvexValue;
   status: "accepted" | "committed" | "failed" | "rejected";
 }
 
@@ -314,7 +314,7 @@ export interface ScheduledJob {
   jobId: string;
   kind: ScheduledFunctionKind;
   name: string;
-  args: string;
+  args: ConvexValue;
   dueTime: number;
   state: ScheduledState;
   leaseUntil?: number;
@@ -328,8 +328,23 @@ export interface CountSpec {
   bounds?: Bound[];
 }
 
+/** One read of a document batch. */
+export type DocRead =
+  | { kind: "doc"; table: string; id: string; merge?: readonly string[] }
+  | { kind: "page"; spec: ReadSpec }
+  | { kind: "version"; table: string; id: string };
+
+/** What one read of a document batch answers; a failed read fails alone. */
+export type DocAnswer =
+  | { kind: "doc"; doc: StoredDoc | undefined }
+  | { kind: "page"; page: DocPage }
+  | { kind: "version"; version: number | undefined }
+  | { kind: "error"; error: Error };
+
 export interface DocSurface {
   read(table: string, id: string, merge?: readonly string[]): Promise<StoredDoc | undefined>;
+  /** Every read answered in order, from one snapshot, in one call; a store without it reads each. */
+  batch?: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };

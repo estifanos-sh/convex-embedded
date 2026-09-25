@@ -1,7 +1,7 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker for the store-instance recovery harness. It exercises terminal detection of a
- * genuinely wedged WASM store against a real emnapi pthread pool, with no server and no coordinator.
+ * genuinely wedged WASM store against its real thread workers, with no server and no coordinator.
  *
  * Flow (`op: "recover"`):
  * - opens a runtime, seeds rows, and installs a {@link Recovery} with short deadlines;

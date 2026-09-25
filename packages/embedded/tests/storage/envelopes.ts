@@ -5,8 +5,6 @@ import { convexToJson, jsonToConvex, v, type JSONValue, type Value } from "conve
 import { expect, test } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
-import { decodeResponse, encodeRequest } from "../../src/expo/codec";
-import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
@@ -20,8 +18,7 @@ import * as fn from "../testkit/registered";
  * The transport envelopes across the language boundary, drawn: every request the Rust driver
  * encodes is one the TypeScript endpoint consumes, every response the endpoint produces the
  * driver decodes, and a response missing a required field or carrying an unknown one is
- * refused. The mobile bridge envelope is spelled byte for byte alike by both sides and read back
- * by the other, and a perturbed one is refused by both.
+ * refused.
  */
 
 type Envelope = (family: string, input: string) => string;
@@ -369,83 +366,3 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
     ).toBe(true);
   }, settings(40));
 }, 600_000);
-
-/** A JSON value drawn as a tree no deeper than `depth`. */
-const json = (depth: number): gs.Generator<unknown> =>
-  gs.composite((tc) => {
-    switch (tc.draw(gs.integers({ minValue: 0, maxValue: depth > 0 ? 5 : 3 }))) {
-      case 0:
-        return null;
-      case 1:
-        return tc.draw(gs.booleans());
-      case 2:
-        return tc.draw(gs.integers({ minValue: -(2 ** 31), maxValue: 2 ** 31 }));
-      case 3:
-        return tc.draw(gs.text({ maxSize: 6 }));
-      case 4:
-        return tc.draw(gs.arrays(json(depth - 1), { maxSize: 3 }));
-      default:
-        return Object.fromEntries(
-          tc.draw(
-            gs.arrays(gs.tuples(gs.text({ minSize: 1, maxSize: 4 }), json(depth - 1)), {
-              maxSize: 3,
-            }),
-          ),
-        );
-    }
-  });
-
-test("both sides spell a drawn bridge envelope alike and read each other's", () => {
-  hegel.test((tc) => {
-    const envelope = native();
-    const operation = tc.draw(word());
-    const value = tc.draw(json(2));
-    const buffers = tc.draw(gs.arrays(bytes(), { maxSize: 3 }));
-    const spelled = JSON.stringify(value);
-
-    const sent = new TextDecoder().decode(encodeRequest(operation, value));
-    const expected = envelope(
-      "mobile",
-      JSON.stringify({ direction: "encodeRequest", operation, json: spelled, buffers: [] }),
-    );
-    expect(sent).toBe(expected);
-    expect(
-      JSON.parse(envelope("mobile", JSON.stringify({ direction: "decodeRequest", text: sent }))),
-    ).toEqual({ operation, json: spelled, buffers: [] });
-    const cut = sent.slice(0, tc.draw(gs.integers({ minValue: 0, maxValue: sent.length - 1 })));
-    for (const perturbed of [
-      cut,
-      `${sent}x`,
-      sent.replace(CURRENT_MOBILE_BRIDGE_CONTRACT_ID, `sha256:${"0".repeat(64)}`),
-      sent.replace(/}$/, ',"extra":1}'),
-    ]) {
-      expect(() =>
-        envelope("mobile", JSON.stringify({ direction: "decodeRequest", text: perturbed })),
-      ).toThrow();
-    }
-
-    const ok = tc.draw(gs.booleans());
-    const error = ok ? null : { code: `EMBEDDED_${tc.draw(word())}`, message: tc.draw(word()) };
-    const answered = envelope(
-      "mobile",
-      JSON.stringify({ direction: "encodeResponse", ok, json: spelled, buffers, error }),
-    );
-    const received = new TextEncoder().encode(answered);
-    if (error === null) {
-      const decoded = decodeResponse(received);
-      expect(JSON.stringify(decoded)).toBe(spelled);
-    } else {
-      expect(() => decodeResponse(received)).toThrow(
-        `[convex-embedded:${error.code}] ${error.message}`,
-      );
-    }
-    expect(() => decodeResponse(new TextEncoder().encode(`${answered}x`))).toThrow();
-    expect(() =>
-      decodeResponse(
-        new TextEncoder().encode(
-          answered.replace(CURRENT_MOBILE_BRIDGE_CONTRACT_ID, `sha256:${"0".repeat(64)}`),
-        ),
-      ),
-    ).toThrow();
-  }, settings(100));
-});

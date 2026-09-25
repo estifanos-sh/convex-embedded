@@ -23,6 +23,7 @@ import {
 import { getTimerTime } from "../../src/lib/time";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
+import type { Page } from "../../src/storage/call";
 import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
@@ -1906,7 +1907,7 @@ describe("native storage details", () => {
           jobId: "_scheduled_functions|local",
           kind: "mutation",
           name: "tasks:run",
-          args: "{}",
+          args: {},
           dueTime: 1,
           state: "running",
           createdTime: 1,
@@ -2141,17 +2142,23 @@ describe("native storage details", () => {
   });
 
   test("refuses to cache a page whose read raced the commit that invalidated it", async () => {
-    let releasePage: ((page: { text: string; cursor: null }) => void) | undefined;
+    let releasePage: ((page: Page) => void) | undefined;
     let pageReads = 0;
     const store = adapter({
       clear: async () => undefined,
       clock: () => ({ read: () => 1 }),
       close: async () => undefined,
-      commit: async () => ({ changedTables: ["issues"], changes: [], commitSeq: 1 }),
+      commit: async () => ({
+        changedTables: ["issues"],
+        changes: [],
+        commitSeq: 1,
+        walCheckpointDue: false,
+        mergeOps: [],
+      }),
       doc: () => ({
         pageRead: async () => {
           pageReads += 1;
-          return await new Promise<{ text: string; cursor: null }>((resolve) => {
+          return await new Promise<Page>((resolve) => {
             releasePage = resolve;
           });
         },
@@ -2168,15 +2175,15 @@ describe("native storage details", () => {
     const racing = store.doc.page.read(spec);
     await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
     releasePage!({
-      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"stale"}]',
-      cursor: null,
+      versions: {},
+      docs: [{ _id: "a", _creationTime: 1, status: "open", title: "stale" }],
     });
     expect((await racing).docs[0]?.title).toBe("stale");
 
     const settled = store.doc.page.read(spec);
     releasePage!({
-      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"fresh"}]',
-      cursor: null,
+      versions: {},
+      docs: [{ _id: "a", _creationTime: 1, status: "open", title: "fresh" }],
     });
     expect(pageReads).toBe(2);
     expect((await settled).docs[0]?.title).toBe("fresh");
@@ -2402,21 +2409,24 @@ describe("native storage details", () => {
   });
 
   test("refuses to cache a page whose read raced a commit that retained another page", async () => {
-    let releasePage: ((page: { text: string; cursor: string | null }) => void) | undefined;
+    let releasePage: ((page: Page) => void) | undefined;
     let pageReads = 0;
     const firstPage = {
-      text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
+      versions: {},
+      docs: [{ _id: "r1", _creationTime: 1, rank: 1, label: "r1" }],
       cursor: "c",
     };
     const stalePage = {
-      text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"stale"}]',
+      versions: {},
+      docs: [{ _id: "r2", _creationTime: 2, rank: 2, label: "stale" }],
       cursor: "c",
     };
     const freshPage = {
-      text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"fresh"}]',
+      versions: {},
+      docs: [{ _id: "r2", _creationTime: 2, rank: 2, label: "fresh" }],
       cursor: "c",
     };
-    const release = (page: { text: string; cursor: string | null }): void => {
+    const release = (page: Page): void => {
       if (!releasePage) throw new Error("no page read is in flight");
       releasePage(page);
     };
@@ -2424,12 +2434,18 @@ describe("native storage details", () => {
       clear: async () => undefined,
       clock: () => ({ read: () => 1 }),
       close: async () => undefined,
-      commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
+      commit: async () => ({
+        changedTables: ["ranked"],
+        changes: [],
+        commitSeq: 1,
+        walCheckpointDue: false,
+        mergeOps: [],
+      }),
       doc: () => ({
         pageRead: async () => {
           const index = pageReads++;
           if (index === 0) return firstPage;
-          return await new Promise<{ text: string; cursor: string | null }>((resolve) => {
+          return await new Promise<Page>((resolve) => {
             releasePage = resolve;
           });
         },

@@ -38,6 +38,7 @@
     "packages/embedded/src/expo.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/contract/declaration.ts",
+    "packages/embedded/src/contract/binding.ts",
     "packages/embedded/tests/browser/demo.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",
     "packages/embedded/tests/browser/devtools.ts",

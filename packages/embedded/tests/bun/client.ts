@@ -15,6 +15,8 @@ import { ConvexEmbeddedClient } from "../../src/bun";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Artifact, type ArtifactHost } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import { Host } from "../../src/storage/host";
+import { AddonTransport } from "../../src/storage/native";
 
 const modules = { messages: messageFunctions };
 
@@ -57,15 +59,10 @@ describe("Bun native artifact", () => {
 describe("Bun threadsafe function crossings", () => {
   test("resolves and rejects promises posted from the storage thread", async () => {
     const native = Artifact.open(host).module;
-    const store = (await native.Store.open(
-      databasePath("tsfn"),
-      "selector",
-      "unauthenticated",
-    )) as {
-      clock(): { read(): number };
-      close(): Promise<void>;
-      fence(): { write(): Promise<string> };
-    };
+    const store = AddonTransport.open(
+      await native.Store.open(databasePath("tsfn"), "selector", "unauthenticated"),
+      new Host(),
+    );
     // `Store.open` and every method below resolve on the JS thread from napi-rs's tokio runtime,
     // which is the threadsafe-function path the whole engine depends on.
     expect(typeof store.clock().read()).toBe("number");

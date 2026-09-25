@@ -1,17 +1,18 @@
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING, ClassVar, Self
 
 from tool.contract.canonical import Canonical
 from tool.contract.declaration import Declaration
+from tool.contract.rust import Rust
 from tool.contract.surfaces import Surfaces
+from tool.contract.typescript import TypeScript
 from tool.core.error import InvalidError, MismatchError
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from tool.core.shell import Shell
     from tool.core.workspace import Workspace
 
@@ -30,6 +31,8 @@ class Contract:
 
     declaration: Declaration
     surfaces: Surfaces
+    # The generated Rust as rustfmt writes it, so the checkout's copy compares byte for byte.
+    rust: str
 
     @classmethod
     def open(
@@ -40,18 +43,23 @@ class Contract:
     ) -> list[Self]:
         surfaces = Surfaces.open(workspace, shell)
         if not declarations:
-            return [cls(Declaration.open(workspace, shell), surfaces)]
+            declaration = Declaration.open(workspace, shell)
+            return [cls(declaration, surfaces, cls.format(workspace, shell, declaration))]
         contracts = []
         for path in declarations:
             declaration = Declaration.decode(path.read_text())
             if declaration is None:
                 raise InvalidError(what=str(path), expected="a valid declaration")
-            contracts.append(cls(declaration, surfaces))
+            contracts.append(cls(declaration, surfaces, cls.format(workspace, shell, declaration)))
         return contracts
 
-    @property
-    def operations(self) -> list[str]:
-        return self.declaration.data["mobile"]["operations"]
+    @staticmethod
+    def format(workspace: Workspace, shell: Shell, declaration: Declaration) -> str:
+        with workspace.temporary("embedded-binding-") as out:
+            path = Path(out) / "call.rs"
+            path.write_text(Rust(declaration.binding).source())
+            shell.run("rustfmt", "--edition", "2021", path)
+            return path.read_text()
 
     def declared(self, name: str) -> str:
         """Return the canonical text the `name` identity digests."""
@@ -66,7 +74,9 @@ class Contract:
             case "wire":
                 declared: object = {key: data[key] for key in ("surface", "checkpoint", "replay")}
             case "mobile":
-                declared = {"operations": self.operations}
+                declared = {"binding": data["binding"]}
+            case "storage":
+                declared = {"binding": data["binding"]}
             case _:
                 declared = {}
         # A generated identity is part of the compiled surface it guards (a public constant, a
@@ -94,14 +104,14 @@ class Contract:
         endpoints = surface["endpoints"]
         ids = self.ids
         wire, storage, mobile, browser = (json.dumps(ids[name]) for name in self.NAMES)
-        operations = "".join(f"\n  | {json.dumps(path)}" for path in self.operations)
-        arms = "".join(
-            f"        {json.dumps(path)} => Some(super::{self.handler(path)}),\n"
-            for path in self.operations
-        )
         header = self.HEADER
         component = root / "packages/embedded/src/component/_generated/component.ts"
+        binding = self.declaration.binding
+        typescript = TypeScript(binding)
         return {
+            root / "crates/binding/src/call.rs": self.rust,
+            root / "packages/embedded/src/storage/call.ts": typescript.source(),
+            root / "packages/embedded/tests/testkit/binding.ts": typescript.testkit(),
             root / "packages/embedded/src/contract/generated.ts": (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
                 f"export const WIRE_BLOB_CHUNK_BYTES = {checkpoint['chunkBytes']};\n"
@@ -129,17 +139,9 @@ class Contract:
             root / "packages/embedded/src/expo/contract.ts": (
                 f"{header}export const CURRENT_MOBILE_BRIDGE_CONTRACT_ID = {mobile} as const;\n"
                 f"export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
-                "/** Every path the mobile bridge dispatches, as `MOBILE_DECLARATION` "
-                "declares it. */\n"
-                f"export type MobileOperation ={operations};\n"
             ),
             root / "packages/embedded/src/storage/contract.ts": (
                 f"{header}export const CURRENT_STORAGE_BINDING_CONTRACT_ID = {storage} as const;\n"
-            ),
-            root / "crates/mobile/src/dispatch.rs": (
-                f"{header}use crate::Operation;\n\n"
-                "pub(crate) fn operation(path: &str) -> Option<Operation> {\n"
-                f"    match path {{\n{arms}        _ => None,\n    }}\n}}\n"
             ),
             # Convex codegen bakes `v.literal(CURRENT_WIRE_CONTRACT_ID)` into the component API
             # as a literal type, so a rotation carries it or the hosted define compiles against
@@ -152,22 +154,22 @@ class Contract:
         }
 
     @staticmethod
-    def handler(path: str) -> str:
-        return re.sub(r"[A-Z]", lambda match: f"_{match[0].lower()}", path.replace(".", "_"))
-
-    @staticmethod
     def same(path: Path, left: str, right: str) -> bool:
         """Compare up to what the formatter owns in a TypeScript output.
 
-        That is whitespace, key quotes and trailing commas.
+        That is whitespace, key quotes, trailing separators and a union's leading bar.
         """
         if path.suffix != ".ts":
             return left == right
         normal = [
             re.sub(
-                r",([}\]])",
+                r"([=<(,:])\|",
                 r"\1",
-                re.sub(r"\s+", "", re.sub(r'"([A-Za-z_$][A-Za-z0-9_$]*)":', r"\1:", text)),
+                re.sub(
+                    r"[,;]([}\])\]])",
+                    r"\1",
+                    re.sub(r"\s+", "", re.sub(r'"([A-Za-z_$][A-Za-z0-9_$]*)":', r"\1:", text)),
+                ),
             )
             for text in (left, right)
         ]

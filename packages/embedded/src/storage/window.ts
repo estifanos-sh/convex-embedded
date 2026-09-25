@@ -1,6 +1,6 @@
 import { base64 } from "../lib/base64";
 import { extractColEntries } from "../runtime/doc";
-import { encodeColKeys } from "./keys";
+import { encodeColKey } from "./keys";
 import { pendingColumn } from "./types";
 import type { Bound, ColValue, StoredDoc, TableDef } from "./types";
 
@@ -10,7 +10,7 @@ const ID_COLUMN = "id";
 
 /** The store's own byte collation of one index value. */
 function encoded(value: ColValue): Uint8Array {
-  return encodeColKeys([["", value]]).subarray(8);
+  return encodeColKey(value);
 }
 
 function compare(left: Uint8Array, right: Uint8Array): number {

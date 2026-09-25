@@ -1664,7 +1664,7 @@ void modules.messages;
         throw new Error("Expected an emitted thread worker asset.");
       const workerSource = String(at(worker, "source"));
       expect(workerSource).not.toMatch(/^\s*import\s/m);
-      expect(workerSource).toContain("MessageHandler");
+      expect(workerSource).toContain("wasi_thread_start");
       // The application copies this worker verbatim, so the package ships it minified.
       expect(workerSource).not.toContain("//#region");
 

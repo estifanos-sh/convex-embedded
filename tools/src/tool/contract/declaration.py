@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
+from tool.contract.binding import Binding
 from tool.contract.canonical import Canonical
 from tool.core.error import InvalidError
 
@@ -19,9 +19,9 @@ type Json = dict[str, Any]
 
 @dataclass(frozen=True, slots=True)
 class Declaration:
-    """`WIRE_DECLARATION` and `MOBILE_DECLARATION` as one JSON value.
+    """`WIRE_DECLARATION` and `BINDING_DECLARATION` as one JSON value.
 
-    That is the transport surface, its bounds, and the mobile operations.
+    That is the transport surface, its bounds, and the storage binding's call table.
     """
 
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
@@ -37,7 +37,6 @@ class Declaration:
         "pushReturns",
         "uploadReturns",
     )
-    OPERATION: ClassVar[re.Pattern[str]] = re.compile(r"[a-z][A-Za-z0-9.]*")
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
 
     data: Json
@@ -56,7 +55,7 @@ class Declaration:
             valid = (
                 cls.surface(data["surface"])
                 and cls.bounds(data["checkpoint"], data["replay"])
-                and cls.operations(data["mobile"]["operations"])
+                and Binding.decode(data["binding"]) is not None
             )
         except KeyError, TypeError, AttributeError, json.JSONDecodeError:
             return None
@@ -90,8 +89,9 @@ class Declaration:
             return False
         return checkpoint["owner"] == "server" and replay["owner"] == "server"
 
-    @classmethod
-    def operations(cls, operations: list[str]) -> bool:
-        if not all(isinstance(path, str) and cls.OPERATION.fullmatch(path) for path in operations):
-            return False
-        return operations == sorted(set(operations))
+    @property
+    def binding(self) -> Binding:
+        binding = Binding.decode(self.data["binding"])
+        if binding is None:
+            raise InvalidError(what=str(self.PATH), expected="a valid binding declaration")
+        return binding

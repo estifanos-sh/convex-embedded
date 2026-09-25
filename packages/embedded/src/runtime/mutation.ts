@@ -207,7 +207,7 @@ export class Mutations {
       !device &&
       options.mutationId !== undefined &&
       !(options.mutationIsFresh && pushCall !== undefined)
-        ? { mutationId: options.mutationId, args: Value.encode(checked) }
+        ? { mutationId: options.mutationId, args: Value.check(checked) }
         : undefined;
     phase("args_encode_ms");
     if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
@@ -219,7 +219,7 @@ export class Mutations {
       phase("begin_ms");
       options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
-        return existing.result === undefined ? null : Value.decode(existing.result);
+        return existing.result ?? null;
       }
       if (existing.status === "failed") {
         throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
@@ -393,7 +393,7 @@ export class Mutations {
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
       phase("batch_ms");
       const recordedResult =
-        recorded === undefined ? undefined : { ...recorded, result: Value.encode(validated) };
+        recorded === undefined ? undefined : { ...recorded, result: Value.check(validated) };
       phase("result_encode_ms");
       let pushEnvelopeJson: string | undefined;
       let pushEnvelopeNowMs: number | undefined;

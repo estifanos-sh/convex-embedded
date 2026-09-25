@@ -1,0 +1,280 @@
+import { CommitTsPlaceholder } from "convex/values";
+
+import { Tag } from "./tag";
+
+const encoder = new TextEncoder();
+const TWO_POW_32 = 2 ** 32;
+const MIN_INT64 = -(2n ** 63n);
+const MAX_INT64 = 2n ** 63n - 1n;
+
+/** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
+export class Writer {
+  private buffer: Uint8Array<ArrayBuffer>;
+  private view: DataView;
+  private at = 0;
+
+  constructor(capacity = 64) {
+    this.buffer = new Uint8Array(capacity);
+    this.view = new DataView(this.buffer.buffer);
+  }
+
+  /** An answer: the ok status, then what `write` writes of `value`. */
+  static reply<T>(value: T, write: (out: Writer, value: T) => void): Uint8Array {
+    const out = new Writer();
+    out.byte(0);
+    write(out, value);
+    return out.finish();
+  }
+
+  /** An answer with nothing in it. */
+  static done(): Uint8Array {
+    return Uint8Array.of(0);
+  }
+
+  /** A failure, answered as its message. */
+  static failure(error: unknown): Uint8Array {
+    const out = new Writer();
+    out.byte(1);
+    out.str(error instanceof Error ? error.message : String(error));
+    return out.finish();
+  }
+
+  finish(): Uint8Array<ArrayBuffer> {
+    return this.buffer.subarray(0, this.at);
+  }
+
+  private reserve(bytes: number): void {
+    const needed = this.at + bytes;
+    if (needed <= this.buffer.length) return;
+    const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
+    grown.set(this.buffer.subarray(0, this.at));
+    this.buffer = grown;
+    this.view = new DataView(grown.buffer);
+  }
+
+  byte(value: number): void {
+    this.reserve(1);
+    this.buffer[this.at++] = value;
+  }
+
+  bool(value: boolean): void {
+    this.byte(value ? 1 : 0);
+  }
+
+  /** An unsigned varint of a nonnegative integer below 2^53. */
+  private varint(value: number): void {
+    this.reserve(8);
+    while (value >= 0x80) {
+      this.buffer[this.at++] = (value % 0x80) | 0x80;
+      value = Math.floor(value / 0x80);
+    }
+    this.buffer[this.at++] = value;
+  }
+
+  u32(value: number): void {
+    if (!Number.isInteger(value) || value < 0 || value >= TWO_POW_32) {
+      throw new RangeError(`binding message: ${value} is not a 32-bit unsigned integer`);
+    }
+    this.varint(value);
+  }
+
+  count(value: number): void {
+    this.varint(value);
+  }
+
+  /**
+   * A safe integer, zigzag encoded; a fraction is truncated toward zero, as N-API reads a number
+   * as an integer. Its zigzag value can pass 2^53, so the low group is written from the halved
+   * magnitude and the sign, and the rest from what the group leaves.
+   */
+  i64(input: number): void {
+    const value = Math.trunc(input);
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`binding message: ${input} is not a safe integer`);
+    }
+    const magnitude = value < 0 ? -value - 1 : value;
+    const low = (magnitude % 0x40) * 2 + (value < 0 ? 1 : 0);
+    const rest = Math.floor(magnitude / 0x40);
+    if (rest === 0) {
+      this.byte(low);
+      return;
+    }
+    this.byte(low | 0x80);
+    this.varint(rest);
+  }
+
+  bigint(value: bigint): void {
+    let zigzag = BigInt.asUintN(64, (value << 1n) ^ (value >> 63n));
+    this.reserve(10);
+    while (zigzag >= 0x80n) {
+      this.buffer[this.at++] = Number(zigzag & 0x7fn) | 0x80;
+      zigzag >>= 7n;
+    }
+    this.buffer[this.at++] = Number(zigzag);
+  }
+
+  f64(value: number): void {
+    this.reserve(8);
+    this.view.setFloat64(this.at, value, true);
+    this.at += 8;
+  }
+
+  bytes(value: Uint8Array): void {
+    this.varint(value.length);
+    this.reserve(value.length);
+    this.buffer.set(value, this.at);
+    this.at += value.length;
+  }
+
+  /**
+   * UTF-8 text behind its byte length. The length prefix is sized for the longest encoding the
+   * text can take; when the text encodes shorter and its length needs fewer groups, it moves back
+   * so the prefix stays canonical.
+   */
+  str(value: string): void {
+    const most = value.length * 3;
+    const width = Writer.width(most);
+    // The prefix is written after the text; reserving what its varint reserves keeps that write
+    // from growing the buffer past the text it has not counted yet.
+    this.reserve(Math.max(width + most, 8));
+    const start = this.at + width;
+    const { written } = encoder.encodeInto(value, this.buffer.subarray(start));
+    const needed = Writer.width(written);
+    if (needed < width) this.buffer.copyWithin(this.at + needed, start, start + written);
+    this.varint(written);
+    this.at += written;
+  }
+
+  private static width(value: number): number {
+    let width = 1;
+    for (let rest = value; rest >= 0x80; rest = Math.floor(rest / 0x80)) width++;
+    return width;
+  }
+
+  json(value: unknown): void {
+    const text = JSON.stringify(value);
+    if (text === undefined) throw new TypeError("binding message: value has no JSON text");
+    this.str(text);
+  }
+
+  /**
+   * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
+   * out, every NaN is written as one, and an object's fields go in ascending UTF-8 order.
+   */
+  value(value: unknown): void {
+    this.nested(value, 0);
+  }
+
+  private nested(value: unknown, depth: number): void {
+    switch (typeof value) {
+      case "undefined":
+        this.byte(Tag.NULL);
+        return;
+      case "bigint":
+        if (value < MIN_INT64 || value > MAX_INT64) {
+          throw new RangeError(`binding message: ${value} is not a 64-bit integer`);
+        }
+        this.byte(Tag.INT64);
+        this.bigint(value);
+        return;
+      case "number":
+        this.byte(Tag.FLOAT64);
+        this.f64(Number.isNaN(value) ? Number.NaN : value);
+        return;
+      case "boolean":
+        this.byte(value ? Tag.TRUE : Tag.FALSE);
+        return;
+      case "string":
+        this.byte(Tag.STRING);
+        this.str(value);
+        return;
+      case "object":
+        if (value === null) {
+          this.byte(Tag.NULL);
+          return;
+        }
+        if (value instanceof ArrayBuffer) {
+          this.byte(Tag.BYTES);
+          this.bytes(new Uint8Array(value));
+          return;
+        }
+        if (ArrayBuffer.isView(value)) {
+          this.byte(Tag.BYTES);
+          this.bytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+          return;
+        }
+        if (value instanceof CommitTsPlaceholder) {
+          this.byte(Tag.COMMIT_TS);
+          return;
+        }
+        if (depth >= Tag.MAX_DEPTH) {
+          throw new RangeError("binding message: a value nests past the depth limit");
+        }
+        if (Array.isArray(value)) {
+          this.byte(Tag.ARRAY);
+          this.count(value.length);
+          for (const item of value) this.nested(item, depth + 1);
+          return;
+        }
+        this.object(value, depth);
+        return;
+      default:
+        throw new TypeError(`binding message: a ${typeof value} is not a Convex value`);
+    }
+  }
+
+  private object(value: object, depth: number): void {
+    const keys: string[] = [];
+    for (const key of Object.keys(value)) {
+      if (Reflect.get(value, key) !== undefined) keys.push(key);
+    }
+    keys.sort(compareText);
+    this.byte(Tag.OBJECT);
+    this.count(keys.length);
+    for (const key of keys) {
+      this.str(key);
+      this.nested(Reflect.get(value, key), depth + 1);
+    }
+  }
+
+  /** A text-keyed map, its keys in the ascending byte order the decoder requires. */
+  map<T>(value: Record<string, T>, write: (item: T) => void): void {
+    const keys = Object.keys(value)
+      .map((key) => ({ key, bytes: encoder.encode(key) }))
+      .sort((left, right) => compareBytes(left.bytes, right.bytes));
+    this.count(keys.length);
+    for (const { key, bytes } of keys) {
+      this.bytes(bytes);
+      write(value[key]);
+    }
+  }
+}
+
+function compareBytes(left: Uint8Array, right: Uint8Array): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const difference = left[index] - right[index];
+    if (difference !== 0) return difference;
+  }
+  return left.length - right.length;
+}
+
+/**
+ * Text in UTF-8 byte order, which is code point order. UTF-16 code units order the same except
+ * where a surrogate meets a unit from U+E000 up, so only such a pair is compared by code point.
+ */
+function compareText(left: string, right: string): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const a = left.charCodeAt(index);
+    const b = right.charCodeAt(index);
+    if (a === b) continue;
+    if (a >= 0xd800 && b >= 0xd800) {
+      const pointA = left.codePointAt(index) ?? a;
+      const pointB = right.codePointAt(index) ?? b;
+      return pointA - pointB;
+    }
+    return a - b;
+  }
+  return left.length - right.length;
+}

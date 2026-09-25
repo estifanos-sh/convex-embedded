@@ -206,14 +206,11 @@
     "prepack": "uv run tool build all"
   },
   "dependencies": {
-    "@napi-rs/wasm-runtime": "catalog:",
     "oxc-parser": "catalog:",
     "unplugin": "catalog:"
   },
   "devDependencies": {
     "@convex-dev/migrations": "catalog:",
-    "@emnapi/core": "catalog:",
-    "@emnapi/runtime": "catalog:",
     "@hegeldev/hegel": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@types/node": "catalog:",

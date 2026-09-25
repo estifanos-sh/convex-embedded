@@ -84,8 +84,8 @@ describe("release WASM memory", () => {
 /**
  * Counted gates on the `--testkit` artifact, whose counting allocator reports every thread's live
  * heap bytes. A leak in a browser store is permanent: linear memory grows and is never returned.
- * Samples follow a full JS collection, so a napi wrapper awaiting finalization is not counted as
- * retained; `close` itself must release the store, leaving only those wrappers. Linear memory is
+ * No JavaScript object owns module memory, so `close` itself must release the store: the heap as
+ * it resolves is the heap after a full collection. Linear memory is
  * judged by its plateau, never by its size after a fixed cycle: where the allocator's first pages
  * settle moves with the static data's layout, so a few bytes of rodata can add a page early, but a
  * leak keeps adding them.
@@ -95,8 +95,6 @@ describe("testkit WASM heap", () => {
   const SETTLED = 16;
   const GROUPS = 50;
   const WATCHES = 200;
-  /** What a closed store's napi wrappers hold until they are finalized. */
-  const WRAPPERS = 1024;
 
   test("a store opened and closed again in one instance leaves nothing behind", async () => {
     const samples = await inWorker<CycleSample[]>({
@@ -131,8 +129,8 @@ describe("testkit WASM heap", () => {
     expect(
       samples
         .map((sample) => sample.closedBytes - sample.liveBytes)
-        .filter((awaiting) => awaiting > WRAPPERS),
-      "bytes a closed store holds until its wrappers are collected",
+        .filter((awaiting) => awaiting !== 0),
+      "bytes a closed store holds until a collection",
     ).toEqual([]);
   }, 180_000);
 

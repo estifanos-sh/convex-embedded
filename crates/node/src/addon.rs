@@ -1,0 +1,193 @@
+//! The Node and Bun addon: one N-API class answering the call table, and the one function it calls
+//! its host back through.
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "a #[napi] export receives each argument as an owned value converted from JS, and \
+              an expect on the function itself goes unfulfilled in the code napi generates for it"
+)]
+
+use std::sync::Arc;
+
+use binding::{Mode, Reply};
+use napi::bindgen_prelude::{ToNapiValue, Uint8Array};
+use napi::{Env, JsFunction, JsObject, JsUnknown, NapiValue};
+use napi_derive::napi;
+use storage::EmbeddedStore;
+
+use crate::jobs::Job;
+use crate::lane::{store_closed, Inner, Lane};
+use crate::remote::Host;
+
+#[napi(js_name = "bindingContractId")]
+#[must_use]
+pub fn binding_contract_id() -> String {
+    storage::CURRENT_STORAGE_BINDING_CONTRACT_ID.to_owned()
+}
+
+#[napi(js_name = "contractId")]
+#[must_use]
+pub fn contract_id() -> String {
+    storage::CURRENT_WIRE_CONTRACT_ID.to_owned()
+}
+
+#[napi]
+pub struct Store {
+    lane: Lane,
+}
+
+#[napi]
+impl Store {
+    /// One call of the table, answered by its encoded reply: a store job on the storage lane, a
+    /// sync call on this thread, or the replication client's once it settles.
+    #[napi(ts_return_type = "Promise<Uint8Array> | Uint8Array")]
+    pub fn call(&self, env: Env, request: Uint8Array) -> napi::Result<JsUnknown> {
+        match binding::route(&request) {
+            Some(Mode::Lane) => self.lane_call(env, &request),
+            Some(Mode::Sync) => reply(env, binding::answer(&*self.lane.store()?, &request)),
+            Some(Mode::Remote) => Ok(self.remote_call(env, &request)?.into_unknown()),
+            None => reply(env, Reply::refused(binding::Refusal::operation())),
+        }
+    }
+
+    /// A sync call, answered on this thread.
+    #[napi]
+    pub fn call_sync(&self, request: Uint8Array) -> napi::Result<Uint8Array> {
+        Ok(Uint8Array::from(binding::answer(
+            &*self.lane.store()?,
+            &request,
+        )))
+    }
+
+    /// The function the store calls its host through: an encoded host call in, the encoded reply
+    /// (or nothing, for a posted one) out.
+    #[napi]
+    pub fn host(&self, handler: JsFunction) -> napi::Result<()> {
+        let host = Host::new(&handler)?;
+        self.lane.lock().as_mut().ok_or_else(store_closed)?.host = Some(host);
+        Ok(())
+    }
+
+    fn lane_call(&self, env: Env, request: &[u8]) -> napi::Result<JsUnknown> {
+        Ok(self.lane.run(env, request.to_vec())?.into_unknown())
+    }
+
+    fn remote_call(&self, env: Env, request: &[u8]) -> napi::Result<JsObject> {
+        let call = match binding::RemoteCall::decode(request) {
+            Ok(call) => call,
+            Err(refusal) => {
+                let refused = Reply::refused(refusal);
+                return crate::remote::execute(env, async move { refused });
+            }
+        };
+        let lane = Lane::clone(&self.lane);
+        crate::remote::execute(env, async move { call.answer(&lane).await })
+    }
+}
+
+/// The reply itself, answered on this thread as a `Uint8Array` (the browser's N-API has no
+/// `Buffer`).
+fn reply(env: Env, reply: Vec<u8>) -> napi::Result<JsUnknown> {
+    // SAFETY: the value is created in `env`, the environment the returned handle belongs to.
+    unsafe {
+        let raw = Uint8Array::to_napi_value(env.raw(), Uint8Array::from(reply))?;
+        Ok(JsUnknown::from_raw_unchecked(env.raw(), raw))
+    }
+}
+
+#[napi]
+impl Store {
+    #[napi]
+    pub async fn open(
+        path: String,
+        selector_key: Option<String>,
+        default_identity_key: Option<String>,
+    ) -> napi::Result<Store> {
+        let selector_key = selector_key.unwrap_or_default();
+        let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
+        let inner = open_inner(path, selector_key, default_identity_key).await?;
+        Ok(Store {
+            lane: Lane::new(inner),
+        })
+    }
+
+    /// Close the store. Jobs already posted drain first, then the storage thread is joined.
+    #[napi]
+    pub async fn close(&self) -> napi::Result<()> {
+        let inner = { self.lane.lock().take() };
+        if let Some(mut inner) = inner {
+            let remote_result = if let Some(remote) = inner.remote.take() {
+                remote.close().await.map_err(crate::remote::remote_error)
+            } else {
+                Ok(())
+            };
+            let Inner {
+                store,
+                jobs,
+                thread,
+                remote: _,
+                host: _,
+            } = inner;
+            let (closed, close_result) = std::sync::mpsc::channel();
+            let sent = jobs
+                .send(Box::new(move |store: &EmbeddedStore| {
+                    closed.send(store.close()).ok();
+                }))
+                .is_ok();
+            drop(jobs);
+            if let Some(thread) = thread {
+                thread
+                    .join()
+                    .map_err(|_| napi::Error::from_reason("storage thread panicked"))?;
+            }
+            if !sent {
+                return Err(napi::Error::from_reason(
+                    "storage thread stopped before close",
+                ));
+            }
+            if let Ok(result) = close_result.try_recv() {
+                result.map_err(crate::lane::storage_error)?;
+            } else {
+                store.close().map_err(crate::lane::storage_error)?;
+            }
+            drop(store);
+            remote_result?;
+        }
+        Ok(())
+    }
+}
+
+async fn open_inner(
+    path: String,
+    selector_key: String,
+    default_identity_key: String,
+) -> napi::Result<Inner> {
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
+    let thread = std::thread::Builder::new()
+        .name("convex-embedded-storage".to_owned())
+        .spawn(move || {
+            let store = match EmbeddedStore::open(&path, &selector_key, &default_identity_key) {
+                Ok(store) => Arc::new(store),
+                Err(error) => {
+                    ready_tx.send(Err(error)).ok();
+                    return;
+                }
+            };
+            ready_tx.send(Ok(store.clone())).ok();
+            while let Ok(job) = jobs_rx.recv() {
+                job(&store);
+            }
+        })
+        .map_err(|e| napi::Error::from_reason(format!("failed to spawn storage thread: {e}")))?;
+    let store = ready_rx
+        .await
+        .map_err(|_| napi::Error::from_reason("storage thread terminated during open"))?
+        .map_err(crate::lane::storage_error)?;
+    Ok(Inner {
+        store,
+        jobs: jobs_tx,
+        remote: None,
+        host: None,
+        thread: Some(thread),
+    })
+}

@@ -183,6 +183,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "binding"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "binding",
+ "hegeltest",
+ "remote",
+ "serde_json",
+ "storage",
+ "value",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1387,11 +1400,11 @@ name = "mobile"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "binding",
  "convex",
+ "futures-util",
  "jni",
  "remote",
- "serde",
  "serde_json",
  "storage",
  "thiserror 2.0.18",
@@ -1410,8 +1423,6 @@ dependencies = [
  "napi-derive",
  "napi-sys",
  "once_cell",
- "serde",
- "serde_json",
  "tokio",
 ]
 
@@ -1465,12 +1476,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "binding",
  "convex",
  "convex_sync_types",
  "futures-util",
  "hegeltest",
  "merge",
- "mobile",
  "napi",
  "napi-build",
  "napi-derive",
@@ -2912,6 +2923,14 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "value"
+version = "0.0.0"
+dependencies = [
+ "hegeltest",
+ "value",
+]
 
 [[package]]
 name = "version_check"

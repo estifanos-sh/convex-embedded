@@ -1,0 +1,256 @@
+import type { Value as ConvexValue } from "convex/values";
+
+import { commitTsPlaceholder } from "../runtime/value";
+import { Tag } from "./tag";
+
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const TWO_POW_32 = 2 ** 32;
+/** Below this length an ASCII string is read without a call into the decoder. */
+const SHORT_TEXT = 32;
+
+/**
+ * The decoder of the call protocol (`crates/binding`) over one message. It admits only the
+ * canonical encoding the Rust reader does, and reads bytes as views of the message, not copies.
+ */
+export class Reader {
+  private readonly view: DataView;
+  private at = 0;
+
+  constructor(private readonly message: Uint8Array) {
+    this.view = new DataView(message.buffer, message.byteOffset, message.byteLength);
+  }
+
+  /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
+  static reply<T>(bytes: Uint8Array, read: (input: Reader) => T): T {
+    const input = new Reader(bytes);
+    if (input.tag(2) === 1) throw new Error(input.str());
+    const value = read(input);
+    input.finish();
+    return value;
+  }
+
+  private refuse(expected: string): never {
+    throw new Error(`binding message: expected ${expected} at byte ${this.at}`);
+  }
+
+  finish(): void {
+    if (this.at !== this.message.length) this.refuse("the end of the message");
+  }
+
+  byte(): number {
+    if (this.at >= this.message.length) this.refuse("a byte");
+    return this.message[this.at++];
+  }
+
+  bool(): boolean {
+    const byte = this.byte();
+    if (byte > 1) this.refuse("a boolean");
+    return byte === 1;
+  }
+
+  /** An unsigned varint of at most `groups` groups, below 2^53. */
+  private varint(groups: number): number {
+    let value = 0;
+    let scale = 1;
+    for (let group = 0; group < groups; group++) {
+      const byte = this.byte();
+      value += (byte & 0x7f) * scale;
+      if (byte < 0x80) {
+        if (byte === 0 && group > 0) this.refuse("a varint without trailing zero groups");
+        return value;
+      }
+      scale *= 0x80;
+    }
+    return this.refuse("a varint within range");
+  }
+
+  u32(): number {
+    const value = this.varint(5);
+    if (value >= TWO_POW_32) this.refuse("a 32-bit unsigned integer");
+    return value;
+  }
+
+  count(): number {
+    const count = this.varint(8);
+    if (count > this.message.length - this.at) this.refuse("a count within the message");
+    return count;
+  }
+
+  tag(variants: number): number {
+    const tag = this.varint(5);
+    if (tag >= variants) this.refuse("a declared variant");
+    return tag;
+  }
+
+  /** A zigzag integer that must be safe: the low group carries the sign and six bits. */
+  i64(): number {
+    const low = this.byte();
+    const rest = low < 0x80 ? 0 : this.continued();
+    const magnitude = rest * 0x40 + ((low & 0x7f) >> 1);
+    if (!Number.isSafeInteger(magnitude)) this.refuse("a safe integer");
+    return low & 1 ? -magnitude - 1 : magnitude;
+  }
+
+  private continued(): number {
+    const start = this.at;
+    const rest = this.varint(9);
+    if (rest === 0) this.refuse("a varint without trailing zero groups");
+    if (this.at - start > 7) this.refuse("a safe integer");
+    return rest;
+  }
+
+  bigint(): bigint {
+    let value = 0n;
+    for (let shift = 0n; shift < 70n; shift += 7n) {
+      const byte = this.byte();
+      if (shift === 63n && byte > 1) this.refuse("a varint within 64 bits");
+      value |= BigInt(byte & 0x7f) << shift;
+      if (byte < 0x80) {
+        if (byte === 0 && shift > 0n) this.refuse("a varint without trailing zero groups");
+        return (value >> 1n) ^ -(value & 1n);
+      }
+    }
+    return this.refuse("a varint within 64 bits");
+  }
+
+  f64(): number {
+    if (this.at + 8 > this.message.length) this.refuse("an 8-byte float");
+    const value = this.view.getFloat64(this.at, true);
+    this.at += 8;
+    return value;
+  }
+
+  /** The next bytes as a view of the message: valid while the message is. */
+  bytes(): Uint8Array {
+    const length = this.count();
+    const slice = this.message.subarray(this.at, this.at + length);
+    this.at += length;
+    return slice;
+  }
+
+  str(): string {
+    const start = this.at;
+    const slice = this.bytes();
+    if (slice.length <= SHORT_TEXT) {
+      let text = "";
+      let index = 0;
+      for (; index < slice.length && slice[index] < 0x80; index++) {
+        text += String.fromCharCode(slice[index]);
+      }
+      if (index === slice.length) return text;
+    }
+    try {
+      return decoder.decode(slice);
+    } catch {
+      this.at = start;
+      return this.refuse("UTF-8 text");
+    }
+  }
+
+  json(): unknown {
+    return JSON.parse(this.str());
+  }
+
+  list<T>(read: () => T): T[] {
+    const count = this.count();
+    const values: T[] = [];
+    for (let index = 0; index < count; index++) values.push(read());
+    return values;
+  }
+
+  map<T>(read: () => T): Record<string, T> {
+    const count = this.count();
+    const values: Record<string, T> = {};
+    let last: Uint8Array | undefined;
+    for (let index = 0; index < count; index++) {
+      const start = this.at;
+      const key = this.bytes();
+      if (last !== undefined && compareBytes(last, key) >= 0) {
+        this.at = start;
+        this.refuse("map keys in ascending order");
+      }
+      last = key;
+      this.at = start;
+      put(values, this.str(), read());
+    }
+    return values;
+  }
+
+  /** A Convex value in the one encoding `crates/value` writes; see `Value` there. */
+  value(): ConvexValue {
+    return this.nested(0);
+  }
+
+  private nested(depth: number): ConvexValue {
+    const start = this.at;
+    const tag = this.byte();
+    switch (tag) {
+      case Tag.NULL:
+        return null;
+      case Tag.INT64:
+        return this.bigint();
+      case Tag.FLOAT64: {
+        const at = this.at;
+        const value = this.f64();
+        if (
+          Number.isNaN(value) &&
+          (this.view.getUint32(at, true) !== 0 ||
+            this.view.getUint32(at + 4, true) !== Tag.NAN_HIGH)
+        ) {
+          this.at = at;
+          this.refuse("a canonical NaN");
+        }
+        return value;
+      }
+      case Tag.FALSE:
+        return false;
+      case Tag.TRUE:
+        return true;
+      case Tag.STRING:
+        return this.str();
+      case Tag.BYTES:
+        return this.bytes().slice().buffer;
+      case Tag.ARRAY:
+      case Tag.OBJECT:
+        if (depth >= Tag.MAX_DEPTH) {
+          this.at = start;
+          this.refuse("a value nested within the depth limit");
+        }
+        if (tag === Tag.ARRAY) {
+          const count = this.count();
+          const items: ConvexValue[] = [];
+          for (let index = 0; index < count; index++) items.push(this.nested(depth + 1));
+          return items;
+        }
+        return this.map(() => this.nested(depth + 1));
+      case Tag.COMMIT_TS:
+        return commitTsPlaceholder;
+      default:
+        this.at = start;
+        return this.refuse("a value tag");
+    }
+  }
+}
+
+/** Stores a decoded key as an own data property, never through the `__proto__` accessor. */
+function put<T>(target: Record<string, T>, key: string, value: T): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+function compareBytes(left: Uint8Array, right: Uint8Array): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const difference = left[index] - right[index];
+    if (difference !== 0) return difference;
+  }
+  return left.length - right.length;
+}

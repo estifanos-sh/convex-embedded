@@ -1,95 +1,78 @@
 use std::{
     collections::{HashMap, VecDeque},
+    future::Future,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
         mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
-    time::Duration,
 };
 
+use binding::{Failure, HostRequest, RemoteOptions, Tick};
 use convex::AuthenticationToken;
 use remote::{
-    ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteScope,
-    RemoteStore, RemoteTick, RemoteTiming, StoreJob, StoreJobs,
+    RemoteAuth, RemoteClient, RemoteConfig, RemoteScope, RemoteStore, RemoteTick, StoreJob,
+    StoreJobs,
 };
-use serde::Deserialize;
 use storage::StorageError;
 use tokio::sync::oneshot;
 
-use crate::{host::Job, BridgeError, BridgeResult};
+use crate::host::Job;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StartOptions {
-    url: String,
-    convex_client_header: Option<String>,
-    module_graph_hash: String,
-    operation_timeout_ms: Option<u64>,
-    contract_id: String,
-    receive_timeout_ms: Option<u64>,
-    schema_hash: String,
-}
-
+/// The host's calls the actor makes, queued for the device to poll: the bridge cannot call its
+/// host, so each waits here until `next` hands it over and, for one awaiting an answer, until
+/// `answer` settles it.
 #[derive(Clone)]
 pub(crate) struct RemoteEvents {
     inner: Arc<EventInner>,
 }
 
 struct EventInner {
-    next_auth: AtomicU64,
+    next_call: AtomicU32,
     changed: Condvar,
     state: Mutex<EventState>,
 }
 
 struct EventState {
-    auth: HashMap<u64, oneshot::Sender<anyhow::Result<AuthenticationToken>>>,
+    pending: HashMap<u32, oneshot::Sender<Vec<u8>>>,
     closed: bool,
-    events: VecDeque<serde_json::Value>,
+    calls: VecDeque<HostRequest>,
 }
 
 impl RemoteEvents {
     fn new() -> Self {
         Self {
             inner: Arc::new(EventInner {
-                next_auth: AtomicU64::new(1),
+                next_call: AtomicU32::new(1),
                 changed: Condvar::new(),
                 state: Mutex::new(EventState {
-                    auth: HashMap::new(),
+                    pending: HashMap::new(),
                     closed: false,
-                    events: VecDeque::new(),
+                    calls: VecDeque::new(),
                 }),
             }),
         }
     }
 
+    fn host(&self) -> binding::Host<Self> {
+        binding::Host { port: self.clone() }
+    }
+
     fn auth(&self) -> RemoteAuth {
         let events = self.clone();
         RemoteAuth::Fetcher(Arc::new(Box::new(move |force_refresh| {
-            let events = events.clone();
+            let host = events.host();
             Box::pin(async move {
-                let id = events.inner.next_auth.fetch_add(1, Ordering::Relaxed);
-                let (tx, rx) = oneshot::channel();
-                {
-                    let mut state = lock(&events.inner.state);
-                    if state.closed {
-                        return Err(anyhow::anyhow!("mobile remote is closed"));
-                    }
-                    state.auth.insert(id, tx);
-                    state.events.push_back(serde_json::json!({
-                        "kind": "auth",
-                        "id": id,
-                        "forceRefreshToken": force_refresh,
-                    }));
-                    events.inner.changed.notify_one();
-                }
-                rx.await
-                    .map_err(|_| anyhow::anyhow!("mobile auth request was cancelled"))?
+                let token = host
+                    .auth(force_refresh)
+                    .await
+                    .map_err(|Failure(message)| anyhow::anyhow!(message))?;
+                Ok(token.map_or(AuthenticationToken::None, AuthenticationToken::User))
             })
         })))
     }
 
-    fn notify(&self, tick: &RemoteTick) {
-        self.push(serde_json::json!({ "kind": "tick", "tick": tick }));
+    fn notify(&self, tick: RemoteTick) {
+        self.host().notify(&Tick::from(tick));
     }
 
     /// Report a driver exit, but only a failing one.
@@ -102,62 +85,76 @@ impl RemoteEvents {
         let Some(error) = error else {
             return;
         };
-        self.notify(&RemoteTick {
+        self.notify(RemoteTick {
             pull_diagnostics: 1,
             pull_error: Some(error),
             ..RemoteTick::default()
         });
     }
 
-    /// Queue an event for the device. The actor calls this from inside its runtime, so it never
+    /// Queue a call for the device. The actor calls this from inside its runtime, so it never
     /// waits: a full queue would park the actor thread and stall its sockets. The queue is
     /// unbounded like Node's non-blocking callback queue, and the device drains it in batches.
-    fn push(&self, event: serde_json::Value) {
+    fn push(&self, call: Vec<u8>, answer: Option<oneshot::Sender<Vec<u8>>>) -> bool {
+        let id = self.inner.next_call.fetch_add(1, Ordering::Relaxed);
         let mut state = lock(&self.inner.state);
         if state.closed {
-            return;
+            return false;
         }
-        state.events.push_back(event);
+        if let Some(answer) = answer {
+            state.pending.insert(id, answer);
+        }
+        state.calls.push_back(HostRequest { id, call });
         self.inner.changed.notify_one();
+        true
     }
 
-    pub(crate) fn next(&self) -> Vec<serde_json::Value> {
+    pub(crate) fn next(&self) -> Vec<HostRequest> {
         let mut state = lock(&self.inner.state);
-        while state.events.is_empty() && !state.closed {
+        while state.calls.is_empty() && !state.closed {
             state = self
                 .inner
                 .changed
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        state.events.drain(..).collect()
+        state.calls.drain(..).collect()
     }
 
-    pub(crate) fn auth_write(
-        &self,
-        id: u64,
-        token: Option<String>,
-        error: Option<String>,
-    ) -> BridgeResult<()> {
+    pub(crate) fn answer(&self, id: u32, reply: Vec<u8>) -> Result<(), Failure> {
         let sender = lock(&self.inner.state)
-            .auth
+            .pending
             .remove(&id)
-            .ok_or_else(|| BridgeError::Protocol(format!("unknown mobile auth request {id}")))?;
-        let value = match error {
-            Some(error) => Err(anyhow::anyhow!(error)),
-            None => Ok(token.map_or(AuthenticationToken::None, AuthenticationToken::User)),
-        };
+            .ok_or_else(|| Failure(format!("no host call {id} awaits an answer")))?;
         sender
-            .send(value)
-            .map_err(|_| BridgeError::Closed("mobile auth request was cancelled".to_owned()))
+            .send(reply)
+            .map_err(|_| Failure("the host call was cancelled".to_owned()))
     }
 
     fn cancel(&self) {
         let mut state = lock(&self.inner.state);
         state.closed = true;
-        state.auth.clear();
-        state.events.clear();
+        state.pending.clear();
+        state.calls.clear();
         self.inner.changed.notify_all();
+    }
+}
+
+impl binding::HostPort for RemoteEvents {
+    fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send {
+        let (tx, rx) = oneshot::channel();
+        let queued = self.push(request, Some(tx));
+        async move {
+            if !queued {
+                return Err(Failure("mobile remote is closed".to_owned()));
+            }
+            rx.await
+                .map_err(|_| Failure("the host call was cancelled".to_owned()))
+        }
+    }
+
+    fn post(&self, request: Vec<u8>) {
+        self.push(request, None);
     }
 }
 
@@ -168,29 +165,10 @@ pub(crate) struct RemoteHost {
 }
 
 impl RemoteHost {
-    pub(crate) fn start(options: StartOptions, jobs: mpsc::Sender<Job>) -> BridgeResult<Self> {
-        let deployment_url = DeploymentUrl::parse(&options.url).map_err(remote_error)?;
-        let mut config = RemoteConfig::new(deployment_url);
-        if let Some(header) = options.convex_client_header {
-            config.convex_client_header = ConvexClientHeader::new(header).map_err(remote_error)?;
-        }
+    pub(crate) fn start(options: RemoteOptions, jobs: mpsc::Sender<Job>) -> Result<Self, Failure> {
+        let mut config = RemoteConfig::try_from(options)?;
         let events = RemoteEvents::new();
         config.auth = events.auth();
-        config.runtime = remote::RuntimeWireIdentity {
-            schema_hash: options.schema_hash,
-            module_graph_hash: options.module_graph_hash,
-            contract_id: options.contract_id,
-        };
-        config.timing = RemoteTiming {
-            receive_timeout: options.receive_timeout_ms.map_or_else(
-                || RemoteTiming::default().receive_timeout,
-                Duration::from_millis,
-            ),
-            operation_timeout: options.operation_timeout_ms.map_or_else(
-                || RemoteTiming::default().operation_timeout,
-                Duration::from_millis,
-            ),
-        };
         let observer = events.clone();
         let exit = events.clone();
         let client = RemoteClient::open(
@@ -199,10 +177,9 @@ impl RemoteHost {
                 jobs,
                 job_count: Arc::new(AtomicUsize::new(0)),
             },
-            move |tick| observer.notify(&tick),
+            move |tick| observer.notify(tick),
             move |error| exit.actor_exit(error),
-        )
-        .map_err(remote_error)?;
+        )?;
         Ok(Self { client, events })
     }
 
@@ -210,36 +187,23 @@ impl RemoteHost {
         &self.events
     }
 
-    pub(crate) fn pull(&self) -> BridgeResult<serde_json::Value> {
-        self.client
-            .block_on(self.client.pull())
-            .map(|tick| serde_json::json!(tick))
-            .map_err(remote_error)
+    pub(crate) fn pull(&self) -> Result<Tick, Failure> {
+        Ok(self.client.block_on(self.client.pull())?.into())
     }
 
-    pub(crate) fn identity(&self) -> BridgeResult<String> {
-        self.client
-            .block_on(self.client.identity())
-            .map_err(remote_error)
+    pub(crate) fn identity(&self) -> Result<String, Failure> {
+        Ok(self.client.block_on(self.client.identity())?)
     }
 
-    pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {
-        let scope = RemoteScope::decode(json).map_err(remote_error)?;
-        self.client
-            .block_on(self.client.scope_write(scope))
-            .map_err(remote_error)
+    pub(crate) fn scope_write(&self, json: &str) -> Result<(), Failure> {
+        let scope = RemoteScope::decode(json)?;
+        Ok(self.client.block_on(self.client.scope_write(scope))?)
     }
 
-    pub(crate) fn close(self) -> BridgeResult<()> {
+    pub(crate) fn close(self) -> Result<(), Failure> {
         self.events.cancel();
-        self.client
-            .block_on(self.client.close())
-            .map_err(remote_error)
+        Ok(self.client.block_on(self.client.close())?)
     }
-}
-
-fn remote_error(error: remote::RemoteError) -> BridgeError {
-    BridgeError::RegisteredRemote(error)
 }
 
 struct MobileRemoteStore {
@@ -298,20 +262,37 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::sync::{atomic::AtomicUsize, mpsc, Arc, Barrier};
 
+    use binding::{Failure, HostCall, Reader, Reply};
     use convex::AuthenticationToken;
     use remote::{RemoteAuth, RemoteError, RemoteStore, StoreJob};
     use storage::StorageError;
 
-    use super::{remote_error, MobileRemoteStore, RemoteEvents};
+    use super::{MobileRemoteStore, RemoteEvents};
     use crate::host::Job;
+
+    /// The host call a queued request encodes.
+    fn call(bytes: &[u8]) -> HostCall {
+        let mut input = Reader::new(bytes);
+        let op = input.u64().expect("a host call names its operation");
+        HostCall::read(op, &mut input)
+            .expect("a host call decodes")
+            .expect("a declared host operation")
+    }
+
+    fn tick(bytes: &[u8]) -> binding::Tick {
+        match call(bytes) {
+            HostCall::Notify { tick } => tick,
+            other => panic!("expected a posted tick, got {other:?}"),
+        }
+    }
 
     #[test]
     fn remote_storage_commit_indeterminate_keeps_registered_code() {
         let error = RemoteError::Storage(StorageError::CommitIndeterminate(Box::new(
             StorageError::Unsatisfiable("commit result unavailable".to_owned()),
         )));
-        assert!(remote_error(error)
-            .marker()
+        assert!(Failure::from(error)
+            .0
             .starts_with("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] "));
     }
 
@@ -327,8 +308,8 @@ mod tests {
 
     #[test]
     fn remote_protocol_error_uses_registered_replication_code() {
-        assert!(remote_error(RemoteError::Protocol("bad page".to_owned()))
-            .marker()
+        assert!(Failure::from(RemoteError::Protocol("bad page".to_owned()))
+            .0
             .starts_with("[convex-embedded:EMBEDDED_REPLICATION] "));
     }
 
@@ -475,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_requests_round_trip_through_the_event_queue() {
+    fn auth_requests_round_trip_through_the_call_queue() {
         let events = RemoteEvents::new();
         let RemoteAuth::Fetcher(fetcher) = events.auth() else {
             panic!("mobile auth must use the event fetcher");
@@ -489,12 +470,17 @@ mod tests {
                 tokio::task::yield_now().await;
                 let queued = events.next();
                 assert_eq!(queued.len(), 1);
-                assert_eq!(queued[0]["kind"], "auth");
-                assert_eq!(queued[0]["forceRefreshToken"], true);
-                let id = queued[0]["id"].as_u64().expect("auth id should be u64");
+                assert_eq!(
+                    call(&queued[0].call),
+                    HostCall::Auth {
+                        force_refresh_token: true
+                    }
+                );
+                let mut reply = Reply::ok();
+                reply.option(Some(&"token".to_owned()), &mut |out, token| out.str(token));
 
                 events
-                    .auth_write(id, Some("token".to_owned()), None)
+                    .answer(queued[0].id, reply.finish())
                     .expect("auth response should resolve");
 
                 let token = task
@@ -531,7 +517,7 @@ mod tests {
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
             for sent in 0..1_000 {
-                producer.notify(&remote::RemoteTick {
+                producer.notify(remote::RemoteTick {
                     sent,
                     ..remote::RemoteTick::default()
                 });
@@ -550,14 +536,14 @@ mod tests {
         let events = super::RemoteEvents::new();
 
         events.actor_exit(None);
-        events.notify(&remote::RemoteTick {
+        events.notify(remote::RemoteTick {
             sent: 1,
             ..remote::RemoteTick::default()
         });
 
         let drained = events.next();
         assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0]["tick"]["sent"], 1);
+        assert_eq!(tick(&drained[0].call).sent, 1);
     }
 
     #[test]
@@ -567,7 +553,8 @@ mod tests {
         events.actor_exit(Some("remote transport died".to_owned()));
 
         let drained = events.next();
-        assert_eq!(drained[0]["tick"]["pullDiagnostics"], 1);
-        assert_eq!(drained[0]["tick"]["pullError"], "remote transport died");
+        let exit = tick(&drained[0].call);
+        assert_eq!(exit.pull_diagnostics, 1);
+        assert_eq!(exit.pull_error.as_deref(), Some("remote transport died"));
     }
 }

@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -7,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use storage::{EmbeddedStore, StorageError};
+use binding::{Failure, Mode, RemoteOptions, Reply};
+use futures_util::FutureExt;
+use storage::EmbeddedStore;
 
 use crate::{BridgeError, BridgeResult};
 
@@ -17,6 +20,55 @@ pub(crate) type Job = Box<dyn FnOnce(&EmbeddedStore) + Send>;
 /// database, so every session leaves a bounded WAL for the next cold open. Re-armed only by new
 /// work, so a quiescent store performs no periodic wakeups.
 const WAL_CHECKPOINT_IDLE: Duration = Duration::from_secs(5);
+
+/// The mobile store answers the remote calls itself: the bridge polls for its host's calls.
+impl binding::Remote for StoreHost {
+    fn remote_start(
+        &self,
+        options: RemoteOptions,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.start(options))
+    }
+
+    fn remote_close(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.stop())
+    }
+
+    fn remote_pull(
+        &self,
+        _local_progress: bool,
+    ) -> impl Future<Output = Result<binding::Tick, Failure>> + Send {
+        std::future::ready(self.remote().and_then(|remote| remote.pull()))
+    }
+
+    fn remote_identity(&self) -> impl Future<Output = Result<String, Failure>> + Send {
+        std::future::ready(self.remote().and_then(|remote| remote.identity()))
+    }
+
+    fn remote_scope_write(
+        &self,
+        scope: String,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.remote().and_then(|remote| remote.scope_write(&scope)))
+    }
+
+    fn remote_next(
+        &self,
+    ) -> impl Future<Output = Result<Vec<binding::HostRequest>, Failure>> + Send {
+        std::future::ready(self.remote().map(|remote| remote.events().next()))
+    }
+
+    fn remote_answer(
+        &self,
+        id: u32,
+        reply: Vec<u8>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(
+            self.remote()
+                .and_then(|remote| remote.events().answer(id, reply)),
+        )
+    }
+}
 
 pub(crate) struct StoreHost {
     store: Arc<EmbeddedStore>,
@@ -89,94 +141,71 @@ impl StoreHost {
         self.store.clock().read().map_err(BridgeError::from)
     }
 
-    pub(crate) fn run<T, F>(&self, work: F) -> BridgeResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let jobs = lock(&self.jobs)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| BridgeError::Closed("store is closed".to_owned()))?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        jobs.send(Box::new(move |store| {
-            tx.send(work(store)).ok();
-        }))
-        .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?;
-        rx.recv()
-            .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?
-            .map_err(BridgeError::from)
+    /// The reply to one encoded call: a store job on the storage thread, a sync call on this one,
+    /// or the replication client's.
+    pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
+        match binding::route(request) {
+            Some(Mode::Lane) => self.lane(request.to_vec()),
+            Some(Mode::Sync) => binding::answer(&*self.store, request),
+            Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
+                // Every remote operation settles before its future is first polled.
+                Ok(call) => call
+                    .answer(self)
+                    .now_or_never()
+                    .unwrap_or_else(|| Reply::failed(Failure("remote call left pending".into()))),
+                Err(refusal) => Reply::refused(refusal),
+            },
+            None => Reply::refused(binding::Refusal::operation()),
+        }
     }
 
-    pub(crate) fn remote_start(&self, options: crate::remote::StartOptions) -> BridgeResult<()> {
+    fn lane(&self, request: Vec<u8>) -> Vec<u8> {
+        let Some(jobs) = lock(&self.jobs).as_ref().cloned() else {
+            return Reply::failed(Failure("[convex-embedded:closed] store is closed".into()));
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sent = jobs.send(Box::new(move |store| {
+            tx.send(binding::answer(store, &request)).ok();
+        }));
+        match sent.ok().and_then(|()| rx.recv().ok()) {
+            Some(reply) => reply,
+            None => Reply::failed(Failure(
+                "[convex-embedded:closed] storage thread terminated".into(),
+            )),
+        }
+    }
+
+    fn remote(&self) -> Result<crate::remote::RemoteHost, Failure> {
+        lock(&self.remote)
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| Failure("remote client is not started".to_owned()))
+    }
+
+    fn start(&self, options: RemoteOptions) -> Result<(), Failure> {
         let mut remote = lock(&self.remote);
         if remote.is_some() {
-            return Err(BridgeError::Remote(
-                "remote client is already started".to_owned(),
-            ));
+            return Err(Failure("remote client is already started".to_owned()));
         }
         let jobs = lock(&self.jobs)
             .as_ref()
             .cloned()
-            .ok_or_else(|| BridgeError::Closed("store is closed".to_owned()))?;
+            .ok_or_else(|| Failure("store is closed".to_owned()))?;
         *remote = Some(crate::remote::RemoteHost::start(options, jobs)?);
         Ok(())
     }
 
-    pub(crate) fn remote_next(&self) -> BridgeResult<Vec<serde_json::Value>> {
-        let remote = lock(&self.remote)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| BridgeError::Remote("remote client is not started".to_owned()))?;
-        Ok(remote.events().next())
-    }
-
-    pub(crate) fn remote_auth_write(
-        &self,
-        id: u64,
-        token: Option<String>,
-        error: Option<String>,
-    ) -> BridgeResult<()> {
-        let remote = lock(&self.remote)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| BridgeError::Remote("remote client is not started".to_owned()))?;
-        remote.events().auth_write(id, token, error)
-    }
-
-    pub(crate) fn remote_pull(&self) -> BridgeResult<serde_json::Value> {
-        self.with_remote(|remote| remote.pull())
-    }
-
-    pub(crate) fn remote_identity(&self) -> BridgeResult<String> {
-        self.with_remote(|remote| remote.identity())
-    }
-
-    pub(crate) fn remote_scope_write(&self, scope: &str) -> BridgeResult<()> {
-        self.with_remote(|remote| remote.scope_write(scope))
-    }
-
-    pub(crate) fn remote_close(&self) -> BridgeResult<()> {
-        let remote = lock(&self.remote).take();
-        if let Some(remote) = remote {
-            remote.close()?;
+    fn stop(&self) -> Result<(), Failure> {
+        match lock(&self.remote).take() {
+            Some(remote) => remote.close(),
+            None => Ok(()),
         }
-        Ok(())
-    }
-
-    fn with_remote<T>(
-        &self,
-        operation: impl FnOnce(crate::remote::RemoteHost) -> BridgeResult<T>,
-    ) -> BridgeResult<T> {
-        let remote = lock(&self.remote)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| BridgeError::Remote("remote client is not started".to_owned()))?;
-        operation(remote)
     }
 
     fn close(&self) -> BridgeResult<()> {
-        let remote_result = self.remote_close();
+        let remote_result = self
+            .stop()
+            .map_err(|Failure(message)| BridgeError::Host(message));
         let (closed, close_result) = std::sync::mpsc::channel();
         if let Some(jobs) = lock(&self.jobs).take() {
             jobs.send(Box::new(move |store| {

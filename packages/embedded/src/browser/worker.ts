@@ -1,33 +1,72 @@
-import { instantiateNapiModuleSync, MessageHandler, WASI } from "@napi-rs/wasm-runtime";
-
 import { Opfs } from "./opfs";
+import { record } from "../lib/record";
+import { decodeThreadLoad, type ThreadLoad, type ThreadMessage } from "./threads";
+import { Wasi } from "./wasi";
 
-const handler = new MessageHandler({
-  onLoad({ wasmMemory, wasmModule }: { wasmMemory: unknown; wasmModule: unknown }) {
-    const wasi = new WASI({
-      print: (...args: unknown[]) => console.log(...args),
-      printErr: (...args: unknown[]) => console.error(...args),
+declare const self: {
+  onmessage: ((event: { data: unknown }) => void) | null;
+  postMessage(message: ThreadMessage): void;
+};
+
+/**
+ * A thread of the browser module: the module instantiated again on the owner's memory, running one
+ * thread's start routine at a time. It owns no files, and every thread it would spawn and every
+ * ring of the host queue goes to the owner.
+ */
+class Thread {
+  private constructor(private readonly instance: WebAssembly.Instance) {}
+
+  static open({ module, memory, ids }: ThreadLoad): Thread {
+    const post = (message: ThreadMessage) => self.postMessage(message);
+    const wasi = new Wasi(memory, (_fd, line) => {
+      console.error(line);
+      post({ kind: "line", line });
     });
-    return instantiateNapiModuleSync(wasmModule, {
-      childThread: true,
-      wasi,
-      overwriteImports(importObject: {
-        emnapi?: object;
-        env?: Record<string, unknown>;
-        napi?: object;
-      }) {
-        importObject.env = {
-          ...importObject.env,
-          ...importObject.napi,
-          ...importObject.emnapi,
+    return new Thread(
+      new WebAssembly.Instance(module, {
+        env: {
           ...Opfs.stub(),
-          memory: wasmMemory,
-        };
-      },
-    });
-  },
-});
+          binding_notify: () => post({ kind: "notify" }),
+          memory,
+        },
+        wasi: {
+          "thread-spawn": (start: number) => {
+            const id = Atomics.add(ids, 0, 1) + 1;
+            post({ kind: "spawn", id, start });
+            return id;
+          },
+        },
+        wasi_snapshot_preview1: wasi.imports(),
+      }),
+    );
+  }
 
-declare const self: { onmessage: ((event: unknown) => void) | null };
+  /** Runs one thread's start routine; a trap leaves this worker unusable, so it tells the owner. */
+  run(data: unknown): void {
+    const fields = record(data);
+    const { id, start } = fields ?? {};
+    const entry = this.instance.exports.wasi_thread_start;
+    try {
+      if (typeof id !== "number" || typeof start !== "number")
+        throw new Error("not a thread start");
+      if (typeof entry !== "function") throw new Error("the module exports no wasi_thread_start");
+      Reflect.apply(entry, undefined, [id, start]);
+      self.postMessage({ kind: "done" });
+    } catch (error) {
+      self.postMessage({
+        kind: "trap",
+        message: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+}
 
-self.onmessage = (event) => handler.handle(event);
+self.onmessage = ({ data }) => {
+  const load = decodeThreadLoad(data);
+  if (load === undefined) {
+    self.postMessage({ kind: "trap", message: "a thread worker was not handed its module" });
+    return;
+  }
+  const thread = Thread.open(load);
+  self.onmessage = (event) => thread.run(event.data);
+};

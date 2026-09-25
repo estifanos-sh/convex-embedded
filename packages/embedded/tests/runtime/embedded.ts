@@ -660,7 +660,7 @@ class FakeStorage implements RuntimeStorage {
   private commitTs = 0n;
   private readonly docs = new Map<string, StoredDoc>();
   private readonly ids = new Map<string, IdMapping>();
-  private readonly mutations = new Map<string, MutationRecord & { args: string; name: string }>();
+  private readonly mutations = new Map<string, MutationRecord & MutationCall>();
   mutationWriteCalls = 0;
   readonly pushEnvelopes: Record<string, unknown>[] = [];
 
@@ -786,9 +786,7 @@ class FakeStorage implements RuntimeStorage {
         options.mutationResultCommitTs === true &&
         options.mutationResult !== undefined
       ) {
-        options.mutationResult = Value.encode(
-          Value.resolve(Value.decode(options.mutationResult), commitTs),
-        );
+        options.mutationResult = Value.check(Value.resolve(options.mutationResult, commitTs));
       }
       if (
         options.source === "local" &&
@@ -921,7 +919,7 @@ describe("runtime", () => {
     const store = new FakeStorage();
     const r = new LocalRunner({ messages }, store, runtimeSchema);
     const mutationId = "mutation:commit-timestamp-push";
-    await store.mutation.write({ args: "{}", mutationId, name: "messages:stampCommitTs" });
+    await store.mutation.write({ args: {}, mutationId, name: "messages:stampCommitTs" });
 
     const result = await r.mutation(
       "messages:stampCommitTs",
@@ -990,7 +988,7 @@ describe("runtime", () => {
       { changes: "omit", source: "remote" },
     );
     const mutationId = "mutation:commit-timestamp-witness";
-    await store.mutation.write({ args: "{}", mutationId, name: "messages:stageAndFindCommitTs" });
+    await store.mutation.write({ args: {}, mutationId, name: "messages:stageAndFindCommitTs" });
 
     await r.mutation(
       "messages:stageAndFindCommitTs",
@@ -2803,7 +2801,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: Value.encode({ body: "scheduled", channel: "resume" }),
+      args: { body: "scheduled", channel: "resume" },
       createdTime: now - 2,
       dueTime: now - 1,
       jobId: "job:resume",
@@ -2829,7 +2827,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: Value.encode({ body: "scheduled", channel: "future-resume" }),
+      args: { body: "scheduled", channel: "future-resume" },
       createdTime: now,
       dueTime: now + 30,
       jobId: "job:future-resume",
@@ -2882,7 +2880,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: Value.encode({ body: "scheduled", channel: "running-resume" }),
+      args: { body: "scheduled", channel: "running-resume" },
       createdTime: now - 10,
       dueTime: now - 10,
       jobId: "job:running-resume",
@@ -3187,7 +3185,7 @@ describe("runtime", () => {
       }),
     );
     store.precommitMutation({
-      args: Value.encode({ id, body: "after" }),
+      args: { id, body: "after" },
       mutationId: "mutation:old-void",
       name: "messages:rename",
     });
@@ -3215,7 +3213,7 @@ describe("runtime", () => {
       );
       store.precommitMutation(
         {
-          args: Value.encode({ id, body: "after" }),
+          args: { id, body: "after" },
           mutationId: "mutation:rejected",
           name: "messages:rename",
         },

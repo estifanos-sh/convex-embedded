@@ -2,7 +2,9 @@ import { storageError } from "../../src/lib/error";
 import { createRequire } from "node:module";
 
 import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/storage/artifact";
+import { Host } from "../../src/storage/host";
 import {
+  AddonTransport,
   NativeStore,
   type NativeBinding,
   type NativeMerge,
@@ -60,7 +62,10 @@ export async function openBinding(
   defaultIdentityKey?: string,
 ): Promise<NativeBinding> {
   try {
-    return await artifact.open(path, selectorKey, defaultIdentityKey);
+    return AddonTransport.open(
+      await artifact.open(path, selectorKey, defaultIdentityKey),
+      new Host(),
+    );
   } catch (error) {
     throw storageError(error);
   }
@@ -97,9 +102,12 @@ export function surface(partial: FieldDrawn): MergeFieldPort {
       Promise.all(
         requests.map(async (request) => {
           try {
-            return { value: await fieldRead(at, request) };
+            return { kind: "value" as const, value: (await fieldRead(at, request)) ?? undefined };
           } catch (error) {
-            return { error: error instanceof Error ? error.message : String(error) };
+            return {
+              kind: "error" as const,
+              error: error instanceof Error ? error.message : String(error),
+            };
           }
         }),
       );
@@ -121,6 +129,9 @@ export function surface(partial: FieldDrawn): MergeFieldPort {
     };
   }
   return new NativeStore(
-    new FakeBinding({ merge: () => merge, wal: () => ({ fenceWrite: fenceWrite ?? (() => {}) }) }),
+    new FakeBinding({
+      merge: () => merge,
+      wal: () => ({ fenceWrite: fenceWrite ?? (async () => undefined) }),
+    }),
   ).merge;
 }

@@ -32,6 +32,8 @@ import {
 } from "../../src/schema/document";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
+import { Codec } from "../../src/storage/call";
+import { NativeStore } from "../../src/storage/native";
 import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
 import { scheduler } from "../testkit/context";
 import { at, fields, method } from "../testkit/value";
@@ -507,7 +509,7 @@ describe("current embedded client", () => {
       tokenIdentifier: "issuer|cached",
     };
     const binding = await openBinding(native.Store, path, path, anonymousKey);
-    await binding.setup(schema.runtime);
+    await new NativeStore(binding).setup(schema.runtime);
     await binding.identity().write("accepted-key", JSON.stringify(accepted));
     await binding.close();
 
@@ -1657,7 +1659,7 @@ function prebuiltRunner(localConfigured: boolean): Runner {
  * The packaged artifact with one method of the real binding counted.
  *
  * @remarks
- * The real addon, the real store, one own property shadowing one receiver method — a scheduler
+ * The real addon, the real store, its one call counted for one operation — a scheduler
  * lease is only observable where it is issued, and a substitute binding would answer for a store
  * that was never closed (the rule).
  */
@@ -1668,23 +1670,15 @@ function leaseCountingNative(counts: { lease: number }): unknown {
     contractId: () => native.contractId(),
     Store: {
       open: async (path: string, selectorKey?: string, defaultIdentityKey?: string) => {
-        const binding = await native.Store.open(path, selectorKey, defaultIdentityKey);
-        const schedule = binding.schedule();
-        const issue = method(schedule, "leaseWrite");
-        Object.defineProperty(schedule, "leaseWrite", {
-          configurable: true,
-          value: (nowMs: number) => {
-            counts.lease += 1;
-            return issue(nowMs);
+        const addon = await native.Store.open(path, selectorKey, defaultIdentityKey);
+        const lease = Codec.call("schedule.leaseWrite", [0])[0];
+        const call = addon.call.bind(addon);
+        return Object.assign(addon, {
+          call: (request: Uint8Array) => {
+            if (request[0] === lease) counts.lease += 1;
+            return call(request);
           },
-          writable: true,
         });
-        Object.defineProperty(binding, "schedule", {
-          configurable: true,
-          value: () => schedule,
-          writable: true,
-        });
-        return binding;
       },
     },
   };

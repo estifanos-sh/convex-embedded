@@ -1,12 +1,10 @@
-import { PthreadRegistry } from "../../../src/browser/artifact";
+import type { Threads } from "../../../src/browser/threads";
 
-/** A pthread registry holding no workers; a test draws only the close it asserts on. */
-export class FakePthreads extends PthreadRegistry {
-  constructor(private readonly drawn: Partial<Pick<PthreadRegistry, "close">> = {}) {
-    super();
-  }
+/** Threads holding no workers; a test draws only the close it asserts on. */
+export class FakePthreads implements Pick<Threads, "close"> {
+  constructor(private readonly drawn: Partial<Pick<Threads, "close">> = {}) {}
 
-  override close(): void {
+  close(): void {
     this.drawn.close?.();
   }
 }

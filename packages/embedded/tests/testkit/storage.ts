@@ -30,9 +30,7 @@ export function committedBatch(batch: WriteBatch, commitSeq: number): CommitResu
   };
 }
 
-export function mutationStorage(
-  records: Map<string, MutationRecord & { args: string; name: string }>,
-) {
+export function mutationStorage(records: Map<string, MutationRecord & MutationCall>) {
   return {
     commit(mutationId: string, commitSeq: number, result: MutationRecord["result"]): void {
       const record = records.get(mutationId);
@@ -44,12 +42,12 @@ export function mutationStorage(
     write: (call: MutationCall): Promise<MutationRecord> => {
       const existing = records.get(call.mutationId);
       if (existing) {
-        if (existing.args !== call.args || existing.name !== call.name) {
+        if (compareValues(existing.args, call.args) !== 0 || existing.name !== call.name) {
           throw new Error(`mutation id reused with different call: ${call.mutationId}`);
         }
         return Promise.resolve(existing);
       }
-      const record: MutationRecord & { args: string; name: string } = {
+      const record: MutationRecord & MutationCall = {
         args: call.args,
         mutationId: call.mutationId,
         name: call.name,

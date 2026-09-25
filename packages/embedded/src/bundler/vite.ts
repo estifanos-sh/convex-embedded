@@ -52,7 +52,7 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
         return {
           optimizeDeps: {
             exclude: ["@estifanos-sh/convex-embedded", "@estifanos-sh/convex-embedded/browser"],
-            include: ["@napi-rs/wasm-runtime", "convex", "convex/server", "convex/values"],
+            include: ["convex", "convex/server", "convex/values"],
           },
           worker: {
             plugins: () => [plugin],

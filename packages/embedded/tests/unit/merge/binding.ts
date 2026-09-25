@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 
 import { Field } from "../../../src/runtime/field";
-import type { BindingFieldExecution, NativeMerge } from "../../../src/storage/native";
+import type { Execution as BindingFieldExecution, NativeMerge } from "../../../src/storage/native";
 import { surface } from "../../testkit/native";
 
 const token = (byte: number, key: string) => ({ bytes: Uint8Array.of(byte).buffer, key });

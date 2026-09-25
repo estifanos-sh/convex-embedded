@@ -11,6 +11,7 @@ import { getTimerTime } from "../lib/time";
 import { record, text } from "../lib/record";
 import { validateLocalSetup } from "../local/internal";
 import { WasmArtifact, type WasmSource } from "./artifact";
+import type { Threads } from "./threads";
 import type { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Store } from "../storage/store";
@@ -82,7 +83,7 @@ export class Worker {
     readonly opfs: Opfs,
     readonly runner: Runner,
     readonly store: Store<WasmStore>,
-    readonly wasm?: Pick<WasmArtifact, "pthreads" | "stderr">,
+    readonly wasm?: { readonly pthreads: Pick<Threads, "close">; readonly stderr: string },
   ) {
     this.remote = new WorkerRemote(this);
   }

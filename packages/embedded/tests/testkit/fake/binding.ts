@@ -40,7 +40,9 @@ export class FakeBinding implements NativeBinding {
     this.drawn.commit ? this.drawn.commit(batch, options) : undrawn("commit")();
   clear: NativeBinding["clear"] = () =>
     this.drawn.clear ? this.drawn.clear() : undrawn("clear")();
-  close: NativeBinding["close"] = () => (this.drawn.close ? this.drawn.close() : undefined);
+  close: NativeBinding["close"] = async () => {
+    await this.drawn.close?.();
+  };
 
   clock(): NativeClock {
     return { read: undrawn("clock.read"), ...this.drawn.clock?.() };
@@ -92,7 +94,9 @@ export class FakeBinding implements NativeBinding {
       versionRead: undrawn("doc.versionRead"),
       pageRead: undrawn("doc.pageRead"),
       countRead: undrawn("doc.countRead"),
+      readBatch: undrawn("doc.readBatch"),
       baseRead: undrawn("doc.baseRead"),
+      commit: undrawn("doc.commit"),
       ...this.drawn.doc?.(),
     };
   }
@@ -187,6 +191,8 @@ export class FakeBinding implements NativeBinding {
       pull: undrawn("remote.pull"),
       identity: undrawn("remote.identity"),
       scopeWrite: undrawn("remote.scopeWrite"),
+      next: undrawn("remote.next"),
+      answer: undrawn("remote.answer"),
       ...this.drawn.remote?.(),
     };
   }

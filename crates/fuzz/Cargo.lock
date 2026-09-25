@@ -142,12 +142,6 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
-
-[[package]]
-name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
@@ -757,7 +751,7 @@ dependencies = [
 name = "merge"
 version = "0.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "imbl",
  "num-bigint",
  "serde",
@@ -772,6 +766,7 @@ dependencies = [
  "libfuzzer-sys",
  "merge",
  "storage",
+ "value",
 ]
 
 [[package]]
@@ -1314,7 +1309,7 @@ checksum = "45e14297decde697ddf377c25752aead0927d5cfc89c2684d2af96901a4ceeea"
 name = "storage"
 version = "0.0.0"
 dependencies = [
- "base64 0.13.1",
+ "base64",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
@@ -1645,6 +1640,10 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "value"
+version = "0.0.0"
 
 [[package]]
 name = "version_check"

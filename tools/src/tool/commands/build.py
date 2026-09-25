@@ -56,11 +56,6 @@ class Build(Command):
     # `cargo rustc` builds the library as this one crate type: beside the `rlib` the crates' own
     # tests link, cargo would drop the profile's LTO.
     LIBRARY: ClassVar[tuple[str, ...]] = ("--lib", "--verbose", "--crate-type")
-    EMNAPI: ClassVar[str] = (
-        "require('path').join(require.resolve('emnapi/package.json', "
-        "{ paths: [require.resolve('@napi-rs/cli/package.json')] }), '..', 'lib', "
-        "'wasm32-wasip1-threads')"
-    )
     # OPFS files the engine's store keeps: its manifest, logs and about log2(bytes) segments.
     POOL: ClassVar[int] = 16
 
@@ -213,7 +208,6 @@ class Build(Command):
             "release-wasm-names" if names else "release-wasm-testkit" if testkit else "release-wasm"
         )
         artifact = output / "index.wasm"
-        emnapi = self.shell.read("node", "-p", self.EMNAPI, cwd=self.workspace.package).strip()
         rustc = self.shell.read("rustup", "which", "rustc").strip()
         # One target directory and log per profile, so the shipped, testkit and names builds run at
         # once.
@@ -243,8 +237,6 @@ class Build(Command):
                 *(["--features", "testkit"] if testkit else []),
                 env={
                     "CARGO_TARGET_DIR": str(target_dir),
-                    # The emnapi archive napi-build links; napi's own CLI resolved it the same way.
-                    "EMNAPI_LINK_DIR": emnapi,
                     "RUSTC": rustc,
                     # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
                     # panic_abort must be listed or the build fails with a duplicate lang item.

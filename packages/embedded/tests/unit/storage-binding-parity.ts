@@ -9,10 +9,9 @@ import { adapter } from "../testkit/native";
 import { at, first } from "../testkit/value";
 
 /**
- * The production adapter spells every drawn column value in the tagged shape the napi converters
- * decode (`crates/node/src/tests.rs` draws the same spellings on the Rust side): a bigint as its
- * decimal text, a double as itself with −0, NaN and the infinities intact, `undefined` as a flag,
- * and `null` as no tag at all.
+ * The production adapter spells every drawn column value as the declared `Scalar` union the call
+ * table encodes: a bigint exactly, a double as itself with −0, NaN and the infinities intact,
+ * `undefined` and `null` as their own variants.
  */
 test("every drawn column value reaches the binding in its tagged spelling", async () => {
   await hegel.testAsync(async (tc) => {
@@ -35,7 +34,13 @@ test("every drawn column value reaches the binding in its tagged spelling", asyn
       clock: () => ({ read: () => 1 }),
       commit: async (batch) => {
         captured = batch;
-        return { changedTables: [], changes: [], commitSeq: 1, walCheckpointDue: false };
+        return {
+          changedTables: [],
+          changes: [],
+          commitSeq: 1,
+          walCheckpointDue: false,
+          mergeOps: [],
+        };
       },
     });
     await binding.commit({
@@ -56,23 +61,24 @@ test("every drawn column value reaches the binding in its tagged spelling", asyn
       const name = `c${index}`;
       switch (typeof value) {
         case "string":
-          expect(col).toEqual({ name, text: value });
+          expect(col).toEqual({ name, value: { kind: "text", value } });
           break;
         case "bigint":
-          expect(col).toEqual({ name, int: value.toString() });
+          expect(col).toEqual({ name, value: { kind: "int", value } });
           break;
         case "number":
           expect(at(col, "name")).toBe(name);
-          expect(Object.is(at(col, "real"), value)).toBe(true);
+          expect(at(col, "value")).toMatchObject({ kind: "real" });
+          expect(Object.is(at(at(col, "value"), "value"), value)).toBe(true);
           break;
         case "boolean":
-          expect(col).toEqual({ name, bool: value });
+          expect(col).toEqual({ name, value: { kind: "bool", value } });
           break;
         case "undefined":
-          expect(col).toEqual({ name, undef: true });
+          expect(col).toEqual({ name, value: { kind: "undefined" } });
           break;
         default:
-          expect(col).toEqual({ name });
+          expect(col).toEqual({ name, value: { kind: "null" } });
       }
     });
   }, settings(100));

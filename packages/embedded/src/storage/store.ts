@@ -46,6 +46,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
         if (cached.found) return cached.value;
         return this.readCache.writeDoc(slot, await binding.doc.read(table, id));
       },
+      batch: binding.doc.batch,
       version: binding.doc.version,
       page: {
         read: async (spec) => {

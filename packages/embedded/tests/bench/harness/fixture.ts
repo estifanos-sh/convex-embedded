@@ -17,10 +17,12 @@ import { type DataModelFromSchemaDefinition } from "convex/server";
 import type { ReadCacheStats } from "../../../src/storage/cache";
 import type { NativeBinding, NativeStore } from "../../../src/storage/native";
 import type {
-  ColumnValue as BindingColValue,
-  TaggedValue as BindingTaggedValue,
-  WriteBatchShape as BindingWriteBatch,
-} from "../../../src/storage/shape";
+  Column as BindingColValue,
+  MutationCall,
+  Scalar as BindingTaggedValue,
+  WriteBatch as BindingWriteBatch,
+} from "../../../src/storage/call";
+import { encodeSchema } from "../../../src/storage/shape";
 import type {
   CommitOptions,
   CommitResult,
@@ -35,7 +37,7 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../../../src/storage/types";
-import { nativeModule } from "../../testkit/native";
+import { nativeModule, openBinding } from "../../testkit/native";
 import { NativeStore as NativeStoreClass } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
@@ -277,8 +279,8 @@ export async function createBindingBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<BindingBenchHarness> {
   const path = temporaryStorePath();
-  const binding = await nativeModule().Store.open(path);
-  await binding.setup(runtimeBenchStoreSchema);
+  const binding = await openBinding(nativeModule().Store, path);
+  await binding.setup(encodeSchema(runtimeBenchStoreSchema));
   const channel = options.channel ?? "general";
   const ids = await seedBinding(binding, channel, options.seedRows ?? 1_000);
   return {
@@ -346,7 +348,7 @@ export class BenchStorage implements RuntimeStorage {
   private seq = 0;
   private readonly ids = new Map<string, IdMapping>();
   private readonly tables = new Map<string, Map<string, StoredDoc>>();
-  private readonly mutations = new Map<string, MutationRecord & { args: string; name: string }>();
+  private readonly mutations = new Map<string, MutationRecord & MutationCall>();
 
   readonly capabilities = { hasExactBounds: true };
 
@@ -391,7 +393,7 @@ export class BenchStorage implements RuntimeStorage {
       let record = this.mutations.get(options.mutationId);
       if (!record && options.mutation === "terminal" && options.mutationIsFresh) {
         record = {
-          args: options.mutationArgs ?? "",
+          args: options.mutationArgs ?? null,
           mutationId: options.mutationId,
           name: options.mutationName ?? "",
           status: "accepted",
@@ -518,24 +520,30 @@ async function seedBinding(
   const ids = Array.from({ length: rows }, (_, index) => benchId(index));
   for (let start = 0; start < ids.length; start += 500) {
     const slice = ids.slice(start, start + 500);
-    const batch = {
+    const batch: BindingWriteBatch = {
       docWrites: slice.map((id, offset) => bindingWrite(id, channel, start + offset)),
       deletes: [],
+      localFieldWrites: [],
+      localFieldDeletes: [],
+      mergeOps: [],
+      mergeRestores: [],
       freshIds: [],
+      dataOnlyIds: [],
       idMappings: [],
+      schedules: [],
     };
-    const options = { source: "remote" as const };
+    const options = { source: "remote" as const, includeChanges: true };
     await binding.commit(batch, options);
   }
   return ids;
 }
 
 function bindingCol(name: string, value: string | number): BindingColValue {
-  return { ...bindingValue(value), name };
+  return { name, value: bindingValue(value) };
 }
 
 function bindingValue(value: string | number): BindingTaggedValue {
-  return typeof value === "string" ? { text: value } : { real: value };
+  return typeof value === "string" ? { kind: "text", value } : { kind: "real", value };
 }
 
 function readField(doc: StoredDoc, field: string): unknown {

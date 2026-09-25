@@ -66,7 +66,12 @@ class Surfaces:
     CRATES: ClassVar[Mapping[str, tuple[Crate, ...]]] = MappingProxyType(
         {
             "wire": (("merge", False, MERGE_WIRE),),
-            "storage": (("node", False, None), ("storage", False, None)),
+            "storage": (
+                ("binding", False, None),
+                ("node", False, None),
+                ("storage", False, None),
+                ("value", False, None),
+            ),
             "mobile": (("mobile", True, None),),
             "browser": (),
         },
@@ -75,11 +80,12 @@ class Surfaces:
         {
             "wire": ("src/merge/frame.ts", "src/merge/wire.ts"),
             "storage": (
+                "src/storage/call.ts",
                 "src/storage/native.ts",
                 "src/browser/store.ts",
                 "src/storage/artifact.ts",
             ),
-            "mobile": ("src/expo/codec.ts", "src/expo/runtime.ts", "src/expo/store.ts"),
+            "mobile": ("src/expo/runtime.ts", "src/expo/store.ts"),
             "browser": (
                 "src/browser/coordinator/protocol.ts",
                 "src/browser/protocol.ts",

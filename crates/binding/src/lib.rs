@@ -1,0 +1,121 @@
+//! The storage binding's call protocol: one binary encoding of the receiver table, generated for
+//! this crate and for the package's TypeScript from `BINDING_DECLARATION`
+//! (`packages/embedded/src/contract/binding.ts`), so the two sides cannot drift.
+//!
+//! A call is its operation's number and its arguments; a reply is a status byte and the answer
+//! or the failure's message. Every transport carries these bytes unchanged: the Node and Bun
+//! addons, the browser's WASM exports, and the mobile bridge.
+
+mod call;
+mod json;
+mod remote;
+mod store;
+#[cfg(feature = "testkit")]
+mod testkit;
+
+use std::future::Future;
+
+pub use call::*;
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+pub use testkit::draw;
+#[cfg(feature = "testkit")]
+pub use testkit::{echo, Call, TYPES};
+pub use value::{Reader, Refusal, Shape, Value, Writer};
+
+/// A call's failure, as the message the caller's error carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure(pub String);
+
+impl From<Refusal> for Failure {
+    #[cold]
+    #[inline(never)]
+    fn from(refusal: Refusal) -> Self {
+        Self(refusal.to_string())
+    }
+}
+
+/// How a call is answered: as a store job, on the calling thread, or by the replication client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Lane,
+    Sync,
+    Remote,
+}
+
+/// How the call `request` encodes is answered; `None` when it names no operation.
+#[must_use]
+pub fn route(request: &[u8]) -> Option<Mode> {
+    Reader::new(request).u64().ok().and_then(mode)
+}
+
+/// A reply's first byte.
+const OK: u8 = 0;
+const FAILED: u8 = 1;
+const PENDING: u8 = 2;
+
+/// The reply to one call: its status, then the answer or the failure's message.
+pub struct Reply;
+
+impl Reply {
+    /// A reply that answers, its answer still to be written.
+    #[must_use]
+    pub fn ok() -> Writer {
+        let mut out = Writer::new();
+        out.byte(OK);
+        out
+    }
+
+    /// The reply to a call that answers nothing.
+    #[must_use]
+    pub fn done(result: Result<(), Failure>) -> Vec<u8> {
+        match result {
+            Ok(()) => vec![OK],
+            Err(failure) => Self::failed(failure),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn failed(Failure(message): Failure) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.byte(FAILED);
+        out.str(&message);
+        out.finish()
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn refused(refusal: Refusal) -> Vec<u8> {
+        Self::failed(refusal.into())
+    }
+
+    /// The reply to a call the caller awaits: `token` names the reply that settles it.
+    #[must_use]
+    pub fn pending(token: u32) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.byte(PENDING);
+        out.u32(token);
+        out.finish()
+    }
+
+    pub fn decode<T>(
+        bytes: &[u8],
+        read: &mut dyn FnMut(&mut Reader<'_>) -> Result<T, Refusal>,
+    ) -> Result<T, Failure> {
+        let mut input = Reader::new(bytes);
+        let value = match input.tag(2)? {
+            0 => read(&mut input)?,
+            _ => return Err(Failure(input.str()?)),
+        };
+        input.finish()?;
+        Ok(value)
+    }
+}
+
+/// How the artifact reaches its host: a call it awaits the reply to, and one it only posts.
+pub trait HostPort {
+    fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send;
+    fn post(&self, request: Vec<u8>);
+}

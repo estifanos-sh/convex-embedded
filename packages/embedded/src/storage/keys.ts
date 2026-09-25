@@ -6,32 +6,15 @@ const U64_MASK = (1n << 64n) - 1n;
 const FLOAT_SCRATCH = new ArrayBuffer(8);
 const FLOAT_VIEW = new DataView(FLOAT_SCRATCH);
 
-/** Index column values in the store's own byte collation, framed as one length-prefixed key set. */
-export const EMPTY_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
-
-export function encodeColKeys(cols: ColValues): Uint8Array {
-  return frame((Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) => value));
+/** Index column values in the store's own byte collation, one key per column. */
+export function encodeColKeys(cols: ColValues): Uint8Array[] {
+  return (Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) =>
+    encodeColKey(value),
+  );
 }
 
-function frame(values: ColValue[]): Uint8Array {
-  const keys = values.map(encodeColKey);
-  let total = 4;
-  for (const key of keys) total += 4 + key.length;
-  const out = new Uint8Array(total);
-  const view = new DataView(out.buffer);
-  let offset = 0;
-  view.setUint32(offset, keys.length, true);
-  offset += 4;
-  for (const key of keys) {
-    view.setUint32(offset, key.length, true);
-    offset += 4;
-    out.set(key, offset);
-    offset += key.length;
-  }
-  return out;
-}
-
-function encodeColKey(value: ColValue): Uint8Array {
+/** One index value in the store's own byte collation. */
+export function encodeColKey(value: ColValue): Uint8Array {
   if (typeof value === "object" && value !== null) {
     throw new Error("commit timestamp columns require the generic storage commit path");
   }

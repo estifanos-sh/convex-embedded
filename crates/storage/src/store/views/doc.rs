@@ -1,8 +1,9 @@
 use super::{scoped, subviews};
 use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
-    StorageError, WriteBatch,
+    StorageError, Txn, WriteBatch,
 };
+use crate::{DocAnswer, DocRead};
 
 scoped! {
     Doc,
@@ -50,19 +51,51 @@ impl Doc<'_> {
         self.store
             .read(|txn| txn.doc_read_fields(table, id, fields, crate::store::dirty::Reader::Caller))
     }
+
+    /// Answers every read in order from one snapshot; each read fails on its own.
+    pub fn read_batch(
+        &self,
+        reads: &[DocRead],
+    ) -> Result<Vec<Result<DocAnswer, StorageError>>, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                Ok(reads
+                    .iter()
+                    .map(|read| match read {
+                        DocRead::Doc { table, id, fields } => txn
+                            .doc_read_fields(
+                                table,
+                                id,
+                                fields.as_deref(),
+                                crate::store::dirty::Reader::Caller,
+                            )
+                            .map(DocAnswer::Doc),
+                        DocRead::Page(spec) => {
+                            txn.read_page(spec, Projection::Docs).map(DocAnswer::Page)
+                        }
+                        DocRead::Version { table, id } => {
+                            version(txn, table, id).map(DocAnswer::Version)
+                        }
+                    })
+                    .collect())
+            })
+        })
+    }
+}
+
+fn version(txn: &Txn<'_>, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
+    Ident::decode(table)?;
+    Ok(txn.remote_doc_read(table, id)?.and_then(|state| {
+        state
+            .logical_clock
+            .is_finite()
+            .then_some(millis(state.logical_clock))
+    }))
 }
 
 impl Version<'_> {
     pub fn read(&self, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(table)?;
-            Ok(txn.remote_doc_read(table, id)?.and_then(|state| {
-                state
-                    .logical_clock
-                    .is_finite()
-                    .then_some(millis(state.logical_clock))
-            }))
-        })
+        self.store.read(|txn| version(txn, table, id))
     }
 }
 

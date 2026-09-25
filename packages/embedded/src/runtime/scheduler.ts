@@ -1,3 +1,5 @@
+import type { Value as ConvexValue } from "convex/values";
+
 import { Value } from "./value";
 import { EmbeddedUnsupportedError } from "../lib/error";
 import type { Core } from "./core";
@@ -31,7 +33,7 @@ const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 const SCHEDULER_RETRY_MS = 1_000;
 const NO_SCHEDULER = "Convex embedded runtime storage backend does not support scheduler.";
 
-function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
+function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue | undefined> {
   const checked = Value.object(args);
   Value.settled(checked, "scheduled function arguments");
   return checked;
@@ -106,7 +108,7 @@ export class Scheduler {
       jobId: host.ids.fresh("_scheduled_functions"),
       kind,
       name: functionName(ref),
-      args: Value.encode(scheduleArgs(args)),
+      args: scheduleArgs(args),
       dueTime: Math.trunc(absolute ? delayOrTime : now + delayOrTime),
       state: "pending",
       createdTime: now,
@@ -209,7 +211,7 @@ export class Pump {
       if (!job) break;
       jobSpan(core.trace);
       try {
-        const args = Value.plain(Value.decode(job.args));
+        const args = Value.plain(job.args);
         if (args === undefined) throw new Error("scheduled job arguments must be an object");
         if (job.kind !== "mutation") throw new Error("scheduled actions run on the deployment");
         await calls.mutation(job.name, args);

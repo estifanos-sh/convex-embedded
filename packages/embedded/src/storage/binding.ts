@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
-import type { BindingDispositionWrite, NativeBinding } from "./native";
+import type { DispositionWrite, NativeBinding } from "./call";
 import type {
   BlobSurface,
   ClockSurface,
@@ -72,7 +72,7 @@ export interface MigrationSurface {
     read(generation: number): Promise<string>;
     write(generation: number, policyJson: string): Promise<boolean>;
   };
-  disposition: { write(write: BindingDispositionWrite): Promise<void> };
+  disposition: { write(write: DispositionWrite): Promise<void> };
 }
 
 export interface OriginSurface {

@@ -25,7 +25,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { localIdForIndex } from "../testkit/id";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openBinding } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 
 const schema = defineEmbeddedSchema({
@@ -113,7 +113,7 @@ function counted<T extends object>(target: T, calls: Map<string, number>, prefix
 async function openCountedStore(
   path: string,
 ): Promise<{ store: Store; calls: Map<string, number> }> {
-  const inner = await nativeModule().Store.open(path, undefined, undefined);
+  const inner = await openBinding(nativeModule().Store, path);
   const calls = new Map<string, number>();
   return { store: new Store(new NativeStore(counted(inner, calls))), calls };
 }
@@ -220,7 +220,7 @@ describe("local-only watch scope", () => {
 
   test("publishes a subscription once its id is mapped, whichever change follows", async () => {
     const path = temporaryPath("scope-mapping");
-    const inner = await nativeModule().Store.open(path, undefined, undefined);
+    const inner = await openBinding(nativeModule().Store, path);
     const published: Array<{ subscriptions: Array<{ args: { id: string } }> }> = [];
     const remote = inner.remote();
     Object.defineProperty(remote, "scopeWrite", {
@@ -282,7 +282,7 @@ describe("local-only watch scope", () => {
 
   test("replays the same scope after an actor start while a publish is in flight", async () => {
     const path = temporaryPath("scope-replay");
-    const inner = await nativeModule().Store.open(path, undefined, undefined);
+    const inner = await openBinding(nativeModule().Store, path);
     const published: string[] = [];
     let releaseFirst: (() => void) | undefined;
     const remote = inner.remote();
@@ -341,7 +341,7 @@ describe("local-only watch scope", () => {
    */
   test("publishes every healthy watcher when one watcher's descriptor throws", async () => {
     const path = temporaryPath("scope-isolation");
-    const inner = await nativeModule().Store.open(path, undefined, undefined);
+    const inner = await openBinding(nativeModule().Store, path);
     const published: Array<{ subscriptions: Array<{ fn: string }> }> = [];
     const remote = inner.remote();
     Object.defineProperty(remote, "scopeWrite", {

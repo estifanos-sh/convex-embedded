@@ -24,9 +24,6 @@ catalog:
   # Required by @napi-rs/cli for the wasm32-wasip1-threads build; they arrived transitively before
   # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
   # must resolve to the same version or napi refuses the build, so their ranges stay equal.
-  "@emnapi/core": ^1.11.3
-  "@emnapi/runtime": ^1.11.3
-  "@napi-rs/wasm-runtime": ^1.1.4
   binaryen: ^130.0.0
   expo: ~54.0.34
   expo-crypto: ^15.0.7

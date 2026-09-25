@@ -11,7 +11,6 @@ import type {
   PageFaultRequest,
   PageRecoverResult,
 } from "./pagefault";
-import { Value } from "../../src/runtime/value";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
@@ -984,7 +983,7 @@ describe("browser boot stress", () => {
       expect(recovery).toBeDefined();
       if (recovery === undefined) throw new Error("fault recovery was not exercised");
       if (recovery.record.status === "committed") {
-        const committed = Value.decode(recovery.record.result ?? "null");
+        const committed = recovery.record.result ?? null;
         expect(reopened.rows).toBe(rows + 1);
         expect(reopened.documents).toHaveLength(rows + 1);
         expect(reopened.documents).toEqual(expect.arrayContaining([...result.baseline, committed]));
@@ -997,7 +996,7 @@ describe("browser boot stress", () => {
       }
       expect(recovery.terminal.status).toBe("committed");
       expect(recovery.terminal.mutationId).toBe(result.mutationId);
-      expect(Value.decode(recovery.terminal.result ?? "null")).toEqual(recovery.result);
+      expect(recovery.terminal.result ?? null).toEqual(recovery.result);
       expect(recovery.replay).toEqual(recovery.result);
       expect(recovery.documents).toHaveLength(rows + 1);
       expect(recovery.documents).toEqual(

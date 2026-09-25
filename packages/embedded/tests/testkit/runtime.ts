@@ -4,7 +4,7 @@ import {
   type EmbeddedRunner,
 } from "../../src/runtime/client";
 import { Worker, type WorkerPage } from "../../src/browser/runtime";
-import type { PthreadRegistry } from "../../src/browser/artifact";
+import type { Threads } from "../../src/browser/threads";
 import { Opfs } from "../../src/browser/opfs";
 import type { WorkerRemote } from "../../src/browser/remote";
 import type { Recovery } from "../../src/browser/recovery";
@@ -95,7 +95,7 @@ export async function waitUntil<T>(
 export interface WorkerDrawn {
   opfs?: Opfs;
   page?: WorkerPage;
-  pthreads?: PthreadRegistry;
+  pthreads?: Pick<Threads, "close">;
   recovery?: Recovery;
   runner?: RunnerDrawn;
   store?: StoreDrawn;

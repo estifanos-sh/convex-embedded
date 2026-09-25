@@ -34,6 +34,16 @@ async function createHostedText(prefix: string) {
   return { hosted, slug, created };
 }
 
+/** The key lists of every object in `value` whose fields are not in ascending name order. */
+function unordered(value: unknown): string[][] {
+  if (Array.isArray(value)) return value.flatMap((item) => unordered(item));
+  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return [];
+  const keys = Object.keys(value);
+  const sorted = [...keys].sort();
+  const own = keys.some((key, index) => key !== sorted[index]) ? [keys] : [];
+  return [...own, ...keys.flatMap((key) => unordered(Reflect.get(value, key)))];
+}
+
 async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
   const client = new ConvexEmbeddedClient({
     modules: { documents, files, rev, schedule },
@@ -325,6 +335,9 @@ describe("current real Convex vertical slice", () => {
           value: { index },
         })),
       );
+      // The canonical value encoding orders fields by name; Convex returns every object that way
+      // too, whatever order the function built it in, so the device and the deployment agree.
+      expect(unordered(retained.result)).toEqual([]);
       for (const revision of retained.result.revisions) {
         expect(revision).toMatchObject({ rowId: document._id, table: "documents" });
         revisionIds.push(revision);
@@ -343,6 +356,7 @@ describe("current real Convex vertical slice", () => {
       });
       expect(secondRevisionPage).toMatchObject({ isDone: true, page: [expect.any(Object)] });
       expect([...firstRevisionPage.page, ...secondRevisionPage.page]).toHaveLength(3);
+      expect(unordered([firstRevisionPage, secondRevisionPage])).toEqual([]);
 
       const savepoints: Array<{ revId: string }> = [];
       for (let count = 1; count <= 3; count += 1) {

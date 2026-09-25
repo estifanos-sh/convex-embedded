@@ -21,11 +21,13 @@ import {
 import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
 import type {
-  CommitOptionsShape as BindingCommitOptions,
-  CountSpecShape as BindingCountSpec,
-  ReadSpecShape as BindingReadSpec,
-  WriteBatchShape as BindingWriteBatch,
-} from "../../src/storage/shape";
+  CommitOptions as BindingCommitOptions,
+  CountSpec as BindingCountSpec,
+  ReadSpec as BindingReadSpec,
+  WriteBatch as BindingWriteBatch,
+} from "../../src/storage/call";
+import { Codec } from "../../src/storage/call";
+import { encodeSchema } from "../../src/storage/shape";
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { RunMutationOptions } from "../../src/runtime/mutation";
@@ -350,49 +352,30 @@ function cellBindingScenarios(): void {
     );
   });
 
-  benchScenario("js.page.parse1000", async () => {
-    const { harness, samples } = await bindingTextSamples();
+  benchScenario("js.page.decode1000", async () => {
+    const { harness, samples } = await bindingPageSamples();
     let sequence = 0;
     return bindingCase(
       harness,
-      () => (JSON.parse(samples[sequence++ % samples.length]!) as unknown[]).length,
+      () => Codec.decode("Page", samples[sequence++ % samples.length]!).docs.length,
     );
   });
 
-  benchScenario("js.page.parse_revive1000", async () => {
-    const { harness, samples } = await bindingTextSamples();
-    let sequence = 0;
-    return bindingCase(
-      harness,
-      () => parseReviveDocs(samples[sequence++ % samples.length]!).length,
-    );
-  });
-
-  benchScenario("js.page.parse_revive_freeze1000", async () => {
-    const { harness, samples } = await bindingTextSamples();
+  benchScenario("js.page.decode_freeze1000", async () => {
+    const { harness, samples } = await bindingPageSamples();
     let sequence = 0;
     return bindingCase(harness, () => {
-      const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
-      Value.freeze({ cursor: null, docs });
-      return docs.length;
-    });
-  });
-
-  benchScenario("js.page.parse_revive_freeze_plain1000", async () => {
-    const { harness, samples } = await bindingTextSamples();
-    let sequence = 0;
-    return bindingCase(harness, () => {
-      const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
+      const { docs } = Codec.decode("Page", samples[sequence++ % samples.length]!);
       Value.freeze({ cursor: null, docs });
       return docs.length;
     });
   });
 
   benchScenario("js.page.walk_only1000", async () => {
-    const { harness, samples } = await bindingTextSamples();
+    const { harness, samples } = await bindingPageSamples();
     let sequence = 0;
     return bindingCase(harness, () => {
-      const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
+      const { docs } = Codec.decode("Page", samples[sequence++ % samples.length]!);
       return walkTouchingEveryNode({ cursor: null, docs });
     });
   });
@@ -434,11 +417,9 @@ function cellBindingScenarios(): void {
   benchScenario("binding.commit.rewrite_same_row.data_only", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 1 });
     const batches = Array.from({ length: totalIterations }, (_, index) => ({
+      ...emptyBindingBatch(),
       docWrites: [bindingWrite(harness.ids[0]!, harness.channel, 0, `rewrite-${index + 1}`)],
       dataOnlyIds: [{ table: "messages", id: harness.ids[0]! }],
-      deletes: [],
-      freshIds: [],
-      idMappings: [],
     }));
     let sequence = 0;
     return bindingCase(harness, () =>
@@ -584,7 +565,7 @@ function cellBindingOpenScenarios(): void {
   benchScenario("binding.open.cold", () =>
     Promise.resolve(
       bindingOpenCase(async (Store) => {
-        const binding = await Store.open(temporaryStorePath());
+        const binding = await openBinding(Store, temporaryStorePath());
         await Promise.resolve(binding.close());
       }),
     ),
@@ -593,7 +574,7 @@ function cellBindingOpenScenarios(): void {
   benchScenario("binding.open.warm", async () => {
     const warmPath = await warmBindingStorePath();
     return bindingOpenCase(async (Store) => {
-      const binding = await Store.open(warmPath);
+      const binding = await openBinding(Store, warmPath);
       await Promise.resolve(binding.close());
     });
   });
@@ -601,9 +582,9 @@ function cellBindingOpenScenarios(): void {
   benchScenario("binding.open_setup.cold", () =>
     Promise.resolve(
       bindingOpenCase(async (Store) => {
-        const binding = await Store.open(temporaryStorePath());
+        const binding = await openBinding(Store, temporaryStorePath());
         try {
-          await binding.setup(runtimeBenchStoreSchema);
+          await binding.setup(encodeSchema(runtimeBenchStoreSchema));
         } finally {
           await Promise.resolve(binding.close());
         }
@@ -614,9 +595,9 @@ function cellBindingOpenScenarios(): void {
   benchScenario("binding.open_setup.warm", async () => {
     const warmPath = await warmBindingStorePath();
     return bindingOpenCase(async (Store) => {
-      const binding = await Store.open(warmPath);
+      const binding = await openBinding(Store, warmPath);
       try {
-        await binding.setup(runtimeBenchStoreSchema);
+        await binding.setup(encodeSchema(runtimeBenchStoreSchema));
       } finally {
         await Promise.resolve(binding.close());
       }
@@ -643,23 +624,24 @@ function bindingOpenCase(run: (store: NativeStoreFactory) => Promise<void>): Ben
 
 async function warmBindingStorePath(): Promise<string> {
   const path = temporaryStorePath();
-  const binding = await nativeModule().Store.open(path);
-  await binding.setup(runtimeBenchStoreSchema);
+  const binding = await openBinding(nativeModule().Store, path);
+  await binding.setup(encodeSchema(runtimeBenchStoreSchema));
   await Promise.resolve(binding.close());
   return path;
 }
 
-async function bindingTextSamples(): Promise<{
+/** Encoded pages of 1000 documents, as the artifact answers them. */
+async function bindingPageSamples(): Promise<{
   harness: BindingBenchHarness;
-  samples: string[];
+  samples: Uint8Array[];
 }> {
   const harness = await createBindingBenchHarness({ seedRows: options.rows });
   const resumeMax = Math.max(1, harness.ids.length - 1_002);
   const count = Math.min(64, Math.max(1, resumeMax));
-  const samples: string[] = [];
+  const samples: Uint8Array[] = [];
   for (let index = 0; index < count; index += 1) {
     const page = await bindingDocPageRead(harness, resumeSpec(harness.channel, index));
-    samples.push(page.text);
+    samples.push(Codec.encode("Page", page));
   }
   return { harness, samples };
 }
@@ -671,7 +653,11 @@ function resumeSpec(channel: string, index: number): BindingReadSpec {
     bounds: [bindingEq(channel)],
     order: "asc",
     pageSize: 1_000,
-    resumeAfterKey: [{ text: channel }, { real: index + 1 }, { text: benchId(index) }],
+    resumeAfterKey: [
+      { kind: "text", value: channel },
+      { kind: "real", value: index + 1 },
+      { kind: "text", value: benchId(index) },
+    ],
   };
 }
 
@@ -701,10 +687,9 @@ function adapterPatchBatches(
 
 function bindingInsertBatches(channel: string): BindingWriteBatch[] {
   return Array.from({ length: totalIterations }, (_, index) => ({
+    ...emptyBindingBatch(),
     docWrites: [bindingWrite(benchId(index), channel, index)],
-    deletes: [],
     freshIds: [{ table: "messages", id: benchId(index) }],
-    idMappings: [],
   }));
 }
 
@@ -717,17 +702,26 @@ function bindingPatchBatches(
     const index = batchIndex % harness.ids.length;
     const id = harness.ids[index]!;
     return {
+      ...emptyBindingBatch(),
       docWrites: [bindingWrite(id, harness.channel, index, `${bodyPrefix}-${batchIndex + 1}`)],
       ...(dataOnly ? { dataOnlyIds: [{ table: "messages", id }] } : {}),
-      deletes: [],
-      freshIds: [],
-      idMappings: [],
     };
   });
 }
 
 function emptyBindingBatch(): BindingWriteBatch {
-  return { docWrites: [], deletes: [], freshIds: [], idMappings: [] };
+  return {
+    docWrites: [],
+    deletes: [],
+    localFieldWrites: [],
+    localFieldDeletes: [],
+    mergeOps: [],
+    mergeRestores: [],
+    freshIds: [],
+    dataOnlyIds: [],
+    idMappings: [],
+    schedules: [],
+  };
 }
 
 function bindingDocPageRead(harness: BindingBenchHarness, spec: BindingReadSpec) {
@@ -748,7 +742,7 @@ function bindingCommit(
 
 interface BindingOneDocWrite {
   batch: BindingWriteBatch;
-  encodedCols: Uint8Array;
+  encodedCols: Uint8Array[];
 }
 
 /** One insert per iteration, each carrying the encoded index keys the one-row shortcut takes. */
@@ -765,9 +759,7 @@ function bindingCommitOneDocWrite(
   commitOptions: BindingCommitOptions,
 ) {
   const docWrite = write.batch.docWrites[0]!;
-  const doc = harness.binding.doc();
-  if (!doc.commit) throw new Error("the native binding has no one-document commit");
-  return doc.commit({
+  return harness.binding.doc().commit({
     table: docWrite.table,
     id: docWrite.id,
     data: docWrite.data,
@@ -779,7 +771,7 @@ function bindingCommitOneDocWrite(
     mutationArgs: commitOptions.mutationArgs,
     mutationResult: commitOptions.mutationResult,
     fresh: write.batch.freshIds.length === 1,
-    dataOnly: write.batch.dataOnlyIds?.length === 1,
+    dataOnly: write.batch.dataOnlyIds.length === 1,
     mutationIsFresh: commitOptions.mutationIsFresh,
   });
 }
@@ -804,14 +796,8 @@ function walkTouchingEveryNode(value: unknown): number {
   return seen;
 }
 
-function parseReviveDocs(text: string): Record<string, unknown>[] {
-  const docs = JSON.parse(text) as Record<string, unknown>[];
-  for (const doc of docs) Value.revive(doc);
-  return docs;
-}
-
 function mutationIdOption(mutationId: string): RunMutationOptions {
   return { mutationIsFresh: true, mutationId };
 }
 
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openBinding } from "../testkit/native";

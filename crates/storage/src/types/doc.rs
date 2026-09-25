@@ -317,6 +317,30 @@ pub struct StoreSchema {
     pub tables: Vec<TableDef>,
 }
 
+/// One read of a document batch.
+#[derive(Debug, Clone)]
+pub enum DocRead {
+    /// One document, materialising only the merge fields named (`None` keeps every one).
+    Doc {
+        table: String,
+        id: String,
+        fields: Option<Vec<String>>,
+    },
+    Page(ReadSpec),
+    Version {
+        table: String,
+        id: String,
+    },
+}
+
+/// What one read of a document batch answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocAnswer {
+    Doc(Option<String>),
+    Page(Page),
+    Version(Option<i64>),
+}
+
 /// One page of a scan, as a single JSON text. For document scans the text is a JSON array of
 /// materialized documents (`[{"_id":…,"_creationTime":…,…fields}, …]`); for key scans it is
 /// `{"ids":[…],"cts":[…]}`. One string crosses the JS boundary per page and one `JSON.parse`

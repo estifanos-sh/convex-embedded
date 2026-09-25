@@ -4,11 +4,13 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { testkitWasm } from "./harness/testkit";
 /** Dedicated worker for release-WASM linear-memory measurements. */
 import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
+import { WasmInstance } from "../../src/browser/instance";
 import { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
 import { WasmStore } from "../../src/browser/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { record } from "../../src/lib/record";
+import { Reader } from "../../src/storage/reader";
 import { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
@@ -89,34 +91,40 @@ function handle(request: Request): Promise<unknown> {
   }
 }
 
-/** The counting allocator's `Heap.read`, which only the `--testkit` artifact exports. */
+/** The counting allocator's `heap_read`, which only the `--testkit` artifact exports. */
 class Heap {
-  private constructor(private readonly reader: () => unknown) {}
+  private constructor(
+    private readonly instance: WasmInstance,
+    private readonly reader: () => unknown,
+  ) {}
 
-  static decode(module: unknown): Heap {
-    const receiver: unknown = record(module)?.Heap;
-    const reader: unknown =
-      typeof receiver === "function" ? Reflect.get(receiver, "read") : undefined;
+  /** The heap of an opened artifact, or the refusal of one built without `--testkit`. */
+  static decode(artifact: unknown): Heap {
+    const instance = record(artifact)?.instance;
+    if (!(instance instanceof WasmInstance)) throw new Error("not an opened WASM artifact");
+    const reader = instance.raw.exports.heap_read;
     if (typeof reader !== "function") {
-      throw new Error("the WASM artifact exports no Heap.read: build it with `--testkit`");
+      throw new Error("the WASM artifact exports no heap_read: build it with `--testkit`");
     }
-    return new Heap(() => Reflect.apply(reader, receiver, []));
+    return new Heap(instance, () => Reflect.apply(reader, undefined, []));
   }
 
   read(): { live: number; peak: number } {
-    const usage = record(this.reader());
-    const live = usage?.live;
-    const peak = usage?.peak;
-    if (typeof live !== "number" || typeof peak !== "number") {
-      throw new Error("Heap.read answered no live and peak bytes");
-    }
-    return { live, peak };
+    const block = this.reader();
+    const reply = typeof block === "number" ? this.instance.take(block) : undefined;
+    if (reply === undefined) throw new Error("heap_read answered no reply");
+    return Reader.reply(reply, (input) => {
+      input.i64();
+      input.i64();
+      const live = input.i64();
+      return { live, peak: input.i64() };
+    });
   }
 }
 
 /**
- * A full JS collection, so every napi wrapper a closed store or stopped watch left unreachable is
- * finalized and its Rust side freed before the heap is read. The browser lane exposes `gc`.
+ * A full JS collection, so whatever a closed store or stopped watch left unreachable is finalized
+ * before the heap is read. The browser lane exposes `gc`.
  */
 async function collect(): Promise<void> {
   const gc: unknown = Reflect.get(globalThis, "gc");
@@ -140,7 +148,7 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
     const { storeSchema } = await loadWorkerFixture();
     artifact = await WasmArtifact.open(testkitWasm(), { opfs });
     const { memory } = capture.read();
-    const heap = Heap.decode(artifact.module);
+    const heap = Heap.decode(artifact);
     const path = `convex-embedded-${request.storageId}.db`;
     const samples: CycleSample[] = [];
     let index = 0;
@@ -192,7 +200,7 @@ async function watch(request: WatchRequest): Promise<WatchSample> {
   const { modules, storeSchema } = await loadWorkerFixture();
   const state = await openWithSchema(request.storageId, storeSchema, modules, testkitWasm());
   try {
-    const heap = Heap.decode(record(state.wasm)?.module);
+    const heap = Heap.decode(state.wasm);
     await writeRows(state, request.rows);
     const once = async (): Promise<void> => {
       let stop: (() => void) | undefined;

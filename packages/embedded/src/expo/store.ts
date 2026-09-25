@@ -1,58 +1,32 @@
-import type {
-  BindingRemoteStartOptions,
-  NativeBinding,
-  NativeBlob,
-  NativeClock,
-  NativeDoc,
-  NativeFence,
-  NativeFile,
-  NativeId,
-  NativeIdentity,
-  NativeLedger,
-  NativeMerge,
-  NativeMigration,
-  NativeMutation,
-  NativeOrigin,
-  NativeRemote,
-  NativeResult,
-  NativeSchedule,
-  NativeUpload,
-  NativeWal,
-} from "../storage/native";
-import type { RemoteTick } from "../storage/types";
-import { decodeResponse, encodeRequest } from "./codec";
-import type { MobileOperation } from "./contract";
+import {
+  CallBinding,
+  HostCalls,
+  type NativeClock,
+  type NativeRemote,
+  type NativeWal,
+  type RemoteOptions,
+  type Transport,
+} from "../storage/call";
+import type { Host } from "../storage/host";
 import type { NativeStoreObject } from "./runtime";
 
-/**
- * The artifact table over the mobile bridge: every operation crosses as `invoke(path, args)`
- * where `path` is its receiver path in the table, and the native side dispatches on that same
- * path. `MOBILE_DECLARATION` declares the paths; the generated Rust dispatch and
- * {@link MobileOperation} hold both sides to that one list.
- */
-export class ExpoBinding implements NativeBinding {
+/** The mobile bridge as a call transport: one encoded call in, its encoded reply out. */
+class ExpoTransport implements Transport {
   private closed = false;
-  private readonly remoteReceiver: ExpoRemote;
 
-  constructor(private readonly native: NativeStoreObject) {
-    this.remoteReceiver = new ExpoRemote(this);
+  constructor(private readonly native: NativeStoreObject) {}
+
+  call(request: Uint8Array): Promise<Uint8Array> {
+    this.open();
+    return this.native.call(request);
   }
 
-  setup(schema: Parameters<NativeBinding["setup"]>[0]): Promise<void> {
-    return this.invoke("setup", [schema]);
-  }
-
-  commit(...args: Parameters<NativeBinding["commit"]>): ReturnType<NativeBinding["commit"]> {
-    return this.invoke("commit", args);
-  }
-
-  clear(): Promise<void> {
-    return this.invoke("clear", []);
+  callSync(): Uint8Array {
+    throw new Error("the mobile bridge answers no call synchronously");
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
-    await this.remoteReceiver.close();
     this.closed = true;
     try {
       await this.native.close();
@@ -61,201 +35,85 @@ export class ExpoBinding implements NativeBinding {
     }
   }
 
-  clock(): NativeClock {
+  open(): void {
+    if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
+  }
+}
+
+/**
+ * The call table over the mobile bridge. The bridge cannot call its host, so the remote receiver
+ * polls for the host's calls while the client runs and answers each through `remote.answer`; the
+ * clock reads the module's own synchronous export, and the mobile worker folds its own WAL after
+ * idle, so no commit asks the runtime for a checkpoint.
+ */
+export class ExpoBinding extends CallBinding {
+  private readonly bridge: ExpoTransport;
+  private readonly remoteReceiver: ExpoRemote;
+
+  constructor(
+    private readonly native: NativeStoreObject,
+    host: Host,
+  ) {
+    const transport = new ExpoTransport(native);
+    super(transport);
+    this.bridge = transport;
+    this.remoteReceiver = new ExpoRemote(super.remote(), new HostCalls(host));
+  }
+
+  override async close(): Promise<void> {
+    await this.remoteReceiver.close();
+    await super.close();
+  }
+
+  override clock(): NativeClock {
     return {
       read: () => {
-        this.open();
+        this.bridge.open();
         return this.native.clockRead();
       },
     };
   }
 
-  identity(): NativeIdentity {
+  override wal(): NativeWal {
+    const wal = super.wal();
     return {
-      read: () => this.invoke("identity.read", []),
-      write: (identityKey, identityJson) =>
-        this.invoke("identity.write", [identityKey, identityJson]),
-    };
-  }
-
-  migration(): NativeMigration {
-    return {
-      prepare: (schema) => this.invoke("migration.prepare", [schema]),
-      copy: (generation) => this.invoke("migration.copy", [generation]),
-      bind: (schema, generation) => this.invoke("migration.bind", [schema, generation]),
-      materialize: (generation) => this.invoke("migration.materialize", [generation]),
-      unbind: () => this.invoke("migration.unbind", []),
-      complete: (generation) => this.invoke("migration.complete", [generation]),
-      finalize: (schema, generation) => this.invoke("migration.finalize", [schema, generation]),
-      cutover: (schema, generation) => this.invoke("migration.cutover", [schema, generation]),
-      delete: (generation) => this.invoke("migration.delete", [generation]),
-      policyRead: (generation) => this.invoke("migration.policyRead", [generation]),
-      policyWrite: (generation, policyJson) =>
-        this.invoke("migration.policyWrite", [generation, policyJson]),
-      dispositionWrite: (write) => this.invoke("migration.dispositionWrite", [write]),
-    };
-  }
-
-  origin(): NativeOrigin {
-    return {
-      pageRead: (generation, cursorJson, pageSize) =>
-        this.invoke("origin.pageRead", [generation, cursorJson, pageSize]),
-    };
-  }
-
-  mutation(): NativeMutation {
-    return {
-      cacheRead: (call) => this.invoke("mutation.cacheRead", [call]),
-      cacheWrite: (call) => this.invoke("mutation.cacheWrite", [call]),
-      fail: (mutationId, error) => this.invoke("mutation.fail", [mutationId, error]),
-    };
-  }
-
-  doc(): NativeDoc {
-    return {
-      read: (table, id, merge) => this.invoke("doc.read", [table, id, merge]),
-      localFieldsRead: (table, id) => this.invoke("doc.localFieldsRead", [table, id]),
-      versionRead: (table, id) => this.invoke("doc.versionRead", [table, id]),
-      pageRead: (spec) => this.invoke("doc.pageRead", [spec]),
-      countRead: (spec) => this.invoke("doc.countRead", [spec]),
-      baseRead: (table, id) => this.invoke("doc.baseRead", [table, id]),
-    };
-  }
-
-  merge(): NativeMerge {
-    return {
-      manifestRead: (field) => this.invoke("merge.manifestRead", [field]),
-      changeCursor: (field) => this.invoke("merge.changeCursor", [field]),
-      changeList: (request) => this.invoke("merge.changeList", [request]),
-      materializationRead: (table, rowId, ops) =>
-        this.invoke("merge.materializationRead", [table, rowId, ops]),
-      valueRead: (field, ops) => this.invoke("merge.valueRead", [field, ops]),
-      fieldHas: (field) => this.invoke("merge.fieldHas", [field]),
-      fieldReadBatch: (field, requestsJson) =>
-        this.invoke("merge.fieldReadBatch", [field, requestsJson]),
-      fieldAuthor: (request, plan) => this.invoke("merge.fieldAuthor", [request, plan]),
-      fieldVisibility: (request, targetGroupId, visible) =>
-        this.invoke("merge.fieldVisibility", [request, targetGroupId, visible]),
-    };
-  }
-
-  ledger(): NativeLedger {
-    return { delete: (upToSeq) => this.invoke("ledger.delete", [upToSeq]) };
-  }
-
-  // The mobile worker folds its own WAL after idle; no commit asks the runtime for a checkpoint.
-  wal(): NativeWal {
-    return {
-      fenceWrite: () => this.invoke("wal.fenceWrite", []),
-      write: () => this.invoke("wal.write", []),
-      writeBounded: (frames) => this.invoke("wal.writeBounded", [frames]),
+      fenceWrite: () => wal.fenceWrite(),
+      write: () => wal.write(),
+      writeBounded: (frames) => wal.writeBounded(frames),
       checkpointDue: () => false,
     };
   }
 
-  blob(): NativeBlob {
-    return { read: (key) => this.invoke("blob.read", [key]) };
-  }
-
-  result(): NativeResult {
-    return {
-      read: (key) => this.invoke("result.read", [key]),
-      write: (entry) => this.invoke("result.write", [entry]),
-      delete: (key) => this.invoke("result.delete", [key]),
-    };
-  }
-
-  id(): NativeId {
-    return {
-      write: (mapping) => this.invoke("id.write", [mapping]),
-      read: (table, localId) => this.invoke("id.read", [table, localId]),
-      list: (table) => this.invoke("id.list", [table]),
-    };
-  }
-
-  file(): NativeFile {
-    return {
-      write: (input) => this.invoke("file.write", [input]),
-      read: (storageId) => this.invoke("file.read", [storageId]),
-      delete: (storageId) => this.invoke("file.delete", [storageId]),
-    };
-  }
-
-  upload(): NativeUpload {
-    return { list: () => this.invoke("upload.list", []) };
-  }
-
-  schedule(): NativeSchedule {
-    return {
-      write: (job) => this.invoke("schedule.write", [job]),
-      list: () => this.invoke("schedule.list", []),
-      wakeRead: () => this.invoke("schedule.wakeRead", []),
-      leaseWrite: (nowMs) => this.invoke("schedule.leaseWrite", [nowMs]),
-      complete: (jobId, nowMs) => this.invoke("schedule.complete", [jobId, nowMs]),
-      fail: (jobId, nowMs) => this.invoke("schedule.fail", [jobId, nowMs]),
-      cancel: (jobId, nowMs) => this.invoke("schedule.cancel", [jobId, nowMs]),
-    };
-  }
-
-  remote(): NativeRemote {
+  override remote(): NativeRemote {
     return this.remoteReceiver;
-  }
-
-  fence(): NativeFence {
-    return {
-      write: () =>
-        Promise.reject(new Error("Convex Embedded Expo storage does not fence a leader.")),
-    };
-  }
-
-  /** One crossing of the bridge: the table path and its arguments, answered as the path's type. */
-  async invoke<T>(path: MobileOperation, args: unknown[]): Promise<T> {
-    this.open();
-    return decodeResponse(await this.native.call(encodeRequest(path, args)));
-  }
-
-  private open(): void {
-    if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
   }
 }
 
-type RemoteBridgeEvent =
-  | { kind: "auth"; id: number; forceRefreshToken: boolean }
-  | { kind: "tick"; tick: RemoteTick };
-
-/**
- * The remote receiver over the bridge: the actor runs natively, and this side polls its events,
- * answering each auth request with the host's token and forwarding each tick to the host.
- */
+/** The remote receiver over the bridge: the actor runs natively, and this side polls its calls. */
 class ExpoRemote implements NativeRemote {
   private active = false;
   private generation = 0;
   private poll: Promise<void> | undefined;
   private pollError: unknown;
-  private stop: (() => void) | undefined;
 
-  constructor(private readonly binding: ExpoBinding) {}
+  constructor(
+    private readonly inner: NativeRemote,
+    private readonly calls: HostCalls,
+  ) {}
 
-  async start(options: BindingRemoteStartOptions): Promise<void> {
+  async start(options: RemoteOptions): Promise<void> {
     if (this.active) throw new Error("Convex Embedded Expo remote is already started.");
-    const { auth: _auth, notify: _notify, transport: _transport, ...nativeOptions } = options;
-    await this.binding.invoke("remote.start", [nativeOptions]);
+    await this.inner.start(options);
     this.pollError = undefined;
     this.active = true;
-    const generation = ++this.generation;
-    const stopped = new Promise<void>((resolve) => {
-      this.stop = resolve;
-    });
-    this.poll = this.run(options, generation, stopped);
+    this.poll = this.run(++this.generation);
   }
 
   async close(): Promise<void> {
     if (!this.active) return;
     this.active = false;
-    this.stop?.();
-    this.stop = undefined;
     try {
-      await this.binding.invoke("remote.close", []);
+      await this.inner.close();
     } finally {
       await this.poll;
       this.poll = undefined;
@@ -263,54 +121,45 @@ class ExpoRemote implements NativeRemote {
     }
   }
 
-  pull(localProgress: boolean): Promise<RemoteTick> {
-    return this.invoke("remote.pull", [localProgress]);
+  pull(localProgress: boolean) {
+    this.failed();
+    return this.inner.pull(localProgress);
   }
 
-  identity(): Promise<string> {
-    return this.invoke("remote.identity", []);
+  identity() {
+    this.failed();
+    return this.inner.identity();
   }
 
-  scopeWrite(scopeJson: string): Promise<void> {
-    return this.invoke("remote.scopeWrite", [scopeJson]);
+  scopeWrite(scope: string) {
+    this.failed();
+    return this.inner.scopeWrite(scope);
   }
 
-  private invoke<T>(path: MobileOperation, args: unknown[]): Promise<T> {
+  next() {
+    return this.inner.next();
+  }
+
+  answer(id: number, reply: Uint8Array) {
+    return this.inner.answer(id, reply);
+  }
+
+  private failed(): void {
     if (this.pollError) throw this.pollError;
-    return this.binding.invoke(path, args);
   }
 
-  private async run(
-    options: BindingRemoteStartOptions,
-    generation: number,
-    stopped: Promise<void>,
-  ): Promise<void> {
+  private async run(generation: number): Promise<void> {
     const live = () => this.active && generation === this.generation;
     while (live()) {
       try {
-        const events: RemoteBridgeEvent[] = await this.binding.invoke("remote.next", []);
-        for (const event of events) {
+        for (const request of await this.inner.next()) {
           if (!live()) return;
-          if (event.kind === "tick") {
-            options.notify?.(event.tick);
-            continue;
-          }
-          const auth = Promise.resolve()
-            .then(() => options.auth?.({ forceRefreshToken: event.forceRefreshToken }))
-            .then(
-              (token) => ({ kind: "token" as const, token: token ?? null }),
-              (error: unknown) => ({ error, kind: "error" as const }),
-            );
-          const result = await Promise.race([
-            auth,
-            stopped.then(() => ({ kind: "closed" as const })),
-          ]);
-          if (result.kind === "closed" || !live()) return;
-          if (result.kind === "token") {
-            await this.binding.invoke("remote.authWrite", [event.id, result.token, null]);
-          } else {
-            await this.binding.invoke("remote.authWrite", [event.id, null, message(result.error)]);
-          }
+          void this.calls
+            .answer(request.call)
+            .then((reply) => (live() ? this.inner.answer(request.id, reply) : undefined))
+            .catch((error: unknown) => {
+              if (this.active) this.pollError = error;
+            });
         }
       } catch (error) {
         if (this.active) this.pollError = error;
@@ -318,8 +167,4 @@ class ExpoRemote implements NativeRemote {
       }
     }
   }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

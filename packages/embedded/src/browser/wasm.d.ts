@@ -1,26 +1,19 @@
-declare module "@napi-rs/wasm-runtime" {
-  export interface NapiModule {
-    exports: unknown;
+/** The slice of the WebAssembly JavaScript API the browser module is loaded through. */
+declare namespace WebAssembly {
+  interface Module {
+    readonly __wasmModule: unique symbol;
   }
-
-  export class WASI {
-    constructor(options?: Record<string, unknown>);
+  interface Memory {
+    readonly buffer: ArrayBufferLike;
   }
-
-  export class MessageHandler {
-    constructor(options: { onLoad(input: { wasmMemory: unknown; wasmModule: unknown }): unknown });
-    handle(event: unknown): void;
+  interface Instance {
+    readonly exports: Record<string, unknown>;
   }
-
-  export function getDefaultContext(): unknown;
-
-  export function instantiateNapiModule(
-    wasm: ArrayBuffer | Uint8Array,
-    options: Record<string, unknown>,
-  ): Promise<{ napiModule: NapiModule }>;
-
-  export function instantiateNapiModuleSync(
-    wasmModule: unknown,
-    options: Record<string, unknown>,
-  ): unknown;
+  type Imports = Record<string, Record<string, unknown>>;
+  const Module: { prototype: Module; new (bytes: ArrayBuffer): Module };
+  const Memory: new (descriptor: { initial: number; maximum: number; shared: boolean }) => Memory;
+  const Instance: new (module: Module, imports: Imports) => Instance;
+  const compileStreaming: ((source: Promise<Response>) => Promise<Module>) | undefined;
+  function compile(bytes: ArrayBuffer): Promise<Module>;
+  function instantiate(module: Module, imports: Imports): Promise<Instance>;
 }

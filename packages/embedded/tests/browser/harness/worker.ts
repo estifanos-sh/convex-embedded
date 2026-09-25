@@ -1,7 +1,7 @@
 import type { WasmSource } from "../../../src/browser/artifact";
 import type { StoreSchema } from "../../../src/storage/types";
 
-import napiWorkerUrl from "../../../dist/thread/browser-worker.mjs?url";
+import threadWorkerUrl from "../../../dist/thread/browser-worker.mjs?url";
 import memoryUrl from "../../../dist/wasm/memory.json?url";
 import wasmUrl from "../../../dist/wasm/index.wasm?url";
 
@@ -27,7 +27,7 @@ export async function loadWorkerFixture(): Promise<{
     wasm: {
       wasm: new URL(wasmUrl, import.meta.url),
       memory: new URL(memoryUrl, import.meta.url),
-      worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
+      worker: () => new Worker(new URL(threadWorkerUrl, import.meta.url), { type: "module" }),
     },
   };
 }
