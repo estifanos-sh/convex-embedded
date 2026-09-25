@@ -244,8 +244,12 @@ rejects.
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.
-- Bounds: a field's projection holds at most 1024 fields per object, 8192 items per array, and
-  1 MiB of JSON; an update that would cross one is `limitExceeded` and lands nothing.
+- Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
+  array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
+  one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
+  A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
+  and stages as `limitExceeded`, never as an untyped error. A paged field is never projected into
+  its row, so it has no projection bound; its reads are paged.
 
 ### Admission laws
 
@@ -265,6 +269,18 @@ path it arrives by; every ingest path in both languages gives it the same code.
 - Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
 - Requirements: a requirement is judged against the field before its own group lands, so evidence
   the group itself contributes never holds; authoring refuses it as `requirementNotHeld`.
+
+### Read cost laws
+
+A text read costs what it returns. A page, range, point, position or mark-slot read spends work
+bounded by the scalars and runs it returns, the mark windows that cover or open inside it, and a
+logarithmic index factor; a value read costs the visible text. Neither grows with the text's
+length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine, the
+device store (warm, or cold from a paged projection) and the deployment. Gates count work (engine
+work counters and `testkit::Heap` allocations), never wall time, on Hegel-drawn documents at two
+sizes a decade apart that differ only away from what is read. A mark's window is indexed by its
+frozen boundary scalars in document order, which no later edit reorders, so no read rebuilds a
+plan of every mark.
 
 ### Settlement and durability
 

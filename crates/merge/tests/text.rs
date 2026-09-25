@@ -1,6 +1,9 @@
 #[global_allocator]
 static HEAP: testkit::Heap = testkit::Heap::new();
 
+#[path = "support/history.rs"]
+mod history;
+
 #[path = "text/bounds.rs"]
 mod bounds;
 #[path = "text/edits.rs"]
@@ -13,6 +16,8 @@ mod late;
 mod marks;
 #[path = "text/pages.rs"]
 mod pages;
+#[path = "text/reads.rs"]
+mod reads;
 #[path = "text/scale.rs"]
 mod scale;
 #[path = "text/slots.rs"]
