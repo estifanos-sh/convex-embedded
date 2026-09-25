@@ -39,9 +39,16 @@ export function settings(cases: number): Partial<hegel.Settings> {
   };
 }
 
-/** One field kind and a history of it: its frames in authored order, from exactly `steps` steps. */
-export function history(tc: hegel.TestCase, steps?: number): { kind: Kind; frames: Uint8Array[] } {
-  const { kind, frames } = authored(tc, steps);
+/**
+ * One field kind, or `only`, and a history of it: its frames in authored order, from exactly
+ * `steps` steps.
+ */
+export function history(
+  tc: hegel.TestCase,
+  steps?: number,
+  only?: Kind,
+): { kind: Kind; frames: Uint8Array[] } {
+  const { kind, frames } = authored(tc, steps, false, only);
   return { kind, frames: frames.map(({ frame }) => frame) };
 }
 
@@ -98,13 +105,14 @@ function authored(
   tc: hegel.TestCase,
   size?: number,
   nested = false,
+  only?: Kind,
 ): {
   kind: Kind;
   frames: { frame: Uint8Array; index: number }[];
 } {
   const author = (nativeModule() as unknown as { testkitMergeAuthor?: Author }).testkitMergeAuthor;
   if (author === undefined) throw new Error("build the native artifact with testkit");
-  const kind = tc.draw(gs.sampledFrom(KINDS));
+  const kind = only ?? tc.draw(gs.sampledFrom(KINDS));
   const opening = size === undefined && tc.draw(gs.booleans()) ? CYCLE : [];
   const drawn = tc.draw(
     gs.arrays(

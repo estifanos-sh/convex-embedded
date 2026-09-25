@@ -4,7 +4,7 @@ import { ROOT } from "../../merge/frame.js";
 import { operationText } from "../../merge/frame.js";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model.js";
 import type { Requirement } from "../../merge/requirement.js";
-import { comparePriority } from "../../merge/state.js";
+import { comparePriority } from "../../merge/priority.js";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Placed } from "./admission.js";
 import { MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES } from "../../merge/limits.js";

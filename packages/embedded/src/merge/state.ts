@@ -12,8 +12,8 @@
  * replicas agree on order without exchanging indexes.
  */
 
-import { compareBytes } from "./identity.js";
 import { Materialized, forest, type TreeNode } from "./materialize.js";
+import { comparePriority, compareText } from "./priority.js";
 import type {
   ContainerKind,
   Group,
@@ -119,16 +119,6 @@ type TreePlacement = Located<OperationOf<"treeInsert" | "treeMove">> & {
   readonly parent: string | null;
 };
 
-const encoder = new TextEncoder();
-
-export const comparePriority = (left: Priority, right: Priority): number => {
-  if (left[0] !== right[0]) return left[0] < right[0] ? -1 : 1;
-  const actor = compareBytes(encoder.encode(left[1]), encoder.encode(right[1]));
-  if (actor !== 0) return actor;
-  if (left[2] !== right[2]) return left[2] < right[2] ? -1 : 1;
-  return left[3] < right[3] ? -1 : left[3] > right[3] ? 1 : 0;
-};
-
 /** `actor:counter:ordinal` by actor, then counter and ordinal as numbers: identity-byte order. */
 const byIdentity = (left: string, right: string): number => {
   const [la = "", lc = "0", lo = "0"] = left.split(":");
@@ -139,8 +129,7 @@ const byIdentity = (left: string, right: string): number => {
   return Number(lo) - Number(ro);
 };
 
-const byBytes = (left: string, right: string): number =>
-  compareBytes(encoder.encode(left), encoder.encode(right));
+const byBytes = compareText;
 
 const descending = <T extends { readonly priority: Priority }>(items: T[]): T[] =>
   items.sort((left, right) => comparePriority(right.priority, left.priority));
@@ -538,6 +527,10 @@ export class State {
   readonly #definitions: ReadonlyMap<string, Group>;
   readonly #heights: ReadonlyMap<string, bigint>;
   #coverage: Coverage | undefined;
+  /** Each group's vector clock over its causal past, `null` where a clock cannot answer exactly. */
+  readonly #clocks = new Map<string, ReadonlyMap<string, bigint> | null>();
+  readonly #pasts = new Map<string, ReadonlySet<string>>();
+  #predecessors: ReadonlyMap<string, bigint> | null | undefined;
 
   /** `heights`, when given, are every group's causal height, placed by the clock that held it. */
   constructor(scenario: Scenario, heights?: ReadonlyMap<string, bigint>) {
@@ -657,6 +650,10 @@ export class State {
    * be silenced by the very hide it was authored to undo.
    */
   visibleFrom(reachable: ReadonlyMap<string, Group>): Located[] {
+    return this.#located(reachable, this.#visibility(reachable));
+  }
+
+  #visibility(reachable: ReadonlyMap<string, Group>): (group: Group) => boolean {
     const controls = new Map<string, { priority: Priority; visible: boolean }>();
     for (const group of reachable.values()) {
       for (const operation of group.operations) {
@@ -668,10 +665,10 @@ export class State {
         }
       }
     }
-    return this.#located(reachable, (group) => {
+    return (group) => {
       const control = group.operations.every((o) => o.type === "groupVisibilityAssign");
       return control || controls.get(group.id)?.visible !== false;
-    });
+    };
   }
 
   /**
@@ -711,30 +708,85 @@ export class State {
   }
 
   /**
-   * The author's cut of the history: every operation its dependencies authored, hidden ones
-   * included, plus its own earlier work, each at its own priority; and the groups its view shows.
-   *
-   * Hidden groups stay in the cut because their scalars still anchor what was inserted after
-   * them; they are simply not shown, so the author held none of their scalars.
+   * Whether a group is in `group`'s causal past: its vector clock answers when every group in that
+   * past stands on its actor's previous group, as admission's actor chain guarantees; any other
+   * history walks the dependencies once per asking group.
    */
-  authorCut(source: Located): { readonly operations: Located[]; readonly shown: Set<string> } {
-    const dependencyIds = this.dependencies(source.group);
-    const groups = this.scenario.groups.filter(({ id }) => dependencyIds.has(id));
-    const view = new State({ ...this.scenario, groups }, this.#heights);
-    const reachable = view.reachable(groups.map(({ id }) => id));
-    const operations = view.reachedFrom(reachable);
-    const shown = new Set(view.visibleFrom(reachable).map(({ group }) => group.id));
-    const authored = ordinal(source.operation);
-    for (const operation of source.group.operations) {
-      if (ordinal(operation) >= authored || operation.type === "groupVisibilityAssign") continue;
-      operations.push({
-        group: source.group,
-        operation,
-        priority: this.priority(source.group, operation),
-      });
+  #past(group: Group): (id: string, actor: string, counter: bigint) => boolean {
+    const clock = this.#clock(group.id);
+    if (clock !== null) return (_, actor, counter) => (clock.get(actor) ?? -1n) >= counter;
+    const past = this.#pasts.get(group.id) ?? this.dependencies(group);
+    this.#pasts.set(group.id, past);
+    return (id) => past.has(id);
+  }
+
+  /** Each group's clock, derived from its dependencies' in one pass over the past it has not yet visited. */
+  #clock(root: string): ReadonlyMap<string, bigint> | null {
+    this.#predecessors ??= State.#predecessorsOf(this.#definitions);
+    const predecessors = this.#predecessors;
+    if (predecessors === null) return null;
+    const pending = [root];
+    const opened = new Set<string>();
+    for (let id = pending.at(-1); id !== undefined; id = pending.at(-1)) {
+      if (this.#clocks.has(id)) {
+        pending.pop();
+        continue;
+      }
+      const group = this.#definitions.get(id);
+      const waiting = group?.dependencyGroupIds.filter((each) => !this.#clocks.has(each)) ?? [];
+      if (group !== undefined && waiting.length > 0 && !opened.has(id)) {
+        opened.add(id);
+        pending.push(...waiting);
+        continue;
+      }
+      pending.pop();
+      // Still waiting after its dependencies were visited: the group sits on a dependency cycle.
+      this.#clocks.set(
+        id,
+        group === undefined || waiting.length > 0 ? null : this.#merged(group, predecessors),
+      );
     }
-    shown.add(source.group.id);
-    return { operations, shown };
+    return this.#clocks.get(root) ?? null;
+  }
+
+  /**
+   * A group's clock is exact when it names exactly its actor's previous group: every group in its
+   * past then holds its own actor's earlier groups, so the past is each actor's prefix.
+   */
+  #merged(group: Group, predecessors: ReadonlyMap<string, bigint>): Map<string, bigint> | null {
+    const clock = new Map<string, bigint>();
+    const raise = (actor: string, counter: bigint) => {
+      if (counter > (clock.get(actor) ?? -1n)) clock.set(actor, counter);
+    };
+    for (const id of group.dependencyGroupIds) {
+      const past = this.#clocks.get(id);
+      const dependency = this.#definitions.get(id);
+      if (past === null || past === undefined || dependency === undefined) return null;
+      for (const [actor, counter] of past) raise(actor, counter);
+      raise(dependency.actorId, BigInt(dependency.counter));
+    }
+    return clock.get(group.actorId) === predecessors.get(group.id) ? clock : null;
+  }
+
+  /** Each group's actor's previous counter; `null` when two groups claim one actor's counter. */
+  static #predecessorsOf(groups: ReadonlyMap<string, Group>): ReadonlyMap<string, bigint> | null {
+    const byActor = new Map<string, { id: string; counter: bigint }[]>();
+    for (const group of groups.values()) {
+      const chain = byActor.get(group.actorId) ?? [];
+      chain.push({ id: group.id, counter: BigInt(group.counter) });
+      byActor.set(group.actorId, chain);
+    }
+    const predecessors = new Map<string, bigint>();
+    for (const chain of byActor.values()) {
+      chain.sort((left, right) => (left.counter < right.counter ? -1 : 1));
+      for (const [at, { id, counter }] of chain.entries()) {
+        const previous = chain[at - 1];
+        if (previous === undefined) continue;
+        if (previous.counter === counter) return null;
+        predecessors.set(id, previous.counter);
+      }
+    }
+    return predecessors;
   }
 
   /**
@@ -749,6 +801,13 @@ export class State {
   get coverage(): Coverage {
     if (this.#coverage !== undefined) return this.#coverage;
     const coverage = new Map<string, ReadonlySet<string>>();
+    const retracts = this.scenario.groups.some(({ operations }) =>
+      operations.some(({ type }) => type === "setRetract" || type === "mapRetract"),
+    );
+    if (!retracts) {
+      this.#coverage = coverage;
+      return coverage;
+    }
     // Ordered over every authored operation, hidden or not: coverage is a fact about what a
     // retraction's author saw, so a retraction that is currently hidden still has one — and
     // revealing it later must not be the moment its coverage is first decided.
@@ -817,10 +876,12 @@ export class State {
    */
   materialize(delivery: readonly string[]): Materialized {
     const reachable = this.reachable(delivery);
-    const delivered = this.visibleFrom(reachable);
     // Hidden operations included: text reads its topology from this, because a hidden scalar still
     // anchors the ones inserted after it.
     const reached = this.reachedFrom(reachable);
+    const visible = this.#visibility(reachable);
+    const delivered = reached.filter(({ group }) => visible(group));
+    let marking: Marking | undefined;
     const active = this.active(delivered);
     const operations = delivered.filter((item) => referencesAreActive(item.operation, active));
     const table: Record<string, Observation> = {};
@@ -831,7 +892,10 @@ export class State {
       const own = owned.get(id) ?? [];
       table[id] =
         kind === "text"
-          ? this.#text(all.get(id) ?? [], own)
+          ? this.#text(
+              State.#layout(all.get(id) ?? [], (marking ??= this.#marking(reachable, reached))),
+              own,
+            )
           : this.#observe(kind, own, this.coverage).observation;
     }
     return new Materialized(table);
@@ -848,16 +912,24 @@ export class State {
    * of a node retracted or never introduced, and a placement the cycle law refused.
    */
   discarded(delivery: readonly string[]): readonly Discarded[] {
-    const delivered = this.visibleFrom(this.reachable(delivery));
+    const reachable = this.reachable(delivery);
+    const reached = this.reachedFrom(reachable);
+    const visible = this.#visibility(reachable);
+    const delivered = reached.filter(({ group }) => visible(group));
     const active = this.active(delivered);
     const live = delivered.filter((item) => referencesAreActive(item.operation, active));
+    let marking: Marking | undefined;
     const discarded: Discarded[] = [];
     for (const [containerId, kind] of this.#kinds(delivered)) {
       if (!active.has(containerId)) continue;
       if (kind === "tree") discarded.push(...treeLayout(scoped(live, containerId)).discarded);
       if (kind !== "text") continue;
-      for (const mark of ofType(scoped(live, containerId), "textMarkAssign", "textMarkRetract")) {
-        if (this.#run(mark).skips) {
+      const marks = ofType(scoped(live, containerId), "textMarkAssign", "textMarkRetract");
+      if (marks.length === 0) continue;
+      marking ??= this.#marking(reachable, reached);
+      const layout = State.#layout(scoped(reached, containerId), marking);
+      for (const mark of marks) {
+        if (this.#run(mark, layout).skips) {
           discarded.push({ operationId: mark.operation.id, reason: "invalidTextMarkRange" });
         }
       }
@@ -925,7 +997,8 @@ export class State {
       }
       case "textRange": {
         if (kind !== "text") return undefined;
-        const { topology, shown } = this.#scalars(scoped(all, containerId), own);
+        const topology = State.topology(scoped(all, containerId));
+        const shown = State.#shown(topology, own);
         return between(
           topology.map(({ id }) => id),
           new Set(shown.map(({ id }) => id)),
@@ -1051,46 +1124,86 @@ export class State {
     return { observation: { kind: "tree", roots }, owners: new Set(placements.keys()) };
   }
 
-  /**
-   * Text: ordered Unicode scalars, and the marks that span them. `all` holds the hidden operations
-   * too: a hidden scalar still anchors the ones after it.
-   *
-   * A mark names the scalars it was authored over, and then extends — or does not — over content
-   * inserted later at its boundaries. Which way it extends is the affinity the author chose, and
-   * the decision is made against the topology that author could see, never the one that exists
-   * now.
-   */
-  /**
-   * Every scalar in order, hidden and retracted ones included because they still anchor what was
-   * typed after them, and the ones a reader sees.
-   */
-  #scalars(all: readonly Located[], visible: readonly Located[]) {
+  #marking(reachable: ReadonlyMap<string, Group>, reached: readonly Located[]): Marking {
+    const retractions = new Map<string, Located[]>();
+    for (const item of ofType(reached, "textRetract")) {
+      for (const id of item.operation.scalarIds) {
+        const held = retractions.get(id);
+        if (held === undefined) retractions.set(id, [item]);
+        else held.push(item);
+      }
+    }
+    const controls = new Map<string, Control[]>();
+    for (const group of reachable.values()) {
+      for (const operation of group.operations) {
+        if (operation.type !== "groupVisibilityAssign") continue;
+        const control = {
+          group,
+          priority: this.priority(group, operation),
+          visible: operation.visible,
+        };
+        const held = controls.get(operation.groupId);
+        if (held === undefined) controls.set(operation.groupId, [control]);
+        else held.push(control);
+      }
+    }
+    return { retractions, controls };
+  }
+
+  static #layout(all: readonly Located[], marking: Marking): Layout {
     const topology = State.topology(all);
+    return { ...marking, topology, index: new Map(topology.map(({ id }, at) => [id, at])) };
+  }
+
+  /**
+   * The scalars a reader sees: those of visible groups that no visible retraction names. Hidden
+   * and retracted ones stay in the topology because they still anchor what was typed after them.
+   */
+  static #shown(topology: readonly Scalar[], visible: readonly Located[]): Scalar[] {
     const retracted = new Set(
       ofType(visible, "textRetract").flatMap(({ operation }) => operation.scalarIds),
     );
     const contributors = new Set(visible.map(({ group }) => group.id));
-    const shown = topology.filter(
+    return topology.filter(
       ({ id, contributor }) => contributors.has(contributor) && !retracted.has(id),
     );
-    return { topology, shown };
   }
 
-  #text(all: readonly Located[], visible: readonly Located[]): Observation {
-    const { topology, shown } = this.#scalars(all, visible);
-    const index = new Map(topology.map(({ id }, at) => [id, at]));
+  /**
+   * Text: ordered Unicode scalars, and the marks that span them.
+   *
+   * A mark names the scalars it was authored over, and then extends — or does not — over content
+   * inserted later at its boundaries. Which way it extends is the affinity the author chose, and
+   * the decision is made against the topology that author could see, never the one that exists
+   * now. A mark covers what it names and the span's scalars its author did not know, so its cost
+   * is what it covers, never the whole text.
+   */
+  #text(layout: Layout, visible: readonly Located[]): Observation {
+    const { topology, index } = layout;
+    const shown = State.#shown(topology, visible);
 
     const winners = new Map<string, Map<string, TextMark>>();
     for (const mark of ofType(visible, "textMarkAssign", "textMarkRetract")) {
-      const covers = this.#covers(mark, topology, index);
-      for (const scalar of topology) {
-        if (!covers(scalar)) continue;
+      const run = this.#run(mark, layout);
+      if (run.skips) continue;
+      const cover = (scalar: Scalar) => {
         const keys = winners.get(scalar.id) ?? new Map<string, TextMark>();
         const previous = keys.get(mark.operation.key);
         if (previous === undefined || comparePriority(previous.priority, mark.priority) < 0) {
           keys.set(mark.operation.key, mark);
         }
         winners.set(scalar.id, keys);
+      };
+      for (const id of run.named) {
+        const at = index.get(id);
+        const scalar = at === undefined ? undefined : topology[at];
+        if (scalar !== undefined) cover(scalar);
+      }
+      if (run.first < 0) continue;
+      const { start, end } = run.span();
+      for (let at = start; at < end; at += 1) {
+        const scalar = topology[at];
+        if (scalar !== undefined && !run.named.has(scalar.id) && !run.known(scalar)) cover(scalar);
       }
     }
 
@@ -1119,110 +1232,98 @@ export class State {
   }
 
   /**
-   * Whether one mark covers a scalar, decided once per mark against its author's own view.
+   * A mark's run as its author held the text, read off the delivery's topology.
    *
-   * A scalar the mark explicitly named is always covered. Beyond that a scalar is covered only if
-   * it was *unknown* to the author — content that arrived after the fact — and falls inside the
-   * span the author's own anchors describe. A scalar the author could already see and chose not to
-   * name is never swept in later.
+   * The author's cut is its causal past and its own group's earlier operations. Every anchor a cut
+   * scalar names is in the cut (admission refuses a noncausal reference), so the cut's topology is
+   * the delivery's topology restricted to the cut, and walking the delivery's order while skipping
+   * what the author did not hold is walking the author's order. `first` and `last` are the named
+   * ends; `skips` is whether the named run skips a scalar the author held without naming it — such
+   * a mark is admitted and applies nothing. `span` is where the mark reaches: a named end the
+   * author never held bounds nothing, so the mark covers only what it names.
    */
-  /**
-   * A mark's run as its author held the text: the author's order, which of its scalars the author
-   * held, where the named ends sit, and whether the named run skips a scalar the author held
-   * without naming it — such a mark is admitted and applies nothing.
-   */
-  #run(mark: TextMark): {
-    readonly order: readonly Scalar[];
-    readonly held: (at: number) => string | undefined;
-    readonly first: number;
-    readonly last: number;
-    readonly skips: boolean;
-  } {
-    const cut = this.authorCut(mark);
-    const retracted = new Set(
-      ofType(
-        cut.operations.filter(({ group }) => cut.shown.has(group.id)),
-        "textRetract",
-      ).flatMap(({ operation }) => operation.scalarIds),
-    );
-    // A mark belongs to one container: no other container's text bounds it or is skipped by it.
-    const order = State.topology(
-      ofType(cut.operations, "textInsert").filter(
-        ({ operation }) => operation.containerId === mark.operation.containerId,
-      ),
-    );
-    const held = (at: number): string | undefined => {
-      const scalar = order[at];
-      return scalar === undefined || !cut.shown.has(scalar.contributor) || retracted.has(scalar.id)
-        ? undefined
-        : scalar.id;
+  #run(mark: TextMark, layout: Layout) {
+    const { topology, index } = layout;
+    const author = mark.group;
+    const authored = mark.priority[3];
+    const past = this.#past(author);
+    const within = (group: string, [, actor, counter, ordinal]: Priority): boolean =>
+      group === author.id ? ordinal < authored : past(group, actor, counter);
+    const decided = new Map<string, boolean>();
+    const showing = (group: Group): boolean => {
+      if (group.id === author.id) return true;
+      const known = decided.get(group.id);
+      if (known !== undefined) return known;
+      let winner: Control | undefined;
+      for (const control of layout.controls.get(group.id) ?? []) {
+        if (!past(control.group.id, control.group.actorId, control.priority[2])) continue;
+        if (winner === undefined || comparePriority(winner.priority, control.priority) < 0) {
+          winner = control;
+        }
+      }
+      const shown =
+        group.operations.every((o) => o.type === "groupVisibilityAssign") ||
+        winner?.visible !== false;
+      decided.set(group.id, shown);
+      return shown;
+    };
+    const held = (scalar: Scalar | undefined): boolean => {
+      if (scalar === undefined || !within(scalar.contributor, scalar.priority)) return false;
+      const group = this.#definitions.get(scalar.contributor);
+      if (group === undefined || !showing(group)) return false;
+      return !(layout.retractions.get(scalar.id) ?? []).some(
+        (retraction) =>
+          within(retraction.group.id, retraction.priority) && showing(retraction.group),
+      );
     };
     // A mark names a set of scalars; the wire spells it in ascending identity order, so its ends
     // are the named scalars earliest and latest in the author's order, never the list's ends.
-    const named = new Set(mark.operation.scalarIds);
-    const first = order.findIndex(({ id }) => named.has(id));
-    const last = order.findLastIndex(({ id }) => named.has(id));
-    let skips = false;
-    if (first >= 0) {
-      for (let at = first; at <= last && !skips; at += 1) {
-        const id = held(at);
-        skips = id !== undefined && !named.has(id);
-      }
+    const named: ReadonlySet<string> = new Set(mark.operation.scalarIds);
+    let first = -1;
+    let last = -1;
+    for (const id of named) {
+      const at = index.get(id);
+      const scalar = at === undefined ? undefined : topology[at];
+      if (at === undefined || scalar === undefined || !within(scalar.contributor, scalar.priority))
+        continue;
+      if (first < 0 || at < first) first = at;
+      if (at > last) last = at;
     }
-    return { order, held, first, last, skips };
-  }
-
-  #covers(
-    mark: TextMark,
-    topology: readonly Scalar[],
-    index: ReadonlyMap<string, number>,
-  ): (scalar: Scalar) => boolean {
-    const { scalarIds, affinity } = mark.operation;
-    const named = new Set(scalarIds);
-    const known = this.dependencies(mark.group);
-    let span: { readonly start: number; readonly end: number } | undefined;
-    // The span's boundaries are the scalars the author could see on either side of what it named,
-    // found by walking out from the named ends through what the author did not hold. A named end
-    // the author never held bounds nothing, so the mark covers only what it names.
-    const resolved = (): { readonly start: number; readonly end: number } => {
-      const { order, held, first, last } = this.#run(mark);
-      if (first < 0) return { start: 0, end: 0 };
+    let skips = false;
+    for (let at = first; first >= 0 && at <= last && !skips; at += 1) {
+      const scalar = topology[at];
+      skips = scalar !== undefined && held(scalar) && !named.has(scalar.id);
+    }
+    const { affinity } = mark.operation;
+    const span = (): { readonly start: number; readonly end: number } => {
       let before = first - 1;
-      while (before >= 0 && held(before) === undefined) before -= 1;
+      while (before >= 0 && !held(topology[before])) before -= 1;
       let after = last + 1;
-      while (after < order.length && held(after) === undefined) after += 1;
-      const at = (id: string | undefined): number =>
-        id === undefined ? -1 : (index.get(id) ?? -1);
-      const beforeId = held(before);
-      const afterId = held(after);
+      while (after < topology.length && !held(topology[after])) after += 1;
       return {
-        start:
-          affinity.start === "fixed"
-            ? at(order[first]?.id)
-            : beforeId === undefined
-              ? 0
-              : at(beforeId) + 1,
-        end:
-          affinity.end === "fixed"
-            ? at(order[last]?.id) + 1
-            : afterId === undefined
-              ? topology.length
-              : at(afterId),
+        start: affinity.start === "fixed" ? first : before < 0 ? 0 : before + 1,
+        end: affinity.end === "fixed" ? last + 1 : after,
       };
     };
-    if (this.#run(mark).skips) return () => false;
-    return (scalar) => {
-      if (named.has(scalar.id)) return true;
-      if (
-        known.has(scalar.contributor) ||
-        (scalar.contributor === mark.group.id &&
-          BigInt(scalar.operation.slice(scalar.operation.lastIndexOf(":") + 1)) <
-            ordinal(mark.operation))
-      )
-        return false;
-      span ??= resolved();
-      const here = index.get(scalar.id) ?? -1;
-      return here >= span.start && here < span.end;
-    };
+    const known = (scalar: Scalar): boolean => within(scalar.contributor, scalar.priority);
+    return { named, first, last, skips, span, known };
   }
 }
+
+/** A visibility control, by the group it names. */
+type Control = { readonly group: Group; readonly priority: Priority; readonly visible: boolean };
+
+/**
+ * What a delivery's marks read, indexed once: every retraction by the scalar it names, hidden ones
+ * included, and every visibility control by the group it names.
+ */
+type Marking = {
+  readonly retractions: ReadonlyMap<string, readonly Located[]>;
+  readonly controls: ReadonlyMap<string, readonly Control[]>;
+};
+
+/** One text container's scalars in order, and what the runs of its marks read of the delivery. */
+type Layout = Marking & {
+  readonly topology: readonly Scalar[];
+  readonly index: ReadonlyMap<string, number>;
+};

@@ -1,6 +1,7 @@
 import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { record } from "../../lib/record";
 import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
+import { compareText } from "../../merge/priority.js";
 
 /**
  * A field is its frames and the order they arrived in. Nothing materialized is stored: the value
@@ -83,7 +84,7 @@ const mergeValue = (json: unknown): MergeValue => {
     .map(([key, value]) => ({ key, value: mergeValue(value) }))
     // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
     // the order the client's own map gives it.
-    .sort((left, right) => compareBytes(encoder.encode(left.key), encoder.encode(right.key)));
+    .sort((left, right) => compareText(left.key, right.key));
   return { kind: "object", entries };
 };
 
@@ -187,7 +188,7 @@ const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | n
   const fields = record(seed);
   if (fields === undefined) return null;
   return Object.entries(fields)
-    .sort(([left], [right]) => compareBytes(encoder.encode(left), encoder.encode(right)))
+    .sort(([left], [right]) => compareText(left, right))
     .map(([key, value]) => ({
       type: "mapAssign",
       address: null,
