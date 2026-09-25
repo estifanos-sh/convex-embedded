@@ -209,7 +209,7 @@ impl Segment {
         base: &str,
         id: u64,
         cache: &Arc<Cache>,
-        entries: impl Iterator<Item = Result<Entry, Error>>,
+        entries: &mut dyn Iterator<Item = Result<Entry, Error>>,
         ranges: Ranges,
     ) -> Result<Self, Error> {
         let file = io.open(&Self::name(base, id))?;

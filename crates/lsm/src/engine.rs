@@ -276,6 +276,71 @@ impl Engine {
         Ok(())
     }
 
+    /// Writes sorted, unique `entries` straight into one segment that becomes the newest, after
+    /// the memtable folds: each byte is written once, not to the log and again at the fold. The
+    /// entries replace what the store held under their keys, and later commits replace them. A
+    /// power cut leaves the store before or after the ingest, and keys out of order land nothing.
+    pub fn ingest(&self, entries: impl IntoIterator<Item = Row>) -> Result<(), Error> {
+        self.ingest_from(&mut entries.into_iter())
+    }
+
+    fn ingest_from(&self, entries: &mut dyn Iterator<Item = Row>) -> Result<(), Error> {
+        let mut state = self.state()?;
+        if !state.memtable.is_empty() {
+            let folded = self.fold(&mut state);
+            if folded == Err(Error::Indeterminate) {
+                state.ended = true;
+            }
+            folded?;
+        }
+        let io = self.io.as_ref();
+        let id = Self::next_segment(&state.manifest);
+        let mut last: Option<Vec<u8>> = None;
+        let mut ordered = entries.map(|(key, value)| {
+            if last.as_ref().is_some_and(|last| *last >= key) {
+                return Err(Error::corrupt("ingest", "keys out of order"));
+            }
+            last = Some(key.clone());
+            Ok((key, Some(value)))
+        });
+        let written = Segment::write(
+            io,
+            &self.name,
+            id,
+            &self.cache,
+            &mut ordered,
+            Ranges::default(),
+        );
+        let segment = match written {
+            Ok(segment) => segment,
+            Err(error) => {
+                io.delete(&Segment::name(&self.name, id)).ok();
+                if error == Error::Indeterminate {
+                    state.ended = true;
+                }
+                return Err(error);
+            }
+        };
+        let next = Manifest {
+            version: state.manifest.version + 1,
+            generation: state.manifest.generation,
+            first: state.manifest.first,
+            segments: std::iter::once(id)
+                .chain(state.manifest.segments.iter().copied())
+                .collect(),
+        };
+        if let Err(error) = state.slots.publish(&next) {
+            state.ended = true;
+            return Err(error);
+        }
+        state.manifest = next;
+        state.segments.insert(0, segment);
+        while let Some(run) = Self::tier(&state.segments) {
+            self.merge(&mut state, run)?;
+        }
+        Ok(())
+    }
+
     /// Makes every commit so far durable.
     pub fn flush(&self) -> Result<(), Error> {
         let mut state = self.state()?;
@@ -352,7 +417,7 @@ impl Engine {
             &self.name,
             id,
             &self.cache,
-            state.memtable.points.iter().map(|(key, place)| {
+            &mut state.memtable.points.iter().map(|(key, place)| {
                 Ok((
                     key.clone(),
                     place
@@ -442,7 +507,7 @@ impl Engine {
             &self.name,
             id,
             &self.cache,
-            merged.filter(|entry| {
+            &mut merged.filter(|entry| {
                 !oldest || entry.as_ref().map_or(true, |(_, value)| value.is_some())
             }),
             ranges,
