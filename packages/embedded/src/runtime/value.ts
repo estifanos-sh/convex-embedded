@@ -106,9 +106,9 @@ export class Value {
   static check(value: unknown): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
-    walk.verify(value, "value", 0);
-    if (walk.aliasable && !walk.views) return value;
-    const copied = Value.clone(value);
+    const copied = walk.visit(value, "value", 0, true);
+    walk.visited(copied);
+    if (copied === value) return copied;
     if (walk.aliasable) Value.freeze(copied);
     return copied;
   }
@@ -133,6 +133,10 @@ export class Value {
    * assignment must never reach the `__proto__` accessor and replace the object's prototype.
    */
   static put(target: Record<string, unknown>, key: string, entry: unknown): void {
+    if (key !== "__proto__") {
+      target[key] = entry;
+      return;
+    }
     Object.defineProperty(target, key, {
       value: entry,
       writable: true,
@@ -194,7 +198,11 @@ export class Value {
 
   /** Replaces Convex's tagged JSON encodings inside a stored document with their values, in place. */
   static revive(doc: Record<string, unknown>): void {
-    for (const key of Object.keys(doc)) Value.put(doc, key, revived(doc[key]));
+    for (const key of Object.keys(doc)) {
+      const entry = doc[key];
+      const next = revived(entry);
+      if (next !== entry) Value.put(doc, key, next);
+    }
   }
 
   static equal(a: unknown, b: unknown): boolean {
@@ -245,7 +253,11 @@ function revived(value: unknown): unknown {
   if (keys.length === 1 && tag.startsWith("$") && (typeof tagged === "string" || tagged === null)) {
     return jsonToConvex({ [tag]: tagged });
   }
-  for (const key of keys) Value.put(fields, key, revived(fields[key]));
+  for (const key of keys) {
+    const entry = fields[key];
+    const next = revived(entry);
+    if (next !== entry) Value.put(fields, key, next);
+  }
   return fields;
 }
 
@@ -256,21 +268,30 @@ class Walk {
   views = false;
 
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
-    if (value === null || value === commitTsPlaceholder) return;
+    this.visit(value, path, depth, false);
+  }
+
+  /**
+   * Checks the tree and, when `copy` is set, returns what a caller may hold: every subtree frozen
+   * throughout and free of binary and views as it is, since no one can change it, and a copy of
+   * the rest. Sharing is what keeps a result of stored rows from costing a copy of every row.
+   */
+  visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
+    if (value === null || value === commitTsPlaceholder) return value;
     switch (typeof value) {
       case "string":
         if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {
           throw new Error(`${path}: string is not valid Unicode (contains an unpaired surrogate).`);
         }
-        return;
+        return value;
       case "boolean":
       case "number":
-        return;
+        return value;
       case "bigint":
         if (value < MIN_INT64 || value > MAX_INT64) {
           throw new Error(`${path}: BigInt ${value} does not fit into a 64-bit signed integer.`);
         }
-        return;
+        return value;
       case "object":
         break;
       default:
@@ -281,33 +302,66 @@ class Walk {
     }
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
       this.aliasable = false;
-      return;
+      return copy ? Value.clone(value) : value;
     }
-    if (Reflect.get(value, Value.view) === true) this.views = true;
-    if (!Object.isFrozen(value)) this.aliasable = false;
+    const view = Reflect.get(value, Value.view) === true;
+    if (view) this.views = true;
+    const frozen = Object.isFrozen(value);
+    if (!frozen) this.aliasable = false;
+    const shared = frozen && !view;
     if (Array.isArray(value)) {
       if (value.length > MAX_ARRAY_LENGTH) {
         throw new Error(
           `${path}: array has ${value.length} values, exceeding the maximum ${MAX_ARRAY_LENGTH}.`,
         );
       }
-      value.forEach((entry, index) => {
+      let out: unknown[] | undefined =
+        copy && !shared ? Array.from({ length: value.length }) : undefined;
+      for (let index = 0; index < value.length; index += 1) {
+        const entry: unknown = value[index];
         if (entry === undefined) throw new Error(`undefined array element at ${path}[${index}]`);
-        this.verify(entry, `${path}[${index}]`, depth + 1);
-      });
-      return;
+        const next = this.visit(entry, `${path}[${index}]`, depth + 1, copy);
+        if (out === undefined && next !== entry) out = value.slice(0, index);
+        if (out !== undefined) out[index] = next;
+      }
+      return out ?? value;
     }
     const fields = Value.plain(value);
     if (!fields) throw new Error(`${path} must be a plain Convex object`);
+    const keys = Object.keys(fields);
+    let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
     let count = 0;
-    for (const [key, entry] of Object.entries(fields)) {
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index] as string;
+      const entry = fields[key];
       if (entry === undefined) continue;
       fieldName(key, path);
       if ((count += 1) > MAX_OBJECT_FIELDS) {
         throw new Error(`${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`);
       }
-      this.verify(entry, `${path}.${key}`, depth + 1);
+      const next = this.visit(entry, `${path}.${key}`, depth + 1, copy);
+      if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
+      if (out !== undefined) Value.put(out, key, next);
     }
+    return out ?? value;
+  }
+
+  /** What {@link visit} returned is a Convex value: the walk that built it checked every node. */
+  visited(_value: unknown): asserts _value is ConvexValue {}
+
+  /** A fresh object holding the fields before `end`, as a shared object held them. */
+  private prefix(
+    fields: Record<string, unknown>,
+    keys: readonly string[],
+    end: number,
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (let index = 0; index < end; index += 1) {
+      const key = keys[index] as string;
+      const entry = fields[key];
+      if (entry !== undefined) Value.put(out, key, entry);
+    }
+    return out;
   }
 
   freeze(value: unknown): number {

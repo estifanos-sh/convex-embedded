@@ -76,6 +76,39 @@ describe("normalized copies", () => {
     expect(frozen.shareable).toBe(false);
     expect(Value.check(holder)).not.toBe(holder);
   });
+
+  /**
+   * A query returns a fresh envelope around rows the store already froze. Copying costs what
+   * the caller could otherwise mutate: the envelope, never the frozen rows inside it.
+   */
+  test("an unfrozen envelope around frozen rows copies only the envelope", () => {
+    const rows = Array.from({ length: 3 }, (_, index) => ({ body: `row ${index}`, tags: ["a"] }));
+    Value.freeze(rows[0]);
+    Value.freeze(rows[1]);
+    const binary = { blob: new Uint8Array([1]).buffer, body: "b" };
+    Value.freeze(binary);
+    const envelope = { page: [...rows, binary], isDone: false };
+    const copied = Value.check(envelope) as { page: Record<string, unknown>[] };
+
+    expect(copied).not.toBe(envelope);
+    expect(copied.page).not.toBe(envelope.page);
+    expect(copied.page[0]).toBe(rows[0]);
+    expect(copied.page[1]).toBe(rows[1]);
+    expect(copied.page[2]).not.toBe(rows[2]);
+    expect(copied.page[3]).not.toBe(binary);
+    expect(copied.page[3]?.["blob"]).not.toBe(binary.blob);
+    expect(Value.equal(copied, envelope)).toBe(true);
+  });
+
+  test("a frozen row holding an unfrozen subtree is copied down to it", () => {
+    const inner = { body: "a" };
+    const row = Object.freeze({ inner, label: Object.freeze({ name: "x" }) });
+    const copied = Value.check({ row }) as { row: typeof row };
+
+    expect(copied.row).not.toBe(row);
+    expect(copied.row.inner).not.toBe(inner);
+    expect(copied.row.label).toBe(row.label);
+  });
 });
 
 describe("value equality", () => {
