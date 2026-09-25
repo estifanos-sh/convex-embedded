@@ -274,7 +274,7 @@ const listMergeDocuments = makeFunctionReference<
 
 const pagedSchema = defineEmbeddedSchema({
   documents: replicatedTable({
-    body: e.doc(v.object({ body: v.optional(v.any()) }), { storage: "paged" }),
+    body: e.doc(v.object({ body: v.any().optional() }), { storage: "paged" }),
     title: v.string(),
   }),
 });

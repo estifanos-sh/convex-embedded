@@ -54,7 +54,9 @@
     "packages/embedded/tests/browser/harness/paged-{probe,workers}.ts",
     "packages/embedded/tests/browser/paged/convex/**/*.ts",
     "packages/embedded/tests/testkit/scratch.setup.ts",
-    "packages/embedded/tests/vite.config.ts"
+    "packages/embedded/tests/vite.config.ts",
+    "tools/src/tool/**/*.mts",
+    "tools/src/tool/suite/expo-app/App.js"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {

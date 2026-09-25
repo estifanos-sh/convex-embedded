@@ -13,6 +13,7 @@ use super::{
 };
 use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
+use base64::Engine as _;
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -799,7 +800,7 @@ impl Txn<'_> {
             let payload = self.merge_effect_payload_read(effect)?;
             effect.insert(
                 "payload".to_owned(),
-                serde_json::json!({ "$bytes": base64::encode(payload) }),
+                serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(payload) }),
             );
         }
         for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
@@ -810,7 +811,7 @@ impl Txn<'_> {
                 let bytes = self.revision_checkpoint_blob_read(snapshot)?;
                 snapshot.insert(
                     "bytes".to_owned(),
-                    serde_json::json!({ "$bytes": base64::encode(bytes) }),
+                    serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(bytes) }),
                 );
                 snapshot.remove("blobKey");
             }

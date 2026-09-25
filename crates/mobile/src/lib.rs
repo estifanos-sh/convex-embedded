@@ -19,6 +19,7 @@ pub use ffi::{
     cem_request, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
 };
 
+use base64::Engine as _;
 use std::collections::BTreeMap;
 
 use storage::FieldAt;
@@ -730,7 +731,7 @@ fn commit_result(value: CommitResult, include_changes: bool) -> serde_json::Valu
             "rowId": op.row_id,
             "field": op.field,
             "kind": op.kind.as_wire(),
-            "payload": base64::encode(op.payload),
+            "payload": base64::engine::general_purpose::STANDARD.encode(op.payload),
             "hash": op.hash,
             "intentJson": op.intent.to_string(),
         })).collect::<Vec<_>>(),
@@ -801,15 +802,15 @@ fn origin_page_json(page: &storage::OriginPage) -> BridgeResult<String> {
         "records": page.records.iter().map(|record| serde_json::json!({
             "identityKey": record.identity_key,
             "kind": record.kind,
-            "recordKey": base64::encode(&record.record_key),
+            "recordKey": base64::engine::general_purpose::STANDARD.encode(&record.record_key),
             "flags": record.flags,
-            "payload": base64::encode(&record.payload),
-            "payloadHash": base64::encode(&record.payload_hash),
+            "payload": base64::engine::general_purpose::STANDARD.encode(&record.payload),
+            "payloadHash": base64::engine::general_purpose::STANDARD.encode(&record.payload_hash),
         })).collect::<Vec<_>>(),
         "cursor": page.cursor.as_ref().map(|cursor| serde_json::json!({
             "identityKey": cursor.identity_key,
             "kind": cursor.kind,
-            "recordKey": base64::encode(&cursor.record_key),
+            "recordKey": base64::engine::general_purpose::STANDARD.encode(&cursor.record_key),
         })),
     }))?)
 }
@@ -838,7 +839,9 @@ fn origin_json_i64(value: &serde_json::Value, field: &str) -> BridgeResult<i64> 
 }
 
 fn origin_base64_decode(value: &str) -> BridgeResult<Vec<u8>> {
-    base64::decode(value).map_err(|error| BridgeError::Protocol(error.to_string()))
+    base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map_err(|error| BridgeError::Protocol(error.to_string()))
 }
 
 #[cfg(test)]

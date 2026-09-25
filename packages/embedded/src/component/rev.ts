@@ -15,9 +15,9 @@ export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
 const row = {
   table: v.string(),
   rowId: v.string(),
-  value: v.optional(v.any()),
+  value: v.any().optional(),
   deleted: v.boolean(),
-  snapshots: v.optional(v.array(snapshotValidator)),
+  snapshots: v.array(snapshotValidator).optional(),
 };
 const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
 
@@ -26,7 +26,7 @@ const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt
  * savepoint that carries its snapshots or its replay identity is recorded as given.
  */
 export const create = mutation({
-  args: { ...row, replay: v.optional(replay) },
+  args: { ...row, replay: replay.optional() },
   returns: revisionValidator,
   handler: (ctx, args) =>
     new Revisions(ctx).create({

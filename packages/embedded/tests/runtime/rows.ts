@@ -13,15 +13,15 @@ import { text } from "../testkit/value";
 const schema = defineSchema({
   notes: defineTable({
     title: v.string(),
-    draft: v.optional(v.string()),
-    count: v.optional(v.int64()),
+    draft: v.string().optional(),
+    count: v.int64().optional(),
   }).index("by_title", ["title"]),
 });
 const { mutation, query } =
   defineFunctions<DataModelFromSchemaDefinition<typeof schema>>().replicated;
 const notes = {
   add: mutation({
-    args: { title: v.string(), draft: v.optional(v.string()) },
+    args: { title: v.string(), draft: v.string().optional() },
     handler: (ctx, args) => ctx.db.insert("notes", args),
   }),
   get: query({

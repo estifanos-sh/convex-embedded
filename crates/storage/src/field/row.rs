@@ -9,6 +9,7 @@
 //! Collaborative values live only in their field causal log (`merge/field.rs`). The row snapshot
 //! retains ordinary fields; read/restore overlays merge values at its boundary.
 
+use base64::Engine as _;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 
@@ -259,11 +260,13 @@ fn decode_f64_base64(value: &str) -> Result<f64, StorageError> {
 }
 
 fn decode_base64_8(value: &str, expected: &'static str) -> Result<[u8; 8], StorageError> {
-    let bytes = base64::decode(value).map_err(|e| StorageError::Decode {
-        expected,
-        index: 0,
-        got: e.to_string(),
-    })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map_err(|e| StorageError::Decode {
+            expected,
+            index: 0,
+            got: e.to_string(),
+        })?;
     bytes
         .try_into()
         .map_err(|bytes: Vec<u8>| StorageError::Decode {

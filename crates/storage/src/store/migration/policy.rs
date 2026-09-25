@@ -3,6 +3,7 @@ use crate::store::{
     origin_hash, origin_key, sql, text_value, OriginCursor, OriginKind, OriginRecord, StorageError,
     Txn, Value, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
+use base64::Engine as _;
 
 #[derive(Default)]
 pub(crate) struct QueuePolicyCursor {
@@ -57,9 +58,9 @@ impl Txn<'_> {
             "priorPayload": if discard {
                 serde_json::Value::Null
             } else {
-                serde_json::Value::String(base64::encode(&record.payload))
+                serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&record.payload))
             },
-            "priorPayloadHash": base64::encode(&record.payload_hash),
+            "priorPayloadHash": base64::engine::general_purpose::STANDARD.encode(&record.payload_hash),
         }))
         .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);

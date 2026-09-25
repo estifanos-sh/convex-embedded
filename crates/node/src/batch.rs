@@ -1,5 +1,6 @@
 //! Reads and writes as JavaScript hands them over, and a commit as it comes back.
 
+use base64::Engine as _;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use storage::{
@@ -666,7 +667,7 @@ impl JsMergeWireOp {
             field: op.field,
             kind: op.kind.as_wire().to_owned(),
             paged: op.paged,
-            payload: base64::encode(&op.payload),
+            payload: base64::engine::general_purpose::STANDARD.encode(&op.payload),
             hash: op.hash,
             intent_json: op.intent.to_string(),
         }

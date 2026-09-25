@@ -49,7 +49,7 @@ export const benchSchema = defineEmbeddedSchema({
     channel: v.string(),
     body: v.string(),
     sequence: v.number(),
-    updated: v.optional(v.number()),
+    updated: v.number().optional(),
   })
     .index("by_channel", ["channel"])
     .index("by_channel_and_sequence", ["channel", "sequence"]),

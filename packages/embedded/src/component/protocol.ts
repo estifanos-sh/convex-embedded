@@ -49,7 +49,7 @@ const arenaFold = v.union(
   v.object({
     build: v.string(),
     groups: v.string(),
-    values: v.optional(v.string()),
+    values: v.string().optional(),
     causal: v.string(),
     count: v.number(),
     pages: v.array(v.object({ digest: v.string(), bytes: v.bytes() })),
@@ -75,7 +75,7 @@ export const hold = mutation({
     fieldId: v.id("fields"),
     epoch: v.number(),
     reason: retentionReasonValidator,
-    checkpointId: v.optional(v.id("checkpoints")),
+    checkpointId: v.id("checkpoints").optional(),
     ttlMs: v.number(),
   },
   returns: v.id("holds"),
@@ -159,7 +159,7 @@ export const materialize = query({
 });
 
 export const progress = mutation({
-  args: { replicaId: v.string(), consumedSeq: v.int64(), identity: v.optional(v.string()) },
+  args: { replicaId: v.string(), consumedSeq: v.int64(), identity: v.string().optional() },
   returns: v.null(),
   handler: async (ctx, args) => {
     await new Ledger(ctx).progress(args.identity, args.replicaId, undefined, args.consumedSeq);

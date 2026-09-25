@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { replicated } from "./embedded";
 
 const metadataValidator = v.object({
-  contentType: v.optional(v.string()),
+  contentType: v.string().optional(),
   size: v.number(),
 });
 

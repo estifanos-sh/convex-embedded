@@ -59,11 +59,11 @@ const appSchema = defineSchema({
   messages: defineTable({
     channel: v.string(),
     body: v.string(),
-    meta: v.optional(v.any()),
-    bytes: v.optional(v.bytes()),
+    meta: v.any().optional(),
+    bytes: v.bytes().optional(),
   }).index("by_channel", ["channel"]),
   tags: defineTable({
-    category: v.optional(v.union(v.string(), v.null())),
+    category: v.union(v.string(), v.null()).optional(),
     name: v.string(),
   }).index("by_category", ["category"]),
   stamps: defineTable({
@@ -162,9 +162,9 @@ const messages = {
         _creationTime: v.number(),
         _id: v.id("messages"),
         body: v.string(),
-        bytes: v.optional(v.bytes()),
+        bytes: v.bytes().optional(),
         channel: v.string(),
-        meta: v.optional(v.any()),
+        meta: v.any().optional(),
       }),
     ),
     handler: (ctx) => ctx.db.query("messages").collect(),
@@ -641,7 +641,7 @@ async function textFieldFixture(name: string): Promise<Runner> {
         id: v.id("docs"),
         splices: v.array(
           v.object({
-            base: v.optional(v.string()),
+            base: v.string().optional(),
             delete: v.number(),
             index: v.number(),
             insert: v.string(),
@@ -1670,7 +1670,7 @@ describe("runtime", () => {
         handler: (ctx) => ctx.db.insert("docs", { body: "hello", title: "t" }),
       }),
       splice: mergeMutation({
-        args: { id: v.id("docs"), base: v.optional(v.string()) },
+        args: { id: v.id("docs"), base: v.string().optional() },
         handler: (ctx, args) =>
           ctx.db.text.splice("docs", args.id, "body", {
             delete: 0,
@@ -2132,7 +2132,7 @@ describe("runtime", () => {
     const conversionSchema = defineSchema({
       docs: defineTable({
         legacyBody: v.string(),
-        body: v.optional(e.text()),
+        body: e.text().optional(),
       }),
     });
     type ConversionDataModel = DataModelFromSchemaDefinition<typeof conversionSchema>;
@@ -2224,7 +2224,7 @@ describe("runtime", () => {
 
   test("a patch of a row whose optional merge field is absent keeps the field absent", async () => {
     const optionalSchema = defineSchema({
-      docs: defineTable({ title: v.string(), votes: v.optional(e.count()) }),
+      docs: defineTable({ title: v.string(), votes: e.count().optional() }),
     });
     type OptionalDataModel = DataModelFromSchemaDefinition<typeof optionalSchema>;
     const { mutation: optionalMutation, query: optionalQuery } =

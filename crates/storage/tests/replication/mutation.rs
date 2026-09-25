@@ -2,6 +2,7 @@
 //! through `storage::testkit`. Run with `--features testkit`.
 
 use crate::support;
+use base64::Engine as _;
 use storage::*;
 use support::*;
 
@@ -244,7 +245,7 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
         .unwrap();
     let result: serde_json::Value =
         serde_json::from_str(record.result.as_deref().unwrap()).unwrap();
-    let encoded = base64::encode(timestamp.to_le_bytes());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(timestamp.to_le_bytes());
     assert_eq!(result["first"]["$integer"], encoded);
     assert_eq!(result["second"]["$integer"], encoded);
 

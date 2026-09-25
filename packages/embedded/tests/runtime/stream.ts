@@ -13,12 +13,12 @@ import { Scratch } from "../testkit/scratch";
 
 const appSchema = defineSchema({
   items: defineTable({
-    flag: v.optional(v.union(v.null(), v.string())),
+    flag: v.union(v.null(), v.string()).optional(),
     n: v.number(),
   }).index("by_flag", ["flag"]),
   ranged: defineTable({
     label: v.string(),
-    x: v.optional(v.union(v.null(), v.number())),
+    x: v.union(v.null(), v.number()).optional(),
   }).index("by_x", ["x"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
@@ -27,7 +27,7 @@ const { query, mutation } = defineFunctions<DataModel>().replicated;
 const items = {
   seed: mutation({
     args: {
-      rows: v.array(v.object({ flag: v.optional(v.union(v.null(), v.string())), n: v.number() })),
+      rows: v.array(v.object({ flag: v.union(v.null(), v.string()).optional(), n: v.number() })),
     },
     handler: async (ctx, args) => {
       for (const row of args.rows) {
@@ -50,7 +50,7 @@ const items = {
   paginateByFlag: query({
     args: {
       cursor: v.union(v.string(), v.null()),
-      endCursor: v.optional(v.union(v.string(), v.null())),
+      endCursor: v.union(v.string(), v.null()).optional(),
       numItems: v.number(),
     },
     handler: (ctx, args) =>

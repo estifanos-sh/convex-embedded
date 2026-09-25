@@ -573,14 +573,14 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
         ? [
             [
               fieldName,
-              v.optional(
-                v.object({
+              v
+                .object({
                   field: v.string(),
                   kind: v.literal("docField"),
                   rowId: v.string(),
                   table: v.string(),
-                }),
-              ),
+                })
+                .optional(),
             ],
           ]
         : [];

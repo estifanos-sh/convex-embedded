@@ -40,7 +40,7 @@ import {
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
     owner: v.string(),
-    secret: e.remote(v.optional(v.string())),
+    secret: e.remote(v.string().optional()),
     title: v.string(),
     body: e.text(),
   })
@@ -456,7 +456,7 @@ describe("server surface", () => {
   test("returns paged addresses without materializing or subscribing an ordinary row query", async () => {
     const pagedSchema = defineEmbeddedSchema({
       documents: replicatedTable({
-        body: e.doc(v.object({ title: v.optional(v.string()) }), { storage: "paged" }),
+        body: e.doc(v.object({ title: v.string().optional() }), { storage: "paged" }),
         owner: v.string(),
       }),
     });

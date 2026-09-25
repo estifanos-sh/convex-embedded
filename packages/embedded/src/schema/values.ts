@@ -52,10 +52,12 @@ type PagedFieldValidator<Projection extends Value> = VObject<
 
 type PagedEmbeddedValue<T extends GenericValidator> = EmbeddedValue<T, "replicated", true> & {
   readonly asOptional: never;
+  readonly optional: never;
 };
 
-// Convex keeps `asOptional` off the declared surface, like `json`; the wrapper re-stamps the
-// optional copy so the annotation survives `v.optional`-style use.
+// `optional()` and Convex's undeclared `asOptional` (what `v.optional` calls, and which calls
+// `optional()`) both build the optional copy; the wrapper re-stamps it through the original
+// `optional` so the annotation survives either spelling.
 function annotate<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   validator: T,
   meta: Meta,
@@ -64,15 +66,15 @@ function annotate<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   if (fieldMeta.decode(validator) !== undefined) {
     throw new Error("embedded field annotations cannot be combined");
   }
-  const asOptional: unknown = Reflect.get(validator, "asOptional");
-  if (typeof asOptional !== "function") throw new Error("validator has no asOptional");
-  Object.defineProperty(validator, "asOptional", {
-    value: allowOptional
-      ? () => annotate(asOptional.call(validator), meta)
-      : () => {
-          throw new Error("paged document fields cannot be optional");
-        },
-  });
+  const base: unknown = Reflect.get(validator, "optional");
+  if (typeof base !== "function") throw new Error("validator has no optional");
+  const optional = allowOptional
+    ? () => annotate(base.call(validator), meta)
+    : () => {
+        throw new Error("paged document fields cannot be optional");
+      };
+  Object.defineProperty(validator, "asOptional", { value: optional });
+  Object.defineProperty(validator, "optional", { value: optional });
   Object.freeze(meta);
   return fieldMeta.write(validator, meta);
 }

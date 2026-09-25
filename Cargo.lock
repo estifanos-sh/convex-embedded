@@ -1378,7 +1378,7 @@ name = "mobile"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "base64 0.13.1",
+ "base64 0.22.1",
  "convex",
  "jni",
  "remote",
@@ -1454,7 +1454,7 @@ name = "node"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "base64 0.13.1",
+ "base64 0.22.1",
  "convex",
  "convex_sync_types",
  "futures-util",
@@ -1875,7 +1875,7 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "base64 0.13.1",
+ "base64 0.22.1",
  "convex",
  "convex_sync_types",
  "futures-util",
@@ -2275,7 +2275,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "storage"
 version = "0.0.0"
 dependencies = [
- "base64 0.13.1",
+ "base64 0.22.1",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",

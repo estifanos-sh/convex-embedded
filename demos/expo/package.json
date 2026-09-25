@@ -25,23 +25,23 @@
     "convex": "catalog:",
     "expo": "catalog:",
     "expo-crypto": "catalog:",
-    "expo-dev-client": "~6.0.20",
-    "expo-haptics": "~15.0.8",
-    "expo-router": "~6.0.23",
-    "expo-status-bar": "~3.0.9",
-    "react": "19.1.0",
-    "react-dom": "19.1.0",
+    "expo-dev-client": "catalog:",
+    "expo-haptics": "catalog:",
+    "expo-router": "catalog:",
+    "expo-status-bar": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "react-native": "catalog:",
-    "react-native-safe-area-context": "~5.6.0",
-    "react-native-screens": "~4.16.0",
-    "react-native-web": "~0.21.0"
+    "react-native-safe-area-context": "catalog:",
+    "react-native-screens": "catalog:",
+    "react-native-web": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/react": "~19.1.0",
+    "@types/react": "catalog:",
     "@types/react-test-renderer": "catalog:",
     "react-test-renderer": "catalog:",
-    "tsx": "^4.20.6",
+    "tsx": "catalog:",
     "typescript": "catalog:"
   }
 }

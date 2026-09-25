@@ -12,20 +12,20 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-anyhow = "1"
-base64 = "0.13"
-convex = { version = "=0.10.4", default-features = false }
-convex_sync_types = "=0.10.4"
-futures-util = "0.3"
-napi = { version = "2", features = ["napi6", "async", "serde-json"] }
-napi-derive = "2"
-remote = { path = "../remote" }
-serde_json = "1"
-merge = { path = "../merge", optional = true }
-storage = { path = "../storage" }
-tokio = { version = "1", default-features = false, features = ["sync"] }
-testkit = { path = "../testkit", optional = true }
-mobile = { path = "../mobile", optional = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+convex = { workspace = true }
+convex_sync_types = { workspace = true }
+futures-util = { workspace = true }
+napi = { workspace = true, features = ["napi6", "async", "serde-json"] }
+napi-derive = { workspace = true }
+remote = { workspace = true }
+serde_json = { workspace = true }
+merge = { workspace = true, optional = true }
+storage = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+testkit = { workspace = true, optional = true }
+mobile = { workspace = true, optional = true }
 
 [features]
 # Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
@@ -41,10 +41,10 @@ testkit = [
 ]
 
 [build-dependencies]
-napi-build = "2"
+napi-build = { workspace = true }
 
 [dev-dependencies]
-hegeltest = "=0.47.0"
+hegeltest = { workspace = true }
 # The crate's own tests reach its converters through its testkit.
 node = { path = ".", features = ["testkit"] }
-storage = { path = "../storage", features = ["testkit"] }
+storage = { workspace = true, features = ["testkit"] }

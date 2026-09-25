@@ -15,47 +15,42 @@ doctest = false
 testkit = []
 
 [dependencies]
-base64 = "0.13"
-imbl = "7"
-merge = { path = "../merge" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.10"
+base64 = { workspace = true }
+imbl = { workspace = true }
+merge = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { workspace = true }
 # `uuid` is required because `vendor/turso-core/incremental/dbsp.rs` builds its 128-bit operator id
 # on `uuid::Uuid` (v5) with no cfg. Measured cost in the browser artifact: 5,062 bytes. We own that
 # file, so this is removable; it needs a SHA-1 replacement for `Uuid::new_v5`.
-turso_core = { version = "0.7", default-features = false, features = [
-  "conn_raw_api",
-  "fs",
-  "json",
-  "uuid",
-] }
-thiserror = "2"
-rustc-hash = "2"
-uuid = { version = "1", features = ["v4"] }
+turso_core = { workspace = true, features = ["conn_raw_api", "fs", "json", "uuid"] }
+thiserror = { workspace = true }
+rustc-hash = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser artifact targets wasm32-wasip1-threads, where getrandom uses the WASI `random_get`
 # backend and the `js` / `wasm_js` features are no-ops. Measured: deleting all three lines still
 # links, still imports exactly `random_get`, and changes the artifact by +731 bytes (noise).
 # They are retained only so a future wasm32-unknown-unknown build of this crate keeps a backend.
-getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
-getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
-uuid = { version = "1", features = ["rng-getrandom"] }
+getrandom02 = { workspace = true, features = ["js"] }
+getrandom03 = { workspace = true, features = ["wasm_js"] }
+getrandom04 = { workspace = true, features = ["wasm_js"] }
+uuid = { workspace = true, features = ["rng-getrandom"] }
 
 [dev-dependencies]
-hegeltest = "=0.47.0"
+hegeltest = { workspace = true }
 # Test-only: the merge engine's work counters, for cost gates in this crate's own tests, and the
 # drawn histories its laws read.
-merge = { path = "../merge", features = ["testkit"] }
-testkit = { path = "../testkit" }
+merge = { workspace = true, features = ["testkit"] }
+testkit = { workspace = true }
 # The crate's own tests take their store paths from its testkit.
 storage = { path = ".", features = ["testkit"] }
 # Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown;
 # integrity_check certifies crash images.
 # Dev-dependency features are not unified into the shipped cdylib build (resolver = "2").
-turso_core = { version = "0.7", default-features = false, features = [
+turso_core = { workspace = true, features = [
   "fs",
   "json",
   "uuid",
@@ -65,6 +60,6 @@ turso_core = { version = "0.7", default-features = false, features = [
   "test_helper",
   "integrity-check",
 ] }
-proptest = "1.11"
-insta = "1.48.0"
+proptest = { workspace = true }
+insta = { workspace = true }
 

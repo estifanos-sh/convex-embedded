@@ -4,6 +4,7 @@ use super::{
     MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob,
     Sha256, StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
 };
+use base64::Engine as _;
 
 impl Txn<'_> {
     pub(super) fn origin_write(
@@ -166,8 +167,8 @@ impl Txn<'_> {
                 "args": entry.args,
                 "schemaHash": entry.schema_hash,
                 "moduleHash": entry.module_hash,
-                "skeleton": base64::encode(&entry.skeleton),
-                "paths": base64::encode(&entry.paths),
+                "skeleton": base64::engine::general_purpose::STANDARD.encode(&entry.skeleton),
+                "paths": base64::engine::general_purpose::STANDARD.encode(&entry.paths),
                 "skeletonHash": entry.skeleton_hash,
                 "clock": entry.clock,
             }),
@@ -212,9 +213,9 @@ impl Txn<'_> {
                 "subscription": subscription,
                 "cursor": cursor,
                 "resultKey": result_key,
-                "resultHash": result_hash.map(base64::encode),
-                "resultProjectionHash": result_projection_hash.map(base64::encode),
-                "stateHash": base64::encode(state_hash),
+                "resultHash": result_hash.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                "resultProjectionHash": result_projection_hash.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                "stateHash": base64::engine::general_purpose::STANDARD.encode(state_hash),
                 "updatedTime": now_ms,
             }),
         )
@@ -232,7 +233,7 @@ impl Txn<'_> {
                 "id": write.id,
                 "data": write.data,
                 "columns": write.cols.iter().map(|(name, value)| {
-                    serde_json::json!([name, base64::encode(value.encode_key())])
+                    serde_json::json!([name, base64::engine::general_purpose::STANDARD.encode(value.encode_key())])
                 }).collect::<Vec<_>>(),
                 "creationTime": write.creation_time,
             }),
@@ -322,7 +323,7 @@ impl Txn<'_> {
                 "source": input.metadata.source,
                 "createdTime": input.metadata.created_time,
                 "updatedTime": input.metadata.updated_time,
-                "bytesHash": base64::encode(bytes_hash),
+                "bytesHash": base64::engine::general_purpose::STANDARD.encode(bytes_hash),
             }),
         )
     }

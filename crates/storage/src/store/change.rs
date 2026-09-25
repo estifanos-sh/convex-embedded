@@ -1273,6 +1273,7 @@ impl Txn<'_> {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use merge::change::{ChangeOrigin, OrdinaryKindTag, OrdinaryOrigin, OriginSource};
     use merge::protocol::CanonicalValue;
     use merge::{AuthoredOperation, GroupHeader};
@@ -1893,7 +1894,8 @@ mod tests {
         .expect("tokenize page");
         let item = serde_json::to_value(encoded).expect("page JSON");
         let width = |value: &serde_json::Value| {
-            base64::decode(value.as_str().expect("identity bytes are base64 text"))
+            base64::engine::general_purpose::STANDARD
+                .decode(value.as_str().expect("identity bytes are base64 text"))
                 .expect("identity bytes decode")
                 .len()
         };

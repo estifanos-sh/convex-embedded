@@ -22,7 +22,7 @@ const docFieldValidator = v.object({
 });
 
 const textSpliceValidator = v.object({
-  base: v.optional(v.string()),
+  base: v.string().optional(),
   delete: v.number(),
   index: v.number(),
   insert: v.string(),
@@ -53,10 +53,10 @@ export const read = replicated.query({
   merge: { documents: ["title"] },
 
   args: {
-    id: v.optional(v.id("documents")),
-    slug: v.optional(v.string()),
-    limit: v.optional(v.number()),
-    prefix: v.optional(v.string()),
+    id: v.id("documents").optional(),
+    slug: v.string().optional(),
+    limit: v.number().optional(),
+    prefix: v.string().optional(),
   },
   returns: v.array(summaryValidator),
   handler: async (ctx, args) => {
@@ -125,11 +125,11 @@ export const write = replicated.mutation({
   // A title splice is checked against the title it was written over; the body never shapes it.
   merge: { documents: ["title"] },
   args: {
-    id: v.optional(v.id("documents")),
-    slug: v.optional(v.string()),
-    title: v.optional(v.string()),
-    updatedAt: v.optional(v.number()),
-    splices: v.optional(v.array(textSpliceValidator)),
+    id: v.id("documents").optional(),
+    slug: v.string().optional(),
+    title: v.string().optional(),
+    updatedAt: v.number().optional(),
+    splices: v.array(textSpliceValidator).optional(),
   },
   returns: summaryValidator,
   handler: async (ctx, args) => {

@@ -9,6 +9,7 @@
 //! field through this module while the hosted component reads the same groups through that one. A
 //! divergence here is a field that renders one way on the device and another way in the component.
 
+use base64::Engine as _;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 use crate::error::StorageError;
@@ -419,7 +420,7 @@ fn application_float(raw: u64) -> JsonValue {
     if value.is_finite() && raw != (-0.0_f64).to_bits() {
         return JsonNumber::from_f64(value).map_or(JsonValue::Null, JsonValue::Number);
     }
-    json!({ "$float": base64::encode(raw.to_le_bytes()) })
+    json!({ "$float": base64::engine::general_purpose::STANDARD.encode(raw.to_le_bytes()) })
 }
 
 fn unknown_reference(id: &str) -> StorageError {

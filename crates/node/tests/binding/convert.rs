@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use napi::bindgen_prelude::Uint8Array;
 use node::batch::{
     JsBound, JsColValue, JsCountSpec, JsDelete, JsDocWrite, JsLocalFieldDelete, JsLocalFieldWrite,
@@ -347,7 +348,7 @@ fn optional_bytes(value: &serde_json::Value, key: &str) -> Option<Uint8Array> {
         serde_json::Value::Object(marker) => marker
             .get("$bytes")
             .and_then(serde_json::Value::as_str)
-            .map(base64::decode)
+            .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
             .transpose()
             .expect("base64 bytes marker")
             .map(Uint8Array::new),

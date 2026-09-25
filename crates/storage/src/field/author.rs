@@ -24,10 +24,11 @@ pub struct MergeToken {
 /// identities, and an array of numbers costs three characters a byte and a number parse each.
 /// A request may still spell them as an array.
 pub(crate) mod token_bytes {
+    use base64::Engine as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub(crate) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&base64::encode(bytes))
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
@@ -40,7 +41,9 @@ pub(crate) mod token_bytes {
             Bytes(Vec<u8>),
         }
         match Spelling::deserialize(deserializer)? {
-            Spelling::Text(text) => base64::decode(text).map_err(serde::de::Error::custom),
+            Spelling::Text(text) => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(serde::de::Error::custom),
             Spelling::Bytes(bytes) => Ok(bytes),
         }
     }

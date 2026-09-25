@@ -32,7 +32,7 @@ const appSchema = defineSchema({
   messages: defineTable({
     channel: v.string(),
     title: v.string(),
-    body: v.optional(v.string()),
+    body: v.string().optional(),
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;

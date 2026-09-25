@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@convex-dev/migrations": "^0.3.5",
+    "@convex-dev/migrations": "catalog:",
     "@estifanos-sh/convex-embedded": "workspace:*",
-    "convex": "^1.43.0"
+    "convex": "catalog:"
   }
 }

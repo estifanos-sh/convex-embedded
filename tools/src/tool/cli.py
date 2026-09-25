@@ -15,6 +15,7 @@ from tool.commands.release import Release
 from tool.commands.setup import Setup
 from tool.commands.stack import Stack
 from tool.commands.test import Test
+from tool.commands.update import Update
 from tool.commands.validate import Validate
 from tool.core.budget import COMMAND
 from tool.core.commands import Commands
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> None:
         Stack,
         Lane,
         Release,
+        Update,
     )
     argv = sys.argv[1:] if argv is None else argv
     args = commands.parse(argv)

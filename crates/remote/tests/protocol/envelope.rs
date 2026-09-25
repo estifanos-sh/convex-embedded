@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use hegel::generators as gs;
 use serde_json::{json, Value as JsonValue};
 
@@ -45,13 +46,13 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
             "field": word(tc),
             "kind": "text",
             "epoch": tc.draw(gs::integers::<u32>()),
-            "payload": { "$bytes": base64::encode(&payload) },
+            "payload": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&payload) },
             "hash": remote::codec::sha256_hex(&payload),
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": word(tc) },
         }],
         "revisionCheckpoints": [{
             "ordinal": 0, "operation": "create", "table": word(tc), "rowId": word(tc),
-            "snapshots": [{ "field": word(tc), "kind": "text", "bytes": { "$bytes": base64::encode(&payload) }, "hash": word(tc) }],
+            "snapshots": [{ "field": word(tc), "kind": "text", "bytes": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&payload) }, "hash": word(tc) }],
         }],
     })
 }

@@ -17,21 +17,18 @@ doctest = false
 testkit = []
 
 [dependencies]
-anyhow = "1"
-base64 = "0.13"
-convex = { version = "=0.10.4", default-features = false, features = [
-  "native-client",
-  "rustls-tls-webpki-roots",
-] }
-remote = { path = "../remote" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-storage = { path = "../storage" }
-thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync"] }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+convex = { workspace = true, features = ["native-client", "rustls-tls-webpki-roots"] }
+remote = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+storage = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = { version = "0.21", default-features = false }
+jni = { workspace = true }
 
 [dev-dependencies]
-storage = { path = "../storage", features = ["testkit"] }
+storage = { workspace = true, features = ["testkit"] }

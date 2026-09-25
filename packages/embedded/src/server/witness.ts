@@ -28,7 +28,7 @@ const readBoundValidator = v.object({
   field: v.string(),
   value: v.any(),
   inclusive: v.boolean(),
-  commitTs: v.optional(v.literal(true)),
+  commitTs: v.literal(true).optional(),
 });
 
 export const readWitnessValidator = v.union(
@@ -38,7 +38,7 @@ export const readWitnessValidator = v.union(
     rowId: v.string(),
     plainHash: v.string(),
     merge: v.array(
-      v.object({ field: v.string(), epoch: v.number(), cursor: v.optional(v.string()) }),
+      v.object({ field: v.string(), epoch: v.number(), cursor: v.string().optional() }),
     ),
   }),
   v.object({
@@ -46,11 +46,11 @@ export const readWitnessValidator = v.union(
     table: v.string(),
     index: v.string(),
     equality: v.array(
-      v.object({ field: v.string(), value: v.any(), commitTs: v.optional(v.literal(true)) }),
+      v.object({ field: v.string(), value: v.any(), commitTs: v.literal(true).optional() }),
     ),
-    limit: v.optional(v.number()),
-    lower: v.optional(readBoundValidator),
-    upper: v.optional(readBoundValidator),
+    limit: v.number().optional(),
+    lower: readBoundValidator.optional(),
+    upper: readBoundValidator.optional(),
     order: v.union(v.literal("asc"), v.literal("desc")),
     membersHash: v.string(),
   }),

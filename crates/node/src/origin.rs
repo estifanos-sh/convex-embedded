@@ -1,5 +1,6 @@
 //! The origin receiver: the records a migration generation was built from.
 
+use base64::Engine as _;
 use napi::Env;
 use napi_derive::napi;
 use storage::{OriginCursor, OriginPage, StorageError};
@@ -41,15 +42,15 @@ fn origin_page_json(page: &OriginPage) -> Result<String, StorageError> {
         "records": page.records.iter().map(|record| serde_json::json!({
             "identityKey": record.identity_key,
             "kind": record.kind,
-            "recordKey": base64::encode(&record.record_key),
+            "recordKey": base64::engine::general_purpose::STANDARD.encode(&record.record_key),
             "flags": record.flags,
-            "payload": base64::encode(&record.payload),
-            "payloadHash": base64::encode(&record.payload_hash),
+            "payload": base64::engine::general_purpose::STANDARD.encode(&record.payload),
+            "payloadHash": base64::engine::general_purpose::STANDARD.encode(&record.payload_hash),
         })).collect::<Vec<_>>(),
         "cursor": page.cursor.as_ref().map(|cursor| serde_json::json!({
             "identityKey": cursor.identity_key,
             "kind": cursor.kind,
-            "recordKey": base64::encode(&cursor.record_key),
+            "recordKey": base64::engine::general_purpose::STANDARD.encode(&cursor.record_key),
         })),
     }))
     .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
@@ -61,7 +62,8 @@ fn origin_cursor_from_json(json: &str) -> napi::Result<OriginCursor> {
     Ok(OriginCursor {
         identity_key: json_string(&value, "identityKey")?,
         kind: json_i64(&value, "kind")?,
-        record_key: base64::decode(json_str(&value, "recordKey")?)
+        record_key: base64::engine::general_purpose::STANDARD
+            .decode(json_str(&value, "recordKey")?)
             .map_err(|error| napi::Error::from_reason(error.to_string()))?,
     })
 }

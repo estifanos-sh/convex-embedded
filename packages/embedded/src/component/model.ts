@@ -35,8 +35,8 @@ export const rowInputValidator = v.object({
   mergeFields: v.array(v.string()),
   /** The kind of each `mergeFields` entry, in order, so a field with no history still names one. */
   mergeKinds: v.array(mergeKindValidator),
-  disclosedFields: v.optional(v.array(v.string())),
-  openedFields: v.optional(v.array(v.string())),
+  disclosedFields: v.array(v.string()).optional(),
+  openedFields: v.array(v.string()).optional(),
 });
 
 export const snapshotValidator = v.object({
@@ -58,7 +58,7 @@ export const mergeCheckpointManifestValidator = v.object({
   epoch: v.number(),
   bytes: v.number(),
   hash: v.string(),
-  throughCursor: v.optional(v.string()),
+  throughCursor: v.string().optional(),
 });
 
 /**
@@ -75,12 +75,12 @@ export const pullMergeValidator = v.object({
   kind: mergeKindValidator,
   epoch: v.number(),
   lineage: v.string(),
-  lazy: v.optional(v.literal(true)),
-  checkpoint: v.optional(mergeCheckpointManifestValidator),
-  latestCursor: v.optional(v.string()),
-  recent: v.optional(
-    v.object({ after: v.union(v.string(), v.null()), effects: v.array(effectWireValidator) }),
-  ),
+  lazy: v.literal(true).optional(),
+  checkpoint: mergeCheckpointManifestValidator.optional(),
+  latestCursor: v.string().optional(),
+  recent: v
+    .object({ after: v.union(v.string(), v.null()), effects: v.array(effectWireValidator) })
+    .optional(),
 });
 
 export const mergeEffectValidator = v.object({
@@ -99,13 +99,13 @@ export const mergeEffectValidator = v.object({
       index: v.number(),
       delete: v.number(),
       insert: v.string(),
-      seed: v.optional(v.string()),
+      seed: v.string().optional(),
     }),
-    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+    v.object({ op: v.literal("add"), delta: v.number(), seed: v.string().optional() }),
     v.object({
       op: v.union(v.literal("add"), v.literal("delete")),
       value: v.any(),
-      seed: v.optional(v.string()),
+      seed: v.string().optional(),
     }),
     v.object({ op: v.literal("merge"), updateHash: v.string() }),
     v.object({ op: v.literal("initialize"), value: v.any() }),
@@ -158,7 +158,7 @@ export const collectedValidator = v.object({
     v.object({
       epoch: v.number(),
       reason: retentionReasonValidator,
-      checkpointId: v.optional(v.id("checkpoints")),
+      checkpointId: v.id("checkpoints").optional(),
     }),
   ),
 });
@@ -183,7 +183,7 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
     v.object({
       ...fields,
       outcome: v.literal("conflict"),
-      error: v.object({ code: v.literal("EMBEDDED_CONFLICT"), reason: v.optional(v.string()) }),
+      error: v.object({ code: v.literal("EMBEDDED_CONFLICT"), reason: v.string().optional() }),
     }),
     v.object({
       ...fields,
@@ -192,7 +192,7 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
         v.object({
           code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
           /** Bounded diagnostic text; the durable disposition is the code alone. */
-          reason: v.optional(v.string()),
+          reason: v.string().optional(),
         }),
         v.object({
           code: v.literal("EMBEDDED_INADMISSIBLE"),
@@ -244,7 +244,7 @@ const commitFields = {
   fingerprint: v.string(),
   logicalFingerprint: v.string(),
   runtime: runtimeValidator,
-  identity: v.optional(v.string()),
+  identity: v.string().optional(),
   /** The request this push arrived on; a later push on the same request must carry the same mutation. */
   tokenHash: v.string(),
   changes: v.array(changeValidator),
@@ -263,7 +263,7 @@ export const commitRequestValidator = v.union(
             rowId: v.string(),
             field: v.string(),
             epoch: v.number(),
-            cursor: v.optional(v.string()),
+            cursor: v.string().optional(),
             genesis: v.boolean(),
           }),
         ),
@@ -271,7 +271,7 @@ export const commitRequestValidator = v.union(
       v.object({
         kind: v.literal("conflict"),
         targets: v.array(v.object({ table: v.string(), rowId: v.string() })),
-        reason: v.optional(v.string()),
+        reason: v.string().optional(),
       }),
       v.object({ kind: v.literal("unsupported") }),
     ),

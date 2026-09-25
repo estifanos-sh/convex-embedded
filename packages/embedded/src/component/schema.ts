@@ -18,14 +18,14 @@ export default defineSchema({
     fingerprint: v.string(),
     logicalFingerprint: v.string(),
     settlement: settlementValidator,
-    identity: v.optional(v.string()),
+    identity: v.string().optional(),
   })
     .index("by_identity_and_mutationid", ["identity", "mutationId"])
     .index("by_identity_and_replayid", ["identity", "replayId"])
     .index("by_identity_and_replica_and_commitseq", ["identity", "replicaId", "commitSeq"]),
 
   replicas: defineTable({
-    identity: v.optional(v.string()),
+    identity: v.string().optional(),
     replicaId: v.string(),
     seenSeq: v.int64(),
     consumedSeq: v.int64(),
@@ -71,7 +71,7 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
-    paged: v.optional(v.literal(true)),
+    paged: v.literal(true).optional(),
     epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),
@@ -80,7 +80,7 @@ export default defineSchema({
      * The epoch whose every placed group is recorded in `slots`, so a map or cell requirement is
      * judged from those rows; absent, or another epoch, and requirements fold.
      */
-    slotsEpoch: v.optional(v.number()),
+    slotsEpoch: v.number().optional(),
   }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
 
   /**
@@ -94,20 +94,20 @@ export default defineSchema({
     container: v.string(),
     key: v.string(),
     unanswerable: v.boolean(),
-    best: v.optional(
-      v.object({
+    best: v
+      .object({
         operationId: v.string(),
         height: v.int64(),
         actorId: v.string(),
         counter: v.int64(),
         ordinal: v.int64(),
-        container: v.optional(v.string()),
-        bytes: v.optional(v.number()),
-      }),
-    ),
-    count: v.optional(v.int64()),
-    owner: v.optional(
-      v.union(
+        container: v.string().optional(),
+        bytes: v.number().optional(),
+      })
+      .optional(),
+    count: v.int64().optional(),
+    owner: v
+      .union(
         v.object({
           container: v.string(),
           key: v.string(),
@@ -122,8 +122,8 @@ export default defineSchema({
           ),
         }),
         v.literal("elsewhere"),
-      ),
-    ),
+      )
+      .optional(),
   }).index("by_fieldid_and_epoch_and_container_and_key", ["fieldId", "epoch", "container", "key"]),
 
   effects: defineTable({
@@ -160,30 +160,30 @@ export default defineSchema({
     effectId: v.string(),
     height: v.int64(),
     /** Its effect's place in the log; absent for a group a restore placed before every effect. */
-    appendCursor: v.optional(v.commitTs()),
+    appendCursor: v.commitTs().optional(),
     /**
      * What admission reads of each operation — type and the structure it names, never a value —
      * so judging a group that names this one reads this row rather than its effect's payload.
      */
-    operations: v.optional(
-      v.array(
+    operations: v
+      .array(
         v.object({
           type: v.string(),
-          containerId: v.optional(v.string()),
-          kind: v.optional(v.string()),
-          parentNodeId: v.optional(v.union(v.string(), v.null())),
-          scalars: v.optional(v.number()),
-          depth: v.optional(v.number()),
+          containerId: v.string().optional(),
+          kind: v.string().optional(),
+          parentNodeId: v.union(v.string(), v.null()).optional(),
+          scalars: v.number().optional(),
+          depth: v.number().optional(),
         }),
-      ),
-    ),
+      )
+      .optional(),
     /** The hex SHA-256 of the group's frame, so a replay compares bytes without reading them. */
-    digest: v.optional(v.string()),
+    digest: v.string().optional(),
     /**
      * The root of the causal context the group was authored against: its cut is the `contexts`
      * row of that root. A row without one is judged on the folded field.
      */
-    root: v.optional(v.string()),
+    root: v.string().optional(),
   })
     .index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"])
     .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"]),
@@ -205,7 +205,7 @@ export default defineSchema({
     fieldId: v.id("fields"),
     epoch: v.number(),
     /** Absent on the checkpoint a restore opens an epoch with: it stands before every effect. */
-    throughCursor: v.optional(v.int64()),
+    throughCursor: v.int64().optional(),
     blobId: v.id("blobs"),
     /** The blob's size and digest, carried here so a pull reads the checkpoint row alone. */
     bytes: v.number(),
@@ -227,7 +227,7 @@ export default defineSchema({
     fieldId: v.id("fields"),
     epoch: v.number(),
     reason: retentionReasonValidator,
-    checkpointId: v.optional(v.id("checkpoints")),
+    checkpointId: v.id("checkpoints").optional(),
     expiresAt: v.number(),
   })
     .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
@@ -247,13 +247,13 @@ export default defineSchema({
     epoch: v.number(),
     checkpointId: v.id("checkpoints"),
     /** The build its pages belong to; absent on a finding, whose field rebuilds on its next fold. */
-    build: v.optional(v.string()),
-    groups: v.optional(v.string()),
+    build: v.string().optional(),
+    groups: v.string().optional(),
     /** The cell and map values index; absent once a group carries what it does not keep yet. */
-    values: v.optional(v.string()),
-    causal: v.optional(v.string()),
+    values: v.string().optional(),
+    causal: v.string().optional(),
     count: v.number(),
-    finding: v.optional(v.string()),
+    finding: v.string().optional(),
   })
     .index("by_checkpointid", ["checkpointId"])
     .index("by_fieldid", ["fieldId"]),
@@ -274,7 +274,7 @@ export default defineSchema({
      * The SHA-256 state over every chunk before the last, from which an append resumes `hash`.
      * Derived, so a blob stored without it has it rebuilt by the first fold that extends it.
      */
-    state: v.optional(v.bytes()),
+    state: v.bytes().optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_hash", ["hash"]),
@@ -293,8 +293,8 @@ export default defineSchema({
     rowId: v.string(),
     origin: revisionOriginValidator,
     status: revisionStatusValidator,
-    parentRevId: v.optional(v.string()),
-    value: v.optional(v.any()),
+    parentRevId: v.string().optional(),
+    value: v.any().optional(),
     deleted: v.boolean(),
     fingerprint: v.string(),
     createdAt: v.number(),
@@ -310,8 +310,8 @@ export default defineSchema({
     kind: mergeKindValidator,
     blobId: v.id("blobs"),
     /** The field epoch the snapshot's groups were admitted at; restoring it proves against them. */
-    fieldId: v.optional(v.id("fields")),
-    epoch: v.optional(v.number()),
+    fieldId: v.id("fields").optional(),
+    epoch: v.number().optional(),
   })
     .index("by_revid", ["revId"])
     .index("by_blobid", ["blobId"])

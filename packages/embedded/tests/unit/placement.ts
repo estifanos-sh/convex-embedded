@@ -50,7 +50,7 @@ describe("embedded schema placement", () => {
   test("stores paged field addresses on hosted rows while keeping them required on reads", () => {
     const paged = defineEmbeddedSchema({
       docs: replicatedTable({
-        body: e.doc(v.object({ title: v.optional(v.string()) }), { storage: "paged" }),
+        body: e.doc(v.object({ title: v.string().optional() }), { storage: "paged" }),
         title: v.string(),
       }),
     });
@@ -70,7 +70,7 @@ describe("embedded schema placement", () => {
       v.record(v.string(), v.any()),
       v.any(),
       v.object({}),
-      v.object({ blocks: v.optional(v.array(v.any())) }),
+      v.object({ blocks: v.array(v.any()).optional() }),
     ];
     const refuses: GenericValidator[] = [
       v.object({ blocks: v.array(v.any()) }),

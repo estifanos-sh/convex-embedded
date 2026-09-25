@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use std::cell::Cell;
 
 use serde_json::{json, Value as Json};
@@ -376,7 +377,7 @@ fn ids(listed: &[Json]) -> Vec<Json> {
                 for at in 0..span["count"].as_u64().expect("count") {
                     let offset = u16::try_from(first + at).expect("offset");
                     out.push(json!({
-                        "bytes": base64::encode(
+                        "bytes": base64::engine::general_purpose::STANDARD.encode(
                             merge::token::IdentityTokenValue::scalar(&token.bytes, offset).expect("scalar")
                         ),
                         "key": merge::token::IdentityTokenValue::scalar_key(&token.bytes, offset).expect("key"),

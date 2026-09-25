@@ -105,6 +105,7 @@ impl Response {
 
 /// The envelope's buffers as base64 text, since JSON has no bytes of its own.
 mod base64_buffers {
+    use base64::Engine as _;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub(super) fn serialize<S: Serializer>(
@@ -113,7 +114,7 @@ mod base64_buffers {
     ) -> Result<S::Ok, S::Error> {
         buffers
             .iter()
-            .map(base64::encode)
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
             .collect::<Vec<_>>()
             .serialize(serializer)
     }
@@ -123,7 +124,11 @@ mod base64_buffers {
     ) -> Result<Vec<Vec<u8>>, D::Error> {
         Vec::<String>::deserialize(deserializer)?
             .iter()
-            .map(|text| base64::decode(text).map_err(serde::de::Error::custom))
+            .map(|text| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(serde::de::Error::custom)
+            })
             .collect()
     }
 }

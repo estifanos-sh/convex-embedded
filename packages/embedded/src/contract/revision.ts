@@ -25,10 +25,10 @@ export const revisionValidator = v.object({
   rowId: v.string(),
   origin: revisionOriginValidator,
   status: revisionStatusValidator,
-  parentRevId: v.optional(v.string()),
+  parentRevId: v.string().optional(),
   createdAt: v.number(),
   deleted: v.boolean(),
-  value: v.optional(v.any()),
+  value: v.any().optional(),
   merge: v.array(v.object({ field: v.string(), kind: mergeKindValidator, hash: v.string() })),
 });
 

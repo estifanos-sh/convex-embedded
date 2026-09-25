@@ -101,7 +101,7 @@ describe("Convex schema storage conversion", () => {
 
   test("rejects an index over a path under a collaborative field", () => {
     const schema = defineSchema({
-      docs: defineTable({ stats: e.doc(v.object({ votes: v.optional(v.number()) })) }).index(
+      docs: defineTable({ stats: e.doc(v.object({ votes: v.number().optional() })) }).index(
         "by_votes",
         ["stats.votes"],
       ),

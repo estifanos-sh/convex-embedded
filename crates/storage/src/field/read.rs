@@ -2,6 +2,7 @@ use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
 use crate::field::{PageStore, TextRoot};
 use crate::{MergeFieldKind, StorageError};
+use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
     engine::{ContainerActivity, Engine, SlotKind, SlotName},
@@ -2143,7 +2144,9 @@ impl BindingResult for MergeValue {
             }
             Self::Bytes { base64 } => {
                 output.push(6);
-                let bytes = base64::decode(base64).map_err(read_error)?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(base64)
+                    .map_err(read_error)?;
                 push_framed(output, &bytes)?;
             }
             Self::Container { id, .. } => {

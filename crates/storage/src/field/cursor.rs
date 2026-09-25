@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use merge::checkpoint::CausalScope;
 use sha2::{Digest, Sha256};
 
@@ -22,7 +23,7 @@ impl ScopedCursor<'_> {
         payload.extend_from_slice(&offset.to_be_bytes());
         let seal = hmac_sha256(&self.key, &[self.domain, &payload]);
         payload.extend_from_slice(&seal);
-        let encoded = base64::encode_config(payload, base64::URL_SAFE_NO_PAD);
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
         if encoded.len() > self.max_encoded_bytes {
             return Err("cursor exceeds its byte bound".to_owned());
         }
@@ -33,7 +34,8 @@ impl ScopedCursor<'_> {
         if encoded.is_empty() || encoded.len() > self.max_encoded_bytes || encoded.contains('=') {
             return Err("cursor encoding is invalid".to_owned());
         }
-        let bytes = base64::decode_config(encoded, base64::URL_SAFE_NO_PAD)
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
             .map_err(|_| "cursor encoding is invalid".to_owned())?;
         if bytes.len() != ENCODED_BYTES {
             return Err("cursor encoding is invalid".to_owned());

@@ -87,7 +87,7 @@ const effectsValidator = v.array(
 const pullReturnsValidator = v.union(
   v.object({
     identity: v.any(),
-    identityKey: v.optional(v.string()),
+    identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
   }),
   liveResultValidator,

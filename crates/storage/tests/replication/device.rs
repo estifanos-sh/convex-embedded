@@ -1,4 +1,5 @@
 use crate::support;
+use base64::Engine as _;
 use storage::{
     AuthoritativeRow, ColumnDef, CommitOptions, DeleteIn, DocWrite, EmbeddedStore, IdMapping,
     IdMappingContent, LocalFieldDef, LocalFieldDelete, LocalFieldWrite, ReadSpec, RemoteMember,
@@ -148,7 +149,7 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
 
     assert_eq!(
         store.doc().local_fields().read("issues", "i1").unwrap()["expanded"]["at"]["$integer"],
-        base64::encode(timestamp.to_le_bytes())
+        base64::engine::general_purpose::STANDARD.encode(timestamp.to_le_bytes())
     );
 }
 

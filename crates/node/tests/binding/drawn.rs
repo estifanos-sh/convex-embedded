@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use napi::bindgen_prelude::Uint8Array;
 use node::batch::{JsScalar, JsWriteBatch};
 use node::schema::JsSchema;
@@ -118,7 +119,10 @@ fn assert_encoders(payload: &[u8]) {
     );
     assert_eq!(commit.commit_ts.as_deref(), Some("2"));
     assert_eq!(commit.merge_ops[0].kind, "text");
-    assert_eq!(commit.merge_ops[0].payload, base64::encode(payload));
+    assert_eq!(
+        commit.merge_ops[0].payload,
+        base64::engine::general_purpose::STANDARD.encode(payload)
+    );
 
     let manifest = merge_manifest(storage::MergeFieldManifest {
         table: "documents".to_owned(),

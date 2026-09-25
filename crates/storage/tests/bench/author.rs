@@ -1,4 +1,5 @@
 use crate::support;
+use base64::Engine as _;
 
 use serde_json::{json, Value};
 use storage::{
@@ -544,7 +545,9 @@ fn a_result_spells_identities_as_base64_text_and_a_request_may_spell_them_as_byt
     let store = store("merge-token-spelling.db");
     let text = text_field(&store);
     let bytes = text["bytes"].as_str().expect("token bytes are base64 text");
-    let decoded = base64::decode(bytes).expect("token bytes decode");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(bytes)
+        .expect("token bytes decode");
     assert_eq!(decoded.len(), 66);
     let mut as_bytes = text.clone();
     as_bytes["bytes"] = Value::Array(decoded.into_iter().map(Value::from).collect());

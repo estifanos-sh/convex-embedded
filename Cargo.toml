@@ -47,6 +47,43 @@ module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
+# The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
+# crate names `workspace = true` and adds only its features.
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+convex = { version = "0.10.4", default-features = false }
+convex_sync_types = "0.10.4"
+futures-util = "0.3"
+getrandom02 = { version = "0.2", package = "getrandom" }
+getrandom03 = { version = "0.3", package = "getrandom" }
+getrandom04 = { version = "0.4", package = "getrandom" }
+hegeltest = "0.47.0"
+imbl = "7"
+insta = "1.48.0"
+jni = { version = "0.21", default-features = false }
+merge = { path = "crates/merge" }
+mobile = { path = "crates/mobile" }
+napi = "2"
+napi-build = "2"
+napi-derive = "2"
+num-bigint = "0.4"
+proptest = "1.11"
+remote = { path = "crates/remote" }
+reqwest = { version = "0.12.28", default-features = false }
+rustc-hash = "2"
+serde = "1"
+serde_json = "1"
+sha2 = "0.10"
+storage = { path = "crates/storage" }
+testkit = { path = "crates/testkit" }
+thiserror = "2"
+tokio = "1"
+tokio-tungstenite = "0.28.0"
+turso_core = { version = "0.7", default-features = false }
+uuid = "1.6"
+visibility = "0.1"
+
 [profile.release]
 lto = false
 codegen-units = 1

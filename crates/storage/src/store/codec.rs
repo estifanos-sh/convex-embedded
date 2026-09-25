@@ -3,6 +3,7 @@ use super::{
     MergeOperation, OriginCursor, OriginKind, OriginRecord, ResultEntry, RowHead, Sha256,
     StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
+use base64::Engine as _;
 
 type OriginDisposition = (serde_json::Value, Option<Vec<u8>>);
 
@@ -130,7 +131,7 @@ fn resolve_pending_commit_ts_value(
                     ));
                 }
                 *value = serde_json::json!({
-                    "$integer": base64::encode(timestamp.to_le_bytes()),
+                    "$integer": base64::engine::general_purpose::STANDARD.encode(timestamp.to_le_bytes()),
                 });
                 return Ok(());
             }
@@ -361,11 +362,15 @@ pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginReco
             })?;
             object.insert(
                 "priorPayload".to_owned(),
-                base64::encode(&prior_payload).into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(&prior_payload)
+                    .into(),
             );
             object.insert(
                 "priorPayloadHash".to_owned(),
-                base64::encode(prior_hash).into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(prior_hash)
+                    .into(),
             );
             serde_json::to_vec(&disposition)
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
@@ -693,7 +698,9 @@ pub(super) fn json_bytes(
         .and_then(|value| value.get("$bytes"))
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| json_decode(field))?;
-    base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| json_decode(&error.to_string()))
 }
 
 pub(super) fn merge_effect_reference_encode(
@@ -738,7 +745,9 @@ pub(super) fn decode_base64_field(
     value: &serde_json::Value,
     field: &str,
 ) -> Result<Vec<u8>, StorageError> {
-    base64::decode(json_str(value, field)?).map_err(|error| json_decode(&error.to_string()))
+    base64::engine::general_purpose::STANDARD
+        .decode(json_str(value, field)?)
+        .map_err(|error| json_decode(&error.to_string()))
 }
 
 pub(super) fn origin_cursor_json(
@@ -752,7 +761,7 @@ pub(super) fn origin_cursor_json(
         ("kind".to_owned(), serde_json::json!(cursor.kind)),
         (
             "recordKey".to_owned(),
-            serde_json::json!(base64::encode(&cursor.record_key)),
+            serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&cursor.record_key)),
         ),
     ])
 }

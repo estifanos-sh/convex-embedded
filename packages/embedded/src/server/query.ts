@@ -102,13 +102,13 @@ const trackedRowValidator = v.object({
    * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
    * not, so a keystroke in it never re-executes this query.
    */
-  disclosedFields: v.optional(v.array(v.string())),
+  disclosedFields: v.array(v.string()).optional(),
   /**
    * The merge fields the query handed out as capabilities. A device that holds one is about to
    * open it, so the pull carries the field's whole tail since its checkpoint rather than the
    * short window a listed field gets.
    */
-  openedFields: v.optional(v.array(v.string())),
+  openedFields: v.array(v.string()).optional(),
 });
 
 const transportResultValidator = v.union(
@@ -152,7 +152,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
     }
     const registered = base({
-      args: args.extend({ [TRANSPORT_FIELD]: v.optional(transportValidator) }),
+      args: args.extend({ [TRANSPORT_FIELD]: transportValidator.optional() }),
       ...(definition.returns === undefined
         ? {}
         : {

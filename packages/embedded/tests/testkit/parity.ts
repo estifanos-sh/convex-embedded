@@ -39,10 +39,10 @@ export const schema = defineSchema({
   items: defineTable({
     kind: v.string(),
     rank: v.number(),
-    tag: v.optional(v.union(v.string(), v.null())),
-    nested: v.optional(v.object({ a: v.number(), b: v.optional(v.string()) })),
-    big: v.optional(v.int64()),
-    stamp: v.optional(v.commitTs()),
+    tag: v.union(v.string(), v.null()).optional(),
+    nested: v.object({ a: v.number(), b: v.string().optional() }).optional(),
+    big: v.int64().optional(),
+    stamp: v.commitTs().optional(),
   })
     .index("by_kind_rank", ["kind", "rank"])
     .index("by_tag", ["tag"])
@@ -65,13 +65,13 @@ const bound = v.object({ value: v.any(), inclusive: v.boolean() });
 
 /** One read of `items`: an index range or a scan, an order, filters, and a terminal. */
 export const plan = v.object({
-  index: v.optional(v.union(v.literal("by_kind_rank"), v.literal("by_tag"))),
-  kind: v.optional(v.string()),
-  tag: v.optional(v.any()),
-  lower: v.optional(bound),
-  upper: v.optional(bound),
-  order: v.optional(v.union(v.literal("asc"), v.literal("desc"))),
-  filters: v.optional(v.array(v.any())),
+  index: v.union(v.literal("by_kind_rank"), v.literal("by_tag")).optional(),
+  kind: v.string().optional(),
+  tag: v.any().optional(),
+  lower: bound.optional(),
+  upper: bound.optional(),
+  order: v.union(v.literal("asc"), v.literal("desc")).optional(),
+  filters: v.array(v.any()).optional(),
   terminal: v.union(
     v.literal("collect"),
     v.literal("first"),
@@ -297,8 +297,8 @@ export const functions = {
     args: {
       docs: v.array(v.any()),
       plan,
-      patches: v.optional(v.array(v.object({ id: v.string(), partial: v.any() }))),
-      rollback: v.optional(v.boolean()),
+      patches: v.array(v.object({ id: v.string(), partial: v.any() })).optional(),
+      rollback: v.boolean().optional(),
     },
     handler: async (ctx, args) => {
       for (const doc of args.docs) await ctx.db.insert("items", doc);
@@ -313,7 +313,7 @@ export const functions = {
     },
   }),
   get: query({
-    args: { id: v.string(), table: v.optional(v.union(v.literal("items"), v.literal("tags"))) },
+    args: { id: v.string(), table: v.union(v.literal("items"), v.literal("tags")).optional() },
     handler: async (ctx, args) => {
       const known = ctx.db.normalizeId("items", args.id) ?? ctx.db.normalizeId("tags", args.id);
       if (known === null) return "unknown id";
@@ -334,7 +334,7 @@ export const functions = {
     handler: (ctx, args) => ctx.db.normalizeId(args.table, args.id),
   }),
   patch: mutation({
-    args: { id: v.string(), partial: v.any(), unset: v.optional(v.array(v.string())) },
+    args: { id: v.string(), partial: v.any(), unset: v.array(v.string()).optional() },
     handler: async (ctx, args) => {
       const partial = { ...args.partial };
       for (const field of args.unset ?? []) partial[field] = undefined;
@@ -350,7 +350,7 @@ export const functions = {
     },
   }),
   remove: mutation({
-    args: { id: v.string(), twice: v.optional(v.boolean()) },
+    args: { id: v.string(), twice: v.boolean().optional() },
     handler: async (ctx, args) => {
       await ctx.db.delete(item(ctx, args.id));
       if (args.twice) await ctx.db.delete(item(ctx, args.id));
@@ -396,9 +396,9 @@ export const functions = {
   }),
   fail: mutation({
     args: {
-      data: v.optional(v.any()),
-      message: v.optional(v.string()),
-      before: v.optional(v.any()),
+      data: v.any().optional(),
+      message: v.string().optional(),
+      before: v.any().optional(),
     },
     handler: async (ctx, args) => {
       if (args.before !== undefined) await ctx.db.insert("items", args.before);
@@ -412,9 +412,9 @@ export const functions = {
   }),
   act: action({
     args: {
-      data: v.optional(v.any()),
-      message: v.optional(v.string()),
-      before: v.optional(v.any()),
+      data: v.any().optional(),
+      message: v.string().optional(),
+      before: v.any().optional(),
     },
     handler: async (ctx, args) => {
       try {
@@ -440,15 +440,15 @@ export const functions = {
     args: {
       jobs: v.array(
         v.object({
-          at: v.optional(v.number()),
-          atFromNow: v.optional(v.number()),
-          after: v.optional(v.number()),
+          at: v.number().optional(),
+          atFromNow: v.number().optional(),
+          after: v.number().optional(),
           label: v.string(),
         }),
       ),
-      cancel: v.optional(v.array(v.number())),
-      cancelJobs: v.optional(v.array(v.id("_scheduled_functions"))),
-      fail: v.optional(v.boolean()),
+      cancel: v.array(v.number()).optional(),
+      cancelJobs: v.array(v.id("_scheduled_functions")).optional(),
+      fail: v.boolean().optional(),
     },
     handler: async (ctx, args) => {
       const ids = [];
@@ -485,7 +485,7 @@ export const functions = {
     }),
   }),
   fileDelete: mutation({
-    args: { id: v.id("_storage"), fail: v.optional(v.boolean()) },
+    args: { id: v.id("_storage"), fail: v.boolean().optional() },
     handler: async (ctx, args) => {
       await ctx.storage.delete(args.id);
       if (args.fail) throw new Error("after delete");

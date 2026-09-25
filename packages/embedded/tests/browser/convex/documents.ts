@@ -37,7 +37,7 @@ export function delegate<Ctx, Args, Result>(registration: unknown, ctx: Ctx, arg
 }
 
 const textSpliceValidator = v.object({
-  base: v.optional(v.string()),
+  base: v.string().optional(),
   delete: v.number(),
   index: v.number(),
   insert: v.string(),
@@ -54,10 +54,10 @@ export const read = replicated.query({
   // Mirrors the demo's own declaration: `body` is not disclosed through the metadata list.
   merge: { documents: ["title"] },
   args: {
-    id: v.optional(v.id("documents")),
-    slug: v.optional(v.string()),
-    limit: v.optional(v.number()),
-    prefix: v.optional(v.string()),
+    id: v.id("documents").optional(),
+    slug: v.string().optional(),
+    limit: v.number().optional(),
+    prefix: v.string().optional(),
   },
   returns: v.array(documentSummaryValidator),
   handler: (ctx, args): Promise<DocumentRow[]> => delegate(documentsRead, ctx, args),
@@ -65,11 +65,11 @@ export const read = replicated.query({
 
 export const write = replicated.mutation({
   args: {
-    id: v.optional(v.id("documents")),
-    slug: v.optional(v.string()),
-    title: v.optional(v.string()),
-    updatedAt: v.optional(v.number()),
-    splices: v.optional(v.array(textSpliceValidator)),
+    id: v.id("documents").optional(),
+    slug: v.string().optional(),
+    title: v.string().optional(),
+    updatedAt: v.number().optional(),
+    splices: v.array(textSpliceValidator).optional(),
   },
   returns: documentSummaryValidator,
   handler: (ctx, args): Promise<DocumentRow> => delegate(documentsWrite, ctx, args),

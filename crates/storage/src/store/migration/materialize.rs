@@ -9,6 +9,7 @@ use crate::store::{
     TableDef, TablePlacement, Txn, UploadLease, Value, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use base64::Engine as _;
 
 impl Txn<'_> {
     pub(crate) fn materialize_candidate_step(
@@ -551,7 +552,7 @@ impl Txn<'_> {
                     "carried pull cursor for {subscription} is missing retained result {result_key}"
                 ))
             })?;
-            let expected = base64::decode(expected).map_err(|error| {
+            let expected = base64::engine::general_purpose::STANDARD.decode(expected).map_err(|error| {
                 StorageError::IncompatibleStore(format!(
                     "carried pull cursor for {subscription} has an invalid retained-result hash: {error}"
                 ))
@@ -561,7 +562,7 @@ impl Txn<'_> {
                     "carried pull cursor for {subscription} does not match retained result {result_key}"
                 )));
             }
-            let expected_projection = base64::decode(expected_projection)
+            let expected_projection = base64::engine::general_purpose::STANDARD.decode(expected_projection)
                 .map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "carried pull cursor for {subscription} has an invalid result projection hash: {error}"

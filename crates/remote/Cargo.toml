@@ -15,37 +15,31 @@ doctest = false
 testkit = []
 
 [dependencies]
-anyhow = "1"
-base64 = "0.13"
-convex_sync_types = "=0.10.4"
-futures-util = "0.3"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-storage = { path = "../storage" }
-thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["sync"] }
-uuid = { version = "1.6", features = ["v4"] }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+convex_sync_types = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+storage = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-convex = { version = "=0.10.4", default-features = false, features = [
-  "native-client",
-  "rustls-tls-webpki-roots",
-] }
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
-tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
-tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots", "url"] }
+convex = { workspace = true, features = ["native-client", "rustls-tls-webpki-roots"] }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots", "url"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-convex = { version = "=0.10.4", default-features = false, features = ["base-client"] }
+convex = { workspace = true, features = ["base-client"] }
 
 [dev-dependencies]
-hegeltest = "=0.47.0"
+hegeltest = { workspace = true }
 # The crate's own tests reach the driver's lanes through its testkit seams.
 remote = { path = ".", features = ["testkit"] }
-storage = { path = "../storage", features = ["testkit"] }
-convex = { version = "=0.10.4", default-features = false, features = [
-  "native-client",
-  "rustls-tls-webpki-roots",
-] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+storage = { workspace = true, features = ["testkit"] }
+convex = { workspace = true, features = ["native-client", "rustls-tls-webpki-roots"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

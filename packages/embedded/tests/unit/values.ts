@@ -7,7 +7,7 @@ import type { DocFieldCapability } from "../../src/schema/document";
 import type { EmbeddedMutationCtx } from "../../src/server/replicated";
 import { e } from "../../src/schema/values";
 
-const capability = () => e.doc(v.object({ title: v.optional(v.string()) }), { storage: "paged" });
+const capability = () => e.doc(v.object({ title: v.string().optional() }), { storage: "paged" });
 
 const insertSchema = defineSchema({
   docs: defineTable({
@@ -104,7 +104,7 @@ describe("embedded values", () => {
   });
 
   test("paged documents expose a capability while retaining their field projection", () => {
-    const document = e.doc(v.object({ body: v.optional(v.string()) }), {
+    const document = e.doc(v.object({ body: v.string().optional() }), {
       storage: "paged",
     });
 

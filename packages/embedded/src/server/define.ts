@@ -43,7 +43,7 @@ const uploadRequestValidator = v.object({
   localStorageId: v.string(),
   sha256: v.string(),
   size: v.number(),
-  contentType: v.optional(v.string()),
+  contentType: v.string().optional(),
   runtime: runtimeRequestValidator,
 });
 

@@ -18,21 +18,24 @@ catalogs:
     '@convex-dev/migrations':
       specifier: ^0.3.5
       version: 0.3.6
+    '@convex-dev/static-hosting':
+      specifier: ^0.1.4
+      version: 0.1.5
     '@emnapi/core':
-      specifier: 1.11.3
+      specifier: ^1.11.3
       version: 1.11.3
     '@emnapi/runtime':
-      specifier: 1.11.3
+      specifier: ^1.11.3
       version: 1.11.3
     '@fontsource-variable/inter':
       specifier: ^5.2.8
       version: 5.3.0
     '@hegeldev/hegel':
-      specifier: 0.4.7
+      specifier: ^0.4.7
       version: 0.4.7
     '@napi-rs/cli':
-      specifier: ~3.7.0
-      version: 3.7.4
+      specifier: ^3.10.5
+      version: 3.10.5
     '@napi-rs/wasm-runtime':
       specifier: ^1.1.4
       version: 1.2.3
@@ -48,14 +51,17 @@ catalogs:
     '@types/node':
       specifier: ^25.9.1
       version: 25.9.5
+    '@types/react':
+      specifier: ~19.1.0
+      version: 19.1.17
     '@types/react-test-renderer':
-      specifier: 19.1.0
+      specifier: ~19.1.0
       version: 19.1.0
     '@types/ws':
       specifier: ^8.18.1
       version: 8.18.1
     '@vitest/browser-playwright':
-      specifier: 4.1.11
+      specifier: ^4.1.11
       version: 4.1.11
     binaryen:
       specifier: ^130.0.0
@@ -64,8 +70,8 @@ catalogs:
       specifier: ^6.0.2
       version: 6.0.2
     convex:
-      specifier: ^1.45.0
-      version: 1.45.0
+      specifier: ^1.46.0
+      version: 1.46.0
     convex-helpers:
       specifier: ^0.1.120
       version: 0.1.123
@@ -78,14 +84,26 @@ catalogs:
     expo-crypto:
       specifier: ^15.0.7
       version: 15.0.9
+    expo-dev-client:
+      specifier: ~6.0.20
+      version: 6.0.21
+    expo-haptics:
+      specifier: ~15.0.8
+      version: 15.0.8
+    expo-router:
+      specifier: ~6.0.23
+      version: 6.0.24
+    expo-status-bar:
+      specifier: ~3.0.9
+      version: 3.0.9
     fallow:
-      specifier: 3.14.0
+      specifier: ^3.14.0
       version: 3.14.0
     fast-check:
       specifier: ^4.8.0
       version: 4.9.0
     oxc-parser:
-      specifier: 0.146.0
+      specifier: ^0.146.0
       version: 0.146.0
     playwright:
       specifier: ^1.56.0
@@ -93,11 +111,26 @@ catalogs:
     prosemirror-state:
       specifier: ^1.4.4
       version: 1.4.4
+    react:
+      specifier: ~19.1.0
+      version: 19.1.0
+    react-dom:
+      specifier: ~19.1.0
+      version: 19.1.0
     react-native:
-      specifier: 0.81.5
+      specifier: ~0.81.5
       version: 0.81.5
+    react-native-safe-area-context:
+      specifier: ~5.6.0
+      version: 5.6.2
+    react-native-screens:
+      specifier: ~4.16.0
+      version: 4.16.0
+    react-native-web:
+      specifier: ~0.21.0
+      version: 0.21.2
     react-test-renderer:
-      specifier: 19.1.0
+      specifier: ~19.1.0
       version: 19.1.0
     solid-js:
       specifier: ^1.9.13
@@ -105,6 +138,9 @@ catalogs:
     tailwindcss:
       specifier: ^4.3.0
       version: 4.3.3
+    tsx:
+      specifier: ^4.20.6
+      version: 4.23.12
     typescript:
       specifier: ~7.0.2
       version: 7.0.2
@@ -112,24 +148,24 @@ catalogs:
       specifier: ^2.3.10
       version: 2.3.11
     vite-plus:
-      specifier: 0.3.0
+      specifier: ^0.3.0
       version: 0.3.0
     ws:
       specifier: ^8.21.0
       version: 8.21.3
 
 overrides:
-  prosemirror-model: 1.25.9
-  vite: npm:@voidzero-dev/vite-plus-core@0.3.0
-  vitest: 4.1.11
+  prosemirror-model: ^1.25.9
+  vite: npm:@voidzero-dev/vite-plus-core@^0.3.0
+  vitest: ^4.1.11
 
 importers:
 
   .:
     dependencies:
       '@convex-dev/static-hosting':
-        specifier: ^0.1.4
-        version: 0.1.5(convex@1.45.0(react@19.2.8))(react@19.2.8)
+        specifier: 'catalog:'
+        version: 0.1.5(convex@1.46.0(react@19.2.8))(react@19.2.8)
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:packages/embedded
@@ -138,7 +174,7 @@ importers:
         version: 25.9.5
       convex:
         specifier: 'catalog:'
-        version: 1.45.0(react@19.2.8)
+        version: 1.46.0(react@19.2.8)
     devDependencies:
       '@ast-grep/cli':
         specifier: 'catalog:'
@@ -150,13 +186,13 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@0.3.0
+        specifier: npm:@voidzero-dev/vite-plus-core@^0.3.0
         version: '@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0)'
       vite-plus:
         specifier: 'catalog:'
         version: 0.3.0(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/browser-playwright@4.1.11)(@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0)
       vitest:
-        specifier: 4.1.11
+        specifier: ^4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/browser-playwright@4.1.11)(@vitest/browser-preview@4.1.11)(@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0))
 
   demos/browser/vite:
@@ -184,12 +220,12 @@ importers:
         version: 4.3.3(@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0))
       convex:
         specifier: 'catalog:'
-        version: 1.45.0(react@19.2.8)
+        version: 1.46.0(react@19.2.8)
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@19.2.8)
       prosemirror-model:
-        specifier: 1.25.9
+        specifier: ^1.25.9
         version: 1.25.9
       prosemirror-state:
         specifier: 'catalog:'
@@ -217,7 +253,7 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@0.3.0
+        specifier: npm:@voidzero-dev/vite-plus-core@^0.3.0
         version: '@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0)'
       vite-plus:
         specifier: 'catalog:'
@@ -230,7 +266,7 @@ importers:
         version: link:../../packages/embedded
       convex:
         specifier: 'catalog:'
-        version: 1.45.0(react@19.1.0)
+        version: 1.46.0(react@19.1.0)
       expo:
         specifier: 'catalog:'
         version: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@7.0.2)
@@ -238,41 +274,41 @@ importers:
         specifier: 'catalog:'
         version: 15.0.9(expo@54.0.37)
       expo-dev-client:
-        specifier: ~6.0.20
+        specifier: 'catalog:'
         version: 6.0.21(expo@54.0.37)
       expo-haptics:
-        specifier: ~15.0.8
+        specifier: 'catalog:'
         version: 15.0.8(expo@54.0.37)
       expo-router:
-        specifier: ~6.0.23
+        specifier: 'catalog:'
         version: 6.0.24(@expo/metro-runtime@6.1.2)(@types/react-dom@19.2.5(@types/react@19.1.17))(@types/react@19.1.17)(expo-constants@18.0.14)(expo-linking@8.0.12)(expo@54.0.37)(react-dom@19.1.0(react@19.1.0))(react-native-safe-area-context@5.6.2(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native-screens@4.16.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native-web@0.21.2(react-dom@19.1.0(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
       expo-status-bar:
-        specifier: ~3.0.9
+        specifier: 'catalog:'
         version: 3.0.9(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
       react:
-        specifier: 19.1.0
+        specifier: 'catalog:'
         version: 19.1.0
       react-dom:
-        specifier: 19.1.0
+        specifier: 'catalog:'
         version: 19.1.0(react@19.1.0)
       react-native:
         specifier: 'catalog:'
         version: 0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0)
       react-native-safe-area-context:
-        specifier: ~5.6.0
+        specifier: 'catalog:'
         version: 5.6.2(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
       react-native-screens:
-        specifier: ~4.16.0
+        specifier: 'catalog:'
         version: 4.16.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)
       react-native-web:
-        specifier: ~0.21.0
+        specifier: 'catalog:'
         version: 0.21.2(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 25.9.5
       '@types/react':
-        specifier: ~19.1.0
+        specifier: 'catalog:'
         version: 19.1.17
       '@types/react-test-renderer':
         specifier: 'catalog:'
@@ -281,7 +317,7 @@ importers:
         specifier: 'catalog:'
         version: 19.1.0(react@19.1.0)
       tsx:
-        specifier: ^4.20.6
+        specifier: 'catalog:'
         version: 4.23.12
       typescript:
         specifier: 'catalog:'
@@ -297,7 +333,7 @@ importers:
         version: 1.9.1
       convex-helpers:
         specifier: 'catalog:'
-        version: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+        version: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
       oxc-parser:
         specifier: 'catalog:'
         version: 0.146.0
@@ -307,7 +343,7 @@ importers:
     devDependencies:
       '@convex-dev/migrations':
         specifier: 'catalog:'
-        version: 0.3.6(convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2))(convex@1.45.0(react@19.2.8))
+        version: 0.3.6(convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2))(convex@1.46.0(react@19.2.8))
       '@emnapi/core':
         specifier: 'catalog:'
         version: 1.11.3
@@ -319,7 +355,7 @@ importers:
         version: 0.4.7
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.7.4(@emnapi/runtime@1.11.3)(@types/node@25.9.5)
+        version: 3.10.5(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)(@types/node@25.9.5)(emnapi@1.11.3)
       '@types/node':
         specifier: 'catalog:'
         version: 25.9.5
@@ -334,10 +370,10 @@ importers:
         version: 130.0.0
       convex:
         specifier: 'catalog:'
-        version: 1.45.0(react@19.2.8)
+        version: 1.46.0(react@19.2.8)
       convex-test:
         specifier: 'catalog:'
-        version: 0.0.59(convex@1.45.0(react@19.2.8))
+        version: 0.0.59(convex@1.46.0(react@19.2.8))
       expo:
         specifier: 'catalog:'
         version: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
@@ -354,19 +390,19 @@ importers:
         specifier: 'catalog:'
         version: 0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8)
       tsx:
-        specifier: ^4.20.6
+        specifier: 'catalog:'
         version: 4.23.12
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
       vite:
-        specifier: npm:@voidzero-dev/vite-plus-core@0.3.0
+        specifier: npm:@voidzero-dev/vite-plus-core@^0.3.0
         version: '@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0)'
       vite-plus:
         specifier: 'catalog:'
         version: 0.3.0(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/browser-playwright@4.1.11)(@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0))(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0)
       vitest:
-        specifier: 4.1.11
+        specifier: ^4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/browser-playwright@4.1.11)(@vitest/browser-preview@4.1.11)(@voidzero-dev/vite-plus-core@0.3.0(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.12)(typescript@7.0.2)(yaml@2.9.0))
       ws:
         specifier: 'catalog:'
@@ -1569,7 +1605,7 @@ packages:
   '@handlewithcare/prosemirror-inputrules@0.1.4':
     resolution: {integrity: sha512-GMqlBeG2MKM+tXEFd2N+wIv5z4VvJTg8JtfJUrdjvFq2W6v+AW8oTgiWyFw8L3iEQwvtQcVJxU873iB0LXUNNw==}
     peerDependencies:
-      prosemirror-model: 1.25.9
+      prosemirror-model: ^1.25.9
       prosemirror-state: ^1.0.0
       prosemirror-view: ^1.0.0
 
@@ -1915,14 +1951,20 @@ packages:
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
 
-  '@napi-rs/cli@3.7.4':
-    resolution: {integrity: sha512-idELIUceJ9zPgx/shcMt1fSSsteFG68v56RIXi4qUm7OYuJOt7CoMj2KnHVmbOqXgUHWQU1lCULrtQdZDG4F5A==}
-    engines: {node: '>= 16'}
+  '@napi-rs/cli@3.10.5':
+    resolution: {integrity: sha512-GF4WXmLLQk3uQvkPuLCOSH50DN4GUKZw1zHlMDh4rRF5TWpfOj3a8DkZ2PWCTwpPDMD4ex05sAjrCEwNdukEjg==}
+    engines: {node: ^20.17.0 || ^22.13.0 || >= 23.5.0}
     hasBin: true
     peerDependencies:
-      '@emnapi/runtime': ^1.7.1
+      '@emnapi/core': ^1.7.1 || ^2.0.0-alpha.4
+      '@emnapi/runtime': ^1.7.1 || ^2.0.0-alpha.4
+      emnapi: ^1.7.1 || ^2.0.0-alpha.4
     peerDependenciesMeta:
+      '@emnapi/core':
+        optional: true
       '@emnapi/runtime':
+        optional: true
+      emnapi:
         optional: true
 
   '@napi-rs/cross-toolchain@1.0.3':
@@ -3606,17 +3648,17 @@ packages:
     resolution: {integrity: sha512-riLBxPqwnJ0lWs2DN2WeUfYeKLoAjbP2Xx8cLQdSddzMi20sksIa6K2mPz79DyMZKKVKH2ksOC2yJvtNcZg8cg==}
     peerDependencies:
       playwright: '*'
-      vitest: 4.1.11
+      vitest: ^4.1.11
 
   '@vitest/browser-preview@4.1.11':
     resolution: {integrity: sha512-iPKSE6Ibayey6HFgK1V1/aHgyhx7HSRk1YMi+lnBZGmlIiNV5Uc7xRkD9Su8RDylTxDECK23t7kTHdRKoqSYDQ==}
     peerDependencies:
-      vitest: 4.1.11
+      vitest: ^4.1.11
 
   '@vitest/browser@4.1.11':
     resolution: {integrity: sha512-bwMovvAeuTFOK5kIFevw4VEf+1gVEICv4SYK4k3knJOxl6b1zEWud8mYKD73e1B0odAn174h1MofURy2TPWf3w==}
     peerDependencies:
-      vitest: 4.1.11
+      vitest: ^4.1.11
 
   '@vitest/expect@4.1.11':
     resolution: {integrity: sha512-VX2x5vNJXET47KAFzwERI+KRMtTTCSWTfSMKsW7JsUsXV4psq++e3DvZpuTDOpHcxytiDs6p2nhVb2tVDiiUYw==}
@@ -4304,8 +4346,8 @@ packages:
     peerDependencies:
       convex: ^1.43.0
 
-  convex@1.45.0:
-    resolution: {integrity: sha512-AV3B56Ptu/14d76g3urBJ50dwpiZa6uJaLT84OWox5aCwZIJiuAamdjv3lLHDzs8vv5kC31anEZohhUe3qJ2bA==}
+  convex@1.46.0:
+    resolution: {integrity: sha512-dhBwDQTZDOhi5SUGAX17EWNehCdNq6/UFrSL0eLZuGfMkdsQbCVWVRZCzbZ5CF+/pgvoGxtApbEoTSipqL4JTw==}
     engines: {node: '>=20.0.0', npm: '>=7.0.0'}
     hasBin: true
     peerDependencies:
@@ -5057,6 +5099,10 @@ packages:
     resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
     hasBin: true
 
+  js-yaml@5.4.2:
+    resolution: {integrity: sha512-m+aqu+LwO1O6sIopafj8HUVl5aawITwZQe/yHpMCKjaWBaA/d07B/QdMb3529REftiU+RMMHL3Vlsw3hON7vWg==}
+    hasBin: true
+
   jsc-safe-url@0.2.4:
     resolution: {integrity: sha512-0wM3YBWtYePOjfyXQH5MWQ8H7sdk5EXSwZvmSLKk2RboVQ2Bu239jycHDz5J/8Blf3K0Qnoy2b6xD+z10MFB+Q==}
 
@@ -5697,6 +5743,10 @@ packages:
     resolution: {integrity: sha512-4a+OsYv9UktOJKE+l1A4OufDgdRF9PifWj+tJnHURo/P+WOxpG4GzUFL9qCalmWauao6ogiG+QvnCovwPoyAWA==}
     engines: {node: '>=12.20.0'}
 
+  obug@3.0.0:
+    resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
+    engines: {node: '>=12.20.0'}
+
   on-finished@2.3.0:
     resolution: {integrity: sha512-ikqdkGAAyf/X/gPhXGvfgAytDZtDbr+bkNUJ0N9h5MI/dmdgCs3l6hoHrcUv41sRKew3jIwrp4qQDXiK99Utww==}
     engines: {node: '>= 0.8'}
@@ -5919,7 +5969,7 @@ packages:
       '@types/hast': ^3.0.0
       highlight.js: ^11.9.0
       lowlight: ^3.1.0
-      prosemirror-model: 1.25.9
+      prosemirror-model: ^1.25.9
       prosemirror-state: ^1.4.3
       prosemirror-transform: ^1.8.0
       prosemirror-view: ^1.32.4
@@ -6554,6 +6604,11 @@ packages:
     resolution: {integrity: sha512-Ne2YiiGN8bmrmJJEuTWTLJR32nh/JdL1+PSicowtNb0WFpn59GK8/lfD61bVtzguz7b3PBt74nxpv/Pw5po5Rg==}
     engines: {node: '>=8'}
 
+  typescript@6.0.3:
+    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
     engines: {node: '>=16.20.0'}
@@ -6874,7 +6929,7 @@ packages:
     resolution: {integrity: sha512-NpM99WSdD4Fx4if5xOMDpPtU3oAmTSjlzh5U4353ABbRHl1HtAFUx6HlebLZfyFxXN9jzKMDkVbcRjqOZVkYQg==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
     peerDependencies:
-      prosemirror-model: 1.25.9
+      prosemirror-model: ^1.25.9
       prosemirror-state: ^1.2.3
       prosemirror-view: ^1.9.10
       y-protocols: ^1.0.1
@@ -7768,14 +7823,14 @@ snapshots:
       w3c-keyname: 2.2.8
     optional: true
 
-  '@convex-dev/migrations@0.3.6(convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2))(convex@1.45.0(react@19.2.8))':
+  '@convex-dev/migrations@0.3.6(convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2))(convex@1.46.0(react@19.2.8))':
     dependencies:
-      convex: 1.45.0(react@19.2.8)
-      convex-helpers: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+      convex: 1.46.0(react@19.2.8)
+      convex-helpers: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
 
-  '@convex-dev/static-hosting@0.1.5(convex@1.45.0(react@19.2.8))(react@19.2.8)':
+  '@convex-dev/static-hosting@0.1.5(convex@1.46.0(react@19.2.8))(react@19.2.8)':
     dependencies:
-      convex: 1.45.0(react@19.2.8)
+      convex: 1.46.0(react@19.2.8)
       react: 19.2.8
 
   '@emnapi/core@1.11.2':
@@ -8277,7 +8332,7 @@ snapshots:
       postcss: 8.4.49
       resolve-from: 5.0.0
     optionalDependencies:
-      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@7.0.2)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -8357,7 +8412,7 @@ snapshots:
       '@expo/json-file': 10.2.0
       '@react-native/normalize-colors': 0.81.5
       debug: 4.4.3
-      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@7.0.2)
       resolve-from: 5.0.0
       semver: 7.8.5
       xml2js: 0.6.0
@@ -8784,7 +8839,7 @@ snapshots:
   '@marijn/find-cluster-break@1.0.4':
     optional: true
 
-  '@napi-rs/cli@3.7.4(@emnapi/runtime@1.11.3)(@types/node@25.9.5)':
+  '@napi-rs/cli@3.10.5(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)(@types/node@25.9.5)(emnapi@1.11.3)':
     dependencies:
       '@inquirer/prompts': 8.7.0(@types/node@25.9.5)
       '@napi-rs/cross-toolchain': 1.0.3
@@ -8792,14 +8847,16 @@ snapshots:
       '@octokit/rest': 22.0.1
       clipanion: 4.0.0-rc.4(typanion@3.14.0)
       colorette: 2.0.20
-      emnapi: 1.11.3
       es-toolkit: 1.51.0
-      js-yaml: 4.3.2
-      obug: 2.1.4
+      js-yaml: 5.4.2
+      obug: 3.0.0
       semver: 7.8.5
       typanion: 3.14.0
+      typescript: 6.0.3
     optionalDependencies:
+      '@emnapi/core': 1.11.3
       '@emnapi/runtime': 1.11.3
+      emnapi: 1.11.3
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -8812,7 +8869,6 @@ snapshots:
       - '@napi-rs/cross-toolchain-x64-target-s390x'
       - '@napi-rs/cross-toolchain-x64-target-x86_64'
       - '@types/node'
-      - node-addon-api
       - supports-color
 
   '@napi-rs/cross-toolchain@1.0.3':
@@ -10388,7 +10444,7 @@ snapshots:
 
   '@types/react-test-renderer@19.1.0':
     dependencies:
-      '@types/react': 19.1.17
+      '@types/react': 19.2.18
 
   '@types/react@19.1.17':
     dependencies:
@@ -10894,7 +10950,7 @@ snapshots:
       resolve-from: 5.0.0
     optionalDependencies:
       '@babel/runtime': 7.29.7
-      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@7.0.2)
     transitivePeerDependencies:
       - '@babel/core'
       - supports-color
@@ -11133,19 +11189,19 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
-  convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2):
+  convex-helpers@0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2):
     dependencies:
-      convex: 1.45.0(react@19.2.8)
+      convex: 1.46.0(react@19.2.8)
     optionalDependencies:
       '@standard-schema/spec': 1.1.0
       react: 19.2.8
       typescript: 7.0.2
 
-  convex-test@0.0.59(convex@1.45.0(react@19.2.8)):
+  convex-test@0.0.59(convex@1.46.0(react@19.2.8)):
     dependencies:
-      convex: 1.45.0(react@19.2.8)
+      convex: 1.46.0(react@19.2.8)
 
-  convex@1.45.0(react@19.1.0):
+  convex@1.46.0(react@19.1.0):
     dependencies:
       esbuild: 0.27.0
       prettier: 3.9.6
@@ -11156,7 +11212,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  convex@1.45.0(react@19.2.8):
+  convex@1.46.0(react@19.2.8):
     dependencies:
       esbuild: 0.27.0
       prettier: 3.9.6
@@ -11249,7 +11305,8 @@ snapshots:
 
   electron-to-chromium@1.5.415: {}
 
-  emnapi@1.11.3: {}
+  emnapi@1.11.3:
+    optional: true
 
   emoji-mart@5.6.0: {}
 
@@ -11403,7 +11460,7 @@ snapshots:
   expo-crypto@15.0.9(expo@54.0.37):
     dependencies:
       base64-js: 1.5.1
-      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
+      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)(typescript@7.0.2)
 
   expo-dev-client@6.0.21(expo@54.0.37):
     dependencies:
@@ -12155,6 +12212,10 @@ snapshots:
       esprima: 4.0.1
 
   js-yaml@4.3.2:
+    dependencies:
+      argparse: 2.0.1
+
+  js-yaml@5.4.2:
     dependencies:
       argparse: 2.0.1
 
@@ -13118,6 +13179,8 @@ snapshots:
   object-assign@4.1.1: {}
 
   obug@2.1.4: {}
+
+  obug@3.0.0: {}
 
   on-finished@2.3.0:
     dependencies:
@@ -14178,6 +14241,8 @@ snapshots:
   type-fest@0.21.3: {}
 
   type-fest@0.7.1: {}
+
+  typescript@6.0.3: {}
 
   typescript@7.0.2:
     optionalDependencies:

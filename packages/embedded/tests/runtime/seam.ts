@@ -197,7 +197,7 @@ const builders: Record<string, () => GenericValidator> = {
   nullable: () => v.nullable(v.id("messages")),
   number: () => v.number(),
   object: () => v.object({ ref: v.id("messages") }),
-  optional: () => v.optional(v.id("messages")),
+  optional: () => v.id("messages").optional(),
   record: () => v.record(v.string(), v.id("messages")),
   string: () => v.string(),
   union: () => v.union(v.id("messages"), v.null()),

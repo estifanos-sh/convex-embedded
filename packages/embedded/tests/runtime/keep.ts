@@ -33,16 +33,15 @@ const addedSchema = defineEmbeddedSchema({
 const optionalAddedSchema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
-    note: v.optional(e.doc(v.any())),
+    note: e.doc(v.any()).optional(),
     title: v.string(),
   }).index("by_title", ["title"]),
 });
 /** `body` demoted from a merge field to a plain one, the law's other dropped disposition. */
 const demotedSchema = defineEmbeddedSchema({
-  documents: replicatedTable({ body: v.optional(v.string()), title: v.string() }).index(
-    "by_title",
-    ["title"],
-  ),
+  documents: replicatedTable({ body: v.string().optional(), title: v.string() }).index("by_title", [
+    "title",
+  ]),
 });
 /** The release `textSchema` converts from: `body` is an ordinary string column. */
 const plainSchema = defineEmbeddedSchema({

@@ -77,7 +77,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
     throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
   }
   const registered = base({
-    args: args.extend({ [REPLAY_FIELD]: v.optional(replayRequestValidator) }),
+    args: args.extend({ [REPLAY_FIELD]: replayRequestValidator.optional() }),
     ...(definition.returns === undefined
       ? {}
       : { returns: v.union(asObjectValidator(definition.returns), settlementValidator) }),

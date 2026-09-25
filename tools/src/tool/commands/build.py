@@ -118,10 +118,14 @@ class Build(Command):
                 return f"{other}-{arch}"
 
     def native(self, features: str | None = None) -> Path:
-        """Build the Node addon release and copy it into `dist/native/<target>`."""
+        """Build the Node addon and copy it into `dist/native/<target>`."""
         # Test lanes build with `testkit` for the equivalence harness's hooks; a shipped artifact
         # never does. The contract leaves testkit sources out, so both speak the same binding.
         features = features or self.workspace.value("CONVEX_EMBEDDED_NATIVE_FEATURES")
+        # A testkit addon only runs tests, so it takes the test profile: its dependencies are the
+        # ones nextest already built, where the shipped profile's single codegen unit rebuilds
+        # turso and convex from scratch for minutes.
+        profile = "dev" if features and "testkit" in features.split(",") else "release"
         target_dir = self.workspace.target_dir
         with Budget.open(self.shell.env).jobserver.acquire(self.shell, "native build") as built:
             built.run(
@@ -129,16 +133,18 @@ class Build(Command):
                 "build",
                 "-p",
                 "node",
-                "--release",
+                "--profile",
+                profile,
                 "--locked",
                 *(["--features", features] if features else []),
                 env={"CARGO_TARGET_DIR": str(target_dir)},
             )
-        source = target_dir / "release" / self.LIBRARIES.get(sys.platform, "libnode.so")
+        output = "debug" if profile == "dev" else profile
+        source = target_dir / output / self.LIBRARIES.get(sys.platform, "libnode.so")
         if not source.exists():
             raise FailureError(
                 what="native build",
-                detail=f"produced no release artifact at {source}",
+                detail=f"produced no {profile} artifact at {source}",
             )
         destination = (
             self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
@@ -201,11 +207,22 @@ class Build(Command):
                     "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
                 },
             )
-        if not artifact.exists():
-            raise FailureError(what="WASM build", detail=f"produced no {artifact}")
+        # napi names the module for its WASI target and writes loader glue beside it; the package
+        # ships only the module, loaded by its own worker.
+        built = output / "index.wasm32-wasi.wasm"
+        if not built.exists():
+            raise FailureError(what="WASM build", detail=f"produced no {built}")
+        built.replace(artifact)
+        for glue in (
+            "index.wasm32-wasi.debug.wasm",
+            "index.d.ts",
+            "index.wasi.d.cts",
+            "index.wasi.cjs",
+            "index.wasi-browser.js",
+            "browser.js",
+        ):
+            (output / glue).unlink(missing_ok=True)
         self.optimize(artifact)
-        (output / "index.debug.wasm").unlink(missing_ok=True)
-        (output / "index.d.ts").unlink(missing_ok=True)
         pages = Wasm(artifact.read_bytes()).memory()
         (output / "memory.json").write_text(
             json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
