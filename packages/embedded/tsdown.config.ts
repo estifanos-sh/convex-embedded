@@ -240,6 +240,9 @@ const thread = defineConfig({
   dts: false,
   entry: { "browser-worker": "src/browser/worker.ts" },
   format: "esm",
+  // An application's bundler copies this worker as an asset, since its URL is computed rather than
+  // a `new Worker(new URL(...))` literal, so the browser downloads exactly this file.
+  minify: true,
   outDir: "dist/thread",
   // Without this the bundler assumes Node and injects a `createRequire` shim to give the bundled
   // emnapi packages a `__require`, which is a bare `node:module` import in a file the browser

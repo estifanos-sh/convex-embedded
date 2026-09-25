@@ -1665,6 +1665,8 @@ void modules.messages;
       const workerSource = String(at(worker, "source"));
       expect(workerSource).not.toMatch(/^\s*import\s/m);
       expect(workerSource).toContain("MessageHandler");
+      // The application copies this worker verbatim, so the package ships it minified.
+      expect(workerSource).not.toContain("//#region");
 
       const chunks = generated.filter((file) => at(file, "type") === "chunk");
       expect(chunks.some((chunk) => text(at(chunk, "code")).includes("data:text/javascript"))).toBe(
