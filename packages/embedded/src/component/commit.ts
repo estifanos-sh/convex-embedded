@@ -12,7 +12,7 @@ import { Slots } from "./merge/slots";
 import { fits } from "../merge/limits";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
-import { Fields } from "./merge/field";
+import { FOLD_OPERATIONS, Fields } from "./merge/field";
 import type {
   authorRequestValidator,
   authoredValidator,
@@ -42,8 +42,13 @@ type Witnesses = Extract<
   { kind: "ready" }
 >["witnesses"];
 
-/** Every group placed at a multiple of this height asks the deployment to fold the field. */
+/**
+ * A group placed at a multiple of this height, or carrying this share of a fold's budget in
+ * operations, asks the deployment to fold the field: one writer's unfolded tail stays under the
+ * budget without a push reading what another push or the fold writes.
+ */
 const FOLD_EVERY_HEIGHT = 32n;
+const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;
@@ -456,7 +461,11 @@ export class Commit {
       await this.ctx.db.patch("fields", field._id, { slotsEpoch: undefined });
     else await slots?.write(this.ctx);
     return {
-      fold: placement.groups.some((group) => group.height % FOLD_EVERY_HEIGHT === 0n),
+      fold: placement.groups.some(
+        (group) =>
+          group.height % FOLD_EVERY_HEIGHT === 0n ||
+          group.known.operations.length >= FOLD_GROUP_OPERATIONS,
+      ),
       field,
     };
   }

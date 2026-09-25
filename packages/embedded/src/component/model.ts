@@ -142,6 +142,18 @@ export const authoredValidator = v.object({
   applied: v.boolean(),
 });
 
+/** The arena a checkpoint names: its build and the digest of each tree, or the finding that dropped it. */
+export const arenaValidator = v.union(
+  v.object({
+    build: v.string(),
+    groups: v.string(),
+    values: v.string().optional(),
+    causal: v.string(),
+    count: v.number(),
+  }),
+  v.object({ finding: v.string() }),
+);
+
 export const retentionReasonValidator = v.union(
   v.literal("restore"),
   v.literal("export"),

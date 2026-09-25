@@ -303,6 +303,20 @@ a retained revision needs them. A `hold` names a field epoch or checkpoint for a
 unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
 whose checkpoint was collected is answered `stale`.
 
+A fold execution folds whole commits of a field's tail until it has spent `FOLD_OPERATIONS`
+(operations plus frames), so at most that budget and one commit, and reschedules itself while more
+remains: it reads and writes the arena leaves one slice touches, never the whole field. A push
+schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
+`FOLD_OPERATIONS / FOLD_EVERY_HEIGHT` operations, so one writer's unfolded tail stays under the
+budget. The arena a checkpoint names is
+derived and never served: its pages are keyed by tree position (a prefix of the key's hash bits),
+and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
+its parent once that fits, so the tree's shape and root are a function of the indexed set alone. A
+fold reads each tree's touched leaves in at most `RANGES` index ranges and writes them by the ids
+it read. A checkpoint without an arena (a restore's, or one whose arena held a finding) is rebuilt
+by a resumable pass over its frames in slices of the same budget (`protocol.arenaBuild`, one
+`builds` marker per field) and published onto the checkpoint it catches up with.
+
 `store.recovery().inventory().list` pages every merge field with its settlement counts and one
 `FieldDisposition` (`unheld`, `rejected`, `stranded`, `expired`, `pending`, `settled`). `rejected`
 and `stranded` drafts are terminal and retained; `expired` ones are pushed again as fresh requests.
@@ -424,8 +438,8 @@ binary (`tool test rust --cost`), and process-exclusive gates in `bench` and `co
 `tools/src/tool/core/layout.py`, whose `PENDING` list of not-yet-moved paths only shrinks).
 
 Each behaviour has one implementation. Folding a merge field's history into a checkpoint is the
-component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` when a group
-lands at a `FOLD_EVERY_HEIGHT` multiple); the device engine replays checkpoints and tails and
+component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` in
+`FOLD_OPERATIONS` slices); the device engine replays checkpoints and tails and
 never folds. A second implementation standing beside the product one as a "reference" or
 "oracle" is dead code: Hegel properties are the oracle, and a test asserts a law over drawn
 inputs, parity between the engines on the same bytes, or the product path.

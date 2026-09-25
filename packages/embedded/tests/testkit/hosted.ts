@@ -3,7 +3,9 @@ import type { GenericMutationCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
+import { Blobs } from "../../src/component/blob";
+import { Arena, type ArenaRead } from "../../src/component/merge/arena";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
 import schema from "../../src/component/schema";
@@ -57,19 +59,12 @@ async function scoped(effect: MergeEffect): Promise<MergeEffect> {
 
 /** The embedded component under convex-test, pushed one commit request at a time. */
 export class Host {
-  readonly convex: TestConvex<typeof schema>;
+  readonly convex: TestConvex<typeof schema> = convexTest({
+    schema,
+    modules,
+    transactionLimits: true,
+  });
   #sequence = 0n;
-
-  /** `limits` loosens convex-test's per-execution limits, so a measurement can exceed them. */
-  constructor(
-    limits: {
-      readonly databaseQueries?: number;
-      readonly documentsRead?: number;
-      readonly bytesRead?: number;
-    } = {},
-  ) {
-    this.convex = convexTest({ schema, modules, transactionLimits: { ...limits } });
-  }
 
   async measure<T>(body: (ctx: GenericMutationCtx<DataModel>) => Promise<T>) {
     return await this.convex.run(async (ctx) => {
@@ -138,6 +133,121 @@ export class Host {
         .first();
       if (effect === null) throw new Error("effect missing");
       return Effects.encode(Effects.cursor(effect));
+    });
+  }
+
+  /**
+   * Every fold execution due on the field, run as `protocol.fold` runs them until none is due,
+   * each measured under this host's limits.
+   */
+  async fold(at: Address, epoch = 0): Promise<{ read: Cost; write: Cost }[]> {
+    const fieldId = await this.fieldId(at);
+    const executions: { read: Cost; write: Cost }[] = [];
+    for (;;) {
+      const read = await this.measure((ctx) =>
+        ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch }),
+      );
+      const folded = read.result;
+      if (folded === null) return executions;
+      if ("finding" in folded.arena) throw new Error(folded.arena.finding);
+      const write = await this.measure(async (ctx) =>
+        ctx.runMutation(internal.protocol.foldWrite, {
+          fieldId,
+          epoch,
+          throughCursor: folded.through,
+          supersedes: folded.supersedes,
+          from: folded.base?.from ?? 0,
+          ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
+          clock: folded.clock,
+          arena: folded.arena,
+          stood: folded.stood,
+        }),
+      );
+      if (!write.result) throw new Error("a fold was overtaken");
+      executions.push({ read: read.cost, write: write.cost });
+    }
+  }
+
+  /** Every step of the field's arena rebuild, each measured under this host's limits. */
+  async rebuild(at: Address): Promise<Cost[]> {
+    const fieldId = await this.fieldId(at);
+    const steps: Cost[] = [];
+    for (;;) {
+      const running = await this.convex.run(async (ctx) =>
+        ctx.db
+          .query("builds")
+          .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
+          .first(),
+      );
+      if (running === null) return steps;
+      const step = await this.measure((ctx) =>
+        ctx.runMutation(internal.protocol.arenaBuild, { fieldId }),
+      );
+      steps.push(step.cost);
+    }
+  }
+
+  /** The scheduled functions that failed, by name. */
+  async failed(): Promise<string[]> {
+    return await this.convex.run(async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect())
+        .filter((job) => job.state.kind === "failed")
+        .map((job) => job.name),
+    );
+  }
+
+  /**
+   * The arena the field's newest checkpoint names, read whole and certified — every leaf checked
+   * against its directory, and the tree's shape against its entries — beside every page the field
+   * holds; `undefined` for a checkpoint without one.
+   */
+  async arena(at: Address, epoch = 0) {
+    const fieldId = await this.fieldId(at);
+    return await this.convex.run(async (ctx) => {
+      const [checkpoint] = await ctx.db
+        .query("checkpoints")
+        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+          q.eq("fieldId", fieldId).eq("epoch", epoch),
+        )
+        .order("desc")
+        .take(1);
+      const held = (await ctx.db.query("arenaPages").collect()).filter(
+        (page) => page.fieldId === fieldId,
+      );
+      const named = checkpoint?.arena;
+      const root = named !== undefined && "build" in named ? named : undefined;
+      if (root === undefined) return { root: named, pages: held.length, live: 0 };
+      const tree = (name: string) =>
+        new Map(
+          held
+            .filter((page) => page.build === root.build && page.tree === name)
+            .map((page) => [page.position, page.bytes]),
+        );
+      const reader =
+        (name: string): ArenaRead =>
+        async (ranges) =>
+          new Map(
+            [...tree(name)].filter(([position]) =>
+              ranges.some(([first, last]) => position >= first && position <= last),
+            ),
+          );
+      const directory = (name: string, digest: string) => {
+        const bytes = tree("root").get(name);
+        if (bytes === undefined) throw new Error(`arena directory ${name} missing`);
+        return Arena.leaves(bytes, digest);
+      };
+      return {
+        root,
+        pages: held.length,
+        live: held.filter((page) => page.build === root.build).length,
+        records: (await Arena.records(directory("groups", root.groups), reader("groups")))
+          .map((record) => ({ ...record, height: record.height.toString() }))
+          .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
+        values:
+          root.values === undefined
+            ? undefined
+            : await Arena.observations(directory("values", root.values), reader("values")),
+      };
     });
   }
 

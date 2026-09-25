@@ -2,20 +2,30 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
-import { internal } from "../../src/component/_generated/api";
-import { Blobs } from "../../src/component/blob";
+import { Arena, RANGES } from "../../src/component/merge/arena";
+import { FOLD_OPERATIONS } from "../../src/component/merge/field";
 import { Clock } from "../../src/merge/clock";
-import { Frame } from "../../src/merge/frame";
+import { Frame, Update } from "../../src/merge/frame";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { unhex } from "../../src/merge/identity";
 import { bytesHash } from "../../src/lib/hash";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
+import { hostedOf } from "../testkit/merge/lineage";
 import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 1_800_000 });
 
 const BUCKETS = 64;
+const OPS = 250;
 const encoder = new TextEncoder();
+/**
+ * The index ranges any one fold or rebuild execution may read, whatever the field holds: the
+ * field, checkpoint, tail and blob reads, and each tree's leaves in at most `RANGES` a round (a
+ * second round only to merge leaves a retraction emptied).
+ */
+const FLAT_RANGES = 4 * RANGES + 32;
+/** Bytes one execution may read: its tail, a blob chunk, the directories and the touched leaves. */
+const FLAT_BYTES = 8 * 1024 * 1024;
 
 /** One device writing a workflow board: bucket maps under the root, then keys assigned in them. */
 class Board {
@@ -95,90 +105,195 @@ class Board {
       })),
     );
   }
+
+  async push(host: Host, effect: Promise<MergeEffect>): Promise<void> {
+    expect((await host.push([await effect])).result.outcome).toBe("applied");
+  }
+
+  /** A board of `state` keys, pushed `OPS` keys a group. */
+  async seed(host: Host, state: number): Promise<void> {
+    await this.push(host, this.open());
+    for (let start = 0; start < state; start += OPS) {
+      const keys = Array.from({ length: Math.min(OPS, state - start) }, (_, i) => start + i);
+      await this.push(host, this.assign(keys, "todo"));
+    }
+  }
+
+  /** A drawn tail of `tail` keys over `groups` groups, strided through the board's key space. */
+  async tail(host: Host, tc: hegel.TestCase, space: number, tail: number, groups: number) {
+    const stride = tc.draw(gs.integers({ minValue: 1, maxValue: space }));
+    const offset = tc.draw(gs.integers({ minValue: 0, maxValue: space - 1 }));
+    const value = tc.draw(gs.text({ minSize: 1, maxSize: 8 }));
+    const per = Math.ceil(tail / groups);
+    for (let start = 0; start < tail; start += per) {
+      const keys = Array.from(
+        { length: Math.min(per, tail - start) },
+        (_, i) => (offset + (start + i) * stride) % space,
+      );
+      await this.push(host, this.assign([...new Set(keys)], value));
+    }
+  }
 }
 
-/** One scheduled fold as `protocol.fold` runs it, each execution measured. */
-async function fold(host: Host, at: Address): Promise<{ read: Cost; write: Cost } | null> {
+/** What the field's unfolded tail would spend of a fold's budget. */
+async function unfolded(host: Host, at: Address): Promise<number> {
   const fieldId = await host.fieldId(at);
-  const read = await host.measure((ctx) =>
-    ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
-  );
-  const folded = read.result;
-  if (folded === null) return null;
-  const appended = await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest);
-  const write = await host.measure((ctx) =>
-    ctx.runMutation(internal.protocol.foldWrite, {
-      fieldId,
-      epoch: 0,
-      throughCursor: folded.through,
-      supersedes: folded.supersedes,
-      from: folded.base?.from ?? 0,
-      ...appended,
-      clock: folded.clock,
-      arena: folded.arena,
+  return await host.convex.run(async (ctx) => {
+    const [checkpoint] = await ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", 0),
+      )
+      .order("desc")
+      .take(1);
+    const tail = await ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", fieldId).eq("epoch", 0);
+        const after = checkpoint?.throughCursor;
+        return after === undefined ? range : range.gt("appendCursor", after);
+      })
+      .collect();
+    return tail
+      .flatMap((effect) => Update.decode(new Uint8Array(effect.bytes)).frames)
+      .reduce((total, frame) => total + Arena.weight(frame), 0);
+  });
+}
+
+/** Every execution stays flat in index ranges; the host refuses any past Convex's other limits. */
+function flat(executions: readonly Cost[]): void {
+  for (const cost of executions) {
+    expect(cost.queries).toBeLessThanOrEqual(FLAT_RANGES);
+    expect(cost.bytesRead).toBeLessThanOrEqual(FLAT_BYTES);
+    expect(cost.bytesWritten).toBeLessThanOrEqual(FLAT_BYTES);
+  }
+}
+
+/** The arena the field's checkpoint names reads as the engine materializes the log it folded. */
+async function equivalent(host: Host, at: Address): Promise<void> {
+  const arena = await host.arena(at);
+  const fieldId = await host.fieldId(at);
+  const effects = await host.convex.run(async (ctx) => {
+    const [checkpoint] = await ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", 0),
+      )
+      .order("desc")
+      .take(1);
+    const through = checkpoint?.throughCursor;
+    if (through === undefined) return [];
+    return (
+      await ctx.db
+        .query("effects")
+        .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+          q.eq("fieldId", fieldId).eq("epoch", 0).lte("appendCursor", through),
+        )
+        .collect()
+    ).map((effect) => effect.bytes);
+  });
+  if (effects.length === 0) return expect(arena.root).toBeUndefined();
+  const engine = hostedOf(effects);
+  for (const effect of effects) engine.replay(effect);
+  expect(arena.values).toEqual(engine.materialized("doc").table);
+  expect(arena.pages).toBe(arena.live);
+}
+
+/** The widest of `executions` in each counted dimension. */
+const widest = (executions: readonly Cost[]) =>
+  executions.reduce<Partial<Cost>>(
+    (top, cost) => ({
+      queries: Math.max(top.queries ?? 0, cost.queries),
+      documentsRead: Math.max(top.documentsRead ?? 0, cost.documentsRead),
+      bytesRead: Math.max(top.bytesRead ?? 0, cost.bytesRead),
+      documentsWritten: Math.max(top.documentsWritten ?? 0, cost.documentsWritten),
+      bytesWritten: Math.max(top.bytesWritten ?? 0, cost.bytesWritten),
     }),
+    {},
   );
-  if ("finding" in folded.arena) throw new Error(folded.arena.finding);
-  return { read: read.cost, write: write.cost };
-}
 
-const OPS = 250;
-
-/**
- * A board holding `state` keys, folded, then a tail of `tail` drawn keys over `groups` groups,
- * folded: the seed fold's and the tail fold's executions, each measured.
- */
-async function measure(tc: hegel.TestCase, state: number, tail: number, groups = 32) {
-  const at: Address = { table: "projects", rowId: "projects:p1", field: "board" };
-  const host = new Host({ databaseQueries: 1_000_000, documentsRead: 10_000_000 });
-  const board = new Board(at);
-  expect((await host.push([await board.open()])).result.outcome).toBe("applied");
-  for (let start = 0; start < state; start += OPS) {
-    const keys = Array.from({ length: Math.min(OPS, state - start) }, (_, i) => start + i);
-    expect((await host.push([await board.assign(keys, "todo")])).result.outcome).toBe("applied");
-  }
-  const seeded = state === 0 ? null : await fold(host, at);
-  const space = Math.max(state, tail);
-  const stride = tc.draw(gs.integers({ minValue: 1, maxValue: space }));
-  const offset = tc.draw(gs.integers({ minValue: 0, maxValue: space - 1 }));
-  const value = tc.draw(gs.text({ minSize: 1, maxSize: 8 }));
-  const per = Math.ceil(tail / groups);
-  for (let start = 0; start < tail; start += per) {
-    const keys = Array.from(
-      { length: Math.min(per, tail - start) },
-      (_, i) => (offset + (start + i) * stride) % space,
-    );
-    expect((await host.push([await board.assign(keys, value)])).result.outcome).toBe("applied");
-  }
-  return { seeded, folded: await fold(host, at) };
-}
-
-const curve = async (label: string, state: number, tail: number) => {
-  const runs: Awaited<ReturnType<typeof measure>>[] = [];
+test("a push schedules a fold before one writer's tail reaches the fold budget", async () => {
   await hegel.testAsync(async (tc) => {
-    runs.push(await measure(tc, state, tail));
-  }, settings(2));
-  for (const run of runs) {
+    const at: Address = { table: "projects", rowId: "projects:trigger", field: "board" };
+    const host = new Host();
+    const board = new Board(at);
+    await board.push(host, board.open());
+    const groups = tc.draw(gs.integers({ minValue: 1, maxValue: 96 }));
+    for (let group = 0; group < groups; group += 1) {
+      const size = tc.draw(gs.integers({ minValue: 1, maxValue: 160 }));
+      const offset = tc.draw(gs.integers({ minValue: 0, maxValue: 4_000 }));
+      const keys = Array.from({ length: size }, (_, i) => offset + i);
+      await board.push(host, board.assign(keys, `v${group}`));
+    }
+    await host.folds();
+    expect(await host.failed()).toEqual([]);
+    expect(await unfolded(host, at)).toBeLessThan(FOLD_OPERATIONS);
+    await equivalent(host, at);
+  }, settings(6));
+});
+
+test("every fold execution stays under Convex's limits and flat at 16k keys of state and at the tail cap", async () => {
+  vi.useFakeTimers();
+  await hegel.testAsync(async (tc) => {
+    const at: Address = { table: "projects", rowId: "projects:p1", field: "board" };
+    const host = new Host();
+    const board = new Board(at);
+    await board.seed(host, 16_000);
+    const seeded = await host.fold(at);
+    const tail = tc.draw(
+      gs.integers({ minValue: 2 * FOLD_OPERATIONS, maxValue: 8 * FOLD_OPERATIONS }),
+    );
+    // A group carries at most 256 operations.
+    const groups = tc.draw(gs.integers({ minValue: Math.ceil(tail / 256), maxValue: 64 }));
+    await board.tail(host, tc, 16_000, tail, groups);
+    const folded = await host.fold(at);
+    for (const execution of [...seeded, ...folded]) flat([execution.read, execution.write]);
     console.log(
       JSON.stringify({
-        label,
-        state,
         tail,
-        seed: run.seeded,
-        read: run.folded?.read,
-        write: run.folded?.write,
+        groups,
+        read: widest([...seeded, ...folded].map((each) => each.read)),
+        write: widest([...seeded, ...folded].map((each) => each.write)),
       }),
     );
-  }
-};
+    await equivalent(host, at);
+  }, settings(2));
+  vi.useRealTimers();
+});
 
-// Twenty minutes in convex-test's in-memory store: a measurement run on demand, not a lane gate.
-test.runIf(process.env.EMBEDDED_FOLD_CURVES === "1")(
-  "fold work per execution against state and tail",
-  async () => {
-    vi.useFakeTimers();
-    for (const state of [1_000, 4_000, 8_000, 16_000]) await curve("state", state, 320);
-    for (const tail of [32, 320, 3_200]) await curve("tail", 4_000, tail);
-    vi.useRealTimers();
-  },
-);
+test("a rebuild at 16k keys of state runs in bounded steps and publishes the root the folds built", async () => {
+  vi.useFakeTimers();
+  await hegel.testAsync(async (tc) => {
+    const at: Address = { table: "projects", rowId: "projects:p2", field: "board" };
+    const host = new Host();
+    const board = new Board(at);
+    await board.seed(host, 16_000);
+    await board.tail(host, tc, 16_000, 400, 4);
+    await host.fold(at);
+    const built = await host.arena(at);
+    const fieldId = await host.fieldId(at);
+    await host.convex.run(async (ctx) => {
+      const [checkpoint] = await ctx.db
+        .query("checkpoints")
+        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+          q.eq("fieldId", fieldId).eq("epoch", 0),
+        )
+        .order("desc")
+        .take(1);
+      const field = await ctx.db.get("fields", fieldId);
+      if (checkpoint === undefined || field === null) throw new Error("checkpoint missing");
+      await ctx.db.patch("checkpoints", checkpoint._id, { arena: undefined });
+      await new Arena(ctx).schedule(field);
+    });
+    const steps = await host.rebuild(at);
+    flat(steps);
+    console.log(JSON.stringify({ steps: steps.length, step: widest(steps) }));
+    expect(steps.length).toBeGreaterThan(1);
+    const rebuilt = await host.arena(at);
+    if (built.root === undefined || !("build" in built.root)) throw new Error("arena missing");
+    const { groups, values, causal, count } = built.root;
+    expect(rebuilt.root).toMatchObject({ groups, values, causal, count });
+    expect(rebuilt.values).toEqual(built.values);
+  }, settings(2));
+  vi.useRealTimers();
+});

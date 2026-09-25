@@ -1,6 +1,7 @@
 import type { Infer } from "convex/values";
 
 import { internal } from "./_generated/api";
+import { Arena } from "./merge/arena";
 import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
@@ -219,7 +220,14 @@ export class Retention {
         if (!removed.isDone) return this.#result(limit, budget, false, held, invalidated);
       }
     }
-    return this.#result(limit, budget, true, held, invalidated);
+    if (budget <= 0) return this.#result(limit, budget, false, held, invalidated);
+    const arena = await new Arena(this.ctx).collect(
+      field,
+      await this.#fields.checkpoint(field),
+      budget,
+    );
+    budget -= arena.deleted;
+    return this.#result(limit, budget, arena.isDone, held, invalidated);
   }
 
   #result(

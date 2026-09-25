@@ -65,7 +65,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
-  #log(field: Field, after: bigint | undefined) {
+  /** The field's log past `after`, oldest first. */
+  log(field: Field, after: bigint | undefined) {
     return this.ctx.db.query("effects").withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
       const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
       return after === undefined ? range : range.gt("appendCursor", after);
@@ -96,7 +97,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
 
   /** Up to `limit` effects past `after`, oldest first. */
   tail(field: Field, after: bigint | undefined, limit: number): Promise<Effect[]> {
-    return this.#log(field, after).take(limit);
+    return this.log(field, after).take(limit);
   }
 
   /**
@@ -106,7 +107,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
    * agrees on.
    */
   async page(field: Field, after: bigint | undefined, limit: number) {
-    const page = await this.#log(field, after).take(limit + 1);
+    const page = await this.log(field, after).take(limit + 1);
     const effects = page.slice(0, limit);
     const last = effects.at(-1);
     const next = page[limit];
@@ -140,7 +141,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
    * cursor the window follows; a window that reaches the first effect follows nothing.
    */
   async recent(field: Field) {
-    const newest = await this.#log(field, undefined)
+    const newest = await this.log(field, undefined)
       .order("desc")
       .take(RECENT_TAIL_EFFECTS + 1);
     const latest = newest[0];
@@ -180,13 +181,13 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     through: bigint | undefined,
     bound: { effects: number; bytes: number },
   ) {
-    const effects = await this.#log(field, through).take(bound.effects + 1);
+    const effects = await this.log(field, through).take(bound.effects + 1);
     let bytes = 0;
     for (const effect of effects) bytes += effect.bytes.byteLength;
     if (effects.length > bound.effects || bytes > bound.bytes) return await this.recent(field);
     const latest = effects.at(-1);
     if (latest === undefined) {
-      const newest = await this.#log(field, undefined).order("desc").first();
+      const newest = await this.log(field, undefined).order("desc").first();
       return newest === null ? {} : { latestCursor: Effects.encode(Effects.cursor(newest)) };
     }
     return {

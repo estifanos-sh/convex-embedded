@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
+  arenaValidator,
   mergeEffectValidator,
   mergeKindValidator,
   retentionReasonValidator,
@@ -212,6 +213,11 @@ export default defineSchema({
     hash: v.string(),
     /** The clock the fold held over these frames, restored instead of re-deriving every root. */
     clock: v.bytes(),
+    /**
+     * The arena derived from these frames: its build and the digest of each tree's directory, or
+     * the finding that dropped it. Absent while a rebuild is in flight.
+     */
+    arena: arenaValidator.optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -239,32 +245,30 @@ export default defineSchema({
   ]),
 
   /**
-   * The shadow C2 arena published beside each checkpoint: derived from the history it names and
-   * never read to serve. A root that disagreed with that history holds the finding instead.
+   * The C2 arena's pages, per field and build: each tree's leaves keyed by position, and under
+   * `root` its directories and causal page. Rewritten in place by the fold, so a dead build is
+   * collected whole.
    */
-  arenaRoots: defineTable({
-    fieldId: v.id("fields"),
-    epoch: v.number(),
-    checkpointId: v.id("checkpoints"),
-    /** The build its pages belong to; absent on a finding, whose field rebuilds on its next fold. */
-    build: v.string().optional(),
-    groups: v.string().optional(),
-    /** The cell and map values index; absent once a group carries what it does not keep yet. */
-    values: v.string().optional(),
-    causal: v.string().optional(),
-    count: v.number(),
-    finding: v.string().optional(),
-  })
-    .index("by_checkpointid", ["checkpointId"])
-    .index("by_fieldid", ["fieldId"]),
-
-  /** An arena's content-addressed pages, per field and build, so dead builds are collected whole. */
   arenaPages: defineTable({
     fieldId: v.id("fields"),
     build: v.string(),
-    digest: v.string(),
+    tree: v.union(v.literal("groups"), v.literal("values"), v.literal("root")),
+    position: v.string(),
     bytes: v.bytes(),
-  }).index("by_fieldid_and_build_and_digest", ["fieldId", "build", "digest"]),
+  }).index("by_fieldid_and_build_and_tree_and_position", ["fieldId", "build", "tree", "position"]),
+
+  /**
+   * One field's arena rebuild in flight: its epoch, how far into the checkpoint's bytes it has
+   * folded, and the roots of what it has built so far. Its id names the build.
+   */
+  builds: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    offset: v.number(),
+    groups: v.string().optional(),
+    values: v.string().optional(),
+    count: v.number(),
+  }).index("by_fieldid", ["fieldId"]),
 
   blobs: defineTable({
     hash: v.string(),

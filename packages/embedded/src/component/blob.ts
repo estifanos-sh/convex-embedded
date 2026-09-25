@@ -19,6 +19,29 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     return chunks.length > bound ? undefined : chunks;
   }
 
+  /** `length` bytes of the blob from `offset`, read from only the chunks holding them, each checked. */
+  async range(blobId: Id<"blobs">, offset: number, length: number): Promise<Uint8Array> {
+    const from = Math.floor(offset / WIRE_BLOB_CHUNK_BYTES);
+    const to = Math.ceil((offset + length) / WIRE_BLOB_CHUNK_BYTES);
+    const chunks = await this.ctx.db
+      .query("chunks")
+      .withIndex("by_blobid_and_ordinal", (q) =>
+        q.eq("blobId", blobId).gte("ordinal", from).lt("ordinal", to),
+      )
+      .collect();
+    if (chunks.length !== to - from) throw new Error("merge checkpoint blob is incomplete.");
+    for (const chunk of chunks) {
+      if ((await bytesHash(chunk.bytes)) !== chunk.hash) {
+        throw new Error("merge checkpoint blob does not match its digest.");
+      }
+    }
+    const joined = new Uint8Array(
+      Blobs.join(chunks.map((chunk, index) => ({ ordinal: index, bytes: chunk.bytes }))),
+    );
+    const start = offset - from * WIRE_BLOB_CHUNK_BYTES;
+    return joined.subarray(start, start + length);
+  }
+
   /** The chunks joined into one buffer; refused when an ordinal is missing. */
   static join(this: void, chunks: readonly { ordinal: number; bytes: ArrayBuffer }[]): ArrayBuffer {
     if (chunks.some((chunk, index) => chunk.ordinal !== index))

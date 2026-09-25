@@ -7,6 +7,7 @@ import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
 import {
+  arenaValidator,
   authorRequestValidator,
   authoredValidator,
   changeValidator,
@@ -47,16 +48,27 @@ const effectPage = {
 const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
 const arenaFold = v.union(
   v.object({
-    build: v.string(),
-    groups: v.string(),
-    values: v.string().optional(),
-    causal: v.string(),
-    count: v.number(),
-    pages: v.array(v.object({ digest: v.string(), bytes: v.bytes() })),
-    replaced: v.array(v.string()),
+    root: v.object({
+      build: v.string(),
+      groups: v.string(),
+      values: v.string().optional(),
+      causal: v.string(),
+      count: v.number(),
+    }),
+    pages: v.array(
+      v.object({
+        tree: v.union(v.literal("groups"), v.literal("values"), v.literal("root")),
+        position: v.string(),
+        bytes: v.bytes(),
+        id: v.id("arenaPages").optional(),
+      }),
+    ),
+    removed: v.array(v.id("arenaPages")),
   }),
   v.object({ finding: v.string() }),
+  v.object({ absent: v.literal(true) }),
 );
+const stood = v.union(arenaValidator, v.null());
 
 export const commit = mutation({
   args: { request: commitRequestValidator },
@@ -183,13 +195,14 @@ export const detach = mutation({
   },
 });
 
+/** One slice of a field's tail folded; the action reschedules itself while the tail runs past it. */
 export const fold = internalAction({
   args: foldArgs,
   returns: v.null(),
   handler: async (ctx, args) => {
     const folded = await ctx.runQuery(internal.protocol.foldRead, args);
     if (folded === null) return null;
-    await ctx.runMutation(internal.protocol.foldWrite, {
+    const written = await ctx.runMutation(internal.protocol.foldWrite, {
       ...args,
       throughCursor: folded.through,
       supersedes: folded.supersedes,
@@ -197,7 +210,9 @@ export const fold = internalAction({
       ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
       clock: folded.clock,
       arena: folded.arena,
+      stood: folded.stood,
     });
+    if (written && folded.more) await ctx.scheduler.runAfter(0, internal.protocol.fold, args);
     return null;
   },
 });
@@ -208,6 +223,7 @@ export const foldRead = internalQuery({
     v.null(),
     v.object({
       arena: arenaFold,
+      stood,
       base: v.union(
         v.null(),
         v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
@@ -216,6 +232,7 @@ export const foldRead = internalQuery({
       clock: v.bytes(),
       through: v.int64(),
       supersedes: v.union(v.id("checkpoints"), v.null()),
+      more: v.boolean(),
     }),
   ),
   handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId, args.epoch),
@@ -232,10 +249,18 @@ export const foldWrite = internalMutation({
     state: v.bytes(),
     clock: v.bytes(),
     arena: arenaFold,
+    stood,
   },
+  returns: v.boolean(),
+  handler: (ctx, args) => new Fields(ctx).foldWrite(args),
+});
+
+/** One bounded step of a field's arena rebuild, rescheduled by the step until it publishes. */
+export const arenaBuild = internalMutation({
+  args: { fieldId: v.id("fields") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await new Fields(ctx).foldWrite(args);
+    await new Fields(ctx).build(args.fieldId);
     return null;
   },
 });

@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
 
-import { Arena } from "../../src/component/merge/arena";
+import { Arena, type ArenaLeaf, type ArenaRead } from "../../src/component/merge/arena";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { Checkpoint, Frame, ROOT, Update } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
@@ -210,20 +210,32 @@ const indexed = async (
   frames: readonly Frame[],
 ): Promise<Record<string, unknown>[] | undefined> => {
   const pages = new Map<string, ArrayBuffer>();
-  const load = async (digest: string) => pages.get(digest);
+  const read: ArenaRead = async (ranges) =>
+    new Map(
+      [...pages].filter(([position]) =>
+        ranges.some(([first, last]) => position >= first && position <= last),
+      ),
+    );
   const order = placed(frames);
-  if ((await Arena.values("", order, load)) === undefined) return undefined;
+  if ((await Arena.values([], order, read)) === undefined) return undefined;
   const cuts: Record<string, unknown>[] = [];
+  let whole: string | undefined;
   for (let cut = 0; cut <= order.length; cut += 1) {
+    let directory: readonly ArenaLeaf[] = [];
     let root = "";
     pages.clear();
     for (const part of [order.slice(0, cut), order.slice(cut)]) {
-      const next = await Arena.values(root, part, load);
+      const next = await Arena.values(directory, part, read);
       if (next === undefined) throw new Error("the index refused a cell or map history");
-      for (const page of next.pages) pages.set(page.digest, page.bytes);
+      for (const position of next.removed) pages.delete(position);
+      for (const [position, bytes] of next.written) pages.set(position, bytes.slice().buffer);
+      directory = next.directory;
       root = next.root;
     }
-    cuts.push(await Arena.observations(root, load));
+    // The shape is the entry set's alone, so every cut publishes one root.
+    whole ??= root;
+    expect(root).toBe(whole);
+    cuts.push(await Arena.observations(directory, read));
   }
   return cuts;
 };
