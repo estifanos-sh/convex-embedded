@@ -320,7 +320,6 @@ pub fn merge_restore_field(
         clear: false,
         bytes: Some(bytes),
         hash: Some(hash),
-        recovery: false,
     };
     let (_, hash, field) = super::documents::restore_field(&restore, epoch, [0; 32])?;
     let value = if field.frame_bytes() == 0 {

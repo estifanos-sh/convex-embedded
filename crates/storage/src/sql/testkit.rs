@@ -53,7 +53,3 @@ pub mod replication {
 pub mod schedules {
     pub const READ_SCHEDULES: &str = crate::sql::schedules::READ_SCHEDULES;
 }
-
-pub mod merge_state {
-    pub const COUNT_EXPIRED: &str = crate::sql::merge_state::COUNT_EXPIRED;
-}

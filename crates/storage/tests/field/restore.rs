@@ -142,7 +142,6 @@ fn restore(store: &EmbeddedStore, id: &str, bytes: Vec<u8>) -> Result<(), Storag
                     clear: false,
                     hash: Some(merge::bytes::hex(&Sha256::digest(&bytes))),
                     bytes: Some(bytes),
-                    recovery: false,
                 }],
                 ..WriteBatch::default()
             },

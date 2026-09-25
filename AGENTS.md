@@ -352,15 +352,6 @@ height, and a read replays the entries through the one `State`, never a second f
 index cannot keep (a visibility control, or an entry past `ENTRY_BYTES`) leaves the index absent
 for that build rather than wrong.
 
-`store.recovery().inventory().list` pages every merge field with its settlement counts and one
-`FieldDisposition` (`unheld`, `rejected`, `stranded`, `expired`, `pending`, `settled`). `rejected`
-and `stranded` drafts are terminal and retained; `expired` ones are pushed again as fresh requests.
-A store whose contract names another layout is `incompatible` and is left untouched.
-`store.recovery().cut().read(at)` takes a `FieldCut`: a field's history in canonical order with a
-`digest`, byte-identical across replicas that hold the same history; `cut().restore(at, cut)`
-reinstates only that field, through the ordinary restore commit, certified by the history the cut
-carries.
-
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group
 any of its contexts names is in the snapshot. A snapshot is carried by whoever created the

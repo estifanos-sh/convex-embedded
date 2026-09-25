@@ -283,7 +283,6 @@ fn a_snapshot_holding_a_rejected_group_is_refused() {
                 clear: false,
                 hash: Some(merge::bytes::hex(&sha2::Sha256::digest(&snapshot))),
                 bytes: Some(snapshot),
-                recovery: false,
             }],
             ..WriteBatch::default()
         },

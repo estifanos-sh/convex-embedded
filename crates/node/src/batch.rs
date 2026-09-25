@@ -441,7 +441,6 @@ impl JsMergeRestore {
             clear,
             bytes: self.bytes.map(|bytes| bytes.to_vec()),
             hash: self.hash,
-            recovery: false,
         })
     }
 }

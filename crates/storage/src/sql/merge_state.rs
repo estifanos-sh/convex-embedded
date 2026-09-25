@@ -114,24 +114,6 @@ WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id >
 pub(crate) const READ_PENDING_PAYLOADS: &str = "\
 SELECT bytes FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = 'pending'";
-pub(crate) const COUNT_EFFECTS: &str = "\
-SELECT COUNT(*) FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
-document_id = ? AND field = ? AND epoch = ? AND status = ?";
-pub(crate) const COUNT_STRANDED: &str = "\
-SELECT COUNT(*) FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
-document_id = ? AND field = ? AND epoch <> ?";
-pub(crate) const READ_STRANDED: &str = "\
-SELECT epoch, effect_id, status, append_cursor, sha256, bytes FROM __embedded_merge_effects \
-WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch <> ? \
-ORDER BY epoch, created_time_ms, effect_id LIMIT ?";
-/// A field's pending groups whose push has been queued since before a horizon: the effect's
-/// `created_time_ms` is the commit sequence its push envelope carries.
-pub(crate) const COUNT_EXPIRED: &str = "\
-SELECT COUNT(*) FROM __embedded_merge_effects AS e WHERE e.identity_key = ? AND e.table_name = \
-? AND e.document_id = ? AND e.field = ? AND e.epoch = ? AND e.status = 'pending' AND EXISTS \
-(SELECT 1 FROM __embedded_remote AS r INDEXED BY ix__embedded_remote__queued WHERE \
-r.identity_key = e.identity_key AND r.commit_seq = e.created_time_ms AND r.cursor IS NOT NULL \
-AND r.updated_time_ms < ? AND r.watermark >= ? AND r.watermark < ?)";
 pub(crate) const HAS_PENDING: &str = "\
 SELECT 1 FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = 'pending' LIMIT 1";

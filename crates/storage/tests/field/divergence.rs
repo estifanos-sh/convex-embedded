@@ -3,13 +3,13 @@
 //!
 //! The workload is seeded, so a run replays exactly. Over a text field and a document field
 //! holding a map and a sequence, it certifies that
-//! - every device converges on the same fields and exports byte-identical cuts of them;
+//! - every device holding the same history holds byte-identical canonical groups of each field and
+//!   renders the same value from them;
 //! - every group the deployment acknowledged is applied on every device;
 //! - a group the deployment rejects mid-branch takes its descendants with it, and they stay on
-//!   their author as rejected drafts, exported, never replayed;
-//! - a device that restores a field offline moves it to a new epoch: its earlier drafts are
-//!   stranded and its later ones stand on that epoch, which the deployment's order never carries,
-//!   and all of them stay exportable on that device.
+//!   their author as rejected groups, never replayed;
+//! - a device that restores a field offline moves it to a new epoch, and its later groups stand on
+//!   that epoch, which the deployment's order never carries.
 //!
 //! Its cost is reported as counted work: groups, bytes held and exchanged, and allocations.
 
@@ -310,13 +310,82 @@ fn effects(ops: &[&MergeWireOp]) -> Vec<RemoteMergeEffect> {
         .collect()
 }
 
-fn cut(store: &EmbeddedStore, row: &str, field: &str) -> FieldCut {
-    let cut = store
-        .recovery()
-        .cut()
-        .read(&FieldAt::new("issues", row, field))
-        .unwrap();
-    FieldCut::decode(&cut.encode()).unwrap()
+/// One field as a device holds it: its epoch, the value it renders, the checkpoint bytes its
+/// current state folds to, and every group it holds at that epoch.
+struct Held {
+    epoch: i64,
+    value: String,
+    state: Vec<u8>,
+    groups: Vec<MergeEffectRecord>,
+}
+
+impl Held {
+    fn read(store: &EmbeddedStore, row: &str, field: &str) -> Self {
+        let at = FieldAt::new("issues", row, field);
+        let epoch = store.merge().manifest().read(&at).unwrap().unwrap().epoch;
+        let value = store
+            .merge()
+            .value()
+            .read(&at, &[])
+            .unwrap()
+            .unwrap()
+            .into_json();
+        let state = store
+            .merge()
+            .materialization()
+            .read("issues", row, &[])
+            .unwrap()
+            .into_iter()
+            .find(|materialized| materialized.field == field)
+            .unwrap()
+            .bytes;
+        let mut groups = Vec::new();
+        let mut after = None;
+        loop {
+            let page = store
+                .merge()
+                .effect()
+                .list_after(&at, epoch, after.as_ref(), 256)
+                .unwrap();
+            groups.extend(page.entries);
+            if page.is_done {
+                break;
+            }
+            after = page.cursor;
+        }
+        Self {
+            epoch,
+            value,
+            state,
+            groups,
+        }
+    }
+
+    fn count(&self, status: MergeEffectStatus) -> usize {
+        self.groups
+            .iter()
+            .filter(|group| group.status == status)
+            .count()
+    }
+
+    /// The canonical history's bytes in one order every replica agrees on.
+    fn history(&self) -> Vec<&[u8]> {
+        let mut history: Vec<&[u8]> = self
+            .canonical()
+            .map(|group| group.payload.as_slice())
+            .collect();
+        history.sort_unstable();
+        history
+    }
+
+    fn canonical(&self) -> impl Iterator<Item = &MergeEffectRecord> {
+        self.groups.iter().filter(|group| {
+            matches!(
+                group.status,
+                MergeEffectStatus::Applied | MergeEffectStatus::Accepted
+            )
+        })
+    }
 }
 
 struct Report {
@@ -404,8 +473,27 @@ fn diverge(devices: usize, commits: usize) -> Report {
             body[device].extend(committed.merge_ops);
             if device == 1 && commit == middle {
                 let at = FieldAt::new("issues", &row, "body");
-                let cut = store.recovery().cut().read(&at).unwrap();
-                store.recovery().cut().restore(&at, &cut).unwrap();
+                let base = store.merge().checkpoint().read(&at, 1).unwrap().unwrap();
+                store
+                    .doc()
+                    .commit(
+                        WriteBatch {
+                            merge_restores: vec![MergeRestore {
+                                row: RowKey {
+                                    table: "issues".into(),
+                                    document_id: row.clone(),
+                                },
+                                field: "body".into(),
+                                kind: MergeFieldKind::Text,
+                                clear: false,
+                                hash: Some(base.hash),
+                                bytes: Some(base.bytes),
+                            }],
+                            ..WriteBatch::default()
+                        },
+                        &CommitOptions::default(),
+                    )
+                    .unwrap();
                 // The restore reinstates the acknowledged history alone: the base.
                 length = 4;
             }
@@ -471,52 +559,53 @@ fn diverge(devices: usize, commits: usize) -> Report {
     }
     let allocations = HEAP.process().blocks - before;
 
-    let reference_doc = cut(&stores[devices - 1], &row, "doc");
-    let reference_body = cut(&stores[devices - 1], &row, "body");
+    let reference_doc = Held::read(&stores[devices - 1], &row, "doc");
+    let reference_body = Held::read(&stores[devices - 1], &row, "body");
     let mut held = 0;
     for (device, store) in stores.iter().enumerate() {
-        let doc_cut = cut(store, &row, "doc");
+        let doc = Held::read(store, &row, "doc");
         assert_eq!(
-            doc_cut.encode(),
-            reference_doc.encode(),
-            "device {device} doc cut"
+            doc.history(),
+            reference_doc.history(),
+            "device {device} doc history"
         );
-        assert!(doc_cut.drafts.is_empty());
-        let body_cut = cut(store, &row, "body");
+        assert_eq!(doc.value, reference_doc.value, "device {device} doc value");
+        assert_eq!(
+            doc.canonical().count(),
+            doc.groups.len(),
+            "device {device} holds no doc group outside the acknowledged history"
+        );
+        let body = Held::read(store, &row, "body");
         match device {
             0 => {
                 assert_eq!(
-                    body_cut.state, reference_body.state,
-                    "device 0 body converges"
+                    body.history(),
+                    reference_body.history(),
+                    "device 0 body history"
                 );
+                assert_eq!(body.value, reference_body.value, "device 0 body converges");
                 assert_eq!(
-                    body_cut.drafts.len(),
+                    body.count(MergeEffectStatus::Rejected),
                     commits - middle,
                     "the refused group and its descendants stay on their author"
                 );
-                assert!(body_cut
-                    .drafts
-                    .iter()
-                    .all(|group| group.status == "rejected"));
+                assert_eq!(body.count(MergeEffectStatus::Pending), 0);
             }
             1 => {
-                assert_eq!(body_cut.epoch, 2, "device 1's restore moved its body on");
-                assert_eq!(body_cut.stranded.len(), middle + 1);
-                assert_eq!(body_cut.drafts.len(), commits - middle - 1);
+                assert_eq!(body.epoch, 2, "device 1's restore moved its body on");
+                assert_eq!(body.count(MergeEffectStatus::Pending), commits - middle - 1);
             }
             _ => assert_eq!(
-                body_cut.encode(),
-                reference_body.encode(),
-                "device {device} body cut"
+                body.state, reference_body.state,
+                "device {device} body state"
             ),
         }
-        let applied: std::collections::HashSet<&str> = doc_cut
-            .tail
-            .iter()
+        let applied: std::collections::HashSet<&str> = doc
+            .canonical()
             .chain(if device == 1 {
-                &[][..]
+                None.into_iter().flatten()
             } else {
-                &body_cut.tail[..]
+                Some(body.canonical()).into_iter().flatten()
             })
             .map(|group| group.effect_id.as_str())
             .collect();
@@ -531,7 +620,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
                 op.effect_id
             );
         }
-        held = held.max(doc_cut.state.len() + body_cut.state.len());
+        held = held.max(doc.state.len() + body.state.len());
     }
     Report {
         groups,

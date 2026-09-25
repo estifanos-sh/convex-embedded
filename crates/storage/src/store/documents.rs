@@ -764,9 +764,7 @@ impl Txn<'_> {
         if restore.clear {
             return self.merge_restore_clear(restore);
         }
-        if !restore.recovery {
-            self.merge_restore_certify(restore)?;
-        }
+        self.merge_restore_certify(restore)?;
         let existing = self.merge_manifest_read(&restore.at())?;
         let before = existing
             .as_ref()
@@ -891,7 +889,6 @@ impl Txn<'_> {
                 clear: true,
                 bytes: None,
                 hash: None,
-                recovery: false,
             })?;
             cleared += 1;
         }

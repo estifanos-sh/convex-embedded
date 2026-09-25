@@ -15,8 +15,6 @@ mod marks;
 mod pages;
 #[path = "field/plan.rs"]
 mod plan;
-#[path = "field/recovery.rs"]
-mod recovery;
 #[path = "field/reference.rs"]
 mod reference;
 #[path = "field/rejection.rs"]
