@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Batch, Engine, MemoryIo, Order};
+use lsm::{Batch, Engine, FsIo, MemoryIo, Order};
 
 fn key(index: u32) -> Vec<u8> {
     format!("k{index:06}").into_bytes()
@@ -97,4 +97,42 @@ fn a_bounded_scan_takes_its_range_and_limit_in_either_order() {
             .expect("desc"),
         tail
     );
+}
+
+/// A directory the test owns, removed when it drops.
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_store_in_a_directory_reopens_to_what_it_committed_and_folded() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = Dir(std::env::temp_dir().join(format!("lsm-fs-{stamp}")));
+    let open = || Engine::open(Arc::new(FsIo::open(&dir.0).expect("dir")), "store").expect("open");
+    let engine = open();
+    let mut model = BTreeMap::new();
+    for round in 0..4u32 {
+        let mut batch = Batch::new();
+        for index in 0..200u32 {
+            batch.write(key(index), value(index, round));
+            model.insert(key(index), value(index, round));
+        }
+        batch.delete_range(key(50 + round), key(60 + round));
+        model.retain(|held, _| *held < key(50 + round) || *held >= key(60 + round));
+        engine.commit(batch, round % 2 == 0).expect("commit");
+        if round == 1 {
+            engine.checkpoint().expect("checkpoint");
+        }
+    }
+    engine.flush().expect("flush");
+    drop(engine);
+    let expected: Vec<_> = model.into_iter().collect();
+    assert_eq!(all(&open(), Order::Asc), expected);
 }

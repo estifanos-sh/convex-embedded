@@ -7,29 +7,47 @@ use crate::Error;
 pub(crate) const HEADER: usize = 16;
 const WRITE: u8 = 1;
 const DELETE: u8 = 2;
+const RANGE: u8 = 3;
 
-/// One operation: a key and its new value, or `None` for a delete.
+/// A key and its value, or `None` for its deletion.
 pub(crate) type Entry = (Vec<u8>, Option<Vec<u8>>);
+
+/// One operation of a commit, applied in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Write(Vec<u8>, Vec<u8>),
+    Delete(Vec<u8>),
+    /// Deletes every key in `[lower, upper)`.
+    Range(Vec<u8>, Vec<u8>),
+}
 
 /// Entries in key order, from one place the engine keeps them.
 pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Entry, Error>> + 'a>;
 
-pub(crate) fn encode(sequence: u64, entries: &[Entry]) -> Vec<u8> {
-    let size = entries
+pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
+    let size = ops
         .iter()
-        .map(|(key, value)| 5 + key.len() + value.as_ref().map_or(0, |value| 4 + value.len()))
+        .map(|op| match op {
+            Op::Write(key, value) | Op::Range(key, value) => 9 + key.len() + value.len(),
+            Op::Delete(key) => 5 + key.len(),
+        })
         .sum::<usize>();
     let mut out = Vec::with_capacity(HEADER + size);
     out.extend_from_slice(&length(size).to_le_bytes());
     out.extend_from_slice(&[0; 4]);
     out.extend_from_slice(&sequence.to_le_bytes());
-    for (key, value) in entries {
-        out.push(if value.is_some() { WRITE } else { DELETE });
+    for op in ops {
+        let (kind, key, second) = match op {
+            Op::Write(key, value) => (WRITE, key, Some(value)),
+            Op::Delete(key) => (DELETE, key, None),
+            Op::Range(lower, upper) => (RANGE, lower, Some(upper)),
+        };
+        out.push(kind);
         out.extend_from_slice(&length(key.len()).to_le_bytes());
         out.extend_from_slice(key);
-        if let Some(value) = value {
-            out.extend_from_slice(&length(value.len()).to_le_bytes());
-            out.extend_from_slice(value);
+        if let Some(second) = second {
+            out.extend_from_slice(&length(second.len()).to_le_bytes());
+            out.extend_from_slice(second);
         }
     }
     let crc = crc32c::crc32c(&out[8..]);
@@ -38,8 +56,8 @@ pub(crate) fn encode(sequence: u64, entries: &[Entry]) -> Vec<u8> {
 }
 
 /// The frame at the start of `bytes` when it is whole, carries `sequence`, and checks: its
-/// entries and its length. Anything else ends the log.
-pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Entry>, usize)> {
+/// operations and its length. Anything else ends the log.
+pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Op>, usize)> {
     let header = bytes.get(..HEADER)?;
     let size = usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
     let crc = u32::from_le_bytes(header[4..8].try_into().ok()?);
@@ -50,19 +68,24 @@ pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Entry>, usize)>
     {
         return None;
     }
-    entries(&frame[HEADER..]).ok().map(|entries| (entries, end))
+    ops(&frame[HEADER..]).ok().map(|ops| (ops, end))
 }
 
-fn entries(mut payload: &[u8]) -> Result<Vec<Entry>, Error> {
+fn ops(mut payload: &[u8]) -> Result<Vec<Op>, Error> {
     let mut out = Vec::new();
     while let Some((&kind, rest)) = payload.split_first() {
         let (key, rest) = take(rest)?;
-        let (value, rest) = match kind {
-            WRITE => {
-                let (value, rest) = take(rest)?;
-                (Some(value.to_vec()), rest)
+        let (op, rest) = match kind {
+            WRITE | RANGE => {
+                let (second, rest) = take(rest)?;
+                let op = if kind == WRITE {
+                    Op::Write(key.to_vec(), second.to_vec())
+                } else {
+                    Op::Range(key.to_vec(), second.to_vec())
+                };
+                (op, rest)
             }
-            DELETE => (None, rest),
+            DELETE => (Op::Delete(key.to_vec()), rest),
             _ => {
                 return Err(Error::corrupt(
                     "log frame",
@@ -70,7 +93,7 @@ fn entries(mut payload: &[u8]) -> Result<Vec<Entry>, Error> {
                 ))
             }
         };
-        out.push((key.to_vec(), value));
+        out.push(op);
         payload = rest;
     }
     Ok(out)

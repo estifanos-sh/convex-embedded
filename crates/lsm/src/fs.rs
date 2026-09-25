@@ -1,0 +1,136 @@
+use std::fs::{self, OpenOptions};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::{Error, File, Io};
+
+/// The engine's files as files of one directory.
+pub struct FsIo {
+    dir: PathBuf,
+}
+
+struct FsFile {
+    name: String,
+    file: fs::File,
+}
+
+fn failed(name: &str, error: &std::io::Error) -> Error {
+    Error::Io {
+        file: name.to_owned(),
+        detail: error.to_string(),
+    }
+}
+
+impl FsIo {
+    /// The files of `dir`, which is created when absent.
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir).map_err(|error| failed(&dir.to_string_lossy(), &error))?;
+        Ok(Self { dir })
+    }
+}
+
+impl Io for FsIo {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        let created = !self.has(name)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(name))
+            .map_err(|error| failed(name, &error))?;
+        // A new file's name is durable only once its directory syncs; a manifest can name a
+        // segment only after that segment's sync, which would otherwise not cover its name.
+        #[cfg(unix)]
+        if created {
+            fs::File::open(&self.dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| Error::Indeterminate)?;
+        }
+        #[cfg(not(unix))]
+        let _ = created;
+        Ok(Arc::new(FsFile {
+            name: name.to_owned(),
+            file,
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        match fs::remove_file(self.dir.join(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(name, &error)),
+            _ => Ok(()),
+        }
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        self.dir
+            .join(name)
+            .try_exists()
+            .map_err(|error| failed(name, &error))
+    }
+}
+
+impl File for FsFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        let mut read = 0;
+        while read < buffer.len() {
+            let offset = at + read as u64;
+            #[cfg(unix)]
+            let got = std::os::unix::fs::FileExt::read_at(&self.file, &mut buffer[read..], offset);
+            #[cfg(windows)]
+            let got =
+                std::os::windows::fs::FileExt::seek_read(&self.file, &mut buffer[read..], offset);
+            match got.map_err(|error| failed(&self.name, &error))? {
+                0 => break,
+                count => read += count,
+            }
+        }
+        Ok(read)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        #[cfg(unix)]
+        let written = std::os::unix::fs::FileExt::write_all_at(&self.file, bytes, at);
+        #[cfg(windows)]
+        let written = {
+            let mut done = 0;
+            let mut result = Ok(());
+            while done < bytes.len() {
+                match std::os::windows::fs::FileExt::seek_write(
+                    &self.file,
+                    &bytes[done..],
+                    at + done as u64,
+                ) {
+                    Ok(count) => done += count,
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
+            result
+        };
+        written.map_err(|error| failed(&self.name, &error))
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.file
+            .sync_data()
+            .map_err(|error| failed(&self.name, &error))
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        Ok(self
+            .file
+            .metadata()
+            .map_err(|error| failed(&self.name, &error))?
+            .len())
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.file
+            .set_len(size)
+            .map_err(|error| failed(&self.name, &error))
+    }
+}

@@ -1,5 +1,5 @@
 //! A power cut keeps each file's synced bytes plus any subset of its later writes. After every file
-//! operation of a workload of commits, flushes and checkpoints, every such cut reopens to:
+//! operation of a workload of commits (with range deletions), flushes and checkpoints, every such cut reopens to:
 //!
 //! - Fence: every commit a returned durable commit, `flush`, or checkpoint covered.
 //! - Atomicity: a prefix of the commits, each whole.
@@ -51,6 +51,16 @@ struct Mark {
 
 fn batch(commit: usize, model: &mut Model) -> Batch {
     let mut batch = Batch::new();
+    if commit % 3 == 2 {
+        let (lower, upper) = (
+            format!("k{:03}", commit * 11 % 60),
+            format!("k{:03}", commit * 11 % 60 + 30),
+        );
+        model.retain(|key, _| {
+            key.as_slice() < lower.as_bytes() || key.as_slice() >= upper.as_bytes()
+        });
+        batch.delete_range(lower.into_bytes(), upper.into_bytes());
+    }
     for index in 0..40usize {
         let key = format!("k{:03}", (index * 7 + commit * 13) % 97).into_bytes();
         if (index + commit).is_multiple_of(6) {

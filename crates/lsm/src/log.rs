@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::frame::{self, Entry};
+use crate::frame::{self, Op};
 use crate::{Error, File, Io};
 
 /// One generation of the commit log. Opening it replays the checksum-valid prefix of frames with
@@ -17,12 +17,8 @@ impl Log {
         format!("{base}.log.{generation}")
     }
 
-    /// The log and the entries of every frame it holds, in commit order.
-    pub(crate) fn open(
-        io: &dyn Io,
-        name: &str,
-        first: u64,
-    ) -> Result<(Self, Vec<Vec<Entry>>), Error> {
+    /// The log and the operations of every frame it holds, in commit order.
+    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Vec<Vec<Op>>), Error> {
         let file = io.open(name)?;
         let size = file.size()?;
         let mut bytes = vec![0; usize::try_from(size).map_err(|_| Error::corrupt("log", "size"))?];
@@ -31,8 +27,8 @@ impl Log {
         let mut frames = Vec::new();
         let mut at = 0;
         let mut next = first;
-        while let Some((entries, length)) = frame::decode(&bytes[at..], next) {
-            frames.push(entries);
+        while let Some((ops, length)) = frame::decode(&bytes[at..], next) {
+            frames.push(ops);
             at += length;
             next += 1;
         }
@@ -44,8 +40,8 @@ impl Log {
         Ok((Self { file, end, next }, frames))
     }
 
-    pub(crate) fn append(&mut self, entries: &[Entry], durable: bool) -> Result<(), Error> {
-        let frame = frame::encode(self.next, entries);
+    pub(crate) fn append(&mut self, ops: &[Op], durable: bool) -> Result<(), Error> {
+        let frame = frame::encode(self.next, ops);
         self.file.write(self.end, &frame)?;
         self.end += frame.len() as u64;
         self.next += 1;

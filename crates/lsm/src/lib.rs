@@ -10,17 +10,22 @@ mod cache;
 mod engine;
 mod error;
 mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod fs;
 mod io;
 mod log;
 mod manifest;
 mod memory;
 mod pool;
+mod range;
 mod segment;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 pub use engine::{Batch, Engine, Order, Row, Transaction};
 pub use error::Error;
+#[cfg(not(target_arch = "wasm32"))]
+pub use fs::FsIo;
 pub use io::{File, Io};
 pub use memory::{Cut, MemoryIo};
 pub use pool::PoolIo;

@@ -1,6 +1,7 @@
 //! An immutable sorted run. Blocks of entries, each `[length u32][crc32c u32][entries]` with an
 //! entry `[key length u32][key][present u8]` and, when present, `[value length u32][value]`; then
-//! an index of every block's first key and place; then a footer
+//! an index of every block's first key and place, followed by the segment's range deletions
+//! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each; then a footer
 //! `[index offset u64][index length u32][index crc32c u32][magic u32]`.
 
 use std::ops::Bound;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 
 use crate::cache::Cache;
 use crate::frame::{length, take, Entry, Source};
+use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
@@ -24,6 +26,8 @@ pub(crate) struct Segment {
     pub(crate) id: u64,
     file: Arc<dyn File>,
     index: Vec<Place>,
+    /// Keys deleted in this segment and anything older; its own entries are newer than them.
+    pub(crate) ranges: Ranges,
     cache: Arc<Cache>,
     /// Bytes the file holds.
     pub(crate) size: u64,
@@ -60,7 +64,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Vec<Place>, Error> {
+    fn finish(mut self, ranges: &Ranges) -> Result<Vec<Place>, Error> {
         let mut table = Vec::new();
         table.extend_from_slice(&length(self.index.len()).to_le_bytes());
         for place in &self.index {
@@ -68,6 +72,13 @@ impl Writer<'_> {
             table.extend_from_slice(&place.size.to_le_bytes());
             table.extend_from_slice(&length(place.first.len()).to_le_bytes());
             table.extend_from_slice(&place.first);
+        }
+        table.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
+        for (lower, upper) in ranges.iter() {
+            for bound in [lower, upper] {
+                table.extend_from_slice(&length(bound.len()).to_le_bytes());
+                table.extend_from_slice(bound);
+            }
         }
         let table_at = self.at + self.out.len() as u64;
         self.out.extend_from_slice(&table);
@@ -178,13 +189,15 @@ impl Segment {
         format!("{base}.segment.{id}")
     }
 
-    /// Writes `entries`, which are sorted and unique by key, and syncs the file before returning.
+    /// Writes `entries`, which are sorted and unique by key, over `ranges`, and syncs the file
+    /// before returning.
     pub(crate) fn write(
         io: &dyn Io,
         base: &str,
         id: u64,
         cache: &Arc<Cache>,
         entries: impl Iterator<Item = Entry>,
+        ranges: Ranges,
     ) -> Result<Self, Error> {
         let file = io.open(&Self::name(base, id))?;
         file.truncate(0)?;
@@ -215,13 +228,14 @@ impl Segment {
             }
         }
         writer.seal(&mut block, first.take())?;
-        let index = writer.finish()?;
+        let index = writer.finish(&ranges)?;
         file.sync().map_err(|_| Error::Indeterminate)?;
         Ok(Self {
             id,
             size: file.size()?,
             file,
             index,
+            ranges,
             cache: Arc::clone(cache),
         })
     }
@@ -285,11 +299,26 @@ impl Segment {
             });
             rest = next;
         }
+        let count = u32::from_le_bytes(
+            rest.get(..4)
+                .ok_or_else(|| corrupt("range table"))?
+                .try_into()
+                .unwrap_or_default(),
+        );
+        rest = &rest[4..];
+        let mut ranges = Ranges::default();
+        for _ in 0..count {
+            let (lower, next) = take(rest)?;
+            let (upper, next) = take(next)?;
+            ranges.insert(lower.to_vec(), upper.to_vec());
+            rest = next;
+        }
         Ok(Self {
             id,
             size,
             file,
             index,
+            ranges,
             cache: Arc::clone(cache),
         })
     }

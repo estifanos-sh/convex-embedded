@@ -1,4 +1,4 @@
-//! A transaction reads its own writes over the engine, commits them as one frame, and an
+//! A transaction reads its own writes and range deletions over the engine, commits them as one frame, and an
 //! abandoned one leaves nothing; drawn operation sequences hold this against a model.
 
 use std::collections::BTreeMap;
@@ -12,6 +12,7 @@ use proptest::prelude::*;
 enum Step {
     Write(u8, u8),
     Delete(u8),
+    DeleteRange(u8, u8),
     Commit,
     Abandon,
     Checkpoint,
@@ -21,6 +22,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         6 => (0u8..40, any::<u8>()).prop_map(|(key, value)| Step::Write(key, value)),
         3 => (0u8..40).prop_map(Step::Delete),
+        1 => (0u8..40, 0u8..40).prop_map(|(lower, upper)| Step::DeleteRange(lower, upper)),
         2 => Just(Step::Commit),
         1 => Just(Step::Abandon),
         1 => Just(Step::Checkpoint),
@@ -44,7 +46,7 @@ proptest! {
         steps in prop::collection::vec(step(), 1..120)
     ) {
         let io = Arc::new(MemoryIo::new());
-        let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+        let engine = Arc::new(Engine::open(Arc::clone(&io) as _, "store").expect("open"));
         let mut committed = BTreeMap::new();
         let mut staged = committed.clone();
         let mut transaction = engine.transaction();
@@ -57,6 +59,10 @@ proptest! {
                 Step::Delete(index) => {
                     transaction.delete(key(index));
                     staged.remove(&key(index));
+                }
+                Step::DeleteRange(lower, upper) => {
+                    transaction.delete_range(key(lower), key(upper));
+                    staged.retain(|held, _| *held < key(lower) || *held >= key(upper));
                 }
                 Step::Commit => {
                     transaction.commit(false).expect("commit");

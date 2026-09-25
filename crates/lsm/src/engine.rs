@@ -3,9 +3,10 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
-use crate::frame::{Entry, Source};
+use crate::frame::{Entry, Op, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
+use crate::range::{Layer, Ranges};
 use crate::segment::{Hit, Segment};
 use crate::{Error, Io};
 
@@ -20,7 +21,7 @@ pub type Row = (Vec<u8>, Vec<u8>);
 /// The writes of one commit, applied together or not at all.
 #[derive(Default)]
 pub struct Batch {
-    entries: Vec<Entry>,
+    ops: Vec<Op>,
 }
 
 impl Batch {
@@ -30,11 +31,16 @@ impl Batch {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.entries.push((key.into(), Some(value.into())));
+        self.ops.push(Op::Write(key.into(), value.into()));
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.entries.push((key.into(), None));
+        self.ops.push(Op::Delete(key.into()));
+    }
+
+    /// Deletes every key in `[lower, upper)`, whatever writes before it in the batch staged.
+    pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
+        self.ops.push(Op::Range(lower.into(), upper.into()));
     }
 }
 
@@ -52,7 +58,7 @@ pub struct Engine {
 }
 
 struct State {
-    memtable: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    memtable: Layer,
     /// Newest first.
     segments: Vec<Segment>,
     log: Log,
@@ -77,9 +83,9 @@ impl Engine {
             &Log::name(name, manifest.generation),
             manifest.first,
         )?;
-        let mut memtable = BTreeMap::new();
-        for entries in frames {
-            memtable.extend(entries);
+        let mut memtable = Layer::default();
+        for op in frames.into_iter().flatten() {
+            memtable.apply(op);
         }
         Ok(Self {
             name: name.to_owned(),
@@ -106,13 +112,14 @@ impl Engine {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let state = self.state()?;
-        if let Some(value) = state.memtable.get(key) {
-            return Ok(value.clone());
+        if let Some(value) = state.memtable.read(key) {
+            return Ok(value);
         }
         for segment in &state.segments {
             match segment.read(key)? {
                 Some(Hit::Value(value)) => return Ok(Some(value)),
                 Some(Hit::Deleted) => return Ok(None),
+                None if segment.ranges.covers(key) => return Ok(None),
                 None => {}
             }
         }
@@ -127,13 +134,13 @@ impl Engine {
         order: Order,
         limit: usize,
     ) -> Result<Vec<Row>, Error> {
-        self.scan_over(&BTreeMap::new(), lower, upper, order, limit)
+        self.scan_over(&Layer::default(), lower, upper, order, limit)
     }
 
     /// A scan with `overlay`'s writes and deletions over what the engine holds.
     pub(crate) fn scan_over(
         &self,
-        overlay: &BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+        overlay: &Layer,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: Order,
@@ -141,16 +148,17 @@ impl Engine {
     ) -> Result<Vec<Row>, Error> {
         let state = self.state()?;
         let descending = order == Order::Desc;
-        let mut sources = vec![Self::ordered(overlay, lower, upper, descending)];
-        sources.push(Self::ordered(&state.memtable, lower, upper, descending));
-        sources.extend(
-            state
-                .segments
-                .iter()
-                .map(|segment| segment.range(lower, upper, descending)),
-        );
+        let mut sources = vec![
+            Self::ordered(&overlay.points, lower, upper, descending),
+            Self::ordered(&state.memtable.points, lower, upper, descending),
+        ];
+        let mut ranges = vec![&overlay.ranges, &state.memtable.ranges];
+        for segment in &state.segments {
+            sources.push(segment.range(lower, upper, descending));
+            ranges.push(&segment.ranges);
+        }
         let mut out = Vec::new();
-        for entry in Merge::new(sources, descending) {
+        for entry in Merge::new(sources, ranges, descending) {
             if out.len() >= limit {
                 break;
             }
@@ -179,23 +187,25 @@ impl Engine {
 
     /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
     #[must_use]
-    pub fn transaction(&self) -> Transaction<'_> {
+    pub fn transaction(self: &Arc<Self>) -> Transaction {
         Transaction {
-            engine: self,
-            overlay: BTreeMap::new(),
+            engine: Arc::clone(self),
+            overlay: Layer::default(),
         }
     }
 
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let mut state = self.state()?;
-        if let Err(error) = state.log.append(&batch.entries, durable) {
+        if let Err(error) = state.log.append(&batch.ops, durable) {
             if error == Error::Indeterminate {
                 state.ended = true;
             }
             return Err(error);
         }
-        state.memtable.extend(batch.entries);
+        for op in batch.ops {
+            state.memtable.apply(op);
+        }
         if state.log.size() > BACKLOG {
             let folded = self.fold(&mut state);
             if folded == Err(Error::Indeterminate) {
@@ -248,10 +258,8 @@ impl Engine {
             &self.name,
             id,
             &self.cache,
-            state
-                .memtable
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
+            state.memtable.entries(),
+            state.memtable.ranges.clone(),
         )?;
         let generation = state.manifest.generation + 1;
         let log_name = Log::name(&self.name, generation);
@@ -311,11 +319,19 @@ impl Engine {
         let io = self.io.as_ref();
         let id = Self::next_segment(&state.manifest);
         let oldest = run.end == state.segments.len();
-        let sources: Vec<Source<'_>> = state.segments[run.clone()]
+        let members = &state.segments[run.clone()];
+        let sources: Vec<Source<'_>> = members
             .iter()
             .map(|segment| segment.range(Bound::Unbounded, Bound::Unbounded, false))
             .collect();
-        let merged = Merge::new(sources, false).collect::<Result<Vec<_>, _>>()?;
+        let shadows = members.iter().map(|segment| &segment.ranges).collect();
+        let merged = Merge::new(sources, shadows, false).collect::<Result<Vec<_>, _>>()?;
+        let mut ranges = Ranges::default();
+        if !oldest {
+            for segment in members {
+                ranges.extend(&segment.ranges);
+            }
+        }
         let segment = Segment::write(
             io,
             &self.name,
@@ -324,6 +340,7 @@ impl Engine {
             merged
                 .into_iter()
                 .filter(|(_, value)| !oldest || value.is_some()),
+            ranges,
         )?;
         let mut segments = state.manifest.segments.clone();
         segments.splice(run.clone(), std::iter::once(id));
@@ -350,15 +367,15 @@ impl Engine {
 }
 
 /// Writes staged over an engine. Dropping it abandons them.
-pub struct Transaction<'a> {
-    engine: &'a Engine,
-    overlay: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+pub struct Transaction {
+    engine: Arc<Engine>,
+    overlay: Layer,
 }
 
-impl Transaction<'_> {
+impl Transaction {
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match self.overlay.get(key) {
-            Some(value) => Ok(value.clone()),
+        match self.overlay.read(key) {
+            Some(value) => Ok(value),
             None => self.engine.read(key),
         }
     }
@@ -375,11 +392,16 @@ impl Transaction<'_> {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.overlay.insert(key.into(), Some(value.into()));
+        self.overlay.apply(Op::Write(key.into(), value.into()));
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.overlay.insert(key.into(), None);
+        self.overlay.apply(Op::Delete(key.into()));
+    }
+
+    /// Deletes every key in `[lower, upper)`, including what the transaction staged there.
+    pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
+        self.overlay.apply(Op::Range(lower.into(), upper.into()));
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.
@@ -389,23 +411,27 @@ impl Transaction<'_> {
         }
         self.engine.commit(
             Batch {
-                entries: self.overlay.into_iter().collect(),
+                ops: self.overlay.into_ops(),
             },
             durable,
         )
     }
 }
 
-/// Sorted sources merged into one, the earliest source winning a key several hold.
+/// Sorted sources merged into one, the earliest source winning a key several hold, and a key
+/// an earlier source's range deletes left out.
 struct Merge<'a> {
     sources: Vec<std::iter::Peekable<Source<'a>>>,
+    /// Each source's range deletions, which hide what later sources hold.
+    shadows: Vec<&'a Ranges>,
     descending: bool,
 }
 
 impl<'a> Merge<'a> {
-    fn new(sources: Vec<Source<'a>>, descending: bool) -> Self {
+    fn new(sources: Vec<Source<'a>>, shadows: Vec<&'a Ranges>, descending: bool) -> Self {
         Self {
             sources: sources.into_iter().map(Iterator::peekable).collect(),
+            shadows,
             descending,
         }
     }
@@ -415,33 +441,40 @@ impl Iterator for Merge<'_> {
     type Item = Result<Entry, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut best: Option<(usize, Vec<u8>)> = None;
-        for (index, source) in self.sources.iter_mut().enumerate() {
-            match source.peek() {
-                None => {}
-                Some(Err(_)) => return source.next(),
-                Some(Ok((key, _))) => {
-                    let better = best.as_ref().is_none_or(|(_, current)| {
-                        if self.descending {
-                            key > current
-                        } else {
-                            key < current
+        loop {
+            let mut best: Option<(usize, Vec<u8>)> = None;
+            for (index, source) in self.sources.iter_mut().enumerate() {
+                match source.peek() {
+                    None => {}
+                    Some(Err(_)) => return source.next(),
+                    Some(Ok((key, _))) => {
+                        let better = best.as_ref().is_none_or(|(_, current)| {
+                            if self.descending {
+                                key > current
+                            } else {
+                                key < current
+                            }
+                        });
+                        if better {
+                            best = Some((index, key.clone()));
                         }
-                    });
-                    if better {
-                        best = Some((index, key.clone()));
                     }
                 }
             }
-        }
-        let (winner, key) = best?;
-        let entry = self.sources[winner].next();
-        for source in &mut self.sources[winner + 1..] {
-            while matches!(source.peek(), Some(Ok((other, _))) if *other == key) {
-                source.next();
+            let (winner, key) = best?;
+            let entry = self.sources[winner].next();
+            for source in &mut self.sources[winner + 1..] {
+                while matches!(source.peek(), Some(Ok((other, _))) if *other == key) {
+                    source.next();
+                }
+            }
+            if !self.shadows[..winner]
+                .iter()
+                .any(|ranges| ranges.covers(&key))
+            {
+                return entry;
             }
         }
-        entry
     }
 }
 
