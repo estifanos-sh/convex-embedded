@@ -24,7 +24,7 @@ sha2 = { workspace = true }
 # `uuid` is required because `vendor/turso-core/incremental/dbsp.rs` builds its 128-bit operator id
 # on `uuid::Uuid` (v5) with no cfg. Measured cost in the browser artifact: 5,062 bytes. We own that
 # file, so this is removable; it needs a SHA-1 replacement for `Uuid::new_v5`.
-turso_core = { workspace = true, features = ["conn_raw_api", "fs", "json", "uuid"] }
+turso_core = { workspace = true, features = ["conn_raw_api", "fs", "uuid"] }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

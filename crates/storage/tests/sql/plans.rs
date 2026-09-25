@@ -220,6 +220,21 @@ fn no_document_index_duplicates_the_primary_key() {
     );
 }
 
+/// The store writes a document's data as serde_json already wrote it, so a column type that
+/// re-encodes it would parse and reserialise every row on every write.
+#[test]
+fn document_data_is_plain_text() {
+    let path = db_path("plain-data");
+    let _store = seeded(&path, 10);
+    let (io, _db, conn) = raw_conn(&path);
+    let table = generation_sql("doc__vals");
+    let data = rows(&io, &conn, &format!("PRAGMA table_info(\"{table}\")"))
+        .into_iter()
+        .find(|row| row[1] == "data")
+        .map(|row| row[2].clone());
+    assert_eq!(data.as_deref(), Some("TEXT"), "{table}.data is not plain text");
+}
+
 #[test]
 fn count_plans_stay_index_backed() {
     let path = db_path("count");

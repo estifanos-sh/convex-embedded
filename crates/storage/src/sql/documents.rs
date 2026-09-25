@@ -295,7 +295,7 @@ pub(crate) fn create_doc_table(def: &TableDef) -> String {
         format!("{} TEXT NOT NULL", quoted(ID)),
         format!("{} TEXT NOT NULL", quoted(IDENTITY_KEY)),
         format!("{} REAL NOT NULL", quoted(CREATION_TIME)),
-        format!("{} json NOT NULL", quoted(DATA)),
+        format!("{} TEXT NOT NULL", quoted(DATA)),
     ];
     columns.extend(
         def.columns
