@@ -16,7 +16,13 @@ import type {
 } from "../merge/binding";
 import * as wire from "../merge/wire";
 import type { ContainerKind } from "../merge/operation";
-import type { Field } from "./field";
+
+/** One materialized read of a field, as the field's own reads answer it. */
+export interface FieldReader<S> {
+  read<Kind extends ContainerKind, M extends wire.Method<Kind>>(
+    request: wire.Request<S, Kind, M>,
+  ): Promise<wire.Result<S, Kind, M>>;
+}
 
 const captured = <S, K extends ContainerKind>(
   ref: ContainerRef<S, K>,
@@ -36,7 +42,7 @@ const captured = <S, K extends ContainerKind>(
  * @typeParam S The field scope.
  */
 export class Observations<S> {
-  constructor(private readonly field: Pick<Field<S>, "read">) {}
+  constructor(private readonly field: FieldReader<S>) {}
 
   get(selector: { readonly cell: ContainerRef<S, "cell"> | null }): Promise<CellObservation<S>>;
   get(selector: {

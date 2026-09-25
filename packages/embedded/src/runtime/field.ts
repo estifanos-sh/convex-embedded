@@ -412,7 +412,7 @@ export class Field<
         throw new Error("container.get requires a dynamic ref");
       const captured = { id: copied<S, `container:${Kind}`>(ref.id), kind: ref.kind };
       const address: wire.Address<S> = { kind: ref.kind, ref: captured };
-      const state = await this.read({ address, method: "activity", args: {} });
+      const state = await this.#read({ address, method: "activity", args: {} });
       return state === null
         ? null
         : state === "dormant"
@@ -421,7 +421,9 @@ export class Field<
     },
   });
 
-  readonly observation: Observations<S> = new Observations<S>(this);
+  readonly observation: Observations<S> = new Observations<S>({
+    read: (request) => this.#read(request),
+  });
 
   /**
    * Every operation of this field that renders nothing, and why: a reference the render could not
@@ -430,7 +432,7 @@ export class Field<
    */
   readonly inert = Object.freeze({
     list: (args: { paginationOpts: PaginationOpts }): Promise<Page<InertEntry<S>>> =>
-      this.read({
+      this.#read({
         address: { kind: ROOT_KINDS[this.address.kind], ref: null },
         method: "inert.list",
         args,
@@ -448,7 +450,7 @@ export class Field<
       id: OperationId<S>;
       scalarId?: ScalarSelector<S>;
     }): Promise<Contribution<S, FieldValue<S>> | null> =>
-      this.read({
+      this.#read({
         address: { kind: ROOT_KINDS[this.address.kind], ref: null },
         method: "operation.get",
         args,
@@ -460,7 +462,7 @@ export class Field<
         scalarId?: ScalarSelector<S>;
         paginationOpts: PaginationOpts;
       }): Promise<Page<Contribution<S, FieldValue<S>>>> =>
-        this.read({
+        this.#read({
           address: { kind: ROOT_KINDS[this.address.kind], ref: null },
           method: "operation.replacement.list",
           args,
@@ -550,8 +552,8 @@ export class Field<
     return this.close();
   }
 
-  /** One materialized read, as the store's reader answers it. @internal */
-  async read<Kind extends ContainerKind, M extends wire.Method<Kind>>(
+  /** One materialized read, as the store's reader answers it. */
+  async #read<Kind extends ContainerKind, M extends wire.Method<Kind>>(
     request: wire.Request<S, Kind, M>,
   ): Promise<wire.Result<S, Kind, M>> {
     this.#ready();
@@ -694,7 +696,7 @@ export class Field<
     ref: ContainerRef<S, Kind> | null,
   ): ContainerHandle<S, Kind> {
     const read = <M extends wire.Method<Kind>>(method: M, args: wire.Args<S, Kind, M>) =>
-      this.read({ address: { kind, ref }, method, args });
+      this.#read({ address: { kind, ref }, method, args });
     const handles: {
       [Kind in ContainerKind]: (read: Reader<S, Kind>) => ContainerHandle<S, Kind>;
     } = {

@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 
-import type { FieldStatus } from "../../src/merge/binding";
+import type { ContainerRef, FieldStatus } from "../../src/merge/binding";
+import type { ContainerKind } from "../../src/merge/operation";
 import { Field, type FieldSignals, type MergeFieldAddress } from "../../src/runtime/field";
 import { Change, type Commit } from "../../src/runtime/change";
 import type { FieldRef, MergeFieldPort } from "../../src/storage/types";
@@ -24,11 +25,12 @@ const address = {
   field: "body",
   kind: "doc",
 } as const;
+const counter = { ...address, kind: "count" } as const;
 
 type Event = { type: "change" } | { type: "status"; value: FieldStatus };
 
 /** A field over the port, taking the signals the old backend took positionally. */
-const open = <K extends "map" | "text" = "map">(
+const open = <K extends "map" | "text" | "count" = "map">(
   port: MergeFieldPort,
   at: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
@@ -38,7 +40,10 @@ const open = <K extends "map" | "text" = "map">(
 ) => Field.open<unknown, K>(port, at, apply, { committed, settlements, refused });
 
 /** Every change and status transition, in order, as one listener saw the old backend's events. */
-const subscribe = (field: Field, listener: (event: Event) => void): (() => void) => {
+const subscribe = <K extends ContainerKind>(
+  field: Field<unknown, K>,
+  listener: (event: Event) => void,
+): (() => void) => {
   let subscribing = true;
   const stops = [
     field.change.subscribe({ listener: () => listener({ type: "change" }) }),
@@ -54,7 +59,7 @@ const subscribe = (field: Field, listener: (event: Event) => void): (() => void)
   };
 };
 
-const group = (field: Field) => field.author(() => null);
+const group = <K extends ContainerKind>(field: Field<unknown, K>) => field.author(() => null);
 
 test("flush waits for a durable fence and reports its failure", async () => {
   let rejectFence!: (error: Error) => void;
@@ -175,6 +180,16 @@ test("close is terminal without claiming a storage durability fence", async () =
   await expect(backend.flush()).rejects.toThrow("Field is closed");
 });
 
+test("a field handle reads only through its containers, never a raw wire request", async () => {
+  const backend = await open(
+    surface({ manifestRead: vi.fn(async () => undefined) }),
+    address,
+    async () => undefined,
+  );
+  expect(Reflect.has(backend, "read")).toBe(false);
+  await backend.close();
+});
+
 test("an authorized field reads before its first causal operation", async () => {
   const backend = await open(
     surface({
@@ -185,13 +200,7 @@ test("an authorized field reads before its first causal operation", async () => 
     async () => undefined,
   );
 
-  await expect(
-    backend.read({
-      address: { kind: "map", ref: null },
-      args: { key: "title" },
-      method: "get",
-    }),
-  ).resolves.toBe(null);
+  await expect(backend.root.get({ key: "title" })).resolves.toBe(null);
   await backend.close();
 });
 
@@ -528,9 +537,7 @@ test("native field close rejects new work while an existing publication drains",
   const closing = backend.close();
 
   await expect(group(backend)).rejects.toThrow("Field is closed");
-  await expect(
-    backend.read({ address: { kind: "map", ref: null }, method: "get", args: { key: "" } }),
-  ).rejects.toThrow("Field is closed");
+  await expect(backend.root.get({ key: "" })).rejects.toThrow("Field is closed");
   await expect(backend.flush()).rejects.toThrow("Field is closed");
   await expect(
     backend.group.visibility.assign({
@@ -592,13 +599,11 @@ test("native field container activity and close stay local to the authorized add
   };
   const backend = await open(surface(store), address, async () => undefined);
   const activity = (byte: number) =>
-    backend.read({
-      address: { kind: "tree", ref: { id: token(byte), kind: "tree" } },
-      method: "activity",
-      args: {},
+    backend.container.get({
+      ref: forged<ContainerRef<unknown, "tree">>({ id: token(byte), kind: "tree" }),
     });
-  await expect(activity(1)).resolves.toBe("active");
-  await expect(activity(2)).resolves.toBe("dormant");
+  await expect(activity(1)).resolves.toMatchObject({ state: "active" });
+  await expect(activity(2)).resolves.toEqual({ state: "dormant" });
   await expect(activity(3)).resolves.toBeNull();
   expect(store.fieldRead.mock.calls.map((call) => JSON.parse(call[1]))).toEqual([
     {
@@ -619,9 +624,7 @@ test("native field container activity and close stay local to the authorized add
   ]);
   await backend.close();
   expect(backend.status.get()).toEqual({ lifecycle: "closed", draft: false, error: null });
-  await expect(
-    backend.read({ address: { kind: "map", ref: null }, method: "get", args: { key: "x" } }),
-  ).rejects.toThrow("closed");
+  await expect(backend.root.get({ key: "x" })).rejects.toThrow("closed");
   await expect(backend.flush()).rejects.toThrow("closed");
   expect(() => subscribe(backend, () => undefined)).toThrow("closed");
 });
@@ -642,13 +645,13 @@ test("native field publication drives the local status, flush, and change bounda
     result: "null",
     update: Uint8Array.of(6, 7),
   }));
-  const backend = await open(
+  const backend = await open<"count">(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4, version })),
       fieldRead: vi.fn(async () => materialized),
       fieldAuthor: execute,
     }),
-    address,
+    counter,
     apply,
     (listener) => {
       committed = listener;
@@ -664,10 +667,7 @@ test("native field publication drives the local status, flush, and change bounda
     events.push(event);
     if (event.type !== "change") return;
     expect(publicationSettled).toBe(true);
-    observed = Promise.all([
-      backend.read({ address: { kind: "count", ref: null }, method: "get", args: {} }),
-      Promise.resolve(backend.status.get()),
-    ]);
+    observed = Promise.all([backend.root.get(), Promise.resolve(backend.status.get())]);
   });
   const published = group(backend);
   void published.then(() => {
@@ -734,12 +734,12 @@ test("native fields publish committed remote imports and restores for their tabl
   let materialized = '"0"';
   let epoch = 4;
   let version = 1;
-  const backend = await open(
+  const backend = await open<"count">(
     surface({
       manifestRead: vi.fn(async () => ({ epoch, version })),
       fieldRead: vi.fn(async () => materialized),
     }),
-    address,
+    counter,
     async () => undefined,
     (listener) => {
       committed = listener;
@@ -751,10 +751,9 @@ test("native fields publish committed remote imports and restores for their tabl
   const observed: unknown[] = [];
   subscribe(backend, (event) => {
     if (event.type !== "change") return;
-    void Promise.all([
-      backend.read({ address: { kind: "count", ref: null }, method: "get", args: {} }),
-      Promise.resolve(backend.status.get()),
-    ]).then((value) => observed.push(value));
+    void Promise.all([backend.root.get(), Promise.resolve(backend.status.get())]).then((value) =>
+      observed.push(value),
+    );
   });
 
   materialized = '"1"';
