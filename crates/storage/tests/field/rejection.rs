@@ -132,11 +132,35 @@ fn title(store: &EmbeddedStore, mutation: &str, value: &str) -> (String, i64) {
 }
 
 fn listing(store: &EmbeddedStore) -> Value {
+    read(
+        store,
+        "operation.list",
+        json!({ "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } }),
+    )
+}
+
+fn conflict(store: &EmbeddedStore) -> Value {
+    read(
+        store,
+        "operation.list",
+        json!({ "key": "title", "maximal": true, "paginationOpts": { "numItems": 64, "cursor": null } }),
+    )
+}
+
+fn replacers(store: &EmbeddedStore, id: &Value) -> Value {
+    read(
+        store,
+        "operation.replacement.list",
+        json!({ "id": id, "paginationOpts": { "numItems": 64, "cursor": null } }),
+    )
+}
+
+fn read(store: &EmbeddedStore, method: &str, args: Value) -> Value {
     let request = MergeMaterializedReadRequest::from_json(
         &json!({
             "address": { "kind": "map", "ref": null },
-            "method": "operation.list",
-            "args": { "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } },
+            "method": method,
+            "args": args,
         })
         .to_string(),
     )
@@ -171,7 +195,16 @@ fn a_rejected_groups_contributions_leave_every_listing() {
     let (refused, commit_seq) = title(&store, "refused", "refused");
     let before = listing(&store);
     assert_eq!(before["total"], "2");
-    assert_eq!(groups(&before), vec![refused, kept.clone()]);
+    let conflict_before = conflict(&store)["basis"].clone();
+    assert_eq!(groups(&before), vec![refused.clone(), kept.clone()]);
+    let refused_id = before["page"][0]["operationId"].clone();
+    let kept_id = before["page"][1]["operationId"].clone();
+    assert_eq!(groups(&conflict(&store)), vec![refused.clone()]);
+    assert_eq!(groups(&replacers(&store, &kept_id)), vec![refused]);
+    assert_eq!(
+        read(&store, "operation.get", json!({ "id": refused_id }))["disposition"],
+        "current"
+    );
 
     store
         .remote()
@@ -191,8 +224,19 @@ fn a_rejected_groups_contributions_leave_every_listing() {
 
     let after = listing(&store);
     assert_eq!(after["total"], "1");
-    assert_eq!(groups(&after), vec![kept]);
+    assert_eq!(groups(&after), vec![kept.clone()]);
     assert_eq!(after["page"][0]["disposition"], "current");
+    let after_conflict = conflict(&store);
+    assert_eq!(groups(&after_conflict), vec![kept]);
+    assert_eq!(after_conflict["total"], "1");
+    assert_ne!(after_conflict["basis"], conflict_before);
+    assert_eq!(
+        read(&store, "operation.get", json!({ "id": refused_id })),
+        Value::Null
+    );
+    let links = replacers(&store, &kept_id);
+    assert_eq!(links["page"], json!([]));
+    assert_eq!(links["isDone"], true);
 }
 
 /// A rejected group is not the field's history, so a revision whose snapshot still holds it cannot

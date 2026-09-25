@@ -198,7 +198,10 @@ stays maximal beside it. A contribution's provenance is its `groupId`, never an 
 and a rejected group's contributions leave every listing. A placement slot is one element or node,
 listed by `operation.list({ id })`; a tree placement the cycle law refused, a move of an element or
 node no insert introduces, and a sequence placement whose anchor left the field are `discarded`
-(a discarded placement no live placement saw stays maximal). A text-mark slot is one scalar and one
+(a discarded placement no live placement saw stays maximal). A placement slot's conflict always
+holds the placement its element or node renders at, even when a refused placement saw it; every
+placement of an element or node a retraction took out — its own, or for a node an ancestor's,
+which takes the subtree with it — is `retracted`, and its conflict is empty. A text-mark slot is one scalar and one
 key, listed by `operation.list({ scalarId, key })`: every mark naming the scalar or covering it
 unseen, derived per scalar from the mark index and never stored; its dispositions are decided per
 scalar and never `retracted`. A mark basis seals the key and its maximal marks, so one basis holds

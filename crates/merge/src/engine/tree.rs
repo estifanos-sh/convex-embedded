@@ -114,9 +114,43 @@ impl TreeState {
         self.nodes.get(node)
     }
 
+    /// The priority of the placement `node` renders at, when it renders.
+    fn selected(&self, node: &str) -> Option<Priority> {
+        if self.membership.fallen {
+            self.topology()
+                .placements
+                .get(node)
+                .map(|selected| selected.priority())
+        } else {
+            self.membership
+                .nodes
+                .get(node)
+                .and_then(|index| self.membership.records[*index].selected.clone())
+        }
+    }
+
+    /// Whether a retraction took `node` out: its own, or one of an ancestor, which takes the
+    /// subtree out with it, so the node has a placement to render at and renders at none.
+    fn taken(&self, node: &str, selected: Option<&Priority>) -> bool {
+        self.retracted.contains_key(node) || (selected.is_some() && !self.read().renders(node))
+    }
+
+    /// Whether a retraction took `node` out, and the placement it renders at.
+    pub(super) fn placing(&self, node: &str) -> (bool, Option<OpRef>) {
+        let selected = self.selected(node);
+        if self.taken(node, selected.as_ref()) {
+            return (true, None);
+        }
+        (
+            false,
+            selected.and_then(|selected| self.operations.get(&selected).cloned()),
+        )
+    }
+
     /// How the placement `op` stands among its node's placements, or `None` when the tree holds
     /// no such one. The placement the node renders at is its selected one, so a placement the
-    /// cycle law refused, or a move of a node no insert introduces, is `discarded`.
+    /// cycle law refused, or a move of a node no insert introduces, is `discarded`; every
+    /// placement of a node a retraction took out, its own or an ancestor's, is `retracted`.
     pub(super) fn disposition(&self, op: &OpRef) -> Option<super::Disposition> {
         let (Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. }) =
             op.operation()
@@ -134,17 +168,10 @@ impl TreeState {
         if !self.introduced.contains_key(node) {
             return Some(super::Disposition::Discarded);
         }
-        let selected = if self.membership.fallen {
-            self.topology()
-                .placements
-                .get(node)
-                .map(|selected| selected.priority())
-        } else {
-            self.membership
-                .nodes
-                .get(node)
-                .and_then(|index| self.membership.records[*index].selected.clone())
-        };
+        let selected = self.selected(node);
+        if self.taken(node, selected.as_ref()) {
+            return Some(super::Disposition::Retracted);
+        }
         let priority = op.priority();
         Some(match selected {
             Some(selected) if selected == priority => super::Disposition::Current,

@@ -246,6 +246,38 @@ impl Contributions {
         (length, page)
     }
 
+    /// A placement slot's conflict: nothing once a retraction took its element or node out, and
+    /// otherwise its maximal placements with the one it renders at, which a placement the
+    /// projection refused may have seen. Costs the conflict's width only when it adds that one.
+    pub(super) fn conflict(
+        &self,
+        retracted: bool,
+        current: Option<&OpRef>,
+        offset: usize,
+        limit: usize,
+    ) -> (usize, Vec<OpRef>) {
+        if retracted {
+            return (0, Vec::new());
+        }
+        match current {
+            Some(current) if !self.maximal(current) => {
+                let mut conflict: Vec<OpRef> = entries(&self.maximal)
+                    .into_iter()
+                    .map(|entry| entry.op)
+                    .collect();
+                let priority = current.priority();
+                let at = conflict.partition_point(|op| op.priority() > priority);
+                conflict.insert(at, current.clone());
+                let length = conflict.len();
+                (
+                    length,
+                    conflict.into_iter().skip(offset).take(limit).collect(),
+                )
+            }
+            _ => self.page(true, offset, limit),
+        }
+    }
+
     /// The contributions that directly replaced `op`: each saw it, and saw no other contribution
     /// that saw it. How many, and the `limit` of them from `offset`, by descending priority.
     pub(super) fn replacers(&self, op: &OpRef, offset: usize, limit: usize) -> (usize, Vec<OpRef>) {
@@ -941,6 +973,22 @@ mod tests {
         assert_eq!(state.disposition(kept_insert), Some(Disposition::Replaced));
         let held = state.contributions(&b_node).expect("b's placements");
         assert_eq!(held.page(false, 0, 64).0, 2);
+        let refused_node = if refused_insert.id() == a.id() {
+            &a_node
+        } else {
+            &b_node
+        };
+        let (retracted, current) = state.placing(refused_node);
+        let conflict = state
+            .contributions(refused_node)
+            .expect("the refused node's placements")
+            .conflict(retracted, current.as_ref(), 0, 64)
+            .1;
+        assert_eq!(
+            ids(&conflict),
+            ids(&[refused.clone(), refused_insert.clone()]),
+            "the placement the node renders at stays in its conflict beside the refused one"
+        );
     }
 
     /// Counted walk work of an element's deepest page of placements: O(log H + page).

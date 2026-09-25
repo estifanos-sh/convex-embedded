@@ -727,8 +727,18 @@ impl<'a> Materialized<'a> {
         let held = match (slot, &self.slot_any(container_id)?.out) {
             (SlotName::Cell, KindState::Cell(state)) => Some(state.contributions()),
             (SlotName::Key(key), KindState::Map(state)) => state.contributions(key),
-            (SlotName::Key(element), KindState::Sequence(state)) => state.contributions(element),
-            (SlotName::Key(node), KindState::Tree(state)) => state.contributions(node),
+            (SlotName::Key(element), KindState::Sequence(state)) => {
+                return Some(Held::placements(
+                    state.contributions(element),
+                    state.placing(element),
+                ))
+            }
+            (SlotName::Key(node), KindState::Tree(state)) => {
+                return Some(Held::placements(
+                    state.contributions(node),
+                    state.placing(node),
+                ))
+            }
             (SlotName::Mark { scalar, key }, KindState::Text(state)) => {
                 return state.mark_slot(scalar, key).map(Held::Marks)
             }
@@ -855,18 +865,37 @@ pub enum SlotKind {
     Mark,
 }
 
-/// One slot's contributions, a text-mark slot derived for one scalar, or a slot nothing has
-/// contributed to.
+/// One slot's contributions, an element's or node's placements with whether a retraction took it
+/// out and the placement it renders at, a text-mark slot derived for one scalar, or a slot nothing
+/// has contributed to.
 enum Held<'a> {
     Slot(&'a super::contributions::Contributions),
+    Placements(
+        &'a super::contributions::Contributions,
+        bool,
+        Option<super::OpRef>,
+    ),
     Marks(super::text_mark_slot::MarkSlot<'a>),
     Empty,
 }
 
-impl Held<'_> {
+impl<'a> Held<'a> {
+    fn placements(
+        held: Option<&'a super::contributions::Contributions>,
+        (retracted, current): (bool, Option<super::OpRef>),
+    ) -> Self {
+        held.map_or(Self::Empty, |held| {
+            Self::Placements(held, retracted, current)
+        })
+    }
+
     fn page(&self, maximal: bool, offset: usize, limit: usize) -> (usize, Vec<super::OpRef>) {
         match self {
             Self::Slot(held) => held.page(maximal, offset, limit),
+            Self::Placements(held, retracted, current) if maximal => {
+                held.conflict(*retracted, current.as_ref(), offset, limit)
+            }
+            Self::Placements(held, ..) => held.page(false, offset, limit),
             Self::Marks(held) => held.page(maximal, offset, limit),
             Self::Empty => (0, Vec::new()),
         }
@@ -879,7 +908,7 @@ impl Held<'_> {
         limit: usize,
     ) -> (usize, Vec<super::OpRef>) {
         match self {
-            Self::Slot(held) => held.replacers(op, offset, limit),
+            Self::Slot(held) | Self::Placements(held, ..) => held.replacers(op, offset, limit),
             Self::Marks(held) => held.replacers(op, offset, limit),
             Self::Empty => (0, Vec::new()),
         }

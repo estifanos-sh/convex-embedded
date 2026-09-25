@@ -3411,6 +3411,9 @@ describe("operation provenance", () => {
     });
     const retracted = await sequence.handle.operation.list({ id: seeded.a, paginationOpts });
     expect(retracted.page.map((entry) => entry.disposition)).toEqual(["retracted", "retracted"]);
+    await expect(
+      sequence.handle.operation.list({ id: seeded.a, maximal: true, paginationOpts }),
+    ).resolves.toMatchObject({ total: 0n, page: [], isDone: true });
     await handle.close();
     await store.close();
   });

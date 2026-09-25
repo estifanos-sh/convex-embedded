@@ -133,6 +133,18 @@ impl SequenceState {
         self.elements.get(element).map(|held| &held.contributions)
     }
 
+    /// Whether a retraction took `element` out, and the placement it renders at.
+    pub(super) fn placing(&self, element: &str) -> (bool, Option<OpRef>) {
+        self.elements.get(element).map_or((false, None), |held| {
+            (
+                held.retractions > 0,
+                held.shown
+                    .as_ref()
+                    .and_then(|shown| self.placements.get(shown).cloned()),
+            )
+        })
+    }
+
     /// How the placement `op` stands among its element's placements, or `None` when the
     /// sequence holds no such one. A placement stranded outside the walk, or a move of an element
     /// no insert introduces, holds no place, so it is `discarded`.
