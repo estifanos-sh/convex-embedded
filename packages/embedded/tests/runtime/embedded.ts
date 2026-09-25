@@ -1662,6 +1662,9 @@ describe("runtime", () => {
     "an inline field that would cross a Convex document's bound is refused typed and lands nothing",
     { timeout: 120_000 },
     async () => {
+      // Each field is bounded alone, but the row is one Convex document too: the body leaves room
+      // for all 8,192 tags, so only a field bound is ever crossed.
+      const body = MAX_PROJECTION_BYTES - 65_536;
       const boundSchema = defineSchema({
         docs: defineTable({ body: e.text(), tags: e.set(v.string()) }),
       });
@@ -1671,8 +1674,7 @@ describe("runtime", () => {
       const docs = {
         seed: boundMutation({
           args: {},
-          handler: (ctx) =>
-            ctx.db.insert("docs", { body: "x".repeat(MAX_PROJECTION_BYTES - 40_000), tags: [] }),
+          handler: (ctx) => ctx.db.insert("docs", { body: "x".repeat(body), tags: [] }),
         }),
         seedPast: boundMutation({
           args: {},
@@ -1683,7 +1685,7 @@ describe("runtime", () => {
           args: { id: v.id("docs") },
           handler: async (ctx, args) => {
             for (let step = 0; step < 2; step += 1) {
-              const index = MAX_PROJECTION_BYTES - 40_000 + step * 32_768;
+              const index = body + step * 32_768;
               await ctx.db.text.splice("docs", args.id, "body", {
                 delete: 0,
                 index,
@@ -1716,7 +1718,7 @@ describe("runtime", () => {
       const id = text(await r.mutation("docs:seed", {}));
       await expect(r.mutation("docs:grow", { id })).rejects.toSatisfy(limitExceeded);
       const kept = (await r.query("docs:get", { id })) as { body: string; tags: string[] };
-      expect(kept.body.length).toBe(MAX_PROJECTION_BYTES - 40_000);
+      expect(kept.body.length).toBe(body);
       for (let from = 0; from < 8_192; from += 1_024) {
         await r.mutation("docs:tag", { id, from, to: from + 1_024 });
       }
