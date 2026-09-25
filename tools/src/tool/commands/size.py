@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 import json
+import os
 from pathlib import Path
 import shutil
 from typing import TYPE_CHECKING, Any, ClassVar, override
@@ -68,6 +69,16 @@ class Size(Command):
     def names(self) -> Path:
         return self.workspace.scratch / "size/names.wasm"
 
+    @property
+    def attribution(self) -> Attribution:
+        """Attribute through twiggy, found in cargo's install directory when PATH omits it."""
+        cargo = self.shell.env.get("CARGO_HOME") or str(Path.home() / ".cargo")
+        path = os.pathsep.join([self.shell.env.get("PATH", ""), str(Path(cargo) / "bin")])
+        shell = self.shell.with_env({"PATH": path})
+        if shutil.which("twiggy", path=path) is None:
+            raise MissingError(what="twiggy", fix="run `cargo install twiggy --locked`")
+        return Attribution(shell, self.workspace.root)
+
     @override
     def run(self, args: Namespace) -> None:
         report: dict[str, Any] = {}
@@ -97,14 +108,12 @@ class Size(Command):
         for artifact in (self.names, shipped):
             if not artifact.exists():
                 raise MissingError(what=artifact, fix="run `uv run tool size wasm` to build it")
-        if shutil.which("twiggy", path=self.shell.env.get("PATH")) is None:
-            raise MissingError(what="twiggy", fix="run `cargo install twiggy --locked`")
-        return Attribution(self.shell, self.workspace.root).read(self.names, shipped)
+        return self.attribution.read(self.names, shipped)
 
     def gate(self, *, accept: bool) -> None:
         """Hold the browser module's code to its baseline, ratcheting it down on any shrink."""
         path = self.workspace.root / "tools/size.json"
-        now = Baseline.measure(Attribution(self.shell, self.workspace.root).symbols(self.names))
+        now = Baseline.measure(self.attribution.symbols(self.names))
         if accept:
             now.write(path)
             self.output.result(f"Recorded the current sizes in {path}")
