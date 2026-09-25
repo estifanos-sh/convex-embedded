@@ -455,6 +455,13 @@ binary (`tool test rust --cost`), and process-exclusive gates in `bench` and `co
 `tool check shape` enforces this (`.ast-grep/rules/no-test-module-file.yml`,
 `tools/src/tool/core/layout.py`, whose `PENDING` list of not-yet-moved paths only shrinks).
 
+No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
+bounded by what it touches or returns times a logarithmic factor, never by the product of two
+sizes (history × marks, table × lookups, keys × pages). Each such path carries a counted scaling
+gate: the same drawn workload at 1× and 10× (or 16×), asserting the counted work grows no faster
+than the input, on both engines where both implement it. A new path lands with its gate, and a
+quadratic path found in existing code is a bug fixed red-first, never a slow test.
+
 Each behaviour has one implementation. Folding a merge field's history into a checkpoint is the
 component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` in
 `FOLD_OPERATIONS` slices); the device engine replays checkpoints and tails and
