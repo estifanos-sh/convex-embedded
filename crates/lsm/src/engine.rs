@@ -1,0 +1,338 @@
+use std::collections::BTreeMap;
+use std::ops::Bound;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::frame::{Entry, Source};
+use crate::log::Log;
+use crate::manifest::{Manifest, Slots};
+use crate::segment::{Hit, Segment};
+use crate::{Error, Io};
+
+/// Segments a checkpoint lets accumulate before it merges them all into one.
+const FAN_IN: usize = 4;
+
+/// A live key and its value.
+pub type Row = (Vec<u8>, Vec<u8>);
+
+/// The writes of one commit, applied together or not at all.
+#[derive(Default)]
+pub struct Batch {
+    entries: Vec<Entry>,
+}
+
+impl Batch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.entries.push((key.into(), Some(value.into())));
+    }
+
+    pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
+        self.entries.push((key.into(), None));
+    }
+
+    #[must_use]
+    pub fn empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Asc,
+    Desc,
+}
+
+pub struct Engine {
+    io: Arc<dyn Io>,
+    name: String,
+    state: Mutex<State>,
+}
+
+struct State {
+    memtable: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Newest first.
+    segments: Vec<Segment>,
+    log: Log,
+    slots: Slots,
+    manifest: Manifest,
+    ended: bool,
+}
+
+impl Engine {
+    /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
+    /// prefix of its log.
+    pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
+        let (slots, manifest) = Slots::open(io.as_ref(), name)?;
+        let segments = manifest
+            .segments
+            .iter()
+            .map(|id| Segment::open(io.as_ref(), name, *id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (log, frames) = Log::open(
+            io.as_ref(),
+            &Log::name(name, manifest.generation),
+            manifest.first,
+        )?;
+        let mut memtable = BTreeMap::new();
+        for entries in frames {
+            memtable.extend(entries);
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            state: Mutex::new(State {
+                memtable,
+                segments,
+                log,
+                slots,
+                manifest,
+                ended: false,
+            }),
+            io,
+        })
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.ended {
+            return Err(Error::Ended);
+        }
+        Ok(state)
+    }
+
+    pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let state = self.state()?;
+        if let Some(value) = state.memtable.get(key) {
+            return Ok(value.clone());
+        }
+        for segment in &state.segments {
+            match segment.read(key)? {
+                Some(Hit::Value(value)) => return Ok(Some(value)),
+                Some(Hit::Deleted) => return Ok(None),
+                None => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Up to `limit` live entries within the bounds, in `order`.
+    pub fn scan(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+    ) -> Result<Vec<Row>, Error> {
+        let state = self.state()?;
+        let descending = order == Order::Desc;
+        let memtable = state.memtable.range::<[u8], _>((lower, upper));
+        let memtable: Source<'_> = if descending {
+            Box::new(
+                memtable
+                    .rev()
+                    .map(|(key, value)| Ok((key.clone(), value.clone()))),
+            )
+        } else {
+            Box::new(memtable.map(|(key, value)| Ok((key.clone(), value.clone()))))
+        };
+        let mut sources = vec![memtable];
+        sources.extend(
+            state
+                .segments
+                .iter()
+                .map(|segment| segment.range(lower, upper, descending)),
+        );
+        let mut out = Vec::new();
+        for entry in Merge::new(sources, descending) {
+            if out.len() >= limit {
+                break;
+            }
+            if let (key, Some(value)) = entry? {
+                out.push((key, value));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
+    pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
+        let mut state = self.state()?;
+        if let Err(error) = state.log.append(&batch.entries, durable) {
+            if error == Error::Indeterminate {
+                state.ended = true;
+            }
+            return Err(error);
+        }
+        state.memtable.extend(batch.entries);
+        Ok(())
+    }
+
+    /// Makes every commit so far durable.
+    pub fn flush(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        let synced = state.log.sync();
+        if synced.is_err() {
+            state.ended = true;
+        }
+        synced
+    }
+
+    /// Bytes the current log holds: what a checkpoint would fold into a segment.
+    pub fn backlog(&self) -> Result<u64, Error> {
+        Ok(self.state()?.log.size())
+    }
+
+    /// Folds the log into a segment. The log is synced before the segment is written, the segment
+    /// before the manifest that names it, and the manifest before anything it replaces is deleted.
+    pub fn checkpoint(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        if state.memtable.is_empty() {
+            return Ok(());
+        }
+        match self.fold(&mut state) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if error == Error::Indeterminate {
+                    state.ended = true;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn fold(&self, state: &mut State) -> Result<(), Error> {
+        let io = self.io.as_ref();
+        state.log.sync()?;
+        let id = state
+            .manifest
+            .segments
+            .iter()
+            .max()
+            .map_or(1, |newest| newest + 1);
+        let merging = state.segments.len() + 1 >= FAN_IN;
+        let segment = if merging {
+            let memtable = state
+                .memtable
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), value.clone())));
+            let mut sources: Vec<Source<'_>> = vec![Box::new(memtable)];
+            sources.extend(
+                state
+                    .segments
+                    .iter()
+                    .map(|segment| segment.range(Bound::Unbounded, Bound::Unbounded, false)),
+            );
+            let merged = Merge::new(sources, false).collect::<Result<Vec<_>, _>>()?;
+            Segment::write(
+                io,
+                &self.name,
+                id,
+                merged.into_iter().filter(|(_, value)| value.is_some()),
+            )?
+        } else {
+            Segment::write(
+                io,
+                &self.name,
+                id,
+                state
+                    .memtable
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            )?
+        };
+        let generation = state.manifest.generation + 1;
+        let log_name = Log::name(&self.name, generation);
+        // A crash after an earlier fold wrote this generation but before it published leaves the
+        // file behind; the new log starts empty whatever it held.
+        let file = io.open(&log_name)?;
+        file.truncate(0)?;
+        file.sync().map_err(|_| Error::Indeterminate)?;
+        let next = Manifest {
+            version: state.manifest.version + 1,
+            generation,
+            first: state.log.next(),
+            segments: if merging {
+                vec![id]
+            } else {
+                std::iter::once(id)
+                    .chain(state.manifest.segments.iter().copied())
+                    .collect()
+            },
+        };
+        state.slots.publish(&next)?;
+        let (log, _) = Log::open(io, &log_name, next.first)?;
+        let retired = std::mem::replace(&mut state.manifest, next);
+        state.log = log;
+        state.memtable.clear();
+        if merging {
+            state.segments = vec![segment];
+        } else {
+            state.segments.insert(0, segment);
+        }
+        io.delete(&Log::name(&self.name, retired.generation))?;
+        for old in retired.segments {
+            if !state.manifest.segments.contains(&old) {
+                io.delete(&Segment::name(&self.name, old))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes every commit durable and folds the log; the engine is not used after.
+    pub fn close(&self) -> Result<(), Error> {
+        self.flush()?;
+        self.checkpoint()
+    }
+}
+
+/// Sorted sources merged into one, the earliest source winning a key several hold.
+struct Merge<'a> {
+    sources: Vec<std::iter::Peekable<Source<'a>>>,
+    descending: bool,
+}
+
+impl<'a> Merge<'a> {
+    fn new(sources: Vec<Source<'a>>, descending: bool) -> Self {
+        Self {
+            sources: sources.into_iter().map(Iterator::peekable).collect(),
+            descending,
+        }
+    }
+}
+
+impl Iterator for Merge<'_> {
+    type Item = Result<Entry, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut best: Option<(usize, Vec<u8>)> = None;
+        for (index, source) in self.sources.iter_mut().enumerate() {
+            match source.peek() {
+                None => {}
+                Some(Err(_)) => return source.next(),
+                Some(Ok((key, _))) => {
+                    let better = best.as_ref().is_none_or(|(_, current)| {
+                        if self.descending {
+                            key > current
+                        } else {
+                            key < current
+                        }
+                    });
+                    if better {
+                        best = Some((index, key.clone()));
+                    }
+                }
+            }
+        }
+        let (winner, key) = best?;
+        let entry = self.sources[winner].next();
+        for source in &mut self.sources[winner + 1..] {
+            while matches!(source.peek(), Some(Ok((other, _))) if *other == key) {
+                source.next();
+            }
+        }
+        entry
+    }
+}

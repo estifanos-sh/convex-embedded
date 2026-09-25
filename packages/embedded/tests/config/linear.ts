@@ -20,9 +20,9 @@ export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
           scales: numbers(process.env.EMBEDDED_LINEAR_SCALES, [10_000, 100_000]),
           operations: Number(process.env.EMBEDDED_LINEAR_OPERATIONS ?? 200),
           batch: Number(process.env.EMBEDDED_LINEAR_BATCH ?? 500),
-          subjects: (process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,indexeddb,opfs-floor").split(
-            ",",
-          ),
+          subjects: (
+            process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,indexeddb,opfs-floor,lsm-engine"
+          ).split(","),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
           workloads: process.env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,

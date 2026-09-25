@@ -102,7 +102,7 @@ class Bench(Command):
         ("--writers", "causal"),
         ("--scales", "linear: issue counts, comma-separated (default 10000,100000)"),
         ("--batch", "linear: rows per load transaction (default 500)"),
-        ("--subjects", "linear: embedded, indexeddb, opfs-floor (default all)"),
+        ("--subjects", "linear: embedded, indexeddb, opfs-floor, lsm-engine (default all)"),
         ("--browsers", "linear: chromium, webkit, firefox (default chromium,webkit)"),
         ("--trace", "linear: a directory for one Chromium trace per workload"),
     )
@@ -127,6 +127,7 @@ class Bench(Command):
         "--noplot",
     )
     TRACE_TOP = 25
+    LINEAR_SUBJECTS = "embedded,indexeddb,opfs-floor,lsm-engine"
     NODE_BENCH = (
         "--config",
         "tests/config/bench.ts",
@@ -250,7 +251,10 @@ class Bench(Command):
         workspace = self.workspace
         with Dist.open(workspace).write(self.shell, "vp pack") as writing:
             writing.run(workspace.vp, "pack", cwd=workspace.package)
-        Build(workspace, self.shell, self.output).wasm(names=names)
+        build = Build(workspace, self.shell, self.output)
+        build.wasm(names=names)
+        if "lsm-engine" in flags.get("EMBEDDED_LINEAR_SUBJECTS", self.LINEAR_SUBJECTS):
+            build.lsm()
         for variable in ("EMBEDDED_LINEAR_OUT", "EMBEDDED_LINEAR_TRACE"):
             if path := flags.get(variable):
                 flags = {**flags, variable: str(Path(path).resolve())}

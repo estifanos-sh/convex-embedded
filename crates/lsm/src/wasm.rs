@@ -1,0 +1,293 @@
+//! The browser entry: a C ABI over one engine on a pool of OPFS sync access handles the worker
+//! opened before instantiating the module. Results land in one buffer the worker reads through
+//! `lsm_result`; every call answers 0 or a negative code.
+
+use std::ops::Bound;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::frame::take;
+use crate::{Batch, Engine, Error, File, Order, PoolIo};
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn opfs_read(handle: u32, buffer: *mut u8, length: usize, at: f64) -> i32;
+    fn opfs_write(handle: u32, buffer: *const u8, length: usize, at: f64) -> i32;
+    fn opfs_sync(handle: u32) -> i32;
+    fn opfs_size(handle: u32) -> f64;
+    fn opfs_truncate(handle: u32, size: f64) -> i32;
+}
+
+struct Handle(u32);
+
+/// The largest integer a JavaScript number holds exactly; OPFS offsets and sizes cross as numbers.
+const SAFE: u64 = (1 << 53) - 1;
+
+fn number(value: u64) -> Result<f64, Error> {
+    if value > SAFE {
+        return Err(failed("offset"));
+    }
+    #[expect(clippy::cast_precision_loss, reason = "bounded by 2^53 above")]
+    Ok(value as f64)
+}
+
+fn integer(value: f64) -> Result<u64, Error> {
+    if !(0.0..=9_007_199_254_740_991.0).contains(&value) {
+        return Err(failed("size"));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative number of at most 2^53"
+    )]
+    Ok(value as u64)
+}
+
+fn failed(what: &str) -> Error {
+    Error::Io {
+        file: "pool slot".to_owned(),
+        detail: format!("OPFS {what} failed"),
+    }
+}
+
+impl File for Handle {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        let at = number(at)?;
+        // SAFETY: the worker's import copies into this live slice synchronously.
+        let read = unsafe { opfs_read(self.0, buffer.as_mut_ptr(), buffer.len(), at) };
+        usize::try_from(read).map_err(|_| failed("read"))
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        let at = number(at)?;
+        // SAFETY: the worker's import copies from this live slice synchronously.
+        let written = unsafe { opfs_write(self.0, bytes.as_ptr(), bytes.len(), at) };
+        if usize::try_from(written).ok() == Some(bytes.len()) {
+            Ok(())
+        } else {
+            Err(failed("write"))
+        }
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        // SAFETY: takes no pointer.
+        if unsafe { opfs_sync(self.0) } < 0 {
+            Err(failed("flush"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        // SAFETY: takes no pointer.
+        integer(unsafe { opfs_size(self.0) })
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        let size = number(size)?;
+        // SAFETY: takes no pointer.
+        if unsafe { opfs_truncate(self.0, size) } < 0 {
+            Err(failed("truncate"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Entry {
+    engine: Option<Engine>,
+    result: Vec<u8>,
+}
+
+static ENTRY: Mutex<Entry> = Mutex::new(Entry {
+    engine: None,
+    result: Vec::new(),
+});
+
+fn code(error: &Error) -> i32 {
+    match error {
+        Error::Io { .. } => -1,
+        Error::Corrupt { .. } => -2,
+        Error::Indeterminate => -3,
+        Error::Ended => -4,
+    }
+}
+
+fn with(work: impl FnOnce(&Engine, &mut Vec<u8>) -> Result<(), Error>) -> i32 {
+    let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
+    let Entry { engine, result } = &mut *entry;
+    let Some(engine) = engine.as_ref() else {
+        return -5;
+    };
+    result.clear();
+    match work(engine, result) {
+        Ok(()) => 0,
+        Err(error) => {
+            *result = error.to_string().into_bytes();
+            code(&error)
+        }
+    }
+}
+
+/// # Safety
+/// `pointer` is valid for `length` bytes.
+unsafe fn bytes<'a>(pointer: *const u8, length: usize) -> &'a [u8] {
+    if length == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract.
+        unsafe { std::slice::from_raw_parts(pointer, length) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_alloc(length: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; length.max(1)].into_boxed_slice()).cast::<u8>()
+}
+
+/// # Safety
+/// `pointer` came from `lsm_alloc(length)` and is freed once.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn lsm_free(pointer: *mut u8, length: usize) {
+    // SAFETY: the caller's contract.
+    drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length.max(1))) });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_result() -> *const u8 {
+    ENTRY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .result
+        .as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_result_length() -> usize {
+    ENTRY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .result
+        .len()
+}
+
+/// Opens the engine over the pool's `slots` handles, numbered from 0.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_open(slots: u32) -> i32 {
+    let files = (0..slots)
+        .map(|handle| Arc::new(Handle(handle)) as Arc<dyn File>)
+        .collect();
+    let opened = PoolIo::open(files).and_then(|io| Engine::open(Arc::new(io), "store"));
+    let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
+    match opened {
+        Ok(engine) => {
+            entry.engine = Some(engine);
+            0
+        }
+        Err(error) => {
+            entry.result = error.to_string().into_bytes();
+            code(&error)
+        }
+    }
+}
+
+/// Commits a batch encoded as a log frame's payload.
+///
+/// # Safety
+/// `pointer` is valid for `length` bytes.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn lsm_commit(pointer: *const u8, length: usize, durable: u32) -> i32 {
+    // SAFETY: the caller's contract.
+    let mut payload = unsafe { bytes(pointer, length) };
+    with(|engine, _| {
+        let mut batch = Batch::new();
+        while let Some((&kind, rest)) = payload.split_first() {
+            let (key, rest) = take(rest)?;
+            if kind == 1 {
+                let (value, rest) = take(rest)?;
+                batch.write(key, value);
+                payload = rest;
+            } else {
+                batch.delete(key);
+                payload = rest;
+            }
+        }
+        engine.commit(batch, durable != 0)
+    })
+}
+
+/// Reads `key` into the result: its value, or nothing and code 1 when absent.
+///
+/// # Safety
+/// `pointer` is valid for `length` bytes.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn lsm_read(pointer: *const u8, length: usize) -> i32 {
+    // SAFETY: the caller's contract.
+    let key = unsafe { bytes(pointer, length) };
+    let mut absent = false;
+    let answered = with(|engine, result| {
+        match engine.read(key)? {
+            Some(value) => result.extend_from_slice(&value),
+            None => absent = true,
+        }
+        Ok(())
+    });
+    if answered == 0 && absent {
+        1
+    } else {
+        answered
+    }
+}
+
+/// Scans `[lower, upper)` (an empty upper is unbounded) into the result as
+/// `[key length u32][key][value length u32][value]` entries.
+///
+/// # Safety
+/// Each pointer is valid for its length.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn lsm_scan(
+    lower: *const u8,
+    lower_length: usize,
+    upper: *const u8,
+    upper_length: usize,
+    descending: u32,
+    limit: u32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let (lower, upper) = unsafe { (bytes(lower, lower_length), bytes(upper, upper_length)) };
+    with(|engine, result| {
+        let upper = if upper.is_empty() {
+            Bound::Unbounded
+        } else {
+            Bound::Excluded(upper)
+        };
+        let order = if descending == 0 {
+            Order::Asc
+        } else {
+            Order::Desc
+        };
+        for (key, value) in engine.scan(Bound::Included(lower), upper, order, limit as usize)? {
+            result.extend_from_slice(&crate::frame::length(key.len()).to_le_bytes());
+            result.extend_from_slice(&key);
+            result.extend_from_slice(&crate::frame::length(value.len()).to_le_bytes());
+            result.extend_from_slice(&value);
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_flush() -> i32 {
+    with(|engine, _| engine.flush())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_checkpoint() -> i32 {
+    with(|engine, _| engine.checkpoint())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn lsm_close() -> i32 {
+    let closed = with(|engine, _| engine.close());
+    ENTRY.lock().unwrap_or_else(PoisonError::into_inner).engine = None;
+    closed
+}

@@ -9,6 +9,7 @@ members = [
   "crates/node",
   "crates/mobile",
   "crates/testkit",
+  "crates/lsm",
 ]
 exclude = ["vendor/convex", "vendor/turso-core"]
 

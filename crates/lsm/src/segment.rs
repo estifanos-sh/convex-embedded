@@ -1,0 +1,384 @@
+//! An immutable sorted run. Blocks of entries, each `[length u32][crc32c u32][entries]` with an
+//! entry `[key length u32][key][present u8]` and, when present, `[value length u32][value]`; then
+//! an index of every block's first key and place; then a footer
+//! `[index offset u64][index length u32][index crc32c u32][magic u32]`.
+
+use std::collections::HashMap;
+use std::ops::Bound;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::frame::{length, take, Entry, Source};
+use crate::{Error, File, Io};
+
+const BLOCK: usize = 4 * 1024;
+const FOOTER: usize = 20;
+const MAGIC: u32 = 0x4c53_4d31;
+/// Blocks a segment keeps decoded; past it, the oldest decoded block is dropped.
+const CACHE: usize = 4096;
+
+/// A key a segment holds: its value, or its deletion.
+pub(crate) enum Hit {
+    Value(Vec<u8>),
+    Deleted,
+}
+
+pub(crate) struct Segment {
+    file: Arc<dyn File>,
+    index: Vec<Place>,
+    cache: Mutex<Cache>,
+}
+
+struct Writer<'a> {
+    file: &'a dyn File,
+    at: u64,
+    out: Vec<u8>,
+    index: Vec<Place>,
+}
+
+impl Writer<'_> {
+    fn seal(&mut self, block: &mut Vec<u8>, first: Option<Vec<u8>>) -> Result<(), Error> {
+        let Some(first) = first else {
+            return Ok(());
+        };
+        self.index.push(Place {
+            first,
+            at: self.at + self.out.len() as u64,
+            size: length(block.len() + 8),
+        });
+        self.out
+            .extend_from_slice(&length(block.len()).to_le_bytes());
+        self.out
+            .extend_from_slice(&crc32c::crc32c(block).to_le_bytes());
+        self.out.extend_from_slice(block);
+        block.clear();
+        if self.out.len() >= BLOCK * 4 {
+            self.file.write(self.at, &self.out)?;
+            self.at += self.out.len() as u64;
+            self.out.clear();
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Place>, Error> {
+        let mut table = Vec::new();
+        table.extend_from_slice(&length(self.index.len()).to_le_bytes());
+        for place in &self.index {
+            table.extend_from_slice(&place.at.to_le_bytes());
+            table.extend_from_slice(&place.size.to_le_bytes());
+            table.extend_from_slice(&length(place.first.len()).to_le_bytes());
+            table.extend_from_slice(&place.first);
+        }
+        let table_at = self.at + self.out.len() as u64;
+        self.out.extend_from_slice(&table);
+        self.out.extend_from_slice(&table_at.to_le_bytes());
+        self.out
+            .extend_from_slice(&length(table.len()).to_le_bytes());
+        self.out
+            .extend_from_slice(&crc32c::crc32c(&table).to_le_bytes());
+        self.out.extend_from_slice(&MAGIC.to_le_bytes());
+        self.file.write(self.at, &self.out)?;
+        Ok(self.index)
+    }
+}
+
+/// One block's bytes and where each entry's key and value sit in them.
+struct Block {
+    bytes: Vec<u8>,
+    slots: Vec<Slot>,
+}
+
+struct Slot {
+    key: (u32, u32),
+    /// `None` for a deletion.
+    value: Option<(u32, u32)>,
+}
+
+impl Block {
+    fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+        let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
+        let word = |at: usize| -> Result<u32, Error> {
+            let field = bytes.get(at..at + 4).ok_or_else(|| corrupt("truncated"))?;
+            Ok(u32::from_le_bytes(
+                field.try_into().map_err(|_| corrupt("truncated"))?,
+            ))
+        };
+        let size = word(0)? as usize;
+        let crc = word(4)?;
+        let end = 8usize.checked_add(size).ok_or_else(|| corrupt("size"))?;
+        if crc32c::crc32c(bytes.get(8..end).ok_or_else(|| corrupt("truncated"))?) != crc {
+            return Err(corrupt("checksum"));
+        }
+        let mut slots = Vec::new();
+        let mut at = 8;
+        while at < end {
+            let key_length = word(at)?;
+            let key = (length(at + 4), key_length);
+            at += 4 + key_length as usize;
+            let present = *bytes.get(at).ok_or_else(|| corrupt("entry"))?;
+            at += 1;
+            let value = if present == 1 {
+                let value_length = word(at)?;
+                let value = (length(at + 4), value_length);
+                at += 4 + value_length as usize;
+                Some(value)
+            } else {
+                None
+            };
+            slots.push(Slot { key, value });
+        }
+        if at != end {
+            return Err(corrupt("entry overruns the block"));
+        }
+        Ok(Self { bytes, slots })
+    }
+
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn key(&self, at: usize) -> &[u8] {
+        let (start, size) = self.slots[at].key;
+        &self.bytes[start as usize..(start + size) as usize]
+    }
+
+    fn value(&self, at: usize) -> Option<&[u8]> {
+        let (start, size) = self.slots[at].value?;
+        Some(&self.bytes[start as usize..(start + size) as usize])
+    }
+
+    fn find(&self, key: &[u8]) -> Option<usize> {
+        let mut low = 0;
+        let mut high = self.slots.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.key(middle).cmp(key) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return Some(middle),
+            }
+        }
+        None
+    }
+}
+
+struct Place {
+    first: Vec<u8>,
+    at: u64,
+    size: u32,
+}
+
+#[derive(Default)]
+struct Cache {
+    blocks: HashMap<usize, Arc<Block>>,
+    order: std::collections::VecDeque<usize>,
+}
+
+impl Segment {
+    pub(crate) fn name(base: &str, id: u64) -> String {
+        format!("{base}.segment.{id}")
+    }
+
+    /// Writes `entries`, which are sorted and unique by key, and syncs the file before returning.
+    pub(crate) fn write(
+        io: &dyn Io,
+        base: &str,
+        id: u64,
+        entries: impl Iterator<Item = Entry>,
+    ) -> Result<Self, Error> {
+        let file = io.open(&Self::name(base, id))?;
+        file.truncate(0)?;
+        let mut writer = Writer {
+            file: file.as_ref(),
+            at: 0,
+            out: Vec::with_capacity(BLOCK * 4),
+            index: Vec::new(),
+        };
+        let mut block = Vec::with_capacity(BLOCK + 1024);
+        let mut first: Option<Vec<u8>> = None;
+        for (key, value) in entries {
+            if first.is_none() {
+                first = Some(key.clone());
+            }
+            block.extend_from_slice(&length(key.len()).to_le_bytes());
+            block.extend_from_slice(&key);
+            match value {
+                Some(value) => {
+                    block.push(1);
+                    block.extend_from_slice(&length(value.len()).to_le_bytes());
+                    block.extend_from_slice(&value);
+                }
+                None => block.push(0),
+            }
+            if block.len() >= BLOCK {
+                writer.seal(&mut block, first.take())?;
+            }
+        }
+        writer.seal(&mut block, first.take())?;
+        let index = writer.finish()?;
+        file.sync().map_err(|_| Error::Indeterminate)?;
+        Ok(Self {
+            file,
+            index,
+            cache: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn open(io: &dyn Io, base: &str, id: u64) -> Result<Self, Error> {
+        let name = Self::name(base, id);
+        if !io.has(&name)? {
+            return Err(Error::corrupt("segment", format!("{name} is missing")));
+        }
+        let file = io.open(&name)?;
+        let size = file.size()?;
+        let corrupt = |detail: &str| Error::corrupt("segment", format!("{name}: {detail}"));
+        if size < FOOTER as u64 {
+            return Err(corrupt("shorter than its footer"));
+        }
+        let mut footer = [0u8; FOOTER];
+        file.read(size - FOOTER as u64, &mut footer)?;
+        let word =
+            |at: usize| u32::from_le_bytes(footer[at..at + 4].try_into().unwrap_or_default());
+        if word(16) != MAGIC {
+            return Err(corrupt("no footer"));
+        }
+        let table_at = u64::from_le_bytes(footer[0..8].try_into().unwrap_or_default());
+        let mut table = vec![0; usize::try_from(word(8)).map_err(|_| corrupt("index size"))?];
+        file.read(table_at, &mut table)?;
+        if crc32c::crc32c(&table) != word(12) {
+            return Err(corrupt("index checksum"));
+        }
+        let count = u32::from_le_bytes(
+            table
+                .get(..4)
+                .ok_or_else(|| corrupt("index"))?
+                .try_into()
+                .unwrap_or_default(),
+        );
+        let mut rest = &table[4..];
+        let mut index = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let at = u64::from_le_bytes(
+                rest.get(..8)
+                    .ok_or_else(|| corrupt("index"))?
+                    .try_into()
+                    .unwrap_or_default(),
+            );
+            let size = u32::from_le_bytes(
+                rest.get(8..12)
+                    .ok_or_else(|| corrupt("index"))?
+                    .try_into()
+                    .unwrap_or_default(),
+            );
+            let (first, next) = take(&rest[12..])?;
+            index.push(Place {
+                first: first.to_vec(),
+                at,
+                size,
+            });
+            rest = next;
+        }
+        Ok(Self {
+            file,
+            index,
+            cache: Mutex::default(),
+        })
+    }
+
+    /// What the segment holds for `key`, if anything.
+    pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Hit>, Error> {
+        let Some(block) = self.containing(key) else {
+            return Ok(None);
+        };
+        let block = self.block(block)?;
+        Ok(block.find(key).map(|at| match block.value(at) {
+            Some(value) => Hit::Value(value.to_vec()),
+            None => Hit::Deleted,
+        }))
+    }
+
+    /// The block whose range holds `key`, if any does.
+    fn containing(&self, key: &[u8]) -> Option<usize> {
+        let after = self
+            .index
+            .partition_point(|place| place.first.as_slice() <= key);
+        after.checked_sub(1)
+    }
+
+    fn block(&self, number: usize) -> Result<Arc<Block>, Error> {
+        {
+            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(block) = cache.blocks.get(&number) {
+                return Ok(Arc::clone(block));
+            }
+        }
+        let place = &self.index[number];
+        let mut bytes = vec![0; place.size as usize];
+        self.file.read(place.at, &mut bytes)?;
+        let block = Arc::new(Block::decode(bytes)?);
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.order.len() >= CACHE {
+            if let Some(oldest) = cache.order.pop_front() {
+                cache.blocks.remove(&oldest);
+            }
+        }
+        cache.order.push_back(number);
+        cache.blocks.insert(number, Arc::clone(&block));
+        Ok(block)
+    }
+
+    /// Entries within the bounds, ascending or descending, tombstones included.
+    pub(crate) fn range<'a>(
+        &'a self,
+        lower: Bound<&'a [u8]>,
+        upper: Bound<&'a [u8]>,
+        descending: bool,
+    ) -> Source<'a> {
+        let inside = move |key: &[u8]| {
+            (match lower {
+                Bound::Included(bound) => key >= bound,
+                Bound::Excluded(bound) => key > bound,
+                Bound::Unbounded => true,
+            }) && (match upper {
+                Bound::Included(bound) => key <= bound,
+                Bound::Excluded(bound) => key < bound,
+                Bound::Unbounded => true,
+            })
+        };
+        let first = match lower {
+            Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
+            Bound::Unbounded => 0,
+        };
+        let last = match upper {
+            Bound::Included(key) | Bound::Excluded(key) => self.containing(key),
+            Bound::Unbounded => self.index.len().checked_sub(1),
+        };
+        let Some(last) = last else {
+            return Box::new(std::iter::empty());
+        };
+        if self.index.is_empty() || first > last {
+            return Box::new(std::iter::empty());
+        }
+        let blocks: Box<dyn Iterator<Item = usize>> = if descending {
+            Box::new((first..=last).rev())
+        } else {
+            Box::new(first..=last)
+        };
+        Box::new(blocks.map(move |number| self.block(number)).flat_map(
+            move |block| -> Source<'a> {
+                match block {
+                    Err(error) => Box::new(std::iter::once(Err(error))),
+                    Ok(block) => {
+                        let mut entries: Vec<Entry> = (0..block.len())
+                            .filter(|&at| inside(block.key(at)))
+                            .map(|at| (block.key(at).to_vec(), block.value(at).map(<[u8]>::to_vec)))
+                            .collect();
+                        if descending {
+                            entries.reverse();
+                        }
+                        Box::new(entries.into_iter().map(Ok))
+                    }
+                }
+            },
+        ))
+    }
+}

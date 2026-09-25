@@ -1,0 +1,25 @@
+//! A log-structured key-value engine.
+//!
+//! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it. A
+//! checkpoint writes the memtable (and, past a fan-in, every segment) into a new immutable sorted
+//! segment, syncs it, publishes a manifest naming it and a fresh log, syncs that, and only then
+//! deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
+//! the checksum-valid prefix of its log.
+
+mod engine;
+mod error;
+mod frame;
+mod io;
+mod log;
+mod manifest;
+mod memory;
+mod pool;
+mod segment;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+pub use engine::{Batch, Engine, Order, Row};
+pub use error::Error;
+pub use io::{File, Io};
+pub use memory::{Cut, MemoryIo};
+pub use pool::PoolIo;

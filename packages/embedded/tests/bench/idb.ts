@@ -2,6 +2,7 @@ import { test } from "vitest";
 import { commands } from "vitest/browser";
 
 import { Linear, type Dataset, type Plan } from "./linear/data";
+import { EngineSubject } from "./linear/engine";
 import { FloorSubject } from "./linear/floor";
 import { IdbSubject } from "./linear/idb";
 import type { IoCount } from "./linear/probe";
@@ -79,6 +80,8 @@ function subjectNamed(name: string, scale: number): Subject {
       return new IdbSubject(id, "default");
     case "opfs-floor":
       return new FloorSubject(id);
+    case "lsm-engine":
+      return new EngineSubject(id);
     default:
       throw new Error(`unknown bench subject ${name}`);
   }

@@ -1,0 +1,19 @@
+[package]
+name = "lsm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A log-structured key-value engine for the browser store: a checksummed commit log, immutable sorted segments, and a two-slot manifest over any file IO"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+# The browser bench loads the engine as its own WASM module.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+crc32c = "0.6"
+thiserror = { workspace = true }

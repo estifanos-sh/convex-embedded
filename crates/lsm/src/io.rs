@@ -1,0 +1,23 @@
+use std::sync::Arc;
+
+use crate::Error;
+
+/// The files an engine keeps, by name.
+pub trait Io: Send + Sync {
+    /// Opens `name`, creating it empty when absent.
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error>;
+    /// Deletes `name`; a name not there is already deleted.
+    fn delete(&self, name: &str) -> Result<(), Error>;
+    /// Whether `name` exists.
+    fn has(&self, name: &str) -> Result<bool, Error>;
+}
+
+/// One open file. A write is durable only once a later `sync` returns.
+pub trait File: Send + Sync {
+    /// Reads into `buffer` from `at`, returning how many bytes the file held there.
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error>;
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error>;
+    fn sync(&self) -> Result<(), Error>;
+    fn size(&self) -> Result<u64, Error>;
+    fn truncate(&self, size: u64) -> Result<(), Error>;
+}
