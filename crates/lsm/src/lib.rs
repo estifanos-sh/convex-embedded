@@ -19,7 +19,7 @@ mod segment;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use engine::{Batch, Engine, Order, Row};
+pub use engine::{Batch, Engine, Order, Row, Transaction};
 pub use error::Error;
 pub use io::{File, Io};
 pub use memory::{Cut, MemoryIo};

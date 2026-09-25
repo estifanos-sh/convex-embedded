@@ -1,0 +1,104 @@
+//! A transaction reads its own writes over the engine, commits them as one frame, and an
+//! abandoned one leaves nothing; drawn operation sequences hold this against a model.
+
+use std::collections::BTreeMap;
+use std::ops::Bound;
+use std::sync::Arc;
+
+use lsm::{Engine, MemoryIo, Order};
+use proptest::prelude::*;
+
+#[derive(Clone, Debug)]
+enum Step {
+    Write(u8, u8),
+    Delete(u8),
+    Commit,
+    Abandon,
+    Checkpoint,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        6 => (0u8..40, any::<u8>()).prop_map(|(key, value)| Step::Write(key, value)),
+        3 => (0u8..40).prop_map(Step::Delete),
+        2 => Just(Step::Commit),
+        1 => Just(Step::Abandon),
+        1 => Just(Step::Checkpoint),
+    ]
+}
+
+fn key(index: u8) -> Vec<u8> {
+    vec![b'k', index]
+}
+
+fn rows(model: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    model
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn a_transaction_reads_its_writes_and_commits_or_abandons_them_whole(
+        steps in prop::collection::vec(step(), 1..120)
+    ) {
+        let io = Arc::new(MemoryIo::new());
+        let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+        let mut committed = BTreeMap::new();
+        let mut staged = committed.clone();
+        let mut transaction = engine.transaction();
+        for step in steps {
+            match step {
+                Step::Write(index, value) => {
+                    transaction.write(key(index), vec![value]);
+                    staged.insert(key(index), vec![value]);
+                }
+                Step::Delete(index) => {
+                    transaction.delete(key(index));
+                    staged.remove(&key(index));
+                }
+                Step::Commit => {
+                    transaction.commit(false).expect("commit");
+                    committed = staged.clone();
+                    transaction = engine.transaction();
+                }
+                Step::Abandon => {
+                    drop(transaction);
+                    staged = committed.clone();
+                    transaction = engine.transaction();
+                }
+                Step::Checkpoint => {
+                    drop(transaction);
+                    staged = committed.clone();
+                    engine.checkpoint().expect("checkpoint");
+                    transaction = engine.transaction();
+                }
+            }
+            for index in 0..40 {
+                prop_assert_eq!(transaction.read(&key(index)).expect("read"), staged.get(&key(index)).cloned());
+            }
+            let all = transaction
+                .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+                .expect("scan");
+            prop_assert_eq!(all, rows(&staged));
+            let tail = transaction
+                .scan(Bound::Included(key(10).as_slice()), Bound::Excluded(key(30).as_slice()), Order::Desc, 5)
+                .expect("bounded scan");
+            let expected: Vec<_> = staged
+                .range(key(10)..key(30))
+                .rev()
+                .take(5)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            prop_assert_eq!(tail, expected);
+        }
+        drop(transaction);
+        engine.close().expect("close");
+        let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
+        prop_assert_eq!(
+            reopened.scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX).expect("scan"),
+            rows(&committed)
+        );
+    }
+}

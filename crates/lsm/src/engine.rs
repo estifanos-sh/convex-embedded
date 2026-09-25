@@ -136,19 +136,22 @@ impl Engine {
         order: Order,
         limit: usize,
     ) -> Result<Vec<Row>, Error> {
+        self.scan_over(&BTreeMap::new(), lower, upper, order, limit)
+    }
+
+    /// A scan with `overlay`'s writes and deletions over what the engine holds.
+    pub(crate) fn scan_over(
+        &self,
+        overlay: &BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+    ) -> Result<Vec<Row>, Error> {
         let state = self.state()?;
         let descending = order == Order::Desc;
-        let memtable = state.memtable.range::<[u8], _>((lower, upper));
-        let memtable: Source<'_> = if descending {
-            Box::new(
-                memtable
-                    .rev()
-                    .map(|(key, value)| Ok((key.clone(), value.clone()))),
-            )
-        } else {
-            Box::new(memtable.map(|(key, value)| Ok((key.clone(), value.clone()))))
-        };
-        let mut sources = vec![memtable];
+        let mut sources = vec![Self::ordered(overlay, lower, upper, descending)];
+        sources.push(Self::ordered(&state.memtable, lower, upper, descending));
         sources.extend(
             state
                 .segments
@@ -165,6 +168,31 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    fn ordered<'a>(
+        entries: &'a BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+        lower: Bound<&'a [u8]>,
+        upper: Bound<&'a [u8]>,
+        descending: bool,
+    ) -> Source<'a> {
+        let range = entries
+            .range::<[u8], _>((lower, upper))
+            .map(|(key, value)| Ok((key.clone(), value.clone())));
+        if descending {
+            Box::new(range.rev())
+        } else {
+            Box::new(range)
+        }
+    }
+
+    /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
+    #[must_use]
+    pub fn transaction(&self) -> Transaction<'_> {
+        Transaction {
+            engine: self,
+            overlay: BTreeMap::new(),
+        }
     }
 
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
@@ -321,6 +349,53 @@ impl Engine {
     pub fn close(&self) -> Result<(), Error> {
         self.flush()?;
         self.checkpoint()
+    }
+}
+
+/// Writes staged over an engine. Dropping it abandons them.
+pub struct Transaction<'a> {
+    engine: &'a Engine,
+    overlay: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+impl Transaction<'_> {
+    pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        match self.overlay.get(key) {
+            Some(value) => Ok(value.clone()),
+            None => self.engine.read(key),
+        }
+    }
+
+    pub fn scan(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+    ) -> Result<Vec<Row>, Error> {
+        self.engine
+            .scan_over(&self.overlay, lower, upper, order, limit)
+    }
+
+    pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.overlay.insert(key.into(), Some(value.into()));
+    }
+
+    pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
+        self.overlay.insert(key.into(), None);
+    }
+
+    /// Commits every staged write as one frame; nothing staged commits nothing.
+    pub fn commit(self, durable: bool) -> Result<(), Error> {
+        if self.overlay.is_empty() {
+            return if durable { self.engine.flush() } else { Ok(()) };
+        }
+        self.engine.commit(
+            Batch {
+                entries: self.overlay.into_iter().collect(),
+            },
+            durable,
+        )
     }
 }
 
