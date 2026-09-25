@@ -6,6 +6,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
 from tool.commands.build import Build
+from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import InvalidError
@@ -242,7 +243,9 @@ class Bench(Command):
     def linear(self, flags: dict[str, str], browsers: Sequence[str], *, names: bool) -> None:
         """Run the Linear-shaped storage bench in each browser over the packed WASM artifact.
 
-        A traced run builds the artifact with function names, so its profile can name them.
+        A traced run builds the artifact with function names, so its profile can name them. The
+        measurement holds the whole machine budget, so other lanes' work waits instead of skewing
+        its wall-clock rows.
         """
         workspace = self.workspace
         with Dist.open(workspace).write(self.shell, "vp pack") as writing:
@@ -251,14 +254,15 @@ class Bench(Command):
         for variable in ("EMBEDDED_LINEAR_OUT", "EMBEDDED_LINEAR_TRACE"):
             if path := flags.get(variable):
                 flags = {**flags, variable: str(Path(path).resolve())}
-        vitest = Vitest(workspace, self.shell)
         outcome = Outcome()
-        for browser in browsers:
-            lane = f"linear-{browser}"
-            outcome += Vitest.evidenced(
-                lane,
-                vitest.run(lane, "--disableConsoleIntercept", env=flags),
-            )
+        with Budget.open(self.shell.env).exclusive(self.shell, "the Linear bench") as quiet:
+            vitest = Vitest(workspace, quiet)
+            for browser in browsers:
+                lane = f"linear-{browser}"
+                outcome += Vitest.evidenced(
+                    lane,
+                    vitest.run(lane, "--disableConsoleIntercept", env=flags),
+                )
         outcome.raise_problems()
         if trace := flags.get("EMBEDDED_LINEAR_TRACE"):
             for path in sorted(Path(trace).glob("*.json")):

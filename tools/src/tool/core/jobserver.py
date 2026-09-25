@@ -160,6 +160,38 @@ class Jobserver:
             if users is not None:
                 users.close()
 
+    @contextlib.contextmanager
+    def drain(self, shell: Shell, what: str, *, patience: float) -> Iterator[Shell]:
+        """Hold every token, so no build on the machine runs a job beyond its implicit one.
+
+        Tokens that running builds hold come back as their jobs end; a token a killed build took
+        comes back only when no build runs, which holding the pool prevents, so after `patience`
+        seconds the drain goes on with what it holds.
+        """
+        users = Lock.open(self.directory / "users.lock", shared=True)
+        pipe: int | None = None
+        held = 0
+        try:
+            self._start()
+            pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
+            deadline = time.monotonic() + patience
+            while held < self.tokens:
+                with contextlib.suppress(BlockingIOError):
+                    held += len(os.read(pipe, self.tokens - held))
+                remaining = deadline - time.monotonic()
+                if held == self.tokens or remaining <= 0:
+                    break
+                select.select([pipe], [], [], min(remaining, 1.0))
+            if held < self.tokens:
+                shell.say(f"budget: {what} holds {held} of {self.tokens} jobserver tokens")
+            yield shell.with_env({"MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}"})
+        finally:
+            if pipe is not None:
+                if held:
+                    os.write(pipe, TOKEN * held)
+                os.close(pipe)
+            users.close()
+
 
 if __name__ == "__main__":
     Jobserver.open(

@@ -205,3 +205,53 @@ def test_a_share_leaves_the_other_slots_to_other_lanes(env: dict[str, str], tmp_
         assert len(budget.holders()) == share
     with budget.acquire(Shell(tmp_path, wide), "everything", slots=99) as leased:
         assert Lease.decode(leased.env) == Lease(2 * share * CORES)
+
+
+def test_an_exclusive_hold_keeps_every_slot_and_token_from_other_work(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    budget = Budget.open(env)
+    record = tmp_path / "others.jsonl"
+    with budget.exclusive(Shell(tmp_path, env), "bench") as quiet:
+        assert Lease.decode(quiet.env) == Lease(SLOTS * CORES)
+        assert len(budget.holders()) == SLOTS
+        with budget.acquire(quiet) as nested:
+            assert nested is quiet
+        others = [_holder(env, kind, 0.1, record) for kind in ("slot", "compile")]
+        time.sleep(HELD)
+        released = time.time()
+        assert not record.exists()
+    for other in others:
+        assert other.wait(timeout=30) == 0, other.stderr and other.stderr.read()
+    starts = [json.loads(line)["start"] for line in record.read_text().splitlines()]
+    assert len(starts) == len(others)
+    assert min(starts) >= released
+
+
+def test_an_exclusive_hold_waits_for_a_running_build_token(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    build = _holder(env, "compile", 1.0, tmp_path / "build.jsonl")
+    _held(build)
+    started = time.monotonic()
+    with Budget.open(env).exclusive(Shell(tmp_path, env), "bench"):
+        waited = time.monotonic() - started
+    assert build.wait(timeout=10) == 0
+    assert waited > HELD
+
+
+def test_an_exclusive_hold_goes_on_without_a_token_a_killed_build_took(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    killed = _holder(env, "compile", 600, tmp_path / "killed.jsonl")
+    _held(killed)
+    killed.kill()
+    killed.wait()
+    log = tmp_path / "log.txt"
+    log.write_text("")
+    started = time.monotonic()
+    with Budget.open(env).exclusive(Shell(tmp_path, env, log), "bench", patience=HELD):
+        assert time.monotonic() - started < PROMPT

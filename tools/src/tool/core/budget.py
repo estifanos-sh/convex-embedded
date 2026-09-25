@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 LEASE = "CONVEX_EMBEDDED_BUDGET_LEASE"
 COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
 POLL = 0.25
+# How long an exclusive hold waits for tokens builds still hold before it goes on without them.
+PATIENCE = 120.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +194,28 @@ class Budget:
         finally:
             for lock in locks.values():
                 lock.close()
+
+    @contextlib.contextmanager
+    def exclusive(
+        self,
+        shell: Shell,
+        what: str = "this measurement",
+        *,
+        patience: float = PATIENCE,
+    ) -> Iterator[Shell]:
+        """Hold every slot and every jobserver token, so nothing else the budget runs competes.
+
+        A wall-clock measurement takes it after its builds: other lanes' tests, mutants and build
+        jobs wait instead of skewing what it measures.
+        """
+        if Lease.decode(shell.env) is not None:
+            yield shell
+            return
+        with (
+            self.acquire(shell, what, slots=self.slots) as leased,
+            self.jobserver.drain(leased, what, patience=patience) as quiet,
+        ):
+            yield quiet
 
     def holders(self) -> list[Holder]:
         """Return the slots held right now, read from the slots whose lock is taken."""
