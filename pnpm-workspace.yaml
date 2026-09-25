@@ -54,7 +54,6 @@ catalog:
   "@codemirror/lint": ^6.9.7
   solid-js: ^1.9.13
   fast-check: ^4.8.0
-  convex-helpers: ^0.1.120
   convex-test: ^0.0.59
   "@convex-dev/migrations": ^0.3.5
   react-test-renderer: ~19.1.0

@@ -1,6 +1,6 @@
 import { Value as RuntimeValue } from "./value";
 import type { Value } from "convex/values";
-import { makeFunctionReference } from "convex/server";
+import { Reference } from "../lib/reference";
 import type { StorageBackend } from "../storage/binding";
 import type {
   FunctionReference,
@@ -476,7 +476,7 @@ export class EmbeddedClient {
       live.set({ route: route.execution });
       if (route.execution === "hosted") {
         return this.runHosted((client) =>
-          client.query(makeFunctionReference<"query">(name), route.args),
+          client.query(Reference.make<FunctionReference<"query">>(name), route.args),
         );
       }
       return runner.query(target, checked, { auth: await this.currentAuth() });
@@ -532,7 +532,8 @@ export class EmbeddedClient {
       if (route.execution === "hosted") {
         handedOff();
         return this.runHosted(
-          (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
+          (client) =>
+            client.mutation(Reference.make<FunctionReference<"mutation">>(name), route.args),
           "mutation",
         );
       }
@@ -573,7 +574,7 @@ export class EmbeddedClient {
         throw new Error("Actions must resolve to hosted execution.");
       }
       return this.runHosted(
-        (client) => client.action(makeFunctionReference<"action">(name), route.args),
+        (client) => client.action(Reference.make<FunctionReference<"action">>(name), route.args),
         "action",
       );
     });
@@ -668,7 +669,7 @@ export class EmbeddedClient {
       const stop =
         route.execution === "hosted"
           ? this.requireHostedClient().onUpdate(
-              makeFunctionReference<"query">(name),
+              Reference.make<FunctionReference<"query">>(name),
               route.args,
               (value) => publish(value, undefined),
               (error) => publish(undefined, error),

@@ -9,8 +9,11 @@
  */
 
 import type * as blob from "../blob.js";
+import type * as bounds from "../bounds.js";
 import type * as commit from "../commit.js";
 import type * as crons from "../crons.js";
+import type * as cursor from "../cursor.js";
+import type * as definitions from "../definitions.js";
 import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
 import type * as materialize from "../materialize.js";
@@ -43,8 +46,11 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   blob: typeof blob;
+  bounds: typeof bounds;
   commit: typeof commit;
   crons: typeof crons;
+  cursor: typeof cursor;
+  definitions: typeof definitions;
   ledger: typeof ledger;
   local: typeof local;
   materialize: typeof materialize;

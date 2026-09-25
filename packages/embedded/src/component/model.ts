@@ -307,3 +307,16 @@ export const commitRequestValidator = v.union(
     ),
   }),
 );
+
+/**
+ * `convex/server`'s `paginationOptsValidator`, restated so a replica running the component in the
+ * browser never loads `convex/server`; it exports the same validator JSON, so the API is unchanged.
+ */
+export const paginationOptsValidator = v.object({
+  numItems: v.number(),
+  cursor: v.union(v.string(), v.null()),
+  endCursor: v.optional(v.union(v.string(), v.null())),
+  id: v.optional(v.number()),
+  maximumRowsRead: v.optional(v.number()),
+  maximumBytesRead: v.optional(v.number()),
+});

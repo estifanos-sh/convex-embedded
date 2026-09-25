@@ -1,4 +1,5 @@
-import { internal } from "../_generated/api";
+import type { internal } from "../_generated/api";
+import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
 import { ByteReader } from "../../merge/bytes";
 import { hex, IdentityError, unhex } from "../../merge/identity";
@@ -13,6 +14,10 @@ import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
 import { Blobs } from "../blob";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
+
+// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
+// a replica runs this module in the browser.
+const ARENA_BUILD = Reference.make<typeof internal.protocol.arenaBuild>("protocol:arenaBuild");
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -609,7 +614,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       offset: 0,
       count: 0,
     });
-    await this.ctx.scheduler.runAfter(0, internal.protocol.arenaBuild, { fieldId: field._id });
+    await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
   }
 
   /**
@@ -702,7 +707,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.db.delete("builds", marker._id);
       return false;
     }
-    await this.ctx.scheduler.runAfter(0, internal.protocol.arenaBuild, { fieldId: field._id });
+    await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
     return false;
   }
 

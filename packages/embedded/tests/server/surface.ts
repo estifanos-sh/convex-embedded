@@ -21,7 +21,7 @@ import { pull as componentPull } from "../../src/component/protocol";
 import { completeQueryRows } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { WIRE_SURFACE } from "../../src/contract/generated";
-import { MAX_MATERIALIZE_ROWS } from "../../src/component/server";
+import { MAX_MATERIALIZE_ROWS } from "../../src/component/bounds";
 import { seedEntropy } from "../../src/lib/entropy";
 import {
   type HostedIntent,

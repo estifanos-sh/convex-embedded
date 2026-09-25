@@ -1,12 +1,17 @@
 import type { Infer } from "convex/values";
 
-import { internal } from "./_generated/api";
+import type { internal } from "./_generated/api";
+import { Reference } from "../lib/reference";
 import { Arena } from "./merge/arena";
 import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
 import { read as readTime } from "./time";
+
+// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
+// a replica runs this module in the browser.
+const COLLECT_PASS = Reference.make<typeof internal.protocol.collectPass>("protocol:collectPass");
 
 type Reason = Infer<typeof retentionReasonValidator>;
 type Collected = Infer<typeof collectedValidator>;
@@ -64,7 +69,7 @@ export class Retention {
       .first();
     if (running !== null) return;
     await this.ctx.db.insert("passes", { fieldId, limit });
-    await this.ctx.scheduler.runAfter(0, internal.protocol.collectPass, { fieldId });
+    await this.ctx.scheduler.runAfter(0, COLLECT_PASS, { fieldId });
   }
 
   /** One bounded step of a field's scheduled pass: reschedule until nothing is left to collect. */
@@ -76,7 +81,7 @@ export class Retention {
     if (marker === null) return;
     const collected = await this.collect(fieldId, marker.limit);
     if (!collected.isDone && collected.deleted > 0) {
-      await this.ctx.scheduler.runAfter(0, internal.protocol.collectPass, { fieldId });
+      await this.ctx.scheduler.runAfter(0, COLLECT_PASS, { fieldId });
       return;
     }
     await this.ctx.db.delete("passes", marker._id);

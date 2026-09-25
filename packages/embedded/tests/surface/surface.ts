@@ -133,6 +133,41 @@ describe("package entrypoint contract", () => {
     }
   });
 
+  test("the browser entries load only what an app's convex/browser client already does", () => {
+    const dist = join(packageRoot, "dist");
+    const relative = /(?:\bfrom\s*|\bimport\s*\(\s*|new URL\(\s*)"(\.{1,2}\/[^"]+\.m?js)"/g;
+    const server =
+      /(?:import\s*(?:\{([^}]*)\}\s*from\s*)?|export\s*[^;]*?from\s*|import\s*\(\s*)"(convex\/server|convex-helpers\/server[^"]*)"/g;
+    // Open decision: the device evaluates the app's schema, and `schema/define.ts` (with the
+    // component schema it embeds) builds it through Convex's own schema builders. Whether the
+    // device gets its own builders or a schema the bundler plugin serializes is the user's call.
+    const builders = new Set(["defineSchema", "defineTable", "docValidator"]);
+    const schemaChunk = (source: string): boolean =>
+      source.includes("//#region src/schema/define.ts") ||
+      source.includes("//#region src/component/schema.ts");
+    const pending = ["browser.mjs", "browser-embedded.mjs", "thread/browser-worker.mjs"];
+    const seen = new Set<string>();
+    const found: string[] = [];
+    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const source = readFileSync(join(dist, file), "utf8");
+      for (const [, specifier] of source.matchAll(relative)) {
+        pending.push(join(dirname(file), specifier));
+      }
+      for (const [statement, bindings] of source.matchAll(server)) {
+        const names = (bindings ?? "").split(",").map((name) => name.trim().split(/\s+as\s+/)[0]);
+        const allowed =
+          bindings !== undefined &&
+          schemaChunk(source) &&
+          names.every((name) => builders.has(name));
+        if (!allowed) found.push(`${file}: ${statement}`);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(3);
+    expect(found).toEqual([]);
+  });
+
   test("a packed consumer has the intended local and bundler APIs", () => {
     const destination = Scratch.directory("convex-embedded-entrypoint-tarball-");
     const consumer = Scratch.directory("convex-embedded-entrypoint-consumer-");

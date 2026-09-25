@@ -8,7 +8,7 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 
-import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/server";
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
 import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";

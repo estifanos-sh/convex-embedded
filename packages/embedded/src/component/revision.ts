@@ -1,5 +1,4 @@
 import type { PaginationOptions } from "convex/server";
-import { paginator } from "convex-helpers/server/pagination";
 
 import { bytesHash, hashValue } from "../lib/hash";
 import { inadmissible } from "../merge/inadmissible";
@@ -12,8 +11,9 @@ import { Effects } from "./merge/effect";
 import { FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields } from "./merge/field";
 import { knownOf } from "./merge/history";
-import schema from "./schema";
-import { MAX_MERGE_FIELDS_PER_ROW, type Doc, type MutationCtx, type QueryCtx } from "./server";
+import type { Doc, MutationCtx, QueryCtx } from "./server";
+import { MAX_MERGE_FIELDS_PER_ROW, MAX_ROWS } from "./bounds";
+import { RevisionCursor } from "./cursor";
 import { read as readTime } from "./time";
 
 type Revision = Doc<"revisions">;
@@ -48,7 +48,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async list(where: Where, paginationOpts: PaginationOptions) {
-    const page = await this.#stream(where).paginate(paginationOpts);
+    const page = await this.#page(where, paginationOpts);
     return {
       page: await Promise.all(page.page.map((row) => this.#value(row))),
       isDone: page.isDone,
@@ -371,11 +371,43 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return "unreached";
   }
 
-  #stream({ table, rowId }: Where) {
-    return paginator(this.ctx.db, schema)
+  /**
+   * One page of a row's revisions, newest first, walked on the creation index alone so the
+   * component and a replica's store read it alike. A cursor names the last row a page returned;
+   * rows sharing its `createdAt` are re-read up to it, so a page costs its rows plus those ties.
+   * With `endCursor`, the page runs to that row whatever `numItems` asks, as Convex's reactive
+   * pagination expects.
+   */
+  async #page({ table, rowId }: Where, opts: PaginationOptions) {
+    const after = RevisionCursor.decode(opts.cursor);
+    const end = RevisionCursor.decode(opts.endCursor ?? null);
+    const limit = end === undefined ? opts.numItems : MAX_ROWS;
+    const rows = this.ctx.db
       .query("revisions")
-      .withIndex("by_table_and_rowid_and_createdat", (q) => q.eq("table", table).eq("rowId", rowId))
+      .withIndex("by_table_and_rowid_and_createdat", (q) => {
+        const row = q.eq("table", table).eq("rowId", rowId);
+        return after === undefined ? row : row.lte("createdAt", after.createdAt);
+      })
       .order("desc");
+    const page: Revision[] = [];
+    let isDone = true;
+    for await (const row of rows) {
+      if (after !== undefined && !after.before(row)) continue;
+      if (end !== undefined && end.before(row)) break;
+      if (page.length >= limit) {
+        isDone = false;
+        break;
+      }
+      page.push(row);
+    }
+    const last = page.at(-1);
+    const continueCursor =
+      end === undefined
+        ? last === undefined
+          ? (opts.cursor ?? "")
+          : RevisionCursor.of(last).encode()
+        : (opts.endCursor ?? "");
+    return { page, isDone: end === undefined ? isDone : false, continueCursor };
   }
 }
 

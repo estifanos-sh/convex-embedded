@@ -1,78 +1,12 @@
-import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
-
-import {
-  revisionOriginValidator,
-  revisionPageValidator,
-  revisionValidator,
-} from "../contract/revision";
-import { snapshotValidator } from "./model";
-import { Revisions } from "./revision";
+import { at, revisionFunctions as functions } from "./definitions";
 import { internalQuery, mutation, query } from "./server";
 
-export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
+export { at };
 
-const row = {
-  table: v.string(),
-  rowId: v.string(),
-  value: v.any().optional(),
-  deleted: v.boolean(),
-  snapshots: v.array(snapshotValidator).optional(),
-};
-const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
-
-/**
- * Retain a savepoint. One folded from the row's live fields dedups against an equal one; a
- * savepoint that carries its snapshots or its replay identity is recorded as given.
- */
-export const create = mutation({
-  args: { ...row, replay: replay.optional() },
-  returns: revisionValidator,
-  handler: (ctx, args) =>
-    new Revisions(ctx).create({
-      ...args,
-      origin: "savepoint",
-      idempotent: args.replay === undefined && args.snapshots === undefined,
-    }),
-});
-
-/** Retain the row a mutation displaced, with why. */
-export const retain = mutation({
-  args: { ...row, origin: revisionOriginValidator },
-  returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).create(args),
-});
-
-export const restoreRead = internalQuery({
-  args: at,
-  returns: v.array(snapshotValidator),
-  handler: (ctx, args) => new Revisions(ctx).snapshots(args.table, args.rowId, args.revId),
-});
-
-export const get = query({
-  args: at,
-  returns: v.union(revisionValidator, v.null()),
-  handler: (ctx, args) => new Revisions(ctx).get(args.table, args.rowId, args.revId),
-});
-
-export const list = query({
-  args: {
-    where: v.object({ table: v.string(), rowId: v.string() }),
-    paginationOpts: paginationOptsValidator,
-  },
-  returns: revisionPageValidator,
-  handler: (ctx, args) => new Revisions(ctx).list(args.where, args.paginationOpts),
-});
-
-export const restore = mutation({
-  args: at,
-  returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).restore(args.table, args.rowId, args.revId),
-});
-
-export const remove = mutation({
-  args: { ...at, numItems: v.number() },
-  returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
-  handler: (ctx, args) =>
-    new Revisions(ctx).remove(args.table, args.rowId, args.revId, args.numItems),
-});
+export const create = mutation(functions.create);
+export const retain = mutation(functions.retain);
+export const restoreRead = internalQuery(functions.restoreRead);
+export const get = query(functions.get);
+export const list = query(functions.list);
+export const restore = mutation(functions.restore);
+export const remove = mutation(functions.remove);

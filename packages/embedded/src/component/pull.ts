@@ -5,7 +5,8 @@ import { hashDocument } from "../lib/hash";
 import { Effects, LISTED_TAIL, OPENED_TAIL } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { pullMergeValidator, rowInputValidator } from "./model";
-import { MAX_MERGE_FIELDS_PER_ROW, MAX_ROWS, type Id, type QueryCtx } from "./server";
+import type { Id, QueryCtx } from "./server";
+import { MAX_MERGE_FIELDS_PER_ROW, MAX_ROWS } from "./bounds";
 
 type Runtime = Parameters<typeof currentRuntime>[0];
 type Row = Infer<typeof rowInputValidator>;

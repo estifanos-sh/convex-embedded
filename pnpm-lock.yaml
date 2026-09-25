@@ -72,9 +72,6 @@ catalogs:
     convex:
       specifier: ^1.46.0
       version: 1.46.0
-    convex-helpers:
-      specifier: ^0.1.120
-      version: 0.1.123
     convex-test:
       specifier: ^0.0.59
       version: 0.0.59
@@ -334,9 +331,6 @@ importers:
       '@opentelemetry/api':
         specifier: '>=1.9.0'
         version: 1.9.1
-      convex-helpers:
-        specifier: 'catalog:'
-        version: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
       oxc-parser:
         specifier: 'catalog:'
         version: 0.146.0

@@ -1,6 +1,6 @@
-import { getFunctionName } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
 import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../storage/types";
+import { Reference } from "../lib/reference";
 import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import type { FunctionReference } from "./functions";
 
@@ -27,5 +27,5 @@ export function functionName(ref: FunctionReference): string {
   if (local !== undefined) return local;
   if (typeof ref === "string") return ref;
   if ("kind" in ref) throw new Error("Expected a registered local function reference.");
-  return getFunctionName(ref);
+  return Reference.read(ref);
 }

@@ -22,14 +22,8 @@ import type {
   settlementValidator,
 } from "./model";
 import { Revisions } from "./revision";
-import {
-  MAX_MATERIALIZE_FIELDS,
-  MAX_ROWS,
-  MAX_SOURCE_EFFECTS,
-  type Doc,
-  type Id,
-  type MutationCtx,
-} from "./server";
+import type { Doc, Id, MutationCtx } from "./server";
+import { MAX_MATERIALIZE_FIELDS, MAX_ROWS, MAX_SOURCE_EFFECTS } from "./bounds";
 
 type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;

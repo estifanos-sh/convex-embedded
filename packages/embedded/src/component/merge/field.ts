@@ -6,16 +6,13 @@ import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
 import { Arena, type ArenaFold } from "./arena";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import {
   MAX_MERGE_FIELDS_PER_ROW,
   MAX_SOURCE_BYTES,
   MAX_SOURCE_CHECKPOINT_CHUNKS,
   MAX_SOURCE_EFFECTS,
-  type Doc,
-  type Id,
-  type MutationCtx,
-  type QueryCtx,
-} from "../server";
+} from "../bounds";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";

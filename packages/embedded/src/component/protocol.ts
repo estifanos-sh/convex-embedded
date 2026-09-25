@@ -24,14 +24,8 @@ import {
 } from "./model";
 import { Pull } from "./pull";
 import { Retention } from "./retention";
-import {
-  MAX_ROWS,
-  internalAction,
-  internalMutation,
-  internalQuery,
-  mutation,
-  query,
-} from "./server";
+import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
+import { MAX_ROWS } from "./bounds";
 
 const fieldRequest = {
   table: v.string(),

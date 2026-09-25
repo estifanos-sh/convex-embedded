@@ -1,13 +1,13 @@
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields } from "./merge/field";
+import type { QueryCtx } from "./server";
 import {
   MAX_MATERIALIZE_FIELDS,
   MAX_MATERIALIZE_ROWS,
   MAX_SOURCE_BYTES,
   MAX_SOURCE_EFFECTS,
-  type QueryCtx,
-} from "./server";
+} from "./bounds";
 
 /** The current value of collaborative fields, read on the deployment for a hosted handler. */
 export class Materialize {

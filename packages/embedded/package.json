@@ -207,7 +207,6 @@
   },
   "dependencies": {
     "@napi-rs/wasm-runtime": "catalog:",
-    "convex-helpers": "catalog:",
     "oxc-parser": "catalog:",
     "unplugin": "catalog:"
   },
