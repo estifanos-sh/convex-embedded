@@ -2,8 +2,10 @@ import * as hegel from "@hegeldev/hegel";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "vitest";
 
-import { Arena, type ArenaLeaf, type ArenaRead } from "../../src/component/merge/arena";
-import { FieldEngine } from "../../src/component/merge/engine";
+import { Arena } from "../../src/component/merge/arena";
+import { Tree, type TreeRead } from "../../src/component/merge/tree";
+import { FieldEngine, rootKind } from "../../src/component/merge/engine";
+import { record } from "../../src/lib/record";
 import { Checkpoint, Frame, ROOT, Update } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
@@ -163,12 +165,6 @@ const native = (): { apply: Apply; author: Author } => {
   return { apply, author };
 };
 
-/** `frames` with the height each is placed at, in placement order. */
-const placed = (frames: readonly Frame[]) =>
-  frames
-    .map((frame) => ({ frame, height: Arena.record(frame).height }))
-    .sort((left, right) => Number(left.height - right.height));
-
 /** One history the parity property shrank to, delivered to both engines as drawn. */
 const example = (kind: Kind, frames: readonly Uint8Array[]) => {
   const apply = (nativeModule() as unknown as { testkitMergeApply?: Apply }).testkitMergeApply;
@@ -203,95 +199,140 @@ test("an empty update is truncated before its first frame", () => {
 });
 
 /**
- * The values index folded at every cut a fold could land on, each read as the containers it
- * holds; `undefined` for a history it does not keep (a container other than a cell or a map).
+ * The frames in the order the component folds them: each once every group its context names is
+ * placed, so a drawn delivery order becomes the causal order the log holds.
  */
-const indexed = async (
-  frames: readonly Frame[],
-): Promise<Record<string, unknown>[] | undefined> => {
-  const pages = new Map<string, ArrayBuffer>();
-  const read: ArenaRead = async (ranges) =>
-    new Map(
-      [...pages].filter(([position]) =>
-        ranges.some(([first, last]) => position >= first && position <= last),
-      ),
-    );
-  const order = placed(frames);
-  if ((await Arena.values([], order, read)) === undefined) return undefined;
-  const cuts: Record<string, unknown>[] = [];
-  let whole: string | undefined;
-  for (let cut = 0; cut <= order.length; cut += 1) {
-    let directory: readonly ArenaLeaf[] = [];
-    let root = "";
-    pages.clear();
-    for (const part of [order.slice(0, cut), order.slice(cut)]) {
-      const next = await Arena.values(directory, part, read);
-      if (next === undefined) throw new Error("the index refused a cell or map history");
-      for (const position of next.removed) pages.delete(position);
-      for (const [position, bytes] of next.written) pages.set(position, bytes.slice().buffer);
-      directory = next.directory;
-      root = next.root;
+const placement = (frames: readonly Frame[]): { frame: Frame; height: bigint }[] => {
+  const placed = new Set<string>();
+  const out: { frame: Frame; height: bigint }[] = [];
+  let pending = [...frames];
+  while (pending.length > 0) {
+    const ready = pending.filter(({ context }) => context.groupIds.every((id) => placed.has(id)));
+    if (ready.length === 0) throw new Error("a drawn history withholds a group");
+    for (const frame of ready) {
+      placed.add(frame.group.id);
+      out.push({ frame, height: Arena.record(frame).height });
     }
-    // The shape is the entry set's alone, so every cut publishes one root.
-    whole ??= root;
-    expect(root).toBe(whole);
-    cuts.push(await Arena.observations(directory, read));
-  }
-  return cuts;
-};
-
-/** What `State` reads for the containers the index keeps: every assigned cell and nonempty map. */
-const kept = (engine: FieldEngine): Record<string, unknown> => {
-  const out: Record<string, unknown> = {};
-  for (const [container, observation] of Object.entries(engine.materialized("doc").table)) {
-    if (observation.kind === "map" && observation.entries.length > 0) out[container] = observation;
-    if (observation.kind === "cell" && observation.assigned) out[container] = observation;
+    pending = pending.filter((frame) => !placed.has(frame.group.id));
   }
   return out;
 };
 
-/**
- * The values index, folded at every cut a fold could land on, reads any drawn history of a doc
- * as the component's `State` and the Rust engine do. The index keeps no container lifecycle, so a
- * history that creates containers is compared on its root map alone.
- */
-test("the values index, TypeScript and Rust read any doc history alike", async () => {
-  const { apply } = native();
-  let compared = 0;
-  let republished = 0;
-  await hegel.testAsync(async (tc) => {
-    const { kind, frames: raw } = delivery(tc);
-    if (kind !== "doc") return;
-    const frames = raw.map((frame) => Frame.decode(frame));
-    const cuts = await indexed(frames);
-    if (cuts === undefined) return;
-    compared += 1;
-    const engine = new FieldEngine(0n);
-    for (const { frame } of placed(frames)) engine.import(frame.bytes.slice().buffer, "doc");
-    expect(rust(apply, "doc", raw).observed).toEqual(plain(engine.materialized("doc").table));
-    const nested = frames.some(({ group }) =>
-      group.operations.some((operation) => operation.type === "containerCreate"),
+/** An arena values tree folded slice by slice into an in-memory page table. */
+class Index {
+  readonly #pages = new Map<string, ArrayBuffer>();
+  root = Tree.empty;
+
+  readonly read: TreeRead = async (ranges) =>
+    new Map(
+      [...this.#pages].filter(([position]) =>
+        ranges.some(([first, last]) => position >= first && position <= last),
+      ),
     );
-    if (
-      frames.some(({ group }) =>
-        group.operations.some(
-          (operation, at) =>
-            operation.type === "containerCreate" &&
-            group.operations.slice(at).some((later) => later.type === "mapRetract"),
-        ),
-      )
-    ) {
-      republished += 1;
+
+  /** Fold one slice; `false` when the index does not keep it. */
+  async fold(slice: readonly { frame: Frame; height: bigint }[]): Promise<boolean> {
+    const next = await Arena.values(this.root, slice, this.read);
+    if (next === undefined) return false;
+    for (const position of next.removed) this.#pages.delete(position);
+    for (const [position, bytes] of next.written) this.#pages.set(position, bytes.slice().buffer);
+    this.root = next.root;
+    return true;
+  }
+
+  async observed(kind: Kind): Promise<unknown> {
+    return plain(await Arena.observations(rootKind(kind), this.root, this.read));
+  }
+}
+
+/** What the engine materializes from `frames`. */
+const materialized = (kind: Kind, frames: readonly Frame[]): unknown => {
+  const engine = new FieldEngine(0n);
+  for (const frame of frames) engine.import(frame.bytes.slice().buffer, kind);
+  return plain(engine.materialized(kind).table);
+};
+
+/**
+ * The values index read at every cut a fold lands on, for the order and cadence drawn: each cut
+ * reads as the engine materializes the groups it folded, and the last publishes the root one pass
+ * over the whole history (a rebuild) does. `undefined` for a history the index does not keep.
+ */
+const certify = async (
+  kind: Kind,
+  order: readonly { frame: Frame; height: bigint }[],
+  cuts: readonly number[],
+): Promise<number | undefined> => {
+  const index = new Index();
+  let at = 0;
+  let checked = 0;
+  for (const cut of [...cuts.filter((each) => each > 0 && each < order.length), order.length]) {
+    if (cut <= at) continue;
+    if (!(await index.fold(order.slice(at, cut)))) return undefined;
+    at = cut;
+    const folded = order.slice(0, at).map(({ frame }) => frame);
+    expect(await index.observed(kind), `cut ${at}`).toEqual(materialized(kind, folded));
+    checked += 1;
+  }
+  const rebuilt = new Index();
+  if (!(await rebuilt.fold(order))) throw new Error("a rebuild refused what the folds kept");
+  expect(rebuilt.root).toBe(index.root);
+  return checked;
+};
+
+/** The container kinds a table renders something for. */
+const rendered = (table: unknown): string[] =>
+  Object.values(record(table) ?? {}).flatMap((each) => {
+    const observation = record(each);
+    const kind = observation?.kind;
+    if (typeof kind !== "string") return [];
+    const empty = Object.entries(observation ?? {}).every(
+      ([key, value]) =>
+        key === "kind" ||
+        (Array.isArray(value) && value.length === 0) ||
+        value === "" ||
+        value === "0" ||
+        value === false,
+    );
+    return empty ? [] : [kind];
+  });
+
+/**
+ * The values index reads any drawn history of any field kind as the engine materializes it, at
+ * every cut of a drawn fold cadence over a drawn delivery order, and a rebuild publishes the root
+ * the folds did. Every one of the seven container kinds is reached.
+ */
+test("the values index reads every kind as the engine does at every fold cut", async () => {
+  const reached = new Map<string, number>();
+  let compared = 0;
+  await hegel.testAsync(async (tc) => {
+    const { kind, frames: raw } = delivery(tc, true);
+    const order = placement(raw.map((frame) => Frame.decode(frame)));
+    const cuts = tc.draw(
+      gs.arrays(gs.integers({ minValue: 0, maxValue: Math.max(0, order.length) }), {
+        maxSize: 4,
+      }),
+    );
+    const checked = await certify(
+      kind,
+      order,
+      cuts.toSorted((left, right) => left - right),
+    );
+    if (checked === undefined) return;
+    compared += checked;
+    for (const each of rendered(
+      materialized(
+        kind,
+        order.map(({ frame }) => frame),
+      ),
+    )) {
+      reached.set(each, (reached.get(each) ?? 0) + 1);
     }
-    const expected = kept(engine);
-    for (const [cut, observed] of cuts.entries()) {
-      if (nested) expect(observed[ROOT], `cut ${cut}`).toEqual(expected[ROOT]);
-      else expect(observed, `cut ${cut}`).toEqual(expected);
-    }
-  }, settings(60));
-  expect(compared).toBeGreaterThan(0);
-  expect(republished).toBeGreaterThan(0);
-}, 600_000);
+  }, settings(500));
+  console.log(JSON.stringify({ compared, reached: Object.fromEntries(reached) }));
+  for (const each of ["cell", "count", "set", "map", "sequence", "text", "tree"]) {
+    expect(reached.get(each) ?? 0, each).toBeGreaterThan(0);
+  }
+}, 1_200_000);
 
 /** Every order `count` groups can be delivered in. */
 const permutations = (count: number): number[][] =>
@@ -367,13 +408,9 @@ test.each([
       verdicts: applied,
     });
     expect({ order, ...rust(apply, "doc", delivered) }).toEqual({ order, ...left });
-    const cuts = await indexed(delivered.map((frame) => Frame.decode(frame)));
-    for (const observed of cuts ?? []) {
-      expect({ order, root: plain(observed[ROOT] ?? { kind: "map", entries: [] }) }).toEqual({
-        order,
-        root,
-      });
-    }
+    const folded = placement(delivered.map((frame) => Frame.decode(frame)));
+    const cuts = Array.from({ length: folded.length + 1 }, (_, cut) => cut);
+    expect(await certify("doc", folded, cuts)).toBeGreaterThan(0);
   }
 });
 

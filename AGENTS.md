@@ -316,11 +316,24 @@ schedules one when a group lands at a `FOLD_EVERY_HEIGHT` multiple or carries
 budget. The arena a checkpoint names is
 derived and never served: its pages are keyed by tree position (a prefix of the key's hash bits),
 and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
-its parent once that fits, so the tree's shape and root are a function of the indexed set alone. A
-fold reads each tree's touched leaves in at most `RANGES` index ranges and writes them by the ids
-it read. A checkpoint without an arena (a restore's, or one whose arena held a finding) is rebuilt
+its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
+Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
+child nodes within its span by digest and subtree totals, and the root is the top node's digest,
+so no page grows with the tree and a slot read loads one node per stride and one leaf. A fold
+reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
+writes them by the ids it read. A checkpoint without an arena (a restore's, or one whose arena held a finding) is rebuilt
 by a resumable pass over its frames in slices of the same budget (`protocol.arenaBuild`, one
 `builds` marker per field) and published onto the checkpoint it catches up with.
+
+The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
+materializes the history that cut folded: the same table, active containers only, whatever the
+delivery order, fold cadence, or rebuild. It holds one entry per slot a group can change: a cell,
+a map key, or a set member holds its live contributions (none a retraction or a later contribution
+to the slot saw); a count its sum; a container create and every sequence, text and tree operation
+its own entry, a mark with its author's clock. An entry keeps the operation's wire bytes and
+height, and a read replays the entries through the one `State`, never a second fold. A group the
+index cannot keep (a visibility control, or an entry past `ENTRY_BYTES`) leaves the index absent
+for that build rather than wrong.
 
 `store.recovery().inventory().list` pages every merge field with its settlement counts and one
 `FieldDisposition` (`unheld`, `rejected`, `stranded`, `expired`, `pending`, `settled`). `rejected`

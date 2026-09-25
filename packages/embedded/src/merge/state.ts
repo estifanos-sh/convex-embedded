@@ -174,12 +174,24 @@ const scoped = (operations: readonly Located[], containerId: string): Located[] 
     ({ operation }) => "containerId" in operation && operation.containerId === containerId,
   );
 
+/** Every container's operations, in the order `operations` holds them. */
+const byContainer = (operations: readonly Located[]): Map<string, Located[]> => {
+  const out = new Map<string, Located[]>();
+  for (const item of operations) {
+    if (!("containerId" in item.operation)) continue;
+    const held = out.get(item.operation.containerId);
+    if (held === undefined) out.set(item.operation.containerId, [item]);
+    else held.push(item);
+  }
+  return out;
+};
+
 /**
  * The rendering scalars are compared by; equality is by these bytes, not by reference. Strings and
  * object keys are JSON-quoted so a delimiter inside one cannot read as structure: the rendering must
  * be injective, or two distinct set members collapse into one.
  */
-const scalarKey = (value: MergeScalar): string => {
+export const scalarKey = (value: MergeScalar): string => {
   switch (value.type) {
     case "null":
       return "null";
@@ -527,10 +539,11 @@ export class State {
   readonly #heights: ReadonlyMap<string, bigint>;
   #coverage: Coverage | undefined;
 
-  constructor(scenario: Scenario) {
+  /** `heights`, when given, are every group's causal height, placed by the clock that held it. */
+  constructor(scenario: Scenario, heights?: ReadonlyMap<string, bigint>) {
     this.scenario = scenario;
     this.#definitions = new Map(scenario.groups.map((group) => [group.id, group]));
-    this.#heights = State.#derive(this.#definitions);
+    this.#heights = heights ?? State.#derive(this.#definitions);
   }
 
   /**
@@ -707,13 +720,13 @@ export class State {
   authorCut(source: Located): { readonly operations: Located[]; readonly shown: Set<string> } {
     const dependencyIds = this.dependencies(source.group);
     const groups = this.scenario.groups.filter(({ id }) => dependencyIds.has(id));
-    const view = new State({ ...this.scenario, groups });
+    const view = new State({ ...this.scenario, groups }, this.#heights);
     const reachable = view.reachable(groups.map(({ id }) => id));
     const operations = view.reachedFrom(reachable);
     const shown = new Set(view.visibleFrom(reachable).map(({ group }) => group.id));
-    const authored = Number(ordinal(source.operation));
-    for (const operation of source.group.operations.slice(0, authored)) {
-      if (operation.type === "groupVisibilityAssign") continue;
+    const authored = ordinal(source.operation);
+    for (const operation of source.group.operations) {
+      if (ordinal(operation) >= authored || operation.type === "groupVisibilityAssign") continue;
       operations.push({
         group: source.group,
         operation,
@@ -811,12 +824,14 @@ export class State {
     const active = this.active(delivered);
     const operations = delivered.filter((item) => referencesAreActive(item.operation, active));
     const table: Record<string, Observation> = {};
+    const owned = byContainer(operations);
+    const all = byContainer(reached);
     for (const [id, kind] of this.#kinds(delivered)) {
       if (!active.has(id)) continue;
-      const own = scoped(operations, id);
+      const own = owned.get(id) ?? [];
       table[id] =
         kind === "text"
-          ? this.#text(scoped(reached, id), own)
+          ? this.#text(all.get(id) ?? [], own)
           : this.#observe(kind, own, this.coverage).observation;
     }
     return new Materialized(table);
@@ -941,18 +956,25 @@ export class State {
    */
   active(delivered: readonly Located[], coverage: Coverage = this.coverage): ReadonlySet<string> {
     const kinds = this.#kinds(delivered);
-    const creates = ofType(delivered, "containerCreate").map(({ operation }) => operation);
+    const owned = byContainer(delivered);
+    const creates = new Map<string, string[]>();
+    for (const { operation } of ofType(delivered, "containerCreate")) {
+      const owner = operation.owner.operationId;
+      creates.set(owner, [...(creates.get(owner) ?? []), operation.id]);
+    }
     const active = new Set(this.scenario.containers.map((container) => container.id));
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const [containerId, kind] of kinds) {
-        if (!active.has(containerId) || kind === "text") continue;
-        const { owners } = this.#observe(kind, scoped(delivered, containerId), coverage);
-        for (const create of creates) {
-          if (active.has(create.id) || !owners.has(create.owner.operationId)) continue;
-          active.add(create.id);
-          changed = true;
+    // A container's owners are a function of its own operations, not of what is active, so the
+    // fixpoint is what the roots reach through them.
+    const pending = [...active];
+    for (let containerId = pending.pop(); containerId !== undefined; containerId = pending.pop()) {
+      const kind = kinds.get(containerId);
+      if (kind === undefined || kind === "text") continue;
+      const { owners } = this.#observe(kind, owned.get(containerId) ?? [], coverage);
+      for (const owner of owners) {
+        for (const created of creates.get(owner) ?? []) {
+          if (active.has(created)) continue;
+          active.add(created);
+          pending.push(created);
         }
       }
     }

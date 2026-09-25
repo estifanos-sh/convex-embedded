@@ -1,27 +1,19 @@
 import { internal } from "../_generated/api";
 import { sha256Digest } from "../../lib/sha";
-import { compareBytes, hex } from "../../merge/identity";
-import type { MergeScalar } from "../../merge/model";
-import { containerKind } from "../../merge/operation";
+import { ByteReader } from "../../merge/bytes";
+import { hex, IdentityError, unhex } from "../../merge/identity";
+import type { ObservationTable } from "../../merge/materialize";
+import type { ContainerKind } from "../../merge/model";
+import { type AuthoredOperation, decodeAuthored, encodeAuthored } from "../../merge/operation";
+import { Refusal } from "../../merge/refusal";
 import { record } from "../../lib/record";
-import { comparePriority } from "../../merge/state";
-import { Frame } from "../../merge/frame";
+import { State, scalarKey, type Observation } from "../../merge/state";
+import { Frame, ROOT } from "../../merge/frame";
+import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
 import { Blobs } from "../blob";
+import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 
-/**
- * A leaf holds at most this many entries and bytes; past either it splits on the next bit of its
- * keys' hashes, and it merges into its parent once the parent's whole subtree fits again. A fold
- * touches at most one leaf per unit of its budget, so these bound what one fold reads and writes.
- */
-const LEAF_ENTRIES = 64;
-export const LEAF_BYTES = 8 * 1024;
-/**
- * Index ranges one read of a tree's leaves may spend. Touched leaves that sit side by side share a
- * range; runs are joined across untouched leaves only past this many, so a fold rarely reads a
- * leaf it does not touch.
- */
-export const RANGES = 256;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -43,32 +35,11 @@ export interface ArenaRecord {
   readonly frame: string;
 }
 
-/** One leaf as its tree's directory names it: where it sits, its digest, and what it holds. */
-export interface ArenaLeaf {
-  readonly position: string;
-  readonly digest: string;
-  readonly count: number;
-  readonly size: number;
-}
-
-/** A tree after an update: its directory and root, the leaves it rewrites and those it drops. */
-export interface ArenaUpdate {
-  readonly directory: readonly ArenaLeaf[];
-  readonly root: string;
-  readonly written: ReadonlyMap<string, Uint8Array>;
-  readonly removed: readonly string[];
-}
-
-/** Reads the leaves of one tree that fall in each inclusive `[first, last]` position range. */
-export type ArenaRead = (
-  ranges: readonly (readonly [string, string])[],
-) => Promise<ReadonlyMap<string, ArrayBuffer>>;
-
-/** The roots a checkpoint names: its build, each tree's directory digest, and its group count. */
+/** The roots a checkpoint names: its build, each tree's top node digest, and its group count. */
 export interface ArenaRoot {
   readonly build: string;
   readonly groups: string;
-  /** The cell and map values index; absent once a group carries what it does not keep yet. */
+  /** The values index; absent once a group carries what it does not keep. */
   readonly values?: string;
   readonly causal: string;
   readonly count: number;
@@ -96,184 +67,99 @@ export type ArenaFold =
 
 type Stood = Doc<"checkpoints">["arena"];
 
-/** An arena that disagrees with the history it names; never thrown past the fold that finds it. */
-export class Finding extends Error {}
-
-const digestOf = (bytes: Uint8Array): string =>
-  hex(sha256Digest(concat(encoder.encode("arena/page\0"), bytes)));
-
-const concat = (left: Uint8Array, right: Uint8Array): Uint8Array => {
-  const out = new Uint8Array(left.length + right.length);
-  out.set(left);
-  out.set(right, left.length);
-  return out;
-};
-
-/** A key's hash as a string of bits: a leaf's position is a prefix of every key it holds. */
-const bits = (key: string): string =>
-  Array.from(sha256Digest(encoder.encode(key)), (byte) => byte.toString(2).padStart(8, "0")).join(
-    "",
-  );
-
-const sizeOf = (key: string, payload: string): number =>
-  encoder.encode(key).length + encoder.encode(payload).length;
-
-const fits = (count: number, size: number): boolean =>
-  count <= 1 || (count <= LEAF_ENTRIES && size <= LEAF_BYTES);
-
-const byKey = ([left]: readonly [string, unknown], [right]: readonly [string, unknown]) =>
-  left < right ? -1 : left > right ? 1 : 0;
-
-const byPosition = (left: ArenaLeaf, right: ArenaLeaf) =>
-  left.position < right.position ? -1 : left.position > right.position ? 1 : 0;
-
-/** A value read back from a values page, or `undefined` for anything `MergeScalar` does not spell. */
-const scalar = (value: unknown): MergeScalar | undefined => {
-  const fields = record(value);
-  if (fields === undefined) return undefined;
-  const text = (name: string) => (typeof fields[name] === "string" ? fields[name] : undefined);
-  switch (fields.type) {
-    case "null":
-      return { type: "null" };
-    case "boolean":
-      return typeof fields.value === "boolean"
-        ? { type: "boolean", value: fields.value }
-        : undefined;
-    case "string":
-    case "integer": {
-      const held = text("value");
-      return held === undefined ? undefined : { type: fields.type, value: held };
-    }
-    case "float": {
-      const bits = text("bits");
-      return bits === undefined ? undefined : { type: "float", bits };
-    }
-    case "bytes": {
-      const base64 = text("base64");
-      return base64 === undefined ? undefined : { type: "bytes", base64 };
-    }
-    case "container": {
-      const containerId = text("containerId");
-      const kind = containerKind(fields.kind);
-      if (containerId === undefined || kind === undefined) return undefined;
-      return { type: "container", containerId, kind };
-    }
-    case "array": {
-      if (!Array.isArray(fields.items)) return undefined;
-      const items = fields.items.map(scalar);
-      return items.every((item) => item !== undefined)
-        ? { type: "array", items: items.flatMap((item) => (item === undefined ? [] : [item])) }
-        : undefined;
-    }
-    case "object": {
-      if (!Array.isArray(fields.entries)) return undefined;
-      const entries = fields.entries.map((entry: unknown) => {
-        const pair = record(entry);
-        const held = pair === undefined ? undefined : scalar(pair.value);
-        return pair === undefined || typeof pair.key !== "string" || held === undefined
-          ? undefined
-          : { key: pair.key, value: held };
-      });
-      return entries.every((entry) => entry !== undefined)
-        ? {
-            type: "object",
-            entries: entries.flatMap((entry) => (entry === undefined ? [] : [entry])),
-          }
-        : undefined;
-    }
-    default:
-      return undefined;
-  }
-};
-
-/** One assignment a values slot still holds: its identity, its priority, and what it assigns. */
-interface Live {
-  readonly id: string;
-  readonly group: string;
+/**
+ * One operation a values entry holds: the height its group was placed at, its identity, its wire
+ * bytes, and for a mark its author's clock, which is what its run is resolved against.
+ */
+interface Held {
   readonly height: bigint;
-  readonly actor: string;
-  readonly counter: bigint;
-  readonly ordinal: bigint;
-  readonly value: MergeScalar;
+  readonly id: string;
+  readonly bytes: string;
+  readonly clock?: readonly (readonly [string, string])[];
 }
 
-const Live = {
-  encode(live: readonly Live[]): string {
+/** An entry past this many bytes is one the values index does not keep. */
+const ENTRY_BYTES = 256 * 1024;
+const DIGITS = /^(0|[1-9][0-9]*)$/;
+
+/** `actor:counter:ordinal`, as the identity of the group it belongs to and its place there. */
+const identity = (id: string) => {
+  const [actor = "", counter = "", ordinal = ""] = id.split(":");
+  if (!/^[0-9a-f]{32}$/.test(actor) || !DIGITS.test(counter) || !DIGITS.test(ordinal)) {
+    throw new Finding(`arena operation ${id} is malformed`);
+  }
+  return {
+    group: `${actor}:${counter}`,
+    actor,
+    counter: BigInt(counter),
+    ordinal: Number(ordinal),
+  };
+};
+
+const Held = {
+  encode(held: readonly Held[]): string {
     return JSON.stringify(
-      live
+      held
         .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-        .map((held) => [
-          held.id,
-          held.group,
-          held.height.toString(),
-          held.actor,
-          held.counter.toString(),
-          held.ordinal.toString(),
-          held.value,
-        ]),
+        .map(({ height, id, bytes, clock }) =>
+          clock === undefined ? [`${height}`, id, bytes] : [`${height}`, id, bytes, clock],
+        ),
     );
   },
 
-  decode(payload: string): Live[] {
+  decode(payload: string): Held[] {
     const parsed: unknown = JSON.parse(payload);
-    if (!Array.isArray(parsed)) throw new Finding("arena value slot is malformed");
-    return parsed.map((entry: unknown) => {
-      const [id, group, height, actor, counter, ordinal, value]: unknown[] = Array.isArray(entry)
-        ? entry
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Finding("arena value entry is malformed");
+    }
+    return parsed.map((entry: unknown): Held => {
+      const [height, id, bytes, clock, ...rest]: unknown[] = Array.isArray(entry) ? entry : [];
+      const leaves = Array.isArray(clock)
+        ? clock.map((leaf: unknown) => {
+            const [actor, counter, ...more]: unknown[] = Array.isArray(leaf) ? leaf : [];
+            return typeof actor === "string" && typeof counter === "string" && more.length === 0
+              ? ([actor, counter] as const)
+              : undefined;
+          })
         : [];
-      const held = scalar(value);
       if (
-        typeof id !== "string" ||
-        typeof group !== "string" ||
-        typeof actor !== "string" ||
         typeof height !== "string" ||
-        typeof counter !== "string" ||
-        typeof ordinal !== "string" ||
-        ![height, counter, ordinal].every((digits) => /^(0|[1-9][0-9]*)$/.test(digits)) ||
-        held === undefined
+        !DIGITS.test(height) ||
+        typeof id !== "string" ||
+        typeof bytes !== "string" ||
+        (clock !== undefined && !Array.isArray(clock)) ||
+        rest.length > 0
       ) {
-        throw new Finding("arena value slot is malformed");
+        throw new Finding("arena value entry is malformed");
       }
-      return {
-        id,
-        group,
-        height: BigInt(height),
-        actor,
-        counter: BigInt(counter),
-        ordinal: BigInt(ordinal),
-        value: held,
-      };
+      const held = leaves.flatMap((leaf) => (leaf === undefined ? [] : [leaf]));
+      if (held.length !== leaves.length) throw new Finding("arena value entry is malformed");
+      return { height: BigInt(height), id, bytes, ...(clock === undefined ? {} : { clock: held }) };
     });
   },
 
-  /** The assignment of greatest `[height, actor, counter, ordinal]`, as `State` ranks them. */
-  winner(live: readonly Live[]): Live | undefined {
-    return live.reduce<Live | undefined>(
-      (best, held) =>
-        best === undefined ||
-        comparePriority(
-          [best.height, best.actor, best.counter, best.ordinal],
-          [held.height, held.actor, held.counter, held.ordinal],
-        ) < 0
-          ? held
-          : best,
-      undefined,
-    );
+  /** The operation an entry holds, decoded by the wire codec that encoded it. */
+  operation(held: Held): AuthoredOperation {
+    try {
+      const reader = new ByteReader(unhex(held.bytes));
+      const authored = decodeAuthored(reader);
+      if (reader.rest.length === 0) return authored;
+    } catch (error) {
+      if (!(error instanceof Refusal || error instanceof IdentityError)) throw error;
+    }
+    throw new Finding(`arena operation ${held.id} is malformed`);
   },
 };
-
-type Changes = ReadonlyMap<string, (held: string | undefined) => string | undefined>;
 
 /** Bytes of history one rebuild step reads: more than any one frame, so a step always advances. */
 const BUILD_BYTES = 2 * 1024 * 1024;
 
 /**
  * The materialized-state index of one field epoch (C2), derived from the history checkpoint that
- * names it, never read to serve and never authoritative. Each tree is a directory of leaves keyed
- * by position — a prefix of the bits of their keys' hashes — whose shape is a function of the set
- * of entries alone (a leaf splits past its bounds and merges back once its parent fits), so every
- * delivery order, fold cadence and rebuild of one history publishes the same root. Pages are rows
- * keyed by position, so a fold reads its touched leaves in a few ranges and rewrites them in place.
+ * names it, never read to serve and never authoritative. Each tree is a {@link Tree}: pages keyed by
+ * position whose shape is a function of the set of entries alone, so every delivery order, fold
+ * cadence and rebuild of one history publishes the same root. Pages are rows keyed by position, so
+ * a fold reads its touched pages in a few ranges and rewrites them in place.
  */
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -306,53 +192,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const bytes = encoder.encode(
       JSON.stringify([root, leaves.toSorted(([left], [right]) => (left < right ? -1 : 1))]),
     );
-    return { digest: digestOf(bytes), bytes: bytes.slice().buffer };
-  }
-
-  static directory(this: void, leaves: readonly ArenaLeaf[]): Uint8Array {
-    return encoder.encode(
-      JSON.stringify(
-        leaves
-          .toSorted(byPosition)
-          .map((held) => [held.position, held.digest, held.count, held.size]),
-      ),
-    );
-  }
-
-  /** The digest a checkpoint names a tree by: its directory's. */
-  static root(this: void, leaves: readonly ArenaLeaf[]): string {
-    return digestOf(Arena.directory(leaves));
-  }
-
-  /** The directory `bytes` spell, checked against the digest `root` names it by. */
-  static leaves(this: void, bytes: ArrayBuffer, root: string): ArenaLeaf[] {
-    const view = new Uint8Array(bytes);
-    if (digestOf(view) !== root) throw new Finding(`arena directory ${root} is corrupt`);
-    const parsed: unknown = JSON.parse(decoder.decode(view));
-    if (!Array.isArray(parsed)) throw new Finding("arena directory is malformed");
-    const leaves = parsed.map((entry: unknown): ArenaLeaf => {
-      const [position, digest, count, size]: unknown[] = Array.isArray(entry) ? entry : [];
-      if (
-        typeof position !== "string" ||
-        !/^[01]*$/.test(position) ||
-        typeof digest !== "string" ||
-        typeof count !== "number" ||
-        typeof size !== "number"
-      ) {
-        throw new Finding("arena directory is malformed");
-      }
-      return { position, digest, count, size };
-    });
-    for (const [index, held] of leaves.entries()) {
-      const next = leaves[index + 1];
-      if (
-        next !== undefined &&
-        (held.position >= next.position || next.position.startsWith(held.position))
-      ) {
-        throw new Finding("arena directory is malformed");
-      }
-    }
-    return leaves;
+    return { digest: Tree.digest(bytes), bytes: bytes.slice().buffer };
   }
 
   /** Whether two roots a checkpoint could name are the same arena. */
@@ -366,211 +206,12 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return JSON.stringify(spell(left)) === JSON.stringify(spell(right));
   }
 
-  /**
-   * At most `limit` inclusive position ranges covering every `wanted` position of `order` (a
-   * directory's positions, ascending). Runs are joined across the fewest positions not wanted
-   * until they fit, so the read spends the fewest extra documents its budget allows.
-   */
-  static ranges(
-    order: readonly string[],
-    wanted: ReadonlySet<string>,
-    limit = RANGES,
-  ): [string, string][] {
-    const at = order.flatMap((position, index) => (wanted.has(position) ? [index] : []));
-    const gaps = at.slice(1).map((index, gap) => ({ gap, width: index - (at[gap] ?? 0) - 1 }));
-    const apart = gaps.filter(({ width }) => width > 0);
-    const joined = new Set([
-      ...gaps.filter(({ width }) => width === 0).map(({ gap }) => gap),
-      ...apart
-        .toSorted((left, right) => left.width - right.width || left.gap - right.gap)
-        .slice(0, Math.max(0, apart.length + 1 - limit))
-        .map(({ gap }) => gap),
-    ]);
-    const ranges: [string, string][] = [];
-    let start = at[0];
-    for (const [index, position] of at.entries()) {
-      if (joined.has(index)) continue;
-      ranges.push([order[start ?? 0] ?? "", order[position] ?? ""]);
-      start = at[index + 1];
-    }
-    return ranges;
-  }
-
-  /** A leaf's entries, checked against the directory entry that names it. */
-  static #entries(bytes: ArrayBuffer | undefined, named: ArenaLeaf): Map<string, string> {
-    if (bytes === undefined) throw new Finding(`arena leaf ${named.position} is missing`);
-    const view = new Uint8Array(bytes);
-    if (digestOf(view) !== named.digest) {
-      throw new Finding(`arena leaf ${named.position} is corrupt`);
-    }
-    const held: unknown = JSON.parse(decoder.decode(view));
-    if (!Array.isArray(held)) throw new Finding("arena leaf is malformed");
-    const entries = new Map<string, string>();
-    let previous: string | undefined;
-    let size = 0;
-    for (const entry of held) {
-      const [key, payload]: unknown[] = Array.isArray(entry) ? entry : [];
-      if (typeof key !== "string" || typeof payload !== "string") {
-        throw new Finding("arena entry is malformed");
-      }
-      if (!bits(key).startsWith(named.position)) {
-        throw new Finding(`arena entry ${key} sits outside its leaf`);
-      }
-      if (previous !== undefined && previous >= key) {
-        throw new Finding(`arena entry ${key} is out of order`);
-      }
-      previous = key;
-      size += sizeOf(key, payload);
-      entries.set(key, payload);
-    }
-    if (entries.size === 0 || entries.size !== named.count || size !== named.size) {
-      throw new Finding(`arena leaf ${named.position} disagrees with its directory`);
-    }
-    return entries;
-  }
-
-  static #leaf(position: string, entries: ReadonlyMap<string, string>) {
-    const bytes = encoder.encode(JSON.stringify([...entries].toSorted(byKey)));
-    let size = 0;
-    for (const [key, payload] of entries) size += sizeOf(key, payload);
-    return { bytes, named: { position, digest: digestOf(bytes), count: entries.size, size } };
-  }
-
-  /**
-   * The tree whose directory is `directory` after applying `changes`, reading leaves through
-   * `read`: each change maps the entry its key holds (or `undefined`) to the one it holds after (or
-   * `undefined` to drop it). A key lives in the leaf its hash bits extend, or, where none does, in a
-   * new leaf beneath the deepest interior position they reach. A leaf whose bytes do not digest to
-   * the name the directory gives it is a finding: the arena is dropped, never trusted.
-   */
-  static async update(
-    directory: readonly ArenaLeaf[],
-    changes: Changes,
-    read: ArenaRead,
-  ): Promise<ArenaUpdate> {
-    const named = new Map(directory.map((held) => [held.position, held]));
-    const order = directory.map((held) => held.position).toSorted();
-    const interior = new Set<string>();
-    for (const position of order) {
-      for (let depth = 0; depth < position.length; depth += 1) {
-        interior.add(position.slice(0, depth));
-      }
-    }
-    const loaded = new Map<string, Map<string, string>>();
-    const fetch = async (positions: Iterable<string>) => {
-      const missing = new Set(
-        [...positions].filter((position) => named.has(position) && !loaded.has(position)),
-      );
-      if (missing.size === 0) return;
-      const pages = await read(Arena.ranges(order, missing));
-      for (const position of missing) {
-        const held = named.get(position);
-        if (held !== undefined) loaded.set(position, Arena.#entries(pages.get(position), held));
-      }
-    };
-    const homes = new Map<string, string[]>();
-    for (const key of changes.keys()) {
-      const hashed = bits(key);
-      let home = "";
-      while (interior.has(home)) home = hashed.slice(0, home.length + 1);
-      homes.set(home, [...(homes.get(home) ?? []), key]);
-    }
-    await fetch(homes.keys());
-
-    const next = new Map<string, { readonly count: number; readonly size: number }>(named);
-    const contents = new Map<string, Map<string, string>>();
-    const place = (position: string, entries: Map<string, string>) => {
-      if (entries.size === 0) return;
-      let size = 0;
-      for (const [key, payload] of entries) size += sizeOf(key, payload);
-      if (fits(entries.size, size)) {
-        contents.set(position, entries);
-        next.set(position, { count: entries.size, size });
-        return;
-      }
-      const halves = [new Map<string, string>(), new Map<string, string>()] as const;
-      for (const [key, payload] of entries) {
-        halves[bits(key)[position.length] === "0" ? 0 : 1].set(key, payload);
-      }
-      place(`${position}0`, halves[0]);
-      place(`${position}1`, halves[1]);
-    };
-    const shrunk: string[] = [];
-    for (const [home, keys] of homes) {
-      const held = new Map(loaded.get(home) ?? []);
-      let delta = 0;
-      for (const key of keys) {
-        const before = held.get(key);
-        const after = changes.get(key)?.(before);
-        if (before !== undefined) delta -= sizeOf(key, before);
-        if (after === undefined) held.delete(key);
-        else {
-          held.set(key, after);
-          delta += sizeOf(key, after);
-        }
-      }
-      next.delete(home);
-      place(home, held);
-      if (held.size < (loaded.get(home)?.size ?? 0) || delta < 0) shrunk.push(home);
-    }
-    // A leaf that lost entries may leave an ancestor whose whole subtree fits one leaf again: the
-    // highest such ancestor takes every leaf beneath it, so the shape is the entry set's alone.
-    for (const home of shrunk) {
-      let top: string | undefined;
-      for (let depth = home.length - 1; depth >= 0; depth -= 1) {
-        const parent = home.slice(0, depth);
-        let count = 0;
-        let size = 0;
-        for (const [position, held] of next) {
-          if (!position.startsWith(parent)) continue;
-          count += held.count;
-          size += held.size;
-        }
-        if (!fits(count, size)) break;
-        top = parent;
-      }
-      if (top === undefined) continue;
-      const under = [...next.keys()].filter((position) => position.startsWith(top));
-      await fetch(under.filter((position) => !contents.has(position)));
-      const merged = new Map<string, string>();
-      for (const position of under) {
-        for (const [key, payload] of contents.get(position) ?? loaded.get(position) ?? []) {
-          merged.set(key, payload);
-        }
-        next.delete(position);
-        contents.delete(position);
-      }
-      place(top, merged);
-    }
-
-    const written = new Map<string, Uint8Array>();
-    const leaves: ArenaLeaf[] = [];
-    for (const position of next.keys()) {
-      const entries = contents.get(position);
-      const held = named.get(position);
-      if (entries === undefined) {
-        if (held !== undefined) leaves.push(held);
-        continue;
-      }
-      const { bytes, named: made } = Arena.#leaf(position, entries);
-      leaves.push(made);
-      if (held?.digest !== made.digest) written.set(position, bytes);
-    }
-    leaves.sort(byPosition);
-    return {
-      directory: leaves,
-      root: Arena.root(leaves),
-      written,
-      removed: order.filter((position) => !next.has(position)),
-    };
-  }
-
   /** The groups index after inserting `records`; a record it already holds is a finding. */
   static async insert(
-    directory: readonly ArenaLeaf[],
+    root: string,
     records: readonly ArenaRecord[],
-    read: ArenaRead,
-  ): Promise<ArenaUpdate> {
+    read: TreeRead,
+  ): Promise<TreeUpdate> {
     const changes = new Map<string, (held: string | undefined) => string | undefined>();
     for (const record of records) {
       if (changes.has(record.id)) throw new Finding(`arena already holds ${record.id}`);
@@ -579,159 +220,189 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         return JSON.stringify([record.height.toString(), record.root, record.frame]);
       });
     }
-    return await Arena.update(directory, changes, read);
+    return await Tree.update(root, changes, read);
   }
 
-  /**
-   * Every entry the tree holds, in key order, read whole and checked: each leaf digests to the
-   * name the directory gives it, holds only keys its position prefixes, and sits where the tree's
-   * shape puts it — none past its bounds, and none whose parent's whole subtree fits one leaf.
-   */
-  static async entries(
-    directory: readonly ArenaLeaf[],
-    read: ArenaRead,
-  ): Promise<[string, string][]> {
-    const first = directory[0];
-    const last = directory.at(-1);
-    if (first === undefined || last === undefined) return [];
-    const pages = await read([[first.position, last.position]]);
-    const out: [string, string][] = [];
-    for (const held of directory) {
-      if (!fits(held.count, held.size)) {
-        throw new Finding(`arena leaf ${held.position} is past its bounds`);
-      }
-      if (held.position !== "") {
-        const parent = held.position.slice(0, -1);
-        const under = directory.filter((other) => other.position.startsWith(parent));
-        const count = under.reduce((total, other) => total + other.count, 0);
-        const size = under.reduce((total, other) => total + other.size, 0);
-        if (fits(count, size)) throw new Finding(`arena leaf ${held.position} should merge`);
-      }
-      out.push(...Arena.#entries(pages.get(held.position), held));
-    }
-    return out.toSorted(byKey);
-  }
-
-  /** Every record the groups index holds, checked as {@link entries} reads. */
-  static async records(directory: readonly ArenaLeaf[], read: ArenaRead): Promise<ArenaRecord[]> {
-    return (await Arena.entries(directory, read)).map(([id, payload]) => {
+  /** Every record the groups index holds, read whole and checked. */
+  static async records(root: string, read: TreeRead): Promise<ArenaRecord[]> {
+    return (await Tree.entries(root, read)).map(([id, payload]) => {
       const parsed: unknown = JSON.parse(payload);
-      const [height, root, frame]: unknown[] = Array.isArray(parsed) ? parsed : [];
+      const [height, digest, frame]: unknown[] = Array.isArray(parsed) ? parsed : [];
       if (
         typeof height !== "string" ||
-        typeof root !== "string" ||
+        typeof digest !== "string" ||
         typeof frame !== "string" ||
         !/^(0|[1-9][0-9]*)$/.test(height)
       ) {
         throw new Finding("arena record is malformed");
       }
-      return { id, height: BigInt(height), root, frame };
+      return { id, height: BigInt(height), root: digest, frame };
     });
   }
 
   /**
-   * The values index after the groups `placed` (in delivery order, each with the height it was
-   * placed at) are applied: per cell and per map key, every assignment no retraction has covered,
-   * pruned of the ones an assignment standing after them supersedes. Its winner is the one of
-   * greatest priority. `undefined` when a group carries an operation this index does not keep
-   * yet; the index then stays absent until a rebuild.
+   * The values index after the groups `placed` (in the order the field placed them, each with its
+   * height) are applied: every cell, map key and set member keeps its live contributions — none a
+   * retraction or a later contribution to the slot saw — every count its sum, and every create and
+   * ordered operation its own entry. `undefined` when a group carries what the index does not keep.
    */
   static async values(
-    directory: readonly ArenaLeaf[],
+    root: string,
     placed: readonly { readonly frame: Frame; readonly height: bigint }[],
-    read: ArenaRead,
-  ): Promise<ArenaUpdate | undefined> {
-    const steps = new Map<string, ((live: Live[]) => Live[])[]>();
-    const step = (slot: string, apply: (live: Live[]) => Live[]) =>
-      steps.set(slot, [...(steps.get(slot) ?? []), apply]);
+    read: TreeRead,
+  ): Promise<TreeUpdate | undefined> {
+    const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
+    const step = (
+      slot: readonly string[],
+      apply: (held: string | undefined) => string | undefined,
+    ) => {
+      const key = JSON.stringify(slot);
+      steps.set(key, [...(steps.get(key) ?? []), apply]);
+    };
     for (const { frame, height } of placed) {
       const { group } = frame;
       const seen = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
-      const before = (live: Live, ordinal: bigint) =>
-        (live.group === group.id && live.ordinal < ordinal) ||
-        (seen.get(live.actor) ?? -1n) >= live.counter;
-      for (const operation of group.operations) {
-        const ordinal = BigInt(operation.id.split(":")[2] ?? "0");
+      const clock = frame.context.leaves.map(
+        (leaf) => [hex(leaf.actor), `${leaf.counter}`] as const,
+      );
+      for (const [ordinal, operation] of group.operations.entries()) {
+        const authored = frame.operations[ordinal];
+        if (authored === undefined)
+          throw new Error("A frame reads an operation it does not carry.");
+        const bytes = hex(encodeAuthored(authored));
+        if (bytes.length > ENTRY_BYTES) return undefined;
+        const held: Held = { height, id: operation.id, bytes };
+        // What this operation's author saw: its group's earlier operations and its context.
+        const saw = (other: Held) => {
+          const { group: owner, actor, counter, ordinal: at } = identity(other.id);
+          return (owner === group.id && at < ordinal) || (seen.get(actor) ?? -1n) >= counter;
+        };
+        const live = (keep: boolean) => (payload: string | undefined) => {
+          const next = (payload === undefined ? [] : Held.decode(payload)).filter(
+            (other) => !saw(other),
+          );
+          if (keep) next.push(held);
+          return next.length === 0 ? undefined : Held.encode(next);
+        };
+        const own = (entry: Held) => (payload: string | undefined) => {
+          if (payload !== undefined) throw new Finding(`arena already holds ${operation.id}`);
+          return Held.encode([entry]);
+        };
         switch (operation.type) {
-          case "containerCreate":
-            if (operation.kind !== "cell" && operation.kind !== "map") return undefined;
-            break;
+          case "groupVisibilityAssign":
+            return undefined;
           case "cellAssign":
-          case "mapAssign": {
-            const assigned: Live = {
-              id: operation.id,
-              group: group.id,
-              height,
-              actor: group.actorId,
-              counter: BigInt(group.counter),
-              ordinal,
-              value: operation.value,
-            };
+            step(["cell", operation.containerId], live(true));
+            break;
+          case "mapAssign":
+          case "mapRetract":
             step(
-              JSON.stringify(
-                operation.type === "cellAssign"
-                  ? [operation.containerId]
-                  : [operation.containerId, operation.key],
-              ),
-              (live) => [...live.filter((held) => !before(held, ordinal)), assigned],
+              ["map", operation.containerId, operation.key],
+              live(operation.type === "mapAssign"),
             );
             break;
-          }
-          case "mapRetract":
-            step(JSON.stringify([operation.containerId, operation.key]), (live) =>
-              live.filter((held) => !before(held, ordinal)),
+          case "setAdd":
+          case "setRetract":
+            step(
+              ["set", operation.containerId, scalarKey(operation.value)],
+              live(operation.type === "setAdd"),
             );
+            break;
+          case "countAdd":
+            step(["count", operation.containerId], (payload) => {
+              if (payload !== undefined && !/^-?(0|[1-9][0-9]*)$/.test(payload)) {
+                throw new Finding("arena count is malformed");
+              }
+              const sum = BigInt(payload ?? "0") + BigInt(operation.delta);
+              return sum === 0n ? undefined : `${sum}`;
+            });
+            break;
+          case "textMarkAssign":
+          case "textMarkRetract":
+            step(["operation", operation.id], own({ ...held, clock }));
             break;
           default:
-            return undefined;
+            step(["operation", operation.id], own(held));
         }
       }
     }
     const changes = new Map<string, (held: string | undefined) => string | undefined>();
     for (const [slot, applied] of steps) {
-      changes.set(slot, (held) => {
-        const live = applied.reduce(
-          (current, apply) => apply(current),
-          held === undefined ? [] : Live.decode(held),
-        );
-        return live.length === 0 ? undefined : Live.encode(live);
-      });
+      changes.set(slot, (held) => applied.reduce((current, apply) => apply(current), held));
     }
-    return await Arena.update(directory, changes, read);
+    return await Tree.update(root, changes, read);
   }
 
   /**
-   * What the values index reads as, per container, in the shape `State` observes a cell or a map:
-   * the live assignment of greatest priority wins each slot.
+   * Every active container of a field whose root is a `kind`, as `State` materializes the
+   * operations the values index holds, at the heights they were placed at; a count reads as its
+   * sum. A mark's author saw every group its clock covers.
    */
   static async observations(
-    directory: readonly ArenaLeaf[],
-    read: ArenaRead,
-  ): Promise<Record<string, unknown>> {
-    const cells: Record<string, unknown> = {};
-    const maps = new Map<string, { key: string; value: MergeScalar }[]>();
-    for (const [slot, payload] of await Arena.entries(directory, read)) {
-      const parsed: unknown = JSON.parse(slot);
-      const [container, key]: unknown[] = Array.isArray(parsed) ? parsed : [];
-      if (typeof container !== "string") throw new Finding("arena value slot is malformed");
-      const winner = Live.winner(Live.decode(payload));
-      if (winner === undefined) throw new Finding(`arena value slot ${slot} is empty`);
-      if (key === undefined) {
-        cells[container] = { kind: "cell", assigned: true, value: winner.value };
-      } else if (typeof key === "string") {
-        maps.set(container, [...(maps.get(container) ?? []), { key, value: winner.value }]);
-      } else throw new Finding("arena value slot is malformed");
+    kind: ContainerKind,
+    root: string,
+    read: TreeRead,
+  ): Promise<ObservationTable> {
+    const groups = new Map<
+      string,
+      {
+        actor: string;
+        counter: bigint;
+        height: bigint;
+        operations: [number, AuthoredOperation][];
+        clock?: ReadonlyMap<string, bigint>;
+      }
+    >();
+    const counts = new Map<string, string>();
+    for (const [key, payload] of await Tree.entries(root, read)) {
+      const slot: unknown = JSON.parse(key);
+      const [tag, container]: unknown[] = Array.isArray(slot) ? slot : [];
+      if (tag === "count" && typeof container === "string") {
+        counts.set(container, payload);
+        continue;
+      }
+      for (const held of Held.decode(payload)) {
+        const { group, actor, counter, ordinal } = identity(held.id);
+        const entry = groups.get(group) ?? { actor, counter, height: held.height, operations: [] };
+        if (entry.height !== held.height) {
+          throw new Finding(`arena group ${group} holds two heights`);
+        }
+        entry.operations.push([ordinal, Held.operation(held)]);
+        if (held.clock !== undefined) {
+          entry.clock = new Map(held.clock.map(([leaf, at]) => [leaf, BigInt(at)]));
+        }
+        groups.set(group, entry);
+      }
     }
-    const out: Record<string, unknown> = { ...cells };
-    for (const [container, entries] of maps) {
-      out[container] = {
-        kind: "map",
-        entries: entries.toSorted((left, right) =>
-          compareBytes(encoder.encode(left.key), encoder.encode(right.key)),
-        ),
-      };
+    const known = (clock: ReadonlyMap<string, bigint>) =>
+      [...groups].flatMap(([id, { actor, counter }]) =>
+        (clock.get(actor) ?? -1n) >= counter ? [id] : [],
+      );
+    const state = new State(
+      {
+        epoch: "0",
+        containers: [{ id: ROOT, kind }],
+        groups: [...groups].map(([id, entry]) => ({
+          id,
+          actorId: entry.actor,
+          counter: `${entry.counter}`,
+          epoch: "0",
+          dependencyGroupIds: entry.clock === undefined ? [] : known(entry.clock),
+          operations: Frame.readable(
+            id,
+            entry.operations.toSorted(([left], [right]) => left - right),
+          ),
+        })),
+      },
+      new Map([...groups].map(([id, { height }]) => [id, height])),
+    );
+    const table: Record<string, Observation> = {
+      ...state.materialize([...groups.keys()]).table,
+    };
+    for (const [container, value] of counts) {
+      if (table[container]?.kind === "count") table[container] = { kind: "count", value };
     }
-    return out;
+    return table;
   }
 
   #range(fieldId: Id<"fields">, build: string, tree: ArenaTree, span?: readonly [string, string]) {
@@ -749,7 +420,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     build: string,
     tree: ArenaTree,
     rows: Map<string, Id<"arenaPages">>,
-  ): ArenaRead {
+  ): TreeRead {
     return async (ranges) => {
       const pages = new Map<string, ArrayBuffer>();
       for (const span of ranges) {
@@ -763,26 +434,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The trees `root` names in `build`, read from their directory pages and checked against its
-   * digests; empty trees when there is no root yet.
+   * The trees `root` names in `build` by their top nodes' digests — empty trees when there is no
+   * root yet — and the causal page the build holds.
    */
   async #stand(fieldId: Id<"fields">, build: string, root: Omit<ArenaRoot, "causal"> | undefined) {
-    const rows = new Map<string, Doc<"arenaPages">>();
-    for (const page of await this.#range(fieldId, build, "root").collect()) {
-      rows.set(page.position, page);
-    }
-    const tree = (name: "groups" | "values", digest: string | undefined) => {
-      if (root === undefined || digest === undefined) return [];
-      const page = rows.get(name);
-      if (page === undefined) throw new Finding(`arena directory ${name} is missing`);
-      return Arena.leaves(page.bytes, digest);
-    };
+    const [causal] = await this.#range(fieldId, build, "root", ["causal", "causal"]).take(1);
     return {
-      groups: tree("groups", root?.groups),
-      values:
-        root === undefined || root.values !== undefined ? tree("values", root?.values) : undefined,
+      groups: root?.groups ?? Tree.empty,
+      values: root === undefined ? Tree.empty : root.values,
       count: root?.count ?? 0,
-      rows,
+      causal,
     };
   }
 
@@ -820,8 +481,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];
     const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
-      const id =
-        (tree === "root" ? stood.rows.get(position)?._id : rows[tree].get(position)) ?? undefined;
+      const id = (tree === "root" ? stood.causal?._id : rows[tree].get(position)) ?? undefined;
       pages.push({
         tree,
         position,
@@ -829,14 +489,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         ...(id === undefined ? {} : { id }),
       });
     };
-    const tree = (name: "groups" | "values", update: ArenaUpdate) => {
+    const tree = (name: "groups" | "values", update: TreeUpdate) => {
       for (const [position, bytes] of update.written) page(name, position, bytes);
       for (const position of update.removed) {
         const id = rows[name].get(position);
-        if (id === undefined) throw new Finding(`arena leaf ${position} is missing`);
+        if (id === undefined) throw new Finding(`arena page ${position} is missing`);
         removed.push(id);
       }
-      page("root", name, Arena.directory(update.directory));
     };
     tree("groups", groups);
     if (values !== undefined) tree("values", values);
@@ -845,8 +504,6 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       for (const held of await this.#range(fieldId, build, "values").collect()) {
         removed.push(held._id);
       }
-      const directory = stood.rows.get("values");
-      if (directory !== undefined) removed.push(directory._id);
     }
     const causal = clock === undefined ? undefined : Arena.causal(clock);
     if (causal !== undefined) page("root", "causal", causal.bytes);
@@ -1007,21 +664,28 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         await this.ctx.db.delete("builds", marker._id);
         return true;
       }
-      const bytes = await new Blobs(this.ctx).range(
-        checkpoint.blobId,
-        marker.offset,
-        Math.min(BUILD_BYTES, checkpoint.bytes - marker.offset),
-      );
+      const remaining = checkpoint.bytes - marker.offset;
       const frames: Frame[] = [];
       let at = 0;
-      let spent = 0;
-      while (spent < budget && at + 4 <= bytes.length) {
-        const size = new DataView(bytes.buffer, bytes.byteOffset + at).getUint32(0, false);
-        if (at + 4 + size > bytes.length) break;
-        const frame = Frame.decode(bytes.subarray(at + 4, at + 4 + size));
-        frames.push(frame);
-        spent += Arena.weight(frame);
-        at += 4 + size;
+      // One chunk usually holds the step's frames; a longer read is spent only when it does not.
+      for (let length = Math.min(WIRE_BLOB_CHUNK_BYTES, remaining); ; length *= 2) {
+        const bytes = await new Blobs(this.ctx).range(
+          checkpoint.blobId,
+          marker.offset,
+          Math.min(length, BUILD_BYTES, remaining),
+        );
+        frames.length = 0;
+        at = 0;
+        let spent = 0;
+        while (spent < budget && at + 4 <= bytes.length) {
+          const size = new DataView(bytes.buffer, bytes.byteOffset + at).getUint32(0, false);
+          if (at + 4 + size > bytes.length) break;
+          const frame = Frame.decode(bytes.subarray(at + 4, at + 4 + size));
+          frames.push(frame);
+          spent += Arena.weight(frame);
+          at += 4 + size;
+        }
+        if (spent >= budget || bytes.length >= Math.min(BUILD_BYTES, remaining)) break;
       }
       if (frames.length === 0) throw new Error("merge checkpoint holds a truncated frame.");
       const advanced = await this.#advance(field._id, build, root, frames, undefined);

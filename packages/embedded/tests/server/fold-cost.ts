@@ -9,7 +9,8 @@ import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { finalLineage, hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import { sha256Bytes } from "../../src/lib/sha";
-import { Arena, LEAF_BYTES } from "../../src/component/merge/arena";
+import { Arena } from "../../src/component/merge/arena";
+import { LEAF_BYTES, Tree } from "../../src/component/merge/tree";
 
 const FOLD_EVERY_HEIGHT = 32;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
@@ -25,7 +26,7 @@ afterEach(() => vi.restoreAllMocks());
 
 /** The groups root a from-scratch arena of `records` publishes. */
 const scratch = async (records: Parameters<typeof Arena.insert>[1]) =>
-  (await Arena.insert([], records, async () => new Map())).root;
+  (await Arena.insert(Tree.empty, records, async () => new Map())).root;
 
 /** One device assigning a map key per group, as the product fold cost bench authors it. */
 class Author {

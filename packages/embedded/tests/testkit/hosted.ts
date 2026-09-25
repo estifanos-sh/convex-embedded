@@ -5,9 +5,11 @@ import { convexTest, type TestConvex } from "convex-test";
 
 import { api, internal } from "../../src/component/_generated/api";
 import { Blobs } from "../../src/component/blob";
-import { Arena, type ArenaRead } from "../../src/component/merge/arena";
+import { Arena } from "../../src/component/merge/arena";
+import type { TreeRead } from "../../src/component/merge/tree";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
+import { rootKind } from "../../src/component/merge/engine";
 import schema from "../../src/component/schema";
 import type { DataModel } from "../../src/component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -197,13 +199,14 @@ export class Host {
   }
 
   /**
-   * The arena the field's newest checkpoint names, read whole and certified — every leaf checked
-   * against its directory, and the tree's shape against its entries — beside every page the field
-   * holds; `undefined` for a checkpoint without one.
+   * The arena the field's newest checkpoint names, read whole and certified — every page checked
+   * against the node naming it, and the tree's shape against its entries — beside the count of
+   * every page the field holds; `undefined` for a checkpoint without one. Each tree and each slice
+   * of the count is read in its own transaction, as a field past one transaction's reads needs.
    */
   async arena(at: Address, epoch = 0) {
     const fieldId = await this.fieldId(at);
-    return await this.convex.run(async (ctx) => {
+    const { root, named, kind } = await this.convex.run(async (ctx) => {
       const [checkpoint] = await ctx.db
         .query("checkpoints")
         .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
@@ -211,44 +214,65 @@ export class Host {
         )
         .order("desc")
         .take(1);
-      const held = (await ctx.db.query("arenaPages").collect()).filter(
-        (page) => page.fieldId === fieldId,
-      );
-      const named = checkpoint?.arena;
-      const root = named !== undefined && "build" in named ? named : undefined;
-      if (root === undefined) return { root: named, pages: held.length, live: 0 };
-      const tree = (name: string) =>
-        new Map(
-          held
-            .filter((page) => page.build === root.build && page.tree === name)
-            .map((page) => [page.position, page.bytes]),
-        );
-      const reader =
-        (name: string): ArenaRead =>
-        async (ranges) =>
-          new Map(
-            [...tree(name)].filter(([position]) =>
-              ranges.some(([first, last]) => position >= first && position <= last),
-            ),
-          );
-      const directory = (name: string, digest: string) => {
-        const bytes = tree("root").get(name);
-        if (bytes === undefined) throw new Error(`arena directory ${name} missing`);
-        return Arena.leaves(bytes, digest);
-      };
+      const stood = checkpoint?.arena;
       return {
-        root,
-        pages: held.length,
-        live: held.filter((page) => page.build === root.build).length,
-        records: (await Arena.records(directory("groups", root.groups), reader("groups")))
-          .map((record) => ({ ...record, height: record.height.toString() }))
-          .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
-        values:
-          root.values === undefined
-            ? undefined
-            : await Arena.observations(directory("values", root.values), reader("values")),
+        named: stood,
+        root: stood !== undefined && "build" in stood ? stood : undefined,
+        kind: (await ctx.db.get("fields", fieldId))?.kind ?? "doc",
       };
     });
+    let pages = 0;
+    let cursor: string | null = null;
+    for (let done = false; !done;) {
+      const page = await this.convex.run(async (ctx) =>
+        ctx.db
+          .query("arenaPages")
+          .withIndex("by_fieldid_and_build_and_tree_and_position", (q) => q.eq("fieldId", fieldId))
+          .paginate({ numItems: 500, cursor }),
+      );
+      pages += page.page.length;
+      cursor = page.continueCursor;
+      done = page.isDone;
+    }
+    if (root === undefined) return { root: named, pages, live: 0 };
+    const tree = async (name: "groups" | "values" | "root") =>
+      new Map(
+        await this.convex.run(async (ctx) =>
+          (
+            await ctx.db
+              .query("arenaPages")
+              .withIndex("by_fieldid_and_build_and_tree_and_position", (q) =>
+                q.eq("fieldId", fieldId).eq("build", root.build).eq("tree", name),
+              )
+              .collect()
+          ).map((page) => [page.position, page.bytes] as const),
+        ),
+      );
+    const trees = {
+      groups: await tree("groups"),
+      values: await tree("values"),
+      root: await tree("root"),
+    };
+    const reader =
+      (held: ReadonlyMap<string, ArrayBuffer>): TreeRead =>
+      async (ranges) =>
+        new Map(
+          [...held].filter(([position]) =>
+            ranges.some(([first, last]) => position >= first && position <= last),
+          ),
+        );
+    return {
+      root,
+      pages,
+      live: trees.groups.size + trees.values.size + trees.root.size,
+      records: (await Arena.records(root.groups, reader(trees.groups)))
+        .map((record) => ({ ...record, height: record.height.toString() }))
+        .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
+      values:
+        root.values === undefined
+          ? undefined
+          : await Arena.observations(rootKind(kind), root.values, reader(trees.values)),
+    };
   }
 
   async fieldIdIn(ctx: GenericMutationCtx<DataModel>, at: Address) {

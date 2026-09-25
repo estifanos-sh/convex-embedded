@@ -1,13 +1,14 @@
 import { describe, expect, test } from "vitest";
 
+import { Arena, type ArenaRecord } from "../../../src/component/merge/arena";
 import {
-  Arena,
   Finding,
+  LEAF_BYTES,
   RANGES,
-  type ArenaLeaf,
-  type ArenaRead,
-  type ArenaRecord,
-} from "../../../src/component/merge/arena";
+  Tree,
+  type TreeRead,
+  type TreeUpdate,
+} from "../../../src/component/merge/tree";
 import { sha256Text } from "../../../src/lib/sha";
 
 /** A deterministic stream of 32-bit values. */
@@ -35,11 +36,10 @@ const records = (count: number): ArenaRecord[] =>
 /** Leaf pages keyed by position, applied the way the component writes a fold: rewrite, drop. */
 class Store {
   readonly pages = new Map<string, ArrayBuffer>();
-  directory: readonly ArenaLeaf[] = [];
-  root = Arena.root([]);
+  root = Tree.empty;
   ranges = 0;
 
-  read: ArenaRead = async (ranges) => {
+  read: TreeRead = async (ranges) => {
     this.ranges += ranges.length;
     const out = new Map<string, ArrayBuffer>();
     for (const [first, last] of ranges) {
@@ -51,13 +51,17 @@ class Store {
   };
 
   async insert(batch: readonly ArenaRecord[]): Promise<void> {
-    this.apply(await Arena.insert(this.directory, batch, this.read));
+    this.apply(await Arena.insert(this.root, batch, this.read));
   }
 
-  apply(next: Awaited<ReturnType<typeof Arena.update>>): void {
+  /** The leaf pages the tree holds, beside its directory nodes. */
+  get leaves(): number {
+    return [...this.pages.keys()].filter((position) => !position.startsWith("/")).length;
+  }
+
+  apply(next: TreeUpdate): void {
     for (const position of next.removed) this.pages.delete(position);
     for (const [position, bytes] of next.written) this.pages.set(position, bytes.slice().buffer);
-    this.directory = next.directory;
     this.root = next.root;
   }
 }
@@ -94,8 +98,8 @@ describe("arena", () => {
       await scratch.insert(all);
       expect(store.root).toBe(scratch.root);
       expect(bytes(store.pages)).toEqual(bytes(scratch.pages));
-      expect(sorted(await Arena.records(store.directory, store.read))).toEqual(sorted(all));
-      expect(store.directory.length).toBeGreaterThan(8);
+      expect(sorted(await Arena.records(store.root, store.read))).toEqual(sorted(all));
+      expect(store.leaves).toBeGreaterThan(8);
     },
   );
 
@@ -108,14 +112,14 @@ describe("arena", () => {
       new Map(list.map((key) => [key, () => `value-${key}`] as const));
     const drop = (list: readonly string[]) =>
       new Map(list.map((key) => [key, () => undefined] as const));
-    small.apply(await Arena.update(small.directory, assign(keys.slice(0, 100)), small.read));
-    store.apply(await Arena.update(store.directory, assign(keys), store.read));
+    small.apply(await Tree.update(small.root, assign(keys.slice(0, 100)), small.read));
+    store.apply(await Tree.update(store.root, assign(keys), store.read));
     const gone = shuffled(keys.slice(100), random);
     for (let at = 0; at < gone.length;) {
       const size = 1 + random.next(400);
-      store.apply(await Arena.update(store.directory, drop(gone.slice(at, at + size)), store.read));
+      store.apply(await Tree.update(store.root, drop(gone.slice(at, at + size)), store.read));
       at += size;
-      await Arena.entries(store.directory, store.read);
+      await Tree.entries(store.root, store.read);
     }
     expect(store.root).toBe(small.root);
     expect(bytes(store.pages)).toEqual(bytes(small.pages));
@@ -126,10 +130,10 @@ describe("arena", () => {
     const valued = (value: string) => new Map(keys.map((key) => [key, () => value] as const));
     const store = new Store();
     const small = new Store();
-    store.apply(await Arena.update(store.directory, valued("x".repeat(1_000)), store.read));
-    expect(store.directory.length).toBeGreaterThan(1);
-    store.apply(await Arena.update(store.directory, valued("v"), store.read));
-    small.apply(await Arena.update(small.directory, valued("v"), small.read));
+    store.apply(await Tree.update(store.root, valued("x".repeat(1_000)), store.read));
+    expect(store.leaves).toBeGreaterThan(1);
+    store.apply(await Tree.update(store.root, valued("v"), store.read));
+    small.apply(await Tree.update(small.root, valued("v"), small.read));
     expect(store.root).toBe(small.root);
     expect(bytes(store.pages)).toEqual(bytes(small.pages));
   });
@@ -154,7 +158,7 @@ describe("arena", () => {
       );
       const wanted = new Set(order.filter(() => random.next(4) === 0));
       const limit = 1 + random.next(8);
-      const ranges = Arena.ranges(order, wanted, limit);
+      const ranges = Tree.ranges(order, wanted, limit);
       expect(ranges.length).toBeLessThanOrEqual(limit);
       const covered = order.filter((position) =>
         ranges.some(([first, last]) => position >= first && position <= last),
@@ -170,7 +174,7 @@ describe("arena", () => {
     await expect(store.insert(all.slice(9, 11))).rejects.toThrow(Finding);
   });
 
-  test("corrupt, truncated, swapped or missing leaves and a corrupt directory are refused, never read", async () => {
+  test("corrupt, truncated, swapped, missing or stray pages are refused, never read", async () => {
     const base = new Store();
     await base.insert(all.slice(0, 600));
     const positions = [...base.pages.keys()].toSorted();
@@ -198,16 +202,53 @@ describe("arena", () => {
         default:
           pages.delete(target);
       }
-      const read: ArenaRead = async (ranges) =>
+      const read: TreeRead = async (ranges) =>
         new Map(
           [...pages].filter(([position]) =>
             ranges.some(([first, last]) => position >= first && position <= last),
           ),
         );
-      await expect(Arena.records(base.directory, read), `round ${round}`).rejects.toThrow(Finding);
+      await expect(Arena.records(base.root, read), `round ${round}`).rejects.toThrow(Finding);
     }
-    const directory = Arena.directory(base.directory);
-    directory[5] = (directory[5] ?? 0) ^ 1;
-    expect(() => Arena.leaves(directory.slice().buffer, base.root)).toThrow(Finding);
   });
+
+  test("a slot read costs the same at 600k entries as at 16k: every page it loads is bounded", async () => {
+    const payload = "x".repeat(96);
+    const costs: { entries: number; reads: number; bytes: number; widest: number }[] = [];
+    const store = new Store();
+    let held = 0;
+    for (const entries of [16_000, 160_000, 600_000]) {
+      for (; held < entries; held += 16_000) {
+        const batch = new Map(
+          Array.from({ length: 16_000 }, (_, index) => [
+            JSON.stringify(["map", "c", `k${held + index}`]),
+            () => payload,
+          ]),
+        );
+        store.apply(await Tree.update(store.root, batch, store.read));
+      }
+      let reads = 0;
+      let bytes = 0;
+      const counted: TreeRead = async (ranges) => {
+        reads += ranges.length;
+        const pages = await store.read(ranges);
+        for (const page of pages.values()) bytes += page.byteLength;
+        return pages;
+      };
+      const slot = JSON.stringify(["map", "c", `k${entries - 1}`]);
+      const kept = await Tree.update(store.root, new Map([[slot, (value) => value]]), counted);
+      expect(kept.root).toBe(store.root);
+      expect(kept.written.size).toBe(0);
+      const widest = Math.max(...[...store.pages.values()].map((page) => page.byteLength));
+      costs.push({ entries, reads, bytes, widest });
+    }
+    console.log(JSON.stringify({ slotRead: costs }));
+    const [small] = costs;
+    for (const cost of costs) {
+      // One node per stride of the slot's path, then its leaf: flat but for one more stride.
+      expect(cost.reads).toBeLessThanOrEqual((small?.reads ?? 0) + 1);
+      expect(cost.bytes).toBeLessThanOrEqual(4 * 8 * 1024 + LEAF_BYTES);
+      expect(cost.widest).toBeLessThanOrEqual(2 * LEAF_BYTES);
+    }
+  }, 600_000);
 });

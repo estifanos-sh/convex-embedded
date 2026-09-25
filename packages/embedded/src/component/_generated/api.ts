@@ -24,6 +24,7 @@ import type * as merge_history from "../merge/history.js";
 import type * as merge_pending from "../merge/pending.js";
 import type * as merge_rows from "../merge/rows.js";
 import type * as merge_slots from "../merge/slots.js";
+import type * as merge_tree from "../merge/tree.js";
 import type * as model from "../model.js";
 import type * as protocol from "../protocol.js";
 import type * as pull from "../pull.js";
@@ -57,6 +58,7 @@ const fullApi: ApiFromModules<{
   "merge/pending": typeof merge_pending;
   "merge/rows": typeof merge_rows;
   "merge/slots": typeof merge_slots;
+  "merge/tree": typeof merge_tree;
   model: typeof model;
   protocol: typeof protocol;
   pull: typeof pull;

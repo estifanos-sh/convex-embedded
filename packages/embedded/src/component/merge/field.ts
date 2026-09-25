@@ -396,7 +396,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   async build(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
     const field = await this.ctx.db.get("fields", fieldId);
     const checkpoint = field === null ? undefined : await this.checkpoint(field);
-    if (await new Arena(this.ctx).build(field, checkpoint, FOLD_OPERATIONS)) {
+    // A step reads and rewrites its pages in one mutation, where a fold spends two: half the budget.
+    if (await new Arena(this.ctx).build(field, checkpoint, FOLD_OPERATIONS / 2)) {
       await new Retention(this.ctx).schedule(fieldId);
     }
   }

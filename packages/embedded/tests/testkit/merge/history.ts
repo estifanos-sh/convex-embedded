@@ -45,9 +45,12 @@ export function history(tc: hegel.TestCase, steps?: number): { kind: Kind; frame
   return { kind, frames: frames.map(({ frame }) => frame) };
 }
 
-/** One field kind and a history of it: its frames in a drawn delivery order. */
-export function delivery(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[] } {
-  const { kind, frames } = authored(tc);
+/**
+ * One field kind and a history of it: its frames in a drawn delivery order. `nested` also draws
+ * groups that publish a container of a drawn kind and edit it in the same group.
+ */
+export function delivery(tc: hegel.TestCase, nested = false): { kind: Kind; frames: Uint8Array[] } {
+  const { kind, frames } = authored(tc, undefined, nested);
   // One sort key per step: the shrinker deletes a group's key with it and drives every key to
   // zero, which is authored order.
   const keys = tc.draw(
@@ -94,6 +97,7 @@ const CYCLE = [
 function authored(
   tc: hegel.TestCase,
   size?: number,
+  nested = false,
 ): {
   kind: Kind;
   frames: { frame: Uint8Array; index: number }[];
@@ -113,6 +117,25 @@ function authored(
             [0, 0, key, 0, value],
             [0, 1, key, 0, 0],
           ]),
+          // A value byte from 160 publishes a container of kind `byte % 7`; target 1 is the
+          // container the group created last.
+          ...(nested
+            ? [
+                gs
+                  .tuples(
+                    gs.integers({ minValue: 160, maxValue: 166 }),
+                    byte(),
+                    gs.arrays(gs.tuples(byte(), byte(), byte(), byte()), {
+                      minSize: 1,
+                      maxSize: 3,
+                    }),
+                  )
+                  .map(([value, key, edits]) => [
+                    [0, 0, key, 0, value],
+                    ...edits.map(([action, a, b, each]) => [1, action % 224, a, b, each % 160]),
+                  ]),
+              ]
+            : []),
         ),
       ),
       { minSize: size ?? 1, maxSize: size ?? GROUPS },

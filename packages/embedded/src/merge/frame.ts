@@ -550,10 +550,25 @@ export class Frame {
       counter: this.counter.toString(10),
       epoch: header.epoch.toString(10),
       dependencyGroupIds: [],
-      operations: withDerivedContainers(
-        operations.map((authored, ordinal) => readable(authored, `${id}:${ordinal}`)),
+      operations: Frame.readable(
+        id,
+        operations.map((authored, ordinal) => [ordinal, authored] as const),
       ),
     };
+  }
+
+  /**
+   * Group `id`'s operations as the fold reads them, each at the ordinal it was authored at, with
+   * every create's owner and every reference's kind derived among the operations given.
+   */
+  static readable(
+    this: void,
+    id: string,
+    operations: readonly (readonly [number, AuthoredOperation])[],
+  ): Operation[] {
+    return withDerivedContainers(
+      operations.map(([ordinal, authored]) => readable(authored, `${id}:${ordinal}`)),
+    );
   }
 
   static decode(bytes: Uint8Array): Frame {
