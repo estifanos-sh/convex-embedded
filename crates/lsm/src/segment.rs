@@ -1,13 +1,15 @@
 //! An immutable sorted run. Blocks of entries, each `[length u32][crc32c u32][entries]` with an
 //! entry `[key length u32][key][present u8]` and, when present, `[value length u32][value]`; then
 //! an index of every block's first key and place, followed by the segment's range deletions
-//! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each; then a footer
+//! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each, and a Bloom filter
+//! over every key it holds `[length u32][bits]`; then a footer
 //! `[index offset u64][index length u32][index crc32c u32][magic u32]`.
 
 use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::cache::Cache;
+use crate::filter::{self, Filter};
 use crate::frame::{length, take, Entry, Source};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -28,6 +30,8 @@ pub(crate) struct Segment {
     index: Vec<Place>,
     /// Keys deleted in this segment and anything older; its own entries are newer than them.
     pub(crate) ranges: Ranges,
+    /// Which keys the segment may hold, so a read of one it cannot skips its blocks.
+    filter: Filter,
     cache: Arc<Cache>,
     /// Bytes the file holds.
     pub(crate) size: u64,
@@ -64,7 +68,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn finish(mut self, ranges: &Ranges) -> Result<Vec<Place>, Error> {
+    fn finish(mut self, ranges: &Ranges, filter: &Filter) -> Result<Vec<Place>, Error> {
         let mut table = Vec::new();
         table.extend_from_slice(&length(self.index.len()).to_le_bytes());
         for place in &self.index {
@@ -80,6 +84,8 @@ impl Writer<'_> {
                 table.extend_from_slice(bound);
             }
         }
+        table.extend_from_slice(&length(filter.as_bytes().len()).to_le_bytes());
+        table.extend_from_slice(filter.as_bytes());
         let table_at = self.at + self.out.len() as u64;
         self.out.extend_from_slice(&table);
         self.out.extend_from_slice(&table_at.to_le_bytes());
@@ -209,8 +215,10 @@ impl Segment {
         };
         let mut block = Vec::with_capacity(BLOCK + 1024);
         let mut first: Option<Vec<u8>> = None;
+        let mut hashes = Vec::new();
         for entry in entries {
             let (key, value) = entry?;
+            hashes.push(filter::hash(&key));
             if first.is_none() {
                 first = Some(key.clone());
             }
@@ -229,7 +237,9 @@ impl Segment {
             }
         }
         writer.seal(&mut block, first.take())?;
-        let index = writer.finish(&ranges)?;
+        let filter = Filter::new(&hashes);
+        drop(hashes);
+        let index = writer.finish(&ranges, &filter)?;
         file.sync().map_err(|_| Error::Indeterminate)?;
         Ok(Self {
             id,
@@ -237,6 +247,7 @@ impl Segment {
             file,
             index,
             ranges,
+            filter,
             cache: Arc::clone(cache),
         })
     }
@@ -314,26 +325,32 @@ impl Segment {
             ranges.insert(lower.to_vec(), upper.to_vec());
             rest = next;
         }
+        let (bits, _) = take(rest)?;
         Ok(Self {
             id,
             size,
             file,
             index,
             ranges,
+            filter: Filter::decode(bits),
             cache: Arc::clone(cache),
         })
     }
 
-    /// The bytes the segment's block index holds in memory.
+    /// The bytes the segment's block index and filter hold in memory.
     pub(crate) fn index_bytes(&self) -> usize {
         self.index
             .iter()
             .map(|place| place.first.len() + std::mem::size_of::<Place>())
-            .sum()
+            .sum::<usize>()
+            + self.filter.bytes()
     }
 
     /// What the segment holds for `key`, if anything.
     pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Hit>, Error> {
+        if !self.filter.may_hold(filter::hash(key)) {
+            return Ok(None);
+        }
         let Some(block) = self.containing(key) else {
             return Ok(None);
         };

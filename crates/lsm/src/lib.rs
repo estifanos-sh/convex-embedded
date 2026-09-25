@@ -9,6 +9,7 @@
 mod cache;
 mod engine;
 mod error;
+mod filter;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
