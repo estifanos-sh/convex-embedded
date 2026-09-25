@@ -62,6 +62,8 @@ class Report:
         shell: Shell,
         needs: Mapping[str, tuple[str, ...]] | None = None,
         cache: tuple[Verdicts, Callable[[str], str | None]] | None = None,
+        *,
+        refresh: bool = False,
     ) -> None:
         """Run each body as a step, its output logged to the step's own file.
 
@@ -69,7 +71,8 @@ class Report:
         budget, the jobserver and the `dist` lock bound what they do concurrently. A step whose
         dependency failed is recorded as failed without running. With `cache`, a step whose input
         key, taken when the step would start (after the steps it needs), matches the verdict of its
-        last pass is recorded as a hit without running.
+        last pass is recorded as a hit without running; with `refresh`, every step runs and its
+        verdict is still recorded.
         """
         graph = {
             name: tuple(n for n in (needs or {}).get(name, ()) if n in bodies) for name in bodies
@@ -95,7 +98,7 @@ class Report:
                         )
                         continue
                     keys[name] = None if cache is None else cache[1](name)
-                    if cache is not None and self.hit(name, cache[0], keys[name]):
+                    if cache is not None and not refresh and self.hit(name, cache[0], keys[name]):
                         continue
                     shell.output.step(name)
                     body = bodies[name]

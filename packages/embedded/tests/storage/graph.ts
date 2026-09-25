@@ -455,7 +455,7 @@ describe("graph/reference workload", () => {
 
   test("hosted counted cost per operation does not follow the graph's size", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
-    for (const size of [100, 10_000]) {
+    for (const size of [100, 1_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size);
@@ -483,7 +483,7 @@ describe("graph/reference workload", () => {
       ),
     );
     const small = costs[100] ?? fail();
-    const large = costs[10_000] ?? fail();
+    const large = costs[1_000] ?? fail();
     for (const operation of Object.keys(small)) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);

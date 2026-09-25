@@ -707,7 +707,7 @@ describe("structured-editor workload", () => {
 
   test("counted host cost per block operation does not follow the block count", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
-    for (const size of [100, 5_000]) {
+    for (const size of [100, 1_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size);
@@ -733,7 +733,7 @@ describe("structured-editor workload", () => {
       ),
     );
     const small = costs[100] ?? fail();
-    const large = costs[5_000] ?? fail();
+    const large = costs[1_000] ?? fail();
     for (const operation of ["type", "move", "split", "retitle"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);

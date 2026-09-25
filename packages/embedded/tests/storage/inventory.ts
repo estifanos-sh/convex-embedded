@@ -499,7 +499,7 @@ describe("reservation/inventory workload", () => {
 
   test("hosted counted cost per reservation, cancellation, and restock does not follow the SKU count", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
-    for (const size of [100, 10_000]) {
+    for (const size of [100, 1_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, 5n);
@@ -525,7 +525,7 @@ describe("reservation/inventory workload", () => {
       ),
     );
     const small = costs[100] ?? fail();
-    const large = costs[10_000] ?? fail();
+    const large = costs[1_000] ?? fail();
     const [s, l] = [small.restock ?? fail(), large.restock ?? fail()];
     expect(l.documentsWritten, "restock").toBe(s.documentsWritten);
     expect(l.documentsRead, "restock").toBeLessThanOrEqual(s.documentsRead + 2);

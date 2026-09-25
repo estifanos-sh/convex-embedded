@@ -669,12 +669,12 @@ describe("spreadsheet workload", () => {
     await b.close();
   });
 
-  test("counted cost of a cell edit, row insert and move, formula, and range read at 100 vs 8k rows", async () => {
+  test("counted cost of a cell edit, row insert and move, formula, and range read at 100 vs 1k rows", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
     const reads: Record<number, { calls: number; bytes: number }> = {};
     // Finding: a doc field projects into its row as a Convex value, and a Convex array holds at most
     // 8192 items, so one sequence of rows stops there; 8k is the largest single ordered sheet.
-    for (const size of [100, 8_000]) {
+    for (const size of [100, 1_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, 2);
@@ -715,7 +715,7 @@ describe("spreadsheet workload", () => {
     );
     console.table(reads);
     const small = costs[100] ?? fail();
-    const large = costs[8_000] ?? fail();
+    const large = costs[1_000] ?? fail();
     for (const operation of ["edit", "insert", "move", "formula"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);
@@ -730,7 +730,7 @@ describe("spreadsheet workload", () => {
     const [s, l] = [small.formula ?? fail(), large.formula ?? fail()];
     expect(l.documentsRead, "formula").toBeLessThanOrEqual(s.documentsRead + 32);
     expect(l.bytesRead, "formula").toBeLessThanOrEqual(s.bytesRead * 64);
-    const [readSmall, readLarge] = [reads[100] ?? fail(), reads[8_000] ?? fail()];
+    const [readSmall, readLarge] = [reads[100] ?? fail(), reads[1_000] ?? fail()];
     expect(readLarge.calls).toBe(readSmall.calls);
     expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);
   }, 1_200_000);

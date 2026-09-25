@@ -437,15 +437,21 @@ async function rebuild(host: Host, at: Address): Promise<Cost[]> {
   return await host.rebuild(at);
 }
 
+/**
+ * The limits certification folds 16k entries, which takes minutes; the development loop
+ * (`tool validate --dev`, `EMBEDDED_CERTIFY=0`) runs the same checks at a tenth of that.
+ */
+const ENTRIES = process.env.EMBEDDED_CERTIFY === "0" ? 1_600 : 16_000;
+
 test.each(KINDS)(
-  "at 16k %s entries every fold and rebuild execution stays under Convex's limits and flat, and the rebuild publishes the root the folds built",
+  `at ${ENTRIES} %s entries every fold and rebuild execution stays under Convex's limits and flat, and the rebuild publishes the root the folds built`,
   async (kind) => {
     vi.useFakeTimers();
     await hegel.testAsync(async (tc) => {
       const at: Address = { table: "projects", rowId: `projects:${kind}`, field: "board" };
       const host = new Host();
       const workload = new Workload(at, kind);
-      await workload.seed(host, 16_000);
+      await workload.seed(host, ENTRIES);
       const seeded = await host.fold(at);
       const tail = tc.draw(
         gs.integers({ minValue: 2 * FOLD_OPERATIONS, maxValue: 8 * FOLD_OPERATIONS }),

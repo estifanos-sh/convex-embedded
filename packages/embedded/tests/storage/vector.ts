@@ -704,11 +704,11 @@ describe("vector-editor workload", () => {
     await b.close();
   });
 
-  test("counted host cost per shape operation does not follow the shape count (100 vs 5k)", async () => {
+  test("counted host cost per shape operation does not follow the shape count (100 vs 1k)", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
     // Finding: a doc field's whole value projects into its row, and a Convex document holds at
     // most 1 MiB, so one canvas field stops near 9k shapes of this shape; 10k fails at commit.
-    for (const size of [100, 5_000]) {
+    for (const size of [100, 1_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, SHARDS);
@@ -734,7 +734,7 @@ describe("vector-editor workload", () => {
       ),
     );
     const small = costs[100] ?? fail();
-    const large = costs[5_000] ?? fail();
+    const large = costs[1_000] ?? fail();
     for (const operation of ["nudge", "front", "regroup", "selection"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);

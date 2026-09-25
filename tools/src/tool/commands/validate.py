@@ -51,6 +51,9 @@ class Validate(Command):
     # size, deploy, hosted and browser steps prove the other targets and run before main moves.
     TARGETS: ClassVar[frozenset[str]] = frozenset({"wasm", "size", "deploy", "remote", *BROWSER})
     DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
+    # Steps whose certifications run smaller in the development loop, so a dev pass never stands in
+    # for a full one.
+    CERTIFIED: ClassVar[frozenset[str]] = frozenset({"server"})
     # What each step needs to have passed first; everything else runs at once.
     NEEDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "generate": ("install",),
@@ -114,7 +117,8 @@ class Validate(Command):
         parser.add_argument(
             "--no-cache",
             action="store_true",
-            help="run every step, even one whose inputs are unchanged since it last passed",
+            help="run every step, even one whose inputs are unchanged since it last passed "
+            "(verdicts are still recorded)",
         )
         parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
         parser.add_argument("--only", nargs="+", default=[], metavar="STEP")
@@ -136,15 +140,22 @@ class Validate(Command):
         scope = "validate --changed" if args.changed else "validate"
         directory = args.out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
-        cache = (
-            None
-            if args.changed or args.no_cache
-            else (
-                Verdicts(self.workspace.scratch / "validate/cache"),
-                self.key,
-            )
+
+        def key(step: str) -> str | None:
+            fingerprint = self.key(step)
+            scaled = args.dev and step in self.CERTIFIED
+            return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
+
+        cache = None if args.changed else (Verdicts(self.workspace.scratch / "validate/cache"), key)
+        # The development loop runs the limits certifications at a tenth of their size.
+        shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if args.dev else self.shell
+        report.run(
+            chosen,
+            shell,
+            {} if args.changed else self.NEEDS,
+            cache,
+            refresh=args.no_cache,
         )
-        report.run(chosen, self.shell, {} if args.changed else self.NEEDS, cache)
         self.output.result(report.summary(), end="")
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(

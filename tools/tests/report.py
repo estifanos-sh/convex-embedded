@@ -120,3 +120,17 @@ def test_a_rotated_contract_id_leaves_the_rust_key_alone(tmp_path: Path) -> None
     assert key() == before
     source.write_text("fn b() {}")
     assert key() != before
+
+
+def test_a_refresh_runs_every_step_and_still_records_it(tmp_path: Path) -> None:
+    runs: list[int] = []
+
+    def work(_shell: Shell) -> None:
+        runs.append(1)
+
+    cache = (Verdicts(tmp_path / "cache"), {"step": "same"}.get)
+    for attempt, refresh in enumerate((True, False)):
+        report = Report.open("cache", tmp_path / str(attempt))
+        report.run({"step": work}, Shell(tmp_path, output=Output()), cache=cache, refresh=refresh)
+
+    assert runs == [1]
