@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
 class Mutants(Command):
     name = "mutants"
+    CONTRACT: ClassVar[str] = "crates/storage/src/contract.rs"
+    FORK: ClassVar[str] = "heads(::@ & ::default@)"
     summary = (
         "cargo-mutants over the working-copy change (`jj diff`, written to target/change.diff), or "
         "whole files with --file, each mutant judged by its own crate's tests, survivors again by "
@@ -57,14 +59,45 @@ class Mutants(Command):
             self.diff(args.args, args.jobs)
 
     def change(self) -> Path:
-        """Write the working-copy change to `target/change.diff`.
+        """Write this checkout's change to `target/change.diff`.
 
         Affected tests and mutants read it.
         """
         path = self.workspace.root / "target/change.diff"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(self.shell.read("jj", "diff", "--git"))
+        path.write_text(self.relevant(self.shell.read("jj", "diff", "--git", *self.lane())))
         return path
+
+    def lane(self) -> tuple[str, ...]:
+        """Return the `jj diff` range of this checkout's change.
+
+        A lane keeps its work in described commits under an empty working copy, so its change is
+        everything since it forked from the integration checkout; there, it is the working copy.
+        """
+        fork = self.shell.read("jj", "log", "--no-graph", "-r", self.FORK, "-T", "change_id")
+        head = self.shell.read("jj", "log", "--no-graph", "-r", "@", "-T", "change_id")
+        return () if fork.strip() == head.strip() else ("--from", self.FORK)
+
+    @classmethod
+    def relevant(cls, patch: str) -> str:
+        """Drop a generated contract file whose only changes are rotated contract IDs.
+
+        `tool generate` rewrites those digests after any declaration change, and the contract
+        step checks them; they cannot fail a Rust test or a mutant, so they select none.
+        """
+        sections = re.split(r"(?m)^(?=diff --git )", patch)
+        return "".join(
+            section
+            for section in sections
+            if not (
+                section.startswith(f"diff --git a/{cls.CONTRACT} ")
+                and all(
+                    "sha256:" in line
+                    for line in section.splitlines()
+                    if line[:1] in "+-" and not line.startswith(("+++", "---"))
+                )
+            )
+        )
 
     def diff(self, extra: list[str] | None = None, jobs: int | None = None) -> None:
         patch = self.change()

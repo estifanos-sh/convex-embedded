@@ -156,6 +156,9 @@ class Build(Command):
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
         with Dist.open(self.workspace).write(self.shell, "native build"):
+            # macOS caches a code signature per file, so an addon rewritten in place is killed
+            # (SIGKILL) when it loads; the new build goes to a fresh inode.
+            destination.unlink(missing_ok=True)
             shutil.copyfile(source, destination)
         probe = (
             self.workspace.scratch
