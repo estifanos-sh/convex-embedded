@@ -1,7 +1,6 @@
 use super::{scoped, subviews};
-use crate::sql;
 use crate::store::{
-    millis, text_value, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
+    millis, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
     StorageError, WriteBatch,
 };
 
@@ -82,14 +81,22 @@ impl Keys<'_> {
 impl Count<'_> {
     pub fn read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
-            let table = txn.store().def(&spec.table)?;
-            let plan = txn.store().plan(sql::documents::read_count_key(spec), || {
-                sql::documents::compile_count(spec, &table)
-            })?;
-            let mut params = vec![text_value(txn.identity_key)];
-            params.extend(sql::documents::read_count_params(spec, &table)?);
-            let n = txn.driver.run_row(&plan.query, params, |row| row.int(0))?;
-            Ok(Some(n.unwrap_or(0)))
+            let runtime = txn.store().runtime(&spec.table)?;
+            let bounds = spec.bounds.as_deref().unwrap_or(&[]);
+            let (mut scan, filter) =
+                crate::store::documents::doc_scan(&runtime, spec.index.as_deref(), bounds, false)?;
+            if scan.path == crate::keyspace::documents::Path::Rows && bounds.is_empty() {
+                scan.path = crate::keyspace::documents::Path::Ids;
+            }
+            let hits = crate::store::documents::doc_scan_run(
+                txn,
+                &runtime,
+                scan,
+                filter.as_deref(),
+                usize::MAX,
+                false,
+            )?;
+            Ok(Some(i64::try_from(hits.len()).unwrap_or(i64::MAX)))
         })
     }
 }

@@ -175,7 +175,7 @@ impl Where {
                         filter.rest.push(expr);
                     }
                 }
-                other => {
+                other @ Expr::Or(_) => {
                     if filter.tuple.is_none() {
                         filter.tuple = Tuple::read(&other);
                     }
@@ -388,6 +388,7 @@ impl Statement {
     }
 
     /// Carries the statement out with `params`.
+    #[expect(clippy::too_many_lines, reason = "transitional: deleted with the SQL reader")]
     pub(crate) fn run(&self, exec: &mut Exec<'_>, params: &[Value]) -> Result<(), StorageError> {
         match self {
             Self::Ddl(sql) => super::ddl::run(exec, sql),
@@ -503,10 +504,10 @@ impl Statement {
                             Err(literal) => literal.clone(),
                         })
                         .collect();
-                    if *distinct {
-                        if exec.rows.len() >= limit || !seen.insert(super::tuple::encode(&output)) {
-                            continue;
-                        }
+                    if *distinct
+                        && (exec.rows.len() >= limit || !seen.insert(super::tuple::encode(&output)))
+                    {
+                        continue;
                     }
                     exec.emit(output);
                 }

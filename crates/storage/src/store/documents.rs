@@ -7,15 +7,13 @@ use super::{
     Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError, TableDef,
     TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
-use crate::row::Row;
+use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
+use crate::types::Bound;
 
 pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
     pub(super) def: Arc<TableDef>,
-    pub(super) delete_sql: String,
-    pub(super) read_sql: String,
-    pub(super) update_data_sql: String,
-    pub(super) doc_write_sql: String,
+    pub(super) layout: Layout,
 }
 
 impl TableRuntime {
@@ -26,23 +24,17 @@ impl TableRuntime {
             .enumerate()
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
-        let read_sql = sql::documents::read_doc(&def.name);
-        let update_data_sql = sql::documents::update_doc_data(&def.name);
-        let doc_write_sql = sql::documents::write_doc(&def);
-        let delete_sql = sql::documents::delete_doc(&def.name);
+        let layout = Layout::new(&def);
         Self {
             column_positions,
             def: Arc::new(def),
-            delete_sql,
-            read_sql,
-            update_data_sql,
-            doc_write_sql,
+            layout,
         }
     }
 
-    /// The index key of every declared column, in declaration order. A column named by the
+    /// The order key of every declared column, in declaration order. A column named by the
     /// write takes its value; one named `""` is positional; the rest are undefined.
-    pub(super) fn key_params(&self, cols: &[(String, ColValue)]) -> Vec<Value> {
+    pub(super) fn key_cols(&self, cols: &[(String, ColValue)]) -> Vec<Vec<u8>> {
         let in_order = cols.len() == self.def.columns.len()
             && self
                 .def
@@ -51,10 +43,7 @@ impl TableRuntime {
                 .zip(cols)
                 .all(|(column, (name, _))| name.is_empty() || column.name == *name);
         if in_order {
-            return cols
-                .iter()
-                .map(|(_, value)| Value::Blob(value.encode_key()))
-                .collect();
+            return cols.iter().map(|(_, value)| value.encode_key()).collect();
         }
         let mut keys = vec![ColValue::Undefined; self.def.columns.len()];
         for (index, (name, value)) in cols.iter().enumerate() {
@@ -67,29 +56,8 @@ impl TableRuntime {
                 keys[position] = value.clone();
             }
         }
-        keys.into_iter()
-            .map(|value| Value::Blob(value.encode_key()))
-            .collect()
+        keys.iter().map(ColValue::encode_key).collect()
     }
-}
-
-fn key_positions(order_cols: &[String], projection: Projection) -> Vec<usize> {
-    let mut next = match projection {
-        Projection::Docs => 3,
-        Projection::Keys => 2,
-    };
-    order_cols
-        .iter()
-        .map(|col| match col.as_str() {
-            "id" => 0,
-            "creation_time_ms" => 1,
-            _ => {
-                let position = next;
-                next += 1;
-                position
-            }
-        })
-        .collect()
 }
 
 /// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
@@ -174,67 +142,120 @@ impl EmbeddedStore {
     }
 }
 
-/// One bounded page read as its rows arrive: `page_size` rows are kept, the row after them only
-/// proves there is a next page, and the last kept row's order key becomes the cursor.
-struct PageScan {
-    projection: Projection,
-    page_size: usize,
-    count: usize,
-    last_keys: Option<Vec<ColValue>>,
-    docs: Vec<(String, String)>,
-    ids: String,
-    cts: String,
-}
-
-impl PageScan {
-    fn new(projection: Projection, page_size: usize) -> Self {
-        Self {
-            projection,
-            page_size,
-            count: 0,
-            last_keys: None,
-            docs: Vec::new(),
-            ids: String::from("["),
-            cts: String::from("["),
+/// The typed scan a read of `index` under `bounds` takes, and a filter on the id when the bounds
+/// name no index (they then bound the id, while the rows read in creation order).
+pub(super) fn doc_scan(
+    runtime: &TableRuntime,
+    index: Option<&str>,
+    bounds: &[Bound],
+    descending: bool,
+) -> Result<(Scan, Option<Vec<Bound>>), StorageError> {
+    let path = runtime.layout.path(&runtime.def, index)?;
+    let mut scan = Scan {
+        path,
+        equal: Vec::new(),
+        lower: None,
+        upper: None,
+        after: None,
+        descending,
+        limit: usize::MAX,
+    };
+    if index.is_none() && !bounds.is_empty() {
+        if bounds.len() > 1 {
+            return Err(StorageError::Unsatisfiable(
+                "more bounds than indexed columns".to_owned(),
+            ));
         }
+        return Ok((scan, Some(bounds.to_vec())));
     }
-
-    fn row(
-        &mut self,
-        row: Row<'_>,
-        columns: &[String],
-        positions: &[usize],
-    ) -> Result<(), StorageError> {
-        if self.count + 1 == self.page_size {
-            self.last_keys = Some(
-                columns
-                    .iter()
-                    .zip(positions)
-                    .map(|(col, &i)| row.order_col_value(i, col))
-                    .collect::<Result<_, _>>()?,
-            );
+    let keyed = match path {
+        Path::Rows | Path::Ids => 1,
+        Path::Index(at) => runtime
+            .def
+            .indexes
+            .iter()
+            .find(|held| held.name == runtime.layout.indexes[at].name)
+            .map_or(0, |held| held.keys().len()),
+    };
+    if bounds.len() > keyed {
+        return Err(StorageError::Unsatisfiable(
+            "more bounds than indexed columns".to_owned(),
+        ));
+    }
+    let mut ranged = false;
+    for bound in bounds {
+        if ranged {
+            return Err(StorageError::Unsatisfiable(
+                "bound follows a range bound".to_owned(),
+            ));
         }
-        if self.count < self.page_size {
-            match self.projection {
-                Projection::Docs => {
-                    let id = row.text_ref(0)?.to_owned();
-                    let mut stored = String::new();
-                    row.append_doc(&mut stored)?;
-                    self.docs.push((id, stored));
-                }
-                Projection::Keys => {
-                    if self.count > 0 {
-                        self.ids.push(',');
-                        self.cts.push(',');
-                    }
-                    crate::row::append_json_string(&mut self.ids, row.text_ref(0)?);
-                    crate::row::append_f64(&mut self.cts, row.real(1)?)?;
-                }
+        match bound {
+            Bound::Eq { value } => scan.equal.push(value.clone()),
+            Bound::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => {
+                ranged = true;
+                scan.lower = lower.clone().map(|value| (value, *lower_inclusive));
+                scan.upper = upper.clone().map(|value| (value, *upper_inclusive));
             }
         }
-        self.count += 1;
-        Ok(())
     }
+    Ok((scan, None))
+}
+
+/// Whether `id` lies within an id bound.
+fn id_admits(bound: &Bound, id: &str) -> bool {
+    let id = ColValue::Text(id.to_owned()).encode_key();
+    match bound {
+        Bound::Eq { value } => value.encode_key() == id,
+        Bound::Range {
+            lower,
+            lower_inclusive,
+            upper,
+            upper_inclusive,
+        } => {
+            lower.as_ref().is_none_or(|lower| {
+                let lower = lower.encode_key();
+                if *lower_inclusive {
+                    id >= lower
+                } else {
+                    id > lower
+                }
+            }) && upper.as_ref().is_none_or(|upper| {
+                let upper = upper.encode_key();
+                if *upper_inclusive {
+                    id <= upper
+                } else {
+                    id < upper
+                }
+            })
+        }
+    }
+}
+
+/// The documents `scan` finds, up to `limit`, with their bodies when `bodies`.
+pub(super) fn doc_scan_run(
+    txn: &Txn<'_>,
+    runtime: &TableRuntime,
+    mut scan: Scan,
+    filter: Option<&[Bound]>,
+    limit: usize,
+    bodies: bool,
+) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+    scan.limit = if filter.is_some() { usize::MAX } else { limit };
+    let identity = txn.identity_key.read();
+    let mut hits = txn.driver.keys(|keys| {
+        keys.documents(&runtime.def.name, &identity, &runtime.layout)
+            .scan(&runtime.def, &scan, bodies)
+    })?;
+    if let Some(bounds) = filter {
+        hits.retain(|(hit, _)| bounds.iter().all(|bound| id_admits(bound, &hit.id)));
+        hits.truncate(limit);
+    }
+    Ok(hits)
 }
 
 // A restore carries the checkpoint it reinstates; the hash proves the bytes are the ones it named.
@@ -304,7 +325,8 @@ impl Txn<'_> {
         spec: &ReadSpec,
         projection: Projection,
     ) -> Result<Page, StorageError> {
-        let table = self.store().def(&spec.table)?;
+        let runtime = self.store().runtime(&spec.table)?;
+        let table = &runtime.def;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
         if page_size == 0 || page_size > READ_CAP {
             return Err(StorageError::Unsatisfiable(format!(
@@ -322,50 +344,63 @@ impl Txn<'_> {
             (None, Some(key)) => Some(key.clone()),
             (None, None) => None,
         };
-        let resume = cursor_values.is_some();
-        let plan = self.store().plan(
-            sql::documents::read_page_key(spec, projection, resume),
-            || sql::documents::compile_page_read(spec, &table, projection, resume),
+        let (mut scan, filter) = doc_scan(
+            &runtime,
+            spec.index.as_deref(),
+            spec.bounds.as_deref().unwrap_or(&[]),
+            spec.order == crate::types::Order::Desc,
         )?;
-        let positions = key_positions(&plan.columns, projection);
-        let mut params = vec![text_value(self.identity_key)];
-        params.extend(sql::documents::read_page_params(
-            spec,
-            &table,
-            cursor_values.as_deref(),
-            page_size,
-        )?);
-        let mut scan = PageScan::new(projection, page_size);
-        self.driver.run_rows(&plan.query, params, |row| {
-            scan.row(row, &plan.columns, &positions)
-        })?;
-        let ids = scan
-            .docs
-            .iter()
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        let text = match projection {
-            Projection::Docs => {
-                let fields = page_merge_fields(&table, spec.merge.as_deref());
-                let rows = self.materialize_merge_rows_fields(
-                    &table,
-                    &fields,
-                    &scan.docs,
-                    super::dirty::Reader::Caller,
-                )?;
-                format!("[{}]", rows.join(","))
-            }
-            Projection::Keys => format!("{{\"ids\":{}],\"cts\":{}]}}", scan.ids, scan.cts),
-        };
-        let cursor = if scan.count > page_size {
-            let keys = scan.last_keys.ok_or(StorageError::Decode {
-                expected: "cursor key values",
-                index: 0,
-                got: "missing last page row".to_owned(),
-            })?;
-            Some(sql::documents::encode_cursor(&shape, &keys))
+        scan.after = cursor_values;
+        let hits = doc_scan_run(
+            self,
+            &runtime,
+            scan,
+            filter.as_deref(),
+            page_size + 1,
+            projection == Projection::Docs,
+        )?;
+        let more = hits.len() > page_size;
+        let cursor = if more {
+            let (last, _) = &hits[page_size - 1];
+            Some(sql::documents::encode_cursor(&shape, &last.columns))
         } else {
             None
+        };
+        let kept = &hits[..hits.len().min(page_size)];
+        let (text, ids) = match projection {
+            Projection::Docs => {
+                let mut docs = Vec::with_capacity(kept.len());
+                for (hit, doc) in kept {
+                    let doc = doc.as_ref().ok_or_else(|| {
+                        StorageError::Unsatisfiable("a page read without its documents".to_owned())
+                    })?;
+                    let mut stored = String::new();
+                    crate::row::append_doc(&mut stored, &hit.id, hit.creation_time, &doc.data)?;
+                    docs.push((hit.id.clone(), stored));
+                }
+                let ids = docs.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+                let fields = page_merge_fields(table, spec.merge.as_deref());
+                let rows = self.materialize_merge_rows_fields(
+                    table,
+                    &fields,
+                    &docs,
+                    super::dirty::Reader::Caller,
+                )?;
+                (format!("[{}]", rows.join(",")), ids)
+            }
+            Projection::Keys => {
+                let mut ids = String::from("[");
+                let mut cts = String::from("[");
+                for (at, (hit, _)) in kept.iter().enumerate() {
+                    if at > 0 {
+                        ids.push(',');
+                        cts.push(',');
+                    }
+                    crate::row::append_json_string(&mut ids, &hit.id);
+                    crate::row::append_f64(&mut cts, hit.creation_time)?;
+                }
+                (format!("{{\"ids\":{ids}],\"cts\":{cts}]}}"), Vec::new())
+            }
         };
         Ok(Page {
             text,
@@ -441,29 +476,48 @@ impl Txn<'_> {
         Ok(versions)
     }
 
+    /// Runs `work` on `table`'s documents in this store's identity partition.
+    pub(super) fn documents<T>(
+        &self,
+        table: &TableRuntime,
+        work: impl FnOnce(&mut Documents<'_, '_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let identity = self.identity_key.read();
+        let mut work = Some(work);
+        let mut out = None;
+        self.documents_run(table, &identity, &mut |documents| {
+            if let Some(work) = work.take() {
+                out = Some(work(documents)?);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| StorageError::Unsatisfiable("document work did not run".to_owned()))
+    }
+
+    fn documents_run(
+        &self,
+        table: &TableRuntime,
+        identity: &str,
+        work: &mut dyn FnMut(&mut Documents<'_, '_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.driver
+            .keys(|keys| work(&mut keys.documents(&table.def.name, identity, &table.layout)))
+    }
+
     pub(super) fn doc_data_read(
         &self,
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
         let table = self.store().runtime(table)?;
-        self.driver.run_row(
-            &table.read_sql,
-            vec![text_value(self.identity_key), text_value(id)],
-            |row| row.text(2),
-        )
+        Ok(self
+            .documents(&table, |documents| documents.read(id))?
+            .map(|doc| doc.data))
     }
 
     pub(super) fn doc_has(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         let table = self.store().runtime(table)?;
-        Ok(self
-            .driver
-            .run_row(
-                &table.read_sql,
-                vec![text_value(self.identity_key), text_value(id)],
-                |_| Ok(()),
-            )?
-            .is_some())
+        self.documents(&table, |documents| documents.has(id))
     }
 
     pub(super) fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
@@ -479,12 +533,14 @@ impl Txn<'_> {
     ) -> Result<Option<String>, StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
-        let params = vec![text_value(self.identity_key), text_value(id)];
-        let stored = self.driver.run_row(&table.read_sql, params, |row| {
-            let mut text = String::new();
-            row.append_doc(&mut text)?;
-            Ok(text)
-        })?;
+        let stored = self
+            .documents(&table, |documents| documents.read(id))?
+            .map(|doc| {
+                let mut text = String::new();
+                crate::row::append_doc(&mut text, id, doc.creation_time, &doc.data)?;
+                Ok::<_, StorageError>(text)
+            })
+            .transpose()?;
         let selected = page_merge_fields(&table.def, fields);
         stored
             .as_deref()
@@ -1070,12 +1126,19 @@ impl Txn<'_> {
                 continue;
             }
             if stored.is_none() {
-                let params = vec![text_value(self.identity_key), text_value(&doc_write.id)];
-                let row = self.driver.run_row(&table.read_sql, params, |row| {
-                    let mut text = String::new();
-                    row.append_doc(&mut text)?;
-                    Ok(text)
-                })?;
+                let row = self
+                    .documents(table, |documents| documents.read(&doc_write.id))?
+                    .map(|doc| {
+                        let mut text = String::new();
+                        crate::row::append_doc(
+                            &mut text,
+                            &doc_write.id,
+                            doc.creation_time,
+                            &doc.data,
+                        )?;
+                        Ok::<_, StorageError>(text)
+                    })
+                    .transpose()?;
                 stored = Some(row.as_deref().map(parse_json_row).transpose()?);
             }
             if let Some(value) = stored
@@ -1114,15 +1177,9 @@ impl Txn<'_> {
             })?;
         }
         if data_only {
-            self.driver.execute(
-                &table.update_data_sql,
-                [
-                    text_value(data),
-                    text_value(self.identity_key),
-                    text_value(&doc_write.id),
-                ],
-            )?;
-            if self.driver.changes() == 0 {
+            if !self.documents(table, |documents| {
+                documents.update_data(&doc_write.id, data)
+            })? {
                 return Err(StorageError::Unsatisfiable(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id
@@ -1130,14 +1187,13 @@ impl Txn<'_> {
             }
             return Ok(());
         }
-        let mut params = Vec::with_capacity(4 + table.def.columns.len());
-        params.push(text_value(&doc_write.id));
-        params.push(text_value(self.identity_key));
         self.creation_time_note(doc_write.creation_time);
-        params.push(Value::from_f64(doc_write.creation_time));
-        params.push(text_value(data));
-        params.extend(table.key_params(&doc_write.cols));
-        self.driver.execute(&table.doc_write_sql, params)
+        let doc = Doc {
+            creation_time: doc_write.creation_time,
+            data,
+            cols: table.key_cols(&doc_write.cols),
+        };
+        self.documents(table, |documents| documents.write(&doc_write.id, &doc))
     }
 
     pub(super) fn write_delete(
@@ -1149,9 +1205,6 @@ impl Txn<'_> {
         for field in &table.def.merge_fields {
             self.merge_row_deleted_write(&FieldAt::new(&delete.table, &delete.id, &field.field))?;
         }
-        self.driver.execute(
-            &table.delete_sql,
-            [text_value(self.identity_key), text_value(&delete.id)],
-        )
+        self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
 }

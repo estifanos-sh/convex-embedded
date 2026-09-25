@@ -15,7 +15,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::row::Row;
 use crate::sql;
-use crate::sql::documents::{Projection, ReadPlan};
+use crate::sql::documents::Projection;
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
@@ -238,7 +238,6 @@ pub struct EmbeddedStore {
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
-    plans: Guarded<FxHashMap<String, Arc<ReadPlan>>>,
     clock: Guarded<Clock>,
     creation_time_pending: Guarded<f64>,
     commit_seq_pending: Guarded<i64>,

@@ -60,7 +60,6 @@ impl Txn<'_> {
         let manifest = serde_json::to_string(&base_schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.replace_store(&base_schema, &signature, &manifest, existing_tables)?;
-        self.validate_physical_schema(&base_schema)?;
         self.activate_schema(&base_schema)?;
         Ok(base_schema)
     }
@@ -208,7 +207,6 @@ impl Txn<'_> {
         let written = (|| -> Result<(), StorageError> {
             self.driver.generation_write(candidate_generation);
             self.create_system_schema()?;
-            self.create_doc_schema(schema)?;
             self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
             self.write_meta(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
             self.write_bootstrap(
@@ -320,8 +318,8 @@ impl Txn<'_> {
             .collect();
         self.driver.generation_write(generation);
         let highs = self
-            .validate_physical_schema(schema)
-            .and_then(|()| Ok((self.commit_seq_high()?, self.creation_time_high()?)));
+            .commit_seq_high()
+            .and_then(|seq| Ok((seq, self.creation_time_high()?)));
         self.driver.generation_write(previous_generation);
         let (candidate_max_commit_seq, candidate_high) = highs?;
 
@@ -340,7 +338,6 @@ impl Txn<'_> {
         );
         cutover?;
         self.driver.generation_write(generation);
-        self.store().plans.lock().clear();
         self.store()
             .reset_commit_seq_cache(candidate_max_commit_seq);
         self.store().clock.lock().observe(candidate_high);

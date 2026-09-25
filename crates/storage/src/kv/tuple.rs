@@ -1,4 +1,4 @@
-//! An order-preserving, self-delimiting encoding of value tuples, as in FoundationDB's tuple
+//! An order-preserving, self-delimiting encoding of value tuples, as in `FoundationDB`'s tuple
 //! layer: two encoded tuples compare bytewise as their values compare column by column, in
 //! SQLite's cross-type order (NULL, then numbers, then text, then blobs). Text and blobs escape
 //! `00` as `00 FF` and end with `00`; an integer is big-endian with its sign bit flipped; a float

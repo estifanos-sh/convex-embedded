@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use turso_core::{Numeric, Value};
 
 use crate::error::StorageError;
-use crate::types::{ColValue, RevLifecycle};
+use crate::types::RevLifecycle;
 
 /// One result row, decoded cell by cell by the type its statement promised.
 #[derive(Clone, Copy)]
@@ -82,25 +82,6 @@ impl<'a> Row<'a> {
         }
     }
 
-    /// An order column: the built-in columns are stored as themselves, every extracted column as
-    /// its order-preserving key.
-    pub(crate) fn order_col_value(self, index: usize, col: &str) -> Result<ColValue, StorageError> {
-        if col == "creation_time_ms" || col == "id" {
-            return match self.value(index) {
-                Value::Null => Ok(ColValue::Null),
-                Value::Numeric(Numeric::Integer(int)) => Ok(ColValue::Integer(*int)),
-                Value::Numeric(Numeric::Float(real)) => Ok(ColValue::Real(f64::from(*real))),
-                Value::Text(text) => Ok(ColValue::Text(text.as_str().to_owned())),
-                _ => Err(self.mismatch("column value", index)),
-            };
-        }
-        ColValue::decode_key(self.blob(index)?).ok_or(StorageError::Decode {
-            expected: "order key",
-            index,
-            got: "undecodable order key".to_owned(),
-        })
-    }
-
     /// A revision lifecycle spread over seven columns starting at `index`.
     pub(crate) fn rev_lifecycle(self, index: usize) -> Result<RevLifecycle, StorageError> {
         let lifecycle_text = self.text(index)?;
@@ -118,12 +99,6 @@ impl<'a> Row<'a> {
             index,
             got: lifecycle_text,
         })
-    }
-
-    /// Appends the row's document — id, creation time, then the stored data body — as one JSON
-    /// object.
-    pub(crate) fn append_doc(self, buf: &mut String) -> Result<(), StorageError> {
-        append_doc(buf, self.text_ref(0)?, self.real(1)?, self.text_ref(2)?)
     }
 }
 

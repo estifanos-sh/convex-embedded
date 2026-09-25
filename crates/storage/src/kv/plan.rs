@@ -3,15 +3,13 @@
 
 use turso_core::{Numeric, Value};
 
-use super::exec::{Direction, Edge, Exec};
-use super::sql::compare;
+use super::exec::Exec;
 use crate::error::StorageError;
-use crate::sql::documents::{Edges, Scan};
-use crate::sql::{Built, Plan, PlanRef};
+use crate::sql::{Plan, PlanRef};
 
 pub(crate) fn run(
     exec: &mut Exec<'_>,
-    plan: PlanRef<'_>,
+    plan: PlanRef,
     params: &[Value],
 ) -> Result<(), StorageError> {
     match plan {
@@ -49,19 +47,6 @@ pub(crate) fn run(
             Ok(())
         }
         PlanRef::Plan(Plan::ReadUnresolvedPageAttempt) => unresolved_page_attempt(exec, params),
-        PlanRef::Built(Built::Page(scan)) => {
-            for row in documents(exec, scan, params)? {
-                exec.emit(row);
-            }
-            Ok(())
-        }
-        PlanRef::Built(Built::Count(scan)) => {
-            let count = documents(exec, scan, params)?.len();
-            exec.emit(vec![Value::from_i64(
-                i64::try_from(count).unwrap_or(i64::MAX),
-            )]);
-            Ok(())
-        }
     }
 }
 
@@ -135,7 +120,7 @@ fn unreachable_payloads(exec: &mut Exec<'_>, limit: usize) -> Result<Vec<Value>,
             None => exec.sql("SELECT hash FROM __embedded_origin_payload LIMIT 256", &[])?,
             Some(hash) => exec.sql(
                 "SELECT hash FROM __embedded_origin_payload WHERE hash > ? LIMIT 256",
-                &[hash.clone()],
+                std::slice::from_ref(hash),
             )?,
         };
         let full = page.len() == 256;
@@ -145,7 +130,7 @@ fn unreachable_payloads(exec: &mut Exec<'_>, limit: usize) -> Result<Vec<Value>,
             };
             let reachable = exec.sql(
                 "SELECT 1 FROM __embedded_origin_payload_reachable WHERE hash = ?",
-                &[hash.clone()],
+                std::slice::from_ref(&hash),
             )?;
             if reachable.is_empty() && out.len() < limit {
                 out.push(hash.clone());
@@ -165,7 +150,7 @@ fn unresolved_page_attempt(exec: &mut Exec<'_>, params: &[Value]) -> Result<(), 
     let attempts = exec.sql(
         "SELECT subscription, page_id, previous_page_id, opened_by, ready_to_repull FROM \
          __embedded_remote_page_attempts WHERE identity_key = ? ORDER BY subscription",
-        &[identity.clone()],
+        std::slice::from_ref(&identity),
     )?;
     for attempt in attempts {
         let receipt = exec.sql(
@@ -212,162 +197,4 @@ fn dirty_head_from_projection(exec: &mut Exec<'_>, params: &[Value]) -> Result<(
         &row,
     )?;
     Ok(())
-}
-
-/// A document scan: parameters are the identity, each bound's values, the cursor's order
-/// values as the SQL binds them (the first once for the seek, then each twice but the last), and
-/// the limit. A key that orders the documents as the scan asks reads just the page; a table with
-/// no such key is read whole and sorted.
-fn documents(
-    exec: &mut Exec<'_>,
-    scan: &Scan,
-    params: &[Value],
-) -> Result<Vec<Vec<Value>>, StorageError> {
-    let shape = exec.table(&scan.table)?;
-    let index = match &scan.index {
-        None => None,
-        Some(name) => {
-            let name = exec.physical(name);
-            Some(
-                shape
-                    .indexes
-                    .iter()
-                    .position(|held| held.name.eq_ignore_ascii_case(&name))
-                    .ok_or_else(|| StorageError::Unsatisfiable(format!("no index {name}")))?,
-            )
-        }
-    };
-    let mut at = 0;
-    let mut next = || {
-        at += 1;
-        param(params, at - 1)
-    };
-    let mut prefix = vec![next()?];
-    let (mut lower, mut upper) = (None, None);
-    for bound in &scan.bounds {
-        match *bound {
-            Edges::Equal => prefix.push(next()?),
-            Edges::Range {
-                lower: low,
-                upper: high,
-            } => {
-                if let Some(inclusive) = low {
-                    lower = Some((next()?, inclusive));
-                }
-                if let Some(inclusive) = high {
-                    upper = Some((next()?, inclusive));
-                }
-            }
-        }
-    }
-    let edge = |bound: Option<(Value, bool)>| match bound {
-        None => Edge::Including(prefix.clone()),
-        Some((value, inclusive)) => {
-            let mut edge = prefix.clone();
-            edge.push(value);
-            if inclusive {
-                Edge::Including(edge)
-            } else {
-                Edge::Excluding(edge)
-            }
-        }
-    };
-    let (mut low, mut high) = (edge(lower), edge(upper));
-    let cursor = if scan.resume {
-        next()?;
-        let mut values = Vec::with_capacity(scan.columns.len());
-        for column in 0..scan.columns.len() {
-            values.push(next()?);
-            if column + 1 < scan.columns.len() {
-                next()?;
-            }
-        }
-        Some(values)
-    } else {
-        None
-    };
-    let limit = match next() {
-        Ok(Value::Numeric(Numeric::Integer(limit))) => usize::try_from(limit).unwrap_or(0),
-        Ok(_) | Err(_) if scan.outputs.is_empty() => usize::MAX,
-        _ => {
-            return Err(StorageError::Unsatisfiable(
-                "a page without a limit".to_owned(),
-            ))
-        }
-    };
-    let direction = if scan.descending {
-        Direction::Desc
-    } else {
-        Direction::Asc
-    };
-    let ordered = index.is_some() || scan.columns.first().is_some_and(|column| column == "id");
-    let rows = if ordered {
-        if let Some(cursor) = &cursor {
-            let key_columns = match index {
-                Some(index) => shape.indexes[index].columns.len() - 1,
-                None => shape.key.len() - 1,
-            };
-            let mut edge = vec![prefix[0].clone()];
-            edge.extend(cursor.iter().take(key_columns).cloned());
-            match direction {
-                Direction::Asc => low = Edge::Excluding(edge),
-                Direction::Desc => high = Edge::Excluding(edge),
-            }
-        }
-        if scan.outputs.is_empty() {
-            exec.scan_keys(&shape, index, &low, &high, direction, limit)?
-        } else {
-            exec.scan(&shape, index, &low, &high, direction, limit)?
-        }
-    } else {
-        let order = scan
-            .columns
-            .iter()
-            .map(|column| {
-                shape.column(column).ok_or_else(|| {
-                    StorageError::Unsatisfiable(format!("no column {column} on {}", shape.name))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let tuple = |row: &Vec<Value>| order.iter().map(|&at| row[at].clone()).collect::<Vec<_>>();
-        let lexical = |a: &[Value], b: &[Value]| {
-            a.iter()
-                .zip(b)
-                .map(|(a, b)| compare(a, b))
-                .find(|by| by.is_ne())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        };
-        let mut rows = exec.scan(&shape, None, &low, &high, Direction::Asc, usize::MAX)?;
-        rows.sort_by(|a, b| lexical(&tuple(a), &tuple(b)));
-        if direction == Direction::Desc {
-            rows.reverse();
-        }
-        if let Some(cursor) = &cursor {
-            rows.retain(|row| {
-                let by = lexical(&tuple(row), cursor);
-                match direction {
-                    Direction::Asc => by.is_gt(),
-                    Direction::Desc => by.is_lt(),
-                }
-            });
-        }
-        rows.truncate(limit);
-        rows
-    };
-    if scan.outputs.is_empty() {
-        return Ok(rows);
-    }
-    let outputs = scan
-        .outputs
-        .iter()
-        .map(|column| {
-            shape.column(column).ok_or_else(|| {
-                StorageError::Unsatisfiable(format!("no column {column} on {}", shape.name))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|row| outputs.iter().map(|&at| row[at].clone()).collect())
-        .collect())
 }

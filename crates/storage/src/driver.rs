@@ -7,7 +7,8 @@ use turso_core::Value;
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::kv::exec::{engine, Exec};
+use crate::keyspace::{engine, Keys};
+use crate::kv::exec::Exec;
 use crate::kv::shape::Shape;
 use crate::kv::sql::Statement;
 use crate::row::Row;
@@ -33,11 +34,11 @@ pub(crate) fn text_value(value: impl Into<String>) -> Value {
 /// a fold normally runs as its own job between commits rather than inside one.
 const FRAME: u64 = 2048;
 
-/// The store's statements over the log-structured engine: each runs its key-value plan inside
-/// the open transaction, or alone in one it commits at once.
 /// The file system a store opens over.
 pub(crate) use lsm::Io as Files;
 
+/// The store over the log-structured engine: typed work and statements run inside the open
+/// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
     open: Guarded<Open>,
@@ -208,6 +209,10 @@ impl Driver {
 
     /// Runs the statement's plan, then hands its rows to `on_row` with no lock held, so a
     /// caller may run other statements while it decodes.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "statements are copied constants, passed by value at every call"
+    )]
     pub(crate) fn run_rows_until<I>(
         &self,
         query: impl Query,
@@ -247,7 +252,7 @@ impl Driver {
                     Some(statement)
                 }
             }
-            _ => None,
+            PlanRef::Plan(_) => None,
         };
         match control.as_deref() {
             Some(Statement::Begin) => {
@@ -284,15 +289,14 @@ impl Driver {
             Some(statement) => statement.run(exec, params),
             None => crate::kv::plan::run(exec, plan, params),
         };
-        let (rows, changes) = match txn {
-            Some(open) => {
-                let mut exec = Exec::new(open, catalog, statements, generation);
-                let ran = run(&mut exec);
-                self.work.fetch_add(exec.work, Ordering::Relaxed);
-                ran?;
-                (exec.rows, exec.changes)
-            }
-            None => {
+        let (rows, changes) = if let Some(open) = txn {
+            let mut exec = Exec::new(open, catalog, statements, generation);
+            let ran = run(&mut exec);
+            self.work.fetch_add(exec.work, Ordering::Relaxed);
+            ran?;
+            (exec.rows, exec.changes)
+        } else {
+            {
                 let mut alone = self.engine.transaction();
                 let mut exec = Exec::new(&mut alone, catalog, statements, generation);
                 let ran = run(&mut exec);
@@ -310,6 +314,46 @@ impl Driver {
         };
         self.changes.store(changes, Ordering::Release);
         Ok(rows)
+    }
+
+    /// Runs `work` on the store's keyspaces in the open transaction, or in one committed when
+    /// it succeeds. `work` must not reach the driver again.
+    pub(crate) fn keys<T>(
+        &self,
+        work: impl FnOnce(&mut Keys<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut work = Some(work);
+        let mut out = None;
+        self.keys_run(&mut |keys| {
+            if let Some(work) = work.take() {
+                out = Some(work(keys)?);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| StorageError::Unsatisfiable("keyspace work did not run".to_owned()))
+    }
+
+    fn keys_run(
+        &self,
+        work: &mut dyn FnMut(&mut Keys<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        let generation = self.generation();
+        if let Some(txn) = &mut open.txn {
+            let mut keys = Keys::new(txn, generation);
+            let done = work(&mut keys);
+            self.work.fetch_add(keys.work, Ordering::Relaxed);
+            return done;
+        }
+        let mut alone = self.engine.transaction();
+        let mut keys = Keys::new(&mut alone, generation);
+        let done = work(&mut keys);
+        self.work.fetch_add(keys.work, Ordering::Relaxed);
+        done?;
+        alone
+            .commit(false)
+            .map_err(|error| self.failed(engine(error)))
     }
 
     pub(crate) fn run_row<T, I>(

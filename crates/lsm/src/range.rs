@@ -108,6 +108,10 @@ impl<V: Clone> Layer<V> {
 
     /// What the layer holds for `key`: `Some(None)` when it deletes it, `None` when it says
     /// nothing.
+    #[expect(
+        clippy::option_option,
+        reason = "a layer that deletes a key and one that says nothing of it differ"
+    )]
     pub(crate) fn read(&self, key: &[u8]) -> Option<Option<V>> {
         if let Some(value) = self.points.get(key) {
             return Some(value.clone());

@@ -1,5 +1,5 @@
 use crate::row::Row;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use super::CommitOptions;
@@ -1197,20 +1197,6 @@ impl TableDef {
             )));
         }
         Ok(data)
-    }
-
-    /// The physical indexes this table's layout declares, by lowercase name.
-    pub(crate) fn physical_indexes(&self) -> FxHashMap<String, Vec<String>> {
-        let mut indexes = FxHashMap::default();
-        for index in &self.indexes {
-            if index.built_in() {
-                continue;
-            }
-            let mut physical = vec!["identity_key".to_owned()];
-            physical.extend(index.physical());
-            indexes.insert(index.name.to_ascii_lowercase(), physical);
-        }
-        indexes
     }
 }
 

@@ -8,6 +8,7 @@ use super::shape::{Filter, Index, Shape, ROWID_COLUMN};
 use super::sql::Statement;
 use super::tuple;
 use crate::error::StorageError;
+use crate::keyspace::engine;
 use crate::sql::bootstrap::generation_identifier;
 
 /// Entries one engine scan reads before a table scan resumes past them.
@@ -40,16 +41,6 @@ pub(crate) enum Edge {
 pub(crate) enum Direction {
     Asc,
     Desc,
-}
-
-pub(crate) fn engine(error: lsm::Error) -> StorageError {
-    match error {
-        lsm::Error::Indeterminate => {
-            StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
-        }
-        lsm::Error::Ended => StorageError::Ended,
-        other => StorageError::Engine(other),
-    }
 }
 
 impl<'t> Exec<'t> {
@@ -364,28 +355,6 @@ impl<'t> Exec<'t> {
         self.txn.delete(shape.row_key(key));
         self.changes += 1;
         Ok(Some(old))
-    }
-
-    /// Rows of `shape` in the order of `index` (the primary key for `None`) between the edges,
-    /// up to `limit`, each whole.
-    pub(crate) fn scan(
-        &mut self,
-        shape: &Shape,
-        index: Option<usize>,
-        lower: &Edge,
-        upper: &Edge,
-        direction: Direction,
-        limit: usize,
-    ) -> Result<Vec<Vec<Value>>, StorageError> {
-        let mut out = Vec::new();
-        if limit == 0 {
-            return Ok(out);
-        }
-        self.rows(shape, index, lower, upper, direction, |row| {
-            out.push(row);
-            Ok(out.len() < limit)
-        })?;
-        Ok(out)
     }
 
     /// Visits the rows of `shape` between the edges in the order of `index`, each whole, until

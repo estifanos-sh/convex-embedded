@@ -52,10 +52,6 @@ impl Migration<'_> {
             }
             let active_tables = txn.store().tables.lock().clone();
             txn.driver.generation_write(generation);
-            if let Err(error) = txn.create_doc_schema(schema) {
-                txn.driver.generation_write(active_generation);
-                return Err(error);
-            }
             if let Err(error) = txn.activate_schema(schema) {
                 txn.driver.generation_write(active_generation);
                 *txn.store().tables.lock() = active_tables;
@@ -304,6 +300,12 @@ impl DeletePhase<'_> {
                     records: usize::try_from(deleted).unwrap_or(usize::MAX),
                 });
             }
+            txn.atomic(|| {
+                txn.driver.keys(|keys| {
+                    keys.documents_drop_generation(generation);
+                    Ok(())
+                })
+            })?;
             let prefix = format!("g{generation}__");
             if let Some(table) = txn
                 .store()
@@ -555,7 +557,6 @@ impl Txn<'_> {
             ));
         }
         if active.has_same_candidate_identity(&target) && target_setup_hash == active_setup_hash {
-            self.validate_physical_schema(schema)?;
             self.activate_schema(schema)?;
             return Ok(source.candidate(active_generation));
         }

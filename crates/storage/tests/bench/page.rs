@@ -150,7 +150,7 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
 
 mod rows {
     use sha2::{Digest, Sha256};
-    use storage::EmbeddedStore;
+    use storage::{EmbeddedStore, ReadSpec, StoreSchema};
     use turso_core::Value;
 
     /// JSON payloads are compared by content, and the origin journal's payload hash is left out:
@@ -212,8 +212,9 @@ mod rows {
     /// Every row of every table, sorted, as one digest: the physical outcome of a sequence of
     /// page writes, independent of the statements that produced it. The replica identity is
     /// drawn at random on open and the active contract names the layout; neither is an outcome.
-    pub(crate) fn digest(path: &std::path::Path) -> String {
+    pub(crate) fn digest(path: &std::path::Path, schema: &StoreSchema) -> String {
         let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
+        store.setup(schema).expect("setup");
         let mut tables = rows(
             &store,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -238,6 +239,38 @@ mod rows {
                     continue;
                 }
                 hash.update(line.join("\u{1f}").as_bytes());
+                hash.update(b"\n");
+            }
+        }
+        for table in &schema.tables {
+            let mut lines = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page = store
+                    .doc()
+                    .page()
+                    .read(&ReadSpec {
+                        table: table.name.clone(),
+                        cursor,
+                        ..ReadSpec::default()
+                    })
+                    .expect("documents");
+                let docs: serde_json::Value = serde_json::from_str(&page.text).expect("page");
+                for doc in docs.as_array().into_iter().flatten() {
+                    let mut line = String::new();
+                    canonical(doc, &mut line);
+                    lines.push(line);
+                }
+                cursor = page.cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            lines.sort();
+            hash.update(table.name.as_bytes());
+            hash.update(lines.len().to_string().as_bytes());
+            for line in lines {
+                hash.update(line.as_bytes());
                 hash.update(b"\n");
             }
         }
@@ -279,6 +312,6 @@ fn a_page_write_leaves_the_same_rows() {
     }
     store.wal().write().expect("checkpoint");
     drop(store);
-    let digest = rows::digest(&path);
+    let digest = rows::digest(&path, &schema());
     insta::assert_snapshot!("page_write_rows_digest", digest);
 }

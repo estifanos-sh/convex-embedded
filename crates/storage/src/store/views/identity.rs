@@ -1,6 +1,6 @@
 use super::scoped;
 use crate::store::{
-    commit_seq_key, sql, text_value, Clock, Ident, OriginKind, StorageError, IDENTITY_STATE_META,
+    commit_seq_key, sql, text_value, Clock, OriginKind, StorageError, IDENTITY_STATE_META,
 };
 
 scoped! { Identity }
@@ -97,13 +97,12 @@ impl Identity<'_> {
             txn.driver
                 .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
             txn.atomic(|| {
-                let names: Vec<String> = txn.store().tables.lock().keys().cloned().collect();
-                for name in names {
-                    debug_assert!(Ident::decode(&name).is_ok());
-                    txn.driver.execute(
-                        &sql::documents::clear_docs(&name),
-                        vec![text_value(txn.identity_key)],
-                    )?;
+                let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
+                for table in tables {
+                    txn.documents(&table, |documents| {
+                        documents.clear();
+                        Ok(())
+                    })?;
                 }
                 for sql in [
                     sql::bootstrap::CLEAR_ORIGIN,

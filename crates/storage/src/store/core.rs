@@ -3,10 +3,9 @@ use super::documents::TableRuntime;
 use super::owner_lease;
 use super::{
     contract_matches_current_layout, sql, text_value, Arc, Clock, CommitResult, Driver,
-    EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan, StorageError,
-    StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE,
-    IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
-    STORE_META_IDENTITY,
+    EmbeddedStore, FxHashMap, Guarded, Ordering, StorageError, StoreContract, StoreSchema,
+    TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
+    NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
 fn path_lock(path: &str) -> Arc<Guarded<()>> {
@@ -81,7 +80,6 @@ impl EmbeddedStore {
             #[cfg(not(target_arch = "wasm32"))]
             owner_lease: Guarded::new(owner_lease),
             tables: Guarded::new(FxHashMap::default()),
-            plans: Guarded::new(FxHashMap::default()),
             clock: Guarded::new(Clock::new()),
             creation_time_pending: Guarded::new(0.0),
             commit_seq_pending: Guarded::new(0),
@@ -187,7 +185,6 @@ impl EmbeddedStore {
                     .to_owned(),
             ));
         }
-        txn.validate_physical_schema(schema)?;
         txn.activate_schema(schema)?;
         txn.replica_id()?;
         Ok(())
@@ -268,19 +265,6 @@ impl EmbeddedStore {
             .cloned()
             .ok_or_else(|| StorageError::InvalidIdent(table.to_owned()))
     }
-
-    pub(super) fn plan(
-        &self,
-        key: String,
-        build: impl FnOnce() -> Result<ReadPlan, StorageError>,
-    ) -> Result<Arc<ReadPlan>, StorageError> {
-        if let Some(plan) = self.plans.lock().get(&key) {
-            return Ok(plan.clone());
-        }
-        let plan = Arc::new(build()?);
-        self.plans.lock().insert(key, plan.clone());
-        Ok(plan)
-    }
 }
 
 impl Txn<'_> {
@@ -357,6 +341,10 @@ impl Txn<'_> {
                 self.driver
                     .execute(&sql::documents::drop_table(table), Vec::new())?;
             }
+            self.driver.keys(|keys| {
+                keys.documents_drop_all();
+                Ok(())
+            })?;
             self.driver
                 .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
             self.driver
@@ -366,7 +354,6 @@ impl Txn<'_> {
             self.write_bootstrap(sql::bootstrap::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
             self.create_system_schema()?;
-            self.create_doc_schema(schema)?;
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature)?;
             self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
             self.write_bootstrap(sql::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
@@ -568,13 +555,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn create_doc_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        for table in &schema.tables {
-            self.create_doc_table(table)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn reset_candidate_projection(
         &self,
         schema: &StoreSchema,
@@ -589,8 +569,11 @@ impl Txn<'_> {
                     .execute(&sql::documents::drop_table(&table), Vec::new())?;
             }
         }
+        self.driver.keys(|keys| {
+            keys.documents_drop_generation(generation);
+            Ok(())
+        })?;
         self.create_system_schema()?;
-        self.create_doc_schema(schema)?;
         let manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
@@ -611,25 +594,6 @@ impl Txn<'_> {
         )
     }
 
-    pub(super) fn create_doc_table(&self, table: &TableDef) -> Result<(), StorageError> {
-        self.driver
-            .execute(&sql::documents::create_doc_table(table), Vec::new())?;
-        self.write_doc_indexes(table)
-    }
-
-    pub(super) fn write_doc_indexes(&self, table: &TableDef) -> Result<(), StorageError> {
-        for index in &table.indexes {
-            if index.built_in() {
-                continue;
-            }
-            self.driver.execute(
-                &sql::documents::create_doc_index(&table.name, &index.name, &index.physical())?,
-                Vec::new(),
-            )?;
-        }
-        Ok(())
-    }
-
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         self.store().reset_commit_seq_cache(self.commit_seq_high()?);
 
@@ -644,94 +608,9 @@ impl Txn<'_> {
             })
             .collect();
         *self.store().tables.lock() = tables;
-        self.store().plans.lock().clear();
         let high = self.creation_time_high()?;
         self.store().clock.lock().observe(high);
         Ok(())
-    }
-
-    pub(super) fn validate_physical_schema(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<(), StorageError> {
-        for table in &schema.tables {
-            let columns = self.read_doc_columns(&table.name)?;
-            for expected in ["id", "identity_key", "creation_time_ms", "data"] {
-                if !columns.contains(expected) {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "the physical table for {} is missing column {expected}; the store was preserved",
-                        table.name
-                    )));
-                }
-            }
-            let mut expected = ["id", "identity_key", "creation_time_ms", "data"]
-                .into_iter()
-                .collect::<FxHashSet<_>>();
-            expected.extend(table.columns.iter().map(|column| column.name.as_str()));
-            if columns.iter().map(String::as_str).collect::<FxHashSet<_>>() != expected {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "the physical columns for {} do not match the active contract; the store was preserved",
-                    table.name
-                )));
-            }
-            if self.read_doc_indexes(table)? != table.physical_indexes() {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "the physical indexes for {} do not match the active contract; the store was preserved",
-                    table.name
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    fn read_doc_columns(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
-        let mut columns = FxHashSet::default();
-        self.driver.run_rows(
-            &sql::documents::read_doc_columns(table)?,
-            Vec::new(),
-            |row| {
-                columns.insert(row.text(1)?);
-                Ok(())
-            },
-        )?;
-        Ok(columns)
-    }
-
-    fn read_doc_indexes(
-        &self,
-        table: &TableDef,
-    ) -> Result<FxHashMap<String, Vec<String>>, StorageError> {
-        let prefix = sql::bootstrap::generation_identifier(
-            &format!("ix__{}__", table.name),
-            self.driver.generation(),
-        )
-        .to_ascii_lowercase();
-        let mut names = Vec::new();
-        self.driver.run_rows(
-            &sql::documents::read_doc_indexes(&table.name)?,
-            Vec::new(),
-            |row| {
-                let name = row.text(1)?.to_ascii_lowercase();
-                if let Some(index) = name.strip_prefix(&prefix) {
-                    names.push(index.to_owned());
-                }
-                Ok(())
-            },
-        )?;
-        let mut indexes = FxHashMap::default();
-        for name in names {
-            let mut columns = Vec::new();
-            self.driver.run_rows(
-                &sql::documents::read_doc_index_columns(&table.name, &name)?,
-                Vec::new(),
-                |row| {
-                    columns.push(row.text(2)?);
-                    Ok(())
-                },
-            )?;
-            indexes.insert(name, columns);
-        }
-        Ok(indexes)
     }
 
     pub(super) fn read_meta(&self, key: &str) -> Result<Option<String>, StorageError> {
@@ -923,22 +802,16 @@ impl Txn<'_> {
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
-        let names: Vec<String> = self.store().tables.lock().keys().cloned().collect();
+        let tables: Vec<Arc<TableRuntime>> = self.store().tables.lock().values().cloned().collect();
         let mut max = 0.0_f64;
-        for name in names {
-            debug_assert!(Ident::decode(&name).is_ok());
-            let sql = sql::documents::doc_watermark(&name);
-            let params = vec![text_value(self.identity_key)];
-            let m = self
-                .driver
-                .run_row(&sql, params, |row| match row.value(0) {
-                    Value::Null => Ok(None),
-                    _ => row.real(0).map(Some),
-                })?;
-            if let Some(Some(m)) = m {
-                if m > max {
-                    max = m;
-                }
+        for table in tables {
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method's receiver lifetimes are not general enough for a path"
+            )]
+            let high = self.documents(&table, |documents| documents.watermark())?;
+            if let Some(high) = high {
+                max = max.max(high);
             }
         }
         Ok(max)

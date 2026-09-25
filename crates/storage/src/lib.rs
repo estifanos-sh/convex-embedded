@@ -4,6 +4,7 @@ mod driver;
 mod error;
 mod field;
 mod guarded;
+mod keyspace;
 mod kv;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;

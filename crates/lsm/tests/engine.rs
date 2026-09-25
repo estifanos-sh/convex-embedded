@@ -104,17 +104,14 @@ struct Dir(std::path::PathBuf);
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::remove_dir_all(&self.0).ok();
     }
 }
 
 #[test]
 fn a_store_in_a_directory_reopens_to_what_it_committed_and_folded() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let dir = Dir(std::env::temp_dir().join(format!("lsm-fs-{stamp}")));
+    let stamp = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
+    let dir = Dir(std::env::temp_dir().join(format!("lsm-fs-{stamp:016x}")));
     let open = || Engine::open(Arc::new(FsIo::open(&dir.0).expect("dir")), "store").expect("open");
     let engine = open();
     let mut model = BTreeMap::new();
