@@ -72,6 +72,11 @@ class Build(Command):
             help="wasm only: the memory gates' artifact",
         )
         parser.add_argument(
+            "--names",
+            action="store_true",
+            help="wasm only: keep function names for a profiler (never packed)",
+        )
+        parser.add_argument(
             "--prepare",
             action="store_true",
             help=(
@@ -96,7 +101,7 @@ class Build(Command):
                 case Artifact.NATIVE:
                     build.native(args.features)
                 case Artifact.WASM:
-                    build.wasm(testkit=args.testkit)
+                    build.wasm(testkit=args.testkit, names=args.names)
                 case Artifact.MOBILE:
                     build.mobile(args.platform, prepare=args.prepare, dry_run=args.dry_run)
                 case Artifact.ALL:
@@ -173,10 +178,11 @@ class Build(Command):
         self.shell.say(f"Copied native artifact: {destination}")
         return destination
 
-    def wasm(self, *, testkit: bool = False) -> Path:
+    def wasm(self, *, testkit: bool = False, names: bool = False) -> Path:
         """Build the browser WASM artifact.
 
-        `testkit` adds the counting allocator, and its artifact is never packed.
+        `testkit` adds the counting allocator, and its artifact is never packed. `names` keeps the
+        function names a profiler shows, so that artifact is for profiling and is never packed.
         """
         output = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
         artifact = output / "index.wasm"
@@ -205,15 +211,18 @@ class Build(Command):
                     # panic_abort must be listed or the build fails with a duplicate lang item.
                     "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
                     "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
+                    **({"CARGO_PROFILE_RELEASE_WASM_STRIP": "none"} if names else {}),
                 },
             )
         # napi names the module for its WASI target and writes loader glue beside it; the package
         # ships only the module, loaded by its own worker.
-        built = output / "index.wasm32-wasi.wasm"
+        # napi writes a stripped module beside the linker's; only the latter keeps names.
+        built = output / ("index.wasm32-wasi.debug.wasm" if names else "index.wasm32-wasi.wasm")
         if not built.exists():
             raise FailureError(what="WASM build", detail=f"produced no {built}")
         built.replace(artifact)
         for glue in (
+            "index.wasm32-wasi.wasm",
             "index.wasm32-wasi.debug.wasm",
             "index.d.ts",
             "index.wasi.d.cts",
@@ -222,7 +231,7 @@ class Build(Command):
             "browser.js",
         ):
             (output / glue).unlink(missing_ok=True)
-        self.optimize(artifact)
+        self.optimize(artifact, names=names)
         pages = Wasm(artifact.read_bytes()).memory()
         (output / "memory.json").write_text(
             json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
@@ -230,7 +239,7 @@ class Build(Command):
         self.shell.say(f"Built WASM artifact: {artifact}")
         return artifact
 
-    def optimize(self, artifact: Path) -> None:
+    def optimize(self, artifact: Path, *, names: bool = False) -> None:
         wasm_opt = shutil.which(self.workspace.bin("wasm-opt"))
         if self.workspace.value("CONVEX_EMBEDDED_SKIP_WASM_OPT") == "1":
             self.shell.say("Skipping wasm-opt -Oz: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.")
@@ -246,8 +255,7 @@ class Build(Command):
         self.shell.run(
             wasm_opt,
             "-Oz",
-            "--strip-debug",
-            "--strip-dwarf",
+            *(("-g", "--strip-dwarf") if names else ("--strip-debug", "--strip-dwarf")),
             "--strip-producers",
             "--enable-threads",
             "--enable-bulk-memory",

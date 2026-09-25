@@ -1,0 +1,209 @@
+import { test } from "vitest";
+import { commands } from "vitest/browser";
+
+import { Linear, type Dataset, type Plan } from "./linear/data";
+import { FloorSubject } from "./linear/floor";
+import { IdbSubject } from "./linear/idb";
+import type { IoCount } from "./linear/probe";
+import { StoreSubject } from "./linear/store";
+import type { Subject } from "./linear/subject";
+
+declare module "vitest/browser" {
+  interface BrowserCommands {
+    linearTraceStart(path: string): Promise<boolean>;
+    linearTraceStop(): Promise<void>;
+    linearReportWrite(path: string, text: string): Promise<void>;
+  }
+}
+
+declare const __LINEAR_BENCH__: {
+  readonly browser: string;
+  readonly scales: readonly number[];
+  readonly operations: number;
+  readonly batch: number;
+  readonly subjects: readonly string[];
+  readonly out: string | null;
+  /** A directory to write one Chromium trace per measured workload into; timings then skew. */
+  readonly trace: string | null;
+};
+
+interface Row {
+  browser: string;
+  scale: number;
+  subject: string;
+  workload: string;
+  phase: "cold" | "warm" | "once";
+  ops: number;
+  ms: number;
+  io: IoCount | undefined;
+}
+
+const SEED = 20260924;
+const LIMIT = 50;
+const config = __LINEAR_BENCH__;
+const rows: Row[] = [];
+const run = crypto.randomUUID().slice(0, 8);
+
+test(
+  "Linear-shaped workloads on the embedded store, IndexedDB, and the raw OPFS floor",
+  async () => {
+    for (const scale of config.scales) {
+      const dataset = Linear.dataset(scale, SEED);
+      const plan = Linear.plan(dataset, config.operations);
+      for (const name of config.subjects) {
+        const subject = subjectNamed(name, scale);
+        try {
+          await measureSubject(subject, dataset, plan, scale);
+        } finally {
+          await subject.destroy();
+        }
+      }
+    }
+    const report = JSON.stringify({ browser: config.browser, seed: SEED, rows }, null, 2);
+    if (config.out !== null) {
+      await commands.linearReportWrite(`${config.out}.${config.browser}.json`, report);
+    }
+    console.info(`linear bench ${config.browser}\n${table(rows)}`);
+  },
+  6 * 60 * 60 * 1000,
+);
+
+function subjectNamed(name: string, scale: number): Subject {
+  const id = `linear-${scale}-${run}`;
+  switch (name) {
+    case "embedded":
+      return new StoreSubject(id);
+    case "indexeddb":
+      return new IdbSubject(id, "default");
+    case "opfs-floor":
+      return new FloorSubject(id);
+    default:
+      throw new Error(`unknown bench subject ${name}`);
+  }
+}
+
+async function measureSubject(
+  subject: Subject,
+  dataset: Dataset,
+  plan: Plan,
+  scale: number,
+): Promise<void> {
+  const record = async (
+    workload: string,
+    phase: Row["phase"],
+    ops: number,
+    work: () => Promise<unknown>,
+  ): Promise<void> => {
+    await subject.io();
+    const traced =
+      config.trace !== null &&
+      (await commands.linearTraceStart(
+        `${config.trace}/${config.browser}-${scale}-${subject.name}-${workload}-${phase}.json`,
+      ));
+    const started = performance.now();
+    await work();
+    const ms = performance.now() - started;
+    if (traced) await commands.linearTraceStop();
+    rows.push({
+      browser: config.browser,
+      scale,
+      subject: subject.name,
+      workload,
+      phase,
+      ops,
+      ms,
+      io: await subject.io(),
+    });
+    console.info(subject.name, scale, workload, phase, `${ms.toFixed(1)} ms`);
+  };
+  const size = await usage();
+  await subject.open();
+  const total =
+    dataset.issues.length +
+    dataset.labels.length +
+    dataset.issueLabels.length +
+    dataset.comments.length;
+  await record("load", "once", total, () => subject.load(dataset, config.batch));
+  await subject.close();
+  rows.push({
+    browser: config.browser,
+    scale,
+    subject: subject.name,
+    workload: "stored-bytes",
+    phase: "once",
+    ops: 0,
+    ms: (await subject.size()) ?? (await usage()) - size,
+    io: undefined,
+  });
+  const [team, state] = plan.lists[0]!;
+  const workloads: [string, number, () => Promise<unknown>][] = [
+    ["first-list", 1, () => subject.list(team, state, LIMIT)],
+    ["hydrate", dataset.issues.length, () => subject.hydrate()],
+    ["list", plan.lists.length, () => sequence(plan.lists, ([t, s]) => subject.list(t, s, LIMIT))],
+    ["filter", plan.filters.length, () => sequence(plan.filters, (l) => subject.byLabel(l, LIMIT))],
+    ["point", plan.points.length, () => sequence(plan.points, (p) => subject.get(p))],
+    ["detail", plan.details.length, () => sequence(plan.details, (p) => subject.detail(p))],
+  ];
+  for (const [workload, ops, work] of workloads) {
+    await record("open", "cold", 1, () => subject.open());
+    await record(workload, "cold", ops, work);
+    await record(workload, "warm", ops, work);
+    await subject.close();
+  }
+  await subject.open();
+  await record("write", "once", plan.writes.length, () =>
+    sequence(plan.writes, (p, index) => subject.update(p, index % 5, Date.now())),
+  );
+  await subject.close();
+  if (subject instanceof IdbSubject) {
+    for (const durability of ["strict", "relaxed"] as const) {
+      const variant = new IdbSubject(`linear-${scale}-${run}`, durability);
+      variant.keys(dataset);
+      await variant.open();
+      const started = performance.now();
+      await sequence(plan.writes, (p, index) => variant.update(p, index % 5, Date.now()));
+      rows.push({
+        browser: config.browser,
+        scale,
+        subject: variant.name,
+        workload: "write",
+        phase: "once",
+        ops: plan.writes.length,
+        ms: performance.now() - started,
+        io: undefined,
+      });
+      await variant.close();
+    }
+  }
+}
+
+async function sequence<T>(
+  items: readonly T[],
+  work: (item: T, index: number) => Promise<unknown>,
+): Promise<void> {
+  for (const [index, item] of items.entries()) await work(item, index);
+}
+
+async function usage(): Promise<number> {
+  return (await navigator.storage.estimate()).usage ?? 0;
+}
+
+function table(report: readonly Row[]): string {
+  return report
+    .map((row) =>
+      [
+        row.scale,
+        row.subject.padEnd(18),
+        row.workload.padEnd(12),
+        row.phase.padEnd(5),
+        String(row.ops).padStart(7),
+        row.workload === "stored-bytes"
+          ? `${(row.ms / 1024 / 1024).toFixed(1)} MiB`.padStart(12)
+          : `${row.ms.toFixed(1)} ms`.padStart(12),
+        row.io === undefined
+          ? ""
+          : `r ${row.io.reads}/${(row.io.readBytes / 1024).toFixed(0)}KiB/${row.io.readMs.toFixed(0)}ms w ${row.io.writes}/${(row.io.writeBytes / 1024).toFixed(0)}KiB/${row.io.writeMs.toFixed(0)}ms f ${row.io.flushes}/${row.io.flushMs.toFixed(0)}ms${row.io.wasmMs > 0 ? ` wasm ${row.io.wasmMs.toFixed(0)}ms` : ""}`,
+      ].join("  "),
+    )
+    .join("\n");
+}

@@ -1,0 +1,116 @@
+import { v, type GenericId } from "convex/values";
+
+import { local } from "../convex/embedded.generated";
+
+const issue = v.object({
+  key: v.string(),
+  team: v.string(),
+  state: v.string(),
+  assignee: v.string(),
+  priority: v.number(),
+  sortOrder: v.number(),
+  title: v.string(),
+  description: v.string(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+});
+
+export const insertIssues = local.mutation({
+  args: { rows: v.array(issue) },
+  handler: async (ctx, { rows }) => {
+    const ids: GenericId<"issues">[] = [];
+    for (const row of rows) ids.push(await ctx.db.insert("issues", row));
+    return ids;
+  },
+});
+
+export const insertLabels = local.mutation({
+  args: { rows: v.array(v.object({ key: v.string(), name: v.string(), color: v.string() })) },
+  handler: async (ctx, { rows }) => {
+    const ids: GenericId<"labels">[] = [];
+    for (const row of rows) ids.push(await ctx.db.insert("labels", row));
+    return ids;
+  },
+});
+
+export const insertIssueLabels = local.mutation({
+  args: { rows: v.array(v.object({ issue: v.id("issues"), label: v.id("labels") })) },
+  handler: async (ctx, { rows }) => {
+    for (const row of rows) await ctx.db.insert("issueLabels", row);
+    return null;
+  },
+});
+
+export const insertComments = local.mutation({
+  args: {
+    rows: v.array(
+      v.object({
+        issue: v.id("issues"),
+        author: v.string(),
+        body: v.string(),
+        createdAt: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, { rows }) => {
+    for (const row of rows) await ctx.db.insert("comments", row);
+    return null;
+  },
+});
+
+export const issuesPage = local.query({
+  args: { cursor: v.union(v.string(), v.null()), numItems: v.number() },
+  handler: (ctx, { cursor, numItems }) => ctx.db.query("issues").paginate({ cursor, numItems }),
+});
+
+export const list = local.query({
+  args: { team: v.string(), state: v.string(), limit: v.number() },
+  handler: (ctx, { team, state, limit }) =>
+    ctx.db
+      .query("issues")
+      .withIndex("by_team_state", (q) => q.eq("team", team).eq("state", state))
+      .take(limit),
+});
+
+export const byLabel = local.query({
+  args: { label: v.id("labels"), limit: v.number() },
+  handler: async (ctx, { label, limit }) => {
+    const links = await ctx.db
+      .query("issueLabels")
+      .withIndex("by_label", (q) => q.eq("label", label))
+      .take(limit);
+    return Promise.all(links.map((link) => ctx.db.get(link.issue)));
+  },
+});
+
+export const get = local.query({
+  args: { id: v.id("issues") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+export const detail = local.query({
+  args: { id: v.id("issues") },
+  handler: async (ctx, { id }) => {
+    const [row, links, comments] = await Promise.all([
+      ctx.db.get(id),
+      ctx.db
+        .query("issueLabels")
+        .withIndex("by_issue", (q) => q.eq("issue", id))
+        .collect(),
+      ctx.db
+        .query("comments")
+        .withIndex("by_issue", (q) => q.eq("issue", id))
+        .collect(),
+    ]);
+    const labels = await Promise.all(links.map((link) => ctx.db.get(link.label)));
+    return { issue: row, labels, comments };
+  },
+});
+
+export const update = local.mutation({
+  args: { id: v.id("issues"), priority: v.number(), updatedAt: v.number() },
+  handler: async (ctx, { id, priority, updatedAt }) => {
+    await ctx.db.patch(id, { priority, updatedAt });
+    return null;
+  },
+});

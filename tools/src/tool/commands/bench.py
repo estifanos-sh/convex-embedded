@@ -8,10 +8,14 @@ from typing import TYPE_CHECKING, override
 from tool.commands.build import Build
 from tool.core.command import Command
 from tool.core.error import InvalidError
+from tool.core.outcome import Outcome
 from tool.size.report import Sizes
+from tool.suite.vitest import Vitest
+from tool.trace.profile import Profile
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
+    from collections.abc import Sequence
 
 
 class Suite(StrEnum):
@@ -21,6 +25,7 @@ class Suite(StrEnum):
     FOLD_COST = "fold-cost"
     MERGE = "merge"
     ENGINE = "engine"
+    LINEAR = "linear"
 
 
 class Bench(Command):
@@ -30,7 +35,9 @@ class Bench(Command):
         "--warmups), causal settlement (causal: --rounds, --depths, --writers, --operations, "
         "--budget-ms, ...), the package size report (size: --out, --compare, --json, --no-cargo), "
         "the fold byte model (fold-cost: --full for 100k groups), the Rust merge smoke (merge), or "
-        "the TypeScript engine applying drawn histories of 5, 20 and 100 steps (engine)."
+        "the TypeScript engine applying drawn histories of 5, 20 and 100 steps (engine), or the "
+        "Linear-shaped storage workloads on the embedded store, IndexedDB and a raw OPFS floor in "
+        "each browser (linear: --scales, --operations, --batch, --subjects, --browsers, --out)."
     )
     # Each suite's flags, by destination, and the environment variable a value flag sets.
     FLAGS = MappingProxyType(
@@ -63,6 +70,17 @@ class Bench(Command):
             Suite.FOLD_COST: MappingProxyType({"full": "EMBEDDED_FOLD_COST_100K"}),
             Suite.MERGE: MappingProxyType({}),
             Suite.ENGINE: MappingProxyType({}),
+            Suite.LINEAR: MappingProxyType(
+                {
+                    "scales": "EMBEDDED_LINEAR_SCALES",
+                    "operations": "EMBEDDED_LINEAR_OPERATIONS",
+                    "batch": "EMBEDDED_LINEAR_BATCH",
+                    "subjects": "EMBEDDED_LINEAR_SUBJECTS",
+                    "out": "EMBEDDED_LINEAR_OUT",
+                    "trace": "EMBEDDED_LINEAR_TRACE",
+                    "browsers": "",
+                },
+            ),
         },
     )
     VALUES = (
@@ -70,16 +88,21 @@ class Bench(Command):
         ("--iterations", "run"),
         ("--layer", "run"),
         ("--warmups", "run"),
-        ("--out", "run, causal, size: where the report goes"),
+        ("--out", "run, causal, size, linear: where the report goes"),
         ("--depths", "causal"),
         ("--budget-ms", "causal"),
         ("--hard-limit-ms", "causal"),
-        ("--operations", "causal"),
+        ("--operations", "causal; linear: reads and writes per workload (default 200)"),
         ("--rounds", "causal"),
         ("--seed-batch", "causal"),
         ("--target-ms", "causal"),
         ("--timeout-ms", "causal"),
         ("--writers", "causal"),
+        ("--scales", "linear: issue counts, comma-separated (default 10000,100000)"),
+        ("--batch", "linear: rows per load transaction (default 500)"),
+        ("--subjects", "linear: embedded, indexeddb, opfs-floor (default all)"),
+        ("--browsers", "linear: chromium, webkit, firefox (default chromium,webkit)"),
+        ("--trace", "linear: a directory for one Chromium trace per workload"),
     )
     SWITCHES = (
         ("--smoke", "run: a quick pass"),
@@ -101,6 +124,7 @@ class Bench(Command):
         "0.05",
         "--noplot",
     )
+    TRACE_TOP = 25
     NODE_BENCH = (
         "--config",
         "tests/config/bench.ts",
@@ -162,6 +186,12 @@ class Bench(Command):
                     cwd=self.workspace.package,
                     env=env,
                 )
+            case Suite.LINEAR:
+                self.linear(
+                    env,
+                    (args.browsers or "chromium,webkit").split(","),
+                    names=args.trace is not None,
+                )
             case Suite.MERGE:
                 for crate, bench, *filters in self.MERGE_SMOKE:
                     self.shell.run(
@@ -207,6 +237,30 @@ class Bench(Command):
             cwd=workspace.package,
             env=env,
         )
+
+    def linear(self, flags: dict[str, str], browsers: Sequence[str], *, names: bool) -> None:
+        """Run the Linear-shaped storage bench in each browser over the packed WASM artifact.
+
+        A traced run builds the artifact with function names, so its profile can name them.
+        """
+        workspace = self.workspace
+        self.shell.run(workspace.vp, "pack", cwd=workspace.package)
+        Build(workspace, self.shell, self.output).wasm(names=names)
+        for variable in ("EMBEDDED_LINEAR_OUT", "EMBEDDED_LINEAR_TRACE"):
+            if path := flags.get(variable):
+                flags = {**flags, variable: str(Path(path).resolve())}
+        vitest = Vitest(workspace, self.shell)
+        outcome = Outcome()
+        for browser in browsers:
+            lane = f"linear-{browser}"
+            outcome += Vitest.evidenced(
+                lane,
+                vitest.run(lane, "--disableConsoleIntercept", env=flags),
+            )
+        outcome.raise_problems()
+        if trace := flags.get("EMBEDDED_LINEAR_TRACE"):
+            for path in sorted(Path(trace).glob("*.json")):
+                self.output.result(Profile.open(path).render(self.TRACE_TOP))
 
     def causal(self, flags: dict[str, str]) -> None:
         env = {**self.workspace.environment(), "EMBEDDED_BENCH_CAUSAL": "1", **flags}
