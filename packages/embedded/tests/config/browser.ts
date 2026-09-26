@@ -48,7 +48,7 @@ export const browserProject = {
       // few bytes of Rust state until the JS collector finalizes them.
       provider: playwright({ launchOptions: { args: ["--js-flags=--expose-gc"] } }) as never,
     },
-    fileParallelism: false,
+    fileParallelism: true,
     include: [
       "tests/browser/artifact.ts",
       "tests/browser/coordination.ts",

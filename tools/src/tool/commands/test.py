@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.commands.build import Build
 from tool.core.budget import Budget
@@ -57,6 +57,9 @@ class Test(Command):
     PLAIN = frozenset({Lane.SOAK, Lane.GAUNTLET, Lane.WAL_FENCE})
     SPECIAL = frozenset({Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.RUST})
     BROWSER = ("browser", "webkit", "paged-chromium", "paged-webkit")
+    # Lanes whose files are each minutes of single-threaded work take more of the budget, so they
+    # run more files at once instead of setting the whole validation's length.
+    SLOTS: ClassVar[dict[str, int]] = {"server": 3}
     # The browser lanes whose hosted tests skip when no deployment is on this revision's contract.
     HOSTED = frozenset({"browser", "webkit"})
 
@@ -89,8 +92,9 @@ class Test(Command):
                 received=received,
             )
         what = f"test {args.lane or 'default'}"
+        slots = self.SLOTS.get(str(args.lane), 1)
         with (
-            Budget.open(self.shell.env).acquire(self.shell, what) as leased,
+            Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
             Budget.open(leased.env).jobserver.acquire(leased) as built,
         ):
             test = Test(self.workspace, built, self.output)
@@ -135,7 +139,8 @@ class Test(Command):
                 "build",
             )
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
-        tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters)
+        slots = self.SLOTS.get(name, 1)
+        tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
         if name in self.PLAIN:
             failed = tally is None or tally.failed > 0
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())

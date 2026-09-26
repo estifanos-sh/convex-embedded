@@ -20,7 +20,13 @@ class Vitest:
         self.workspace = workspace
         self.shell = shell
 
-    def run(self, project: str, *extra: str, env: Env | None = None) -> Tally | None:
+    def run(
+        self,
+        project: str,
+        *extra: str,
+        env: Env | None = None,
+        slots: int = 1,
+    ) -> Tally | None:
         """Run one project; the tally is `None` when it wrote no report.
 
         The report is kept as `target/tool/vitest/<project>.json` in this checkout.
@@ -31,7 +37,7 @@ class Vitest:
         report = reports / f"{project}.{os.getpid()}.json"
         report.unlink(missing_ok=True)
         with (
-            Budget.open(self.shell.env).acquire(self.shell, what) as leased,
+            Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
             Dist.open(self.workspace).read(leased, what) as reading,
         ):
             sized = any("maxWorkers" in arg for arg in extra)
