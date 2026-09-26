@@ -1,0 +1,10 @@
+id: no-wall-time-assert-rust
+valid:
+  - assert!(elapsed <= 250, "reconnecting took {elapsed} ms");
+  - assert_eq!(timing.copy_steps, expected);
+  - eprintln!("elapsed={:?}", started.elapsed());
+invalid:
+  - assert!(started.elapsed() < Duration::from_millis(250));
+  - assert!(Instant::now() < deadline, "the idle worker must fold the log");
+  - debug_assert!(clock.elapsed().as_millis() <= 10);
+  - assert_eq!(started.elapsed().as_secs(), 0);

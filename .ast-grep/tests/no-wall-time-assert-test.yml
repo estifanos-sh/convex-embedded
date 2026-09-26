@@ -1,0 +1,40 @@
+id: no-wall-time-assert
+valid:
+  - expect(result.held).toBeGreaterThan(0);
+  - expect(carried.count).toBeLessThan(12);
+  - expect(items.length).toBeLessThanOrEqual(64);
+  - expect(sample.peakKiB - sample.initialKiB).toBeLessThanOrEqual(limit);
+  - expect(results.every((result) => result.rows > 0)).toBe(true);
+  - expect(result.coldMs).toBeDefined();
+  - await vi.waitFor(() => expect(checkpoints()).toBeGreaterThanOrEqual(2), 30_000);
+  - expect(Date.now).toBe(realNow);
+  - |
+    async () => {
+      const count = rows.length;
+      expect(count).toBeLessThan(12);
+    }
+invalid:
+  - expect(result.offlineHintMs).toBeLessThan(2_000);
+  - expect(result.conflictConnectedMs).toBeGreaterThanOrEqual(result.conflictStartingMs);
+  - expect(elapsed).toBeLessThan(30_000);
+  - expect(cold.ms).toBeLessThan(1_500);
+  - for (const ms of result.openMs) expect(ms).toBeLessThan(15_000);
+  - expect(results[0]!.coldMs, "1k cold candidate").toBeLessThan(5_000);
+  - expect(Date.now() - locallyDurableAt).toBeLessThan(10_000);
+  - expect(performance.now() - startedAt).not.toBeGreaterThan(100);
+  - expect(getTimerTime() - startedAt).toBeLessThan(100);
+  - expect(slow?.attributes?.waited_ms).toBeGreaterThanOrEqual(0);
+  - expect(results.every((result) => result.warmMs < 2_000), "warm reopen budget").toBe(true);
+  - expect(elapsed < 600).toBe(true);
+  - expect(stepDuration).toBeLessThanOrEqual(budget);
+  - expect(percentile(propagation, 0.5)).toBeLessThanOrEqual(PROPAGATION_P50_MS);
+  - |
+    async () => {
+      const bolded = Date.now() - boldAt;
+      expect(bolded).toBeLessThan(3_000);
+    }
+  - |
+    async () => {
+      const synced = performance.now() - started;
+      expect(synced, "synced").toBeLessThan(3_000);
+    }
