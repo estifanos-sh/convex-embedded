@@ -13,6 +13,7 @@
     "packages/embedded/src/component/file.ts",
     "packages/embedded/src/component/protocol.ts",
     "packages/embedded/src/component/rev.ts",
+    "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/schema.ts",
     "packages/embedded/src/devtools.ts",
     "packages/embedded/src/devtools/testing.ts",
@@ -33,6 +34,7 @@
     "packages/embedded/tests/surface/**/*.ts",
     "packages/embedded/tests/fixture/**/*.ts",
     "packages/embedded/tests/testkit/remote.ts",
+    "packages/embedded/tests/testkit/app.ts",
     "demos/browser/vite/tests/**/*.ts",
     "demos/app/convex/*.ts",
     "packages/embedded/src/expo.ts",
@@ -111,6 +113,7 @@
           "packages/embedded/src/component/merge.ts",
           "packages/embedded/src/component/merge/**",
           "packages/embedded/src/component/rev.ts",
+          "packages/embedded/src/component/rows.ts",
           "packages/embedded/src/component/file.ts",
           "packages/embedded/src/component/mutation.ts"
         ]

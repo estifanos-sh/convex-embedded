@@ -1,0 +1,87 @@
+import type { Infer } from "convex/values";
+
+import type { readValidator } from "../component/pages";
+
+import { fieldValue } from "../schema/field";
+import { IndexKey } from "./key";
+import type { Range } from "./range";
+
+export type Read = Infer<typeof readValidator>;
+
+/** The rows a paginated read returned, before projection, and how the read ended. */
+export interface Paged {
+  order: "asc" | "desc";
+  rows: readonly Record<string, unknown>[];
+  isDone: boolean;
+  filtered: boolean;
+}
+
+const EMPTY = new ArrayBuffer(0);
+const TOP = Uint8Array.of(0xff).buffer;
+
+/** The topics a replicated query's reads depend on, each once, in the order first read. */
+export class Reads {
+  readonly #reads = new Map<string, Read>();
+
+  constructor(private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>) {}
+
+  row(table: string, id: string): void {
+    this.#add({ topic: bytes(IndexKey.topic([table, null, id])), lo: EMPTY, hi: EMPTY });
+  }
+
+  /** A range read of `index` bounded by `range`, or the part of it a paginated read covered. */
+  range(table: string, index: string, range: Range, paged?: Paged): void {
+    const declared = this.indexes.get(table)?.get(index);
+    if (declared === undefined) throw new Error(`Unknown index ${table}.${index}.`);
+    const fields = declared.at(-1) === "_id" ? declared : [...declared, "_id"];
+    const length = range.equal.length;
+    const shape = { table, index, fields, length };
+    const topic = bytes(IndexKey.topic([table, index, ...range.equal]));
+    const lower = range.lower;
+    const upper = range.upper;
+    let lo = lower === undefined ? EMPTY : bytes(IndexKey.encode([lower.value]));
+    if (lower !== undefined && !lower.inclusive) lo = bytes(IndexKey.above(new Uint8Array(lo)));
+    let hi = upper === undefined ? TOP : bytes(IndexKey.encode([upper.value]));
+    if (upper !== undefined && upper.inclusive) hi = bytes(IndexKey.above(new Uint8Array(hi)));
+    if (paged === undefined) {
+      this.#add({ topic, lo, hi, shape });
+      return;
+    }
+    const last = paged.rows.at(-1);
+    const key =
+      last === undefined
+        ? undefined
+        : IndexKey.encode(fields.slice(length).map((field) => fieldValue(last, field)));
+    const done = paged.isDone || key === undefined;
+    const edge = done ? null : bytes(paged.order === "asc" ? key : IndexKey.below(key));
+    // A filter may have read past the last row it returned, up to where the next page starts;
+    // the page then covers the rest of the range, and its successor still starts at `edge`.
+    const far = done || paged.filtered ? undefined : edge;
+    const read =
+      paged.order === "asc"
+        ? { topic, lo, hi: far ?? hi, shape }
+        : { topic, lo: far ?? lo, hi, shape };
+    this.#add({ ...read, page: { order: paged.order, edge, rows: paged.rows.length } });
+  }
+
+  add(reads: readonly Read[]): void {
+    for (const read of reads) this.#add(read);
+  }
+
+  list(): Read[] {
+    return [...this.#reads.values()];
+  }
+
+  #add(read: Read): void {
+    const key = `${hex(read.topic)}:${hex(read.lo)}:${hex(read.hi)}${read.page ? ":page" : ""}`;
+    if (!this.#reads.has(key)) this.#reads.set(key, read);
+  }
+}
+
+function bytes(key: Uint8Array): ArrayBuffer {
+  return key.slice().buffer;
+}
+
+function hex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}

@@ -787,4 +787,76 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    rows: {
+      close: FunctionReference<
+        "mutation",
+        "internal",
+        { epoch: number; identity?: string; pageId: string; replicaId: string },
+        boolean,
+        Name
+      >;
+      read: FunctionReference<
+        "query",
+        "internal",
+        {
+          epoch: number;
+          identity?: string;
+          pageIds: Array<string>;
+          replicaId: string;
+        },
+        Array<{
+          _creationTime: number;
+          _id: string;
+          args: any;
+          cursor: string | null;
+          dirty: boolean;
+          edge?: ArrayBuffer | null;
+          endCursor: string | null;
+          epoch: number;
+          hi?: ArrayBuffer;
+          identity?: string;
+          lo?: ArrayBuffer;
+          members: Array<{ hash: string; id: string; table: string }>;
+          order?: "asc" | "desc";
+          query: string;
+          replicaId: string;
+        } | null>,
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          epoch: number;
+          identity?: string;
+          pages: Array<{
+            args: any;
+            cursor: string | null;
+            dirty: boolean;
+            edge?: ArrayBuffer | null;
+            endCursor: string | null;
+            hi?: ArrayBuffer;
+            holders: Array<{
+              hi: ArrayBuffer;
+              lo: ArrayBuffer;
+              topic: ArrayBuffer;
+            }>;
+            lo?: ArrayBuffer;
+            members: Array<{ hash: string; id: string; table: string }>;
+            order?: "asc" | "desc";
+            query: string;
+            shapes: Array<{
+              fields: Array<string>;
+              index: string;
+              length: number;
+              table: string;
+            }>;
+          }>;
+          replaces?: string;
+          replicaId: string;
+        },
+        Array<string>,
+        Name
+      >;
+    };
   };

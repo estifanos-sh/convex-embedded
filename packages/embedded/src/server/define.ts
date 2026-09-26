@@ -15,6 +15,7 @@ import type {
   ReplicatedDataModel,
   ServerDataModel,
 } from "../schema/define";
+import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
@@ -62,10 +63,14 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** The collaborative fields of each replicated table, by name. */
   readonly mergeFields: MergeFields;
   readonly placements: EmbeddedSchemaPlacements;
+  /** Each replicated table's indexes, by name, with the fields each orders by. */
+  readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
   readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
   readonly push: Push["mutation"];
+  /** The hosted endpoint a replica opens, re-runs and closes the pages it holds through. */
+  readonly page: Page["mutation"];
   /**
    * The hosted endpoint that hands a client an upload URL for one local blob. The blob was staged
    * by a replicated mutation the server replays with the same identity as every other push; the
@@ -104,6 +109,12 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.manifest = manifest;
     this.placements = schema.placements;
     this.tableNames = schema.placements.replicatedTables;
+    this.indexes = new Map(
+      schema.store.tables.map((table) => [
+        table.name,
+        new Map(table.indexes.map((index) => [index.name, index.fields])),
+      ]),
+    );
     this.mergeFields = new Map(
       Object.entries(schema.mergeFields).map(([table, fields]) => [
         table,
@@ -113,6 +124,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.replicated = new Replicated(this);
     this.pull = new Pull(this).query;
     this.push = new Push(this).mutation;
+    this.page = new Page(this).mutation;
     this.revisions = this.revisions.bind(this);
   }
 

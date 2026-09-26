@@ -1,6 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { pageValidator, shapeValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
   arenaValidator,
@@ -11,6 +12,31 @@ import {
 } from "./model";
 
 export default defineSchema({
+  /**
+   * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
+   * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
+   * its paginated read's coverage and the boundary its successor starts from.
+   */
+  pages: defineTable(pageValidator.fields).index("by_replicaid_and_dirty", ["replicaId", "dirty"]),
+
+  /** One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there. */
+  holders: defineTable({
+    topic: v.bytes(),
+    replicaId: v.string(),
+    lo: v.bytes(),
+    hi: v.bytes(),
+    pageId: v.id("pages"),
+  })
+    .index("by_topic_and_replicaid_and_lo", ["topic", "replicaId", "lo"])
+    .index("by_pageid", ["pageId"]),
+
+  /** Each index range shape some page reads; inserted once, never updated. */
+  shapes: defineTable(shapeValidator.fields).index("by_table_and_index_and_length", [
+    "table",
+    "index",
+    "length",
+  ]),
+
   mutations: defineTable({
     replicaId: v.string(),
     commitSeq: v.int64(),

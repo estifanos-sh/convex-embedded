@@ -16,6 +16,7 @@ import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/di
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { docField } from "../schema/document";
 import { ProjectedQuery } from "./hosted";
+import { Reads } from "./reads";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure, QueryRow } from "./query";
 import type { RevisionExpectation } from "./revision";
@@ -56,15 +57,19 @@ export class Capture implements HostedWriter {
    */
   private readonly rows = new Map<string, GenericDocument | null>();
   private hostedOnly = false;
+  /** What a captured query's reads depend on, for the pages that hold it. */
+  readonly reads: Reads | undefined;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
     private readonly installation: Embedded,
     private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly writes?: HostedWriter,
+    recording = false,
   ) {
     this.real = ctx.db;
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
+    this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
   get placements(): Embedded["placements"] {
@@ -89,6 +94,7 @@ export class Capture implements HostedWriter {
     const [table, id] = address.length === 2 ? address : this.address(address[0]);
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
+    this.reads?.row(table, id);
     return this.project(table, await this.row(table, id));
   }
 
@@ -242,6 +248,7 @@ export class Capture implements HostedWriter {
         assignFieldPath(materialized, field, value);
       }
       const visible = guardDisclosure(table, materialized, declared, fields);
+      this.reads?.row(table, row._id);
       if (this.writes === undefined) {
         this.captured.set(key, {
           table,

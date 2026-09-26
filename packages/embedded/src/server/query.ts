@@ -26,13 +26,17 @@ import { decodeCapability, type MergeFieldCapability } from "../schema/document"
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture, memberKey } from "./capture";
+import { readValidator } from "../component/pages";
+import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Embedded } from "./define";
 import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;
-const NESTED_TRANSACTION_LIMITS = {
+type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
+
+const NESTED_TRANSACTION_LIMITS: TransactionLimits = {
   bytesRead: 8 * 1_024 * 1_024,
   databaseQueries: 2_048,
   documentsRead: 2_048,
@@ -117,6 +121,7 @@ const transportResultValidator = v.union(
     installation: v.string(),
     result: v.any(),
     rows: v.array(trackedRowValidator),
+    reads: v.array(readValidator),
   }),
   v.object({
     embeddedResult: v.literal("ineligible"),
@@ -188,7 +193,13 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           return ineligible("foreign");
         }
         const provenance = transport?.kind === "capture" ? transport.installation : componentId;
-        const capture = new Capture(ctx, installation, disclosure);
+        const capture = new Capture(
+          ctx,
+          installation,
+          disclosure,
+          undefined,
+          transport?.kind === "capture",
+        );
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture,
@@ -216,6 +227,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                     );
                   }
                   capture.add(nested.rows);
+                  capture.reads?.add(nested.reads);
                   return nested.result;
                 },
           ),
@@ -226,7 +238,13 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
-        return { embeddedResult: "eligible" as const, installation: provenance, result, rows };
+        return {
+          embeddedResult: "eligible" as const,
+          installation: provenance,
+          result,
+          rows,
+          reads: capture.reads?.list() ?? [],
+        };
       },
     });
     return Object.assign(registered, {
@@ -261,13 +279,15 @@ export async function invokeQueryCapture(
   component: EmbeddedComponent,
   functionName: string,
   args: unknown,
-): Promise<{ result: unknown; rows: QueryRow[] }> {
+  limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
+): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[] }> {
   const installation = componentIdentity(component);
   const result = transportResult(
     await runQuery(
       ctx,
       makeFunctionReference<"query">(functionName),
       withTransport(args, { kind: "capture", installation, stack: [], topLevel: true }),
+      limits,
     ),
   );
   if (result === undefined) {
@@ -279,7 +299,7 @@ export async function invokeQueryCapture(
   if (result.installation !== installation) {
     throw new Error("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
   }
-  return { result: result.result, rows: result.rows };
+  return { result: result.result, rows: result.rows, reads: result.reads };
 }
 
 function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
@@ -304,8 +324,9 @@ async function runQuery(
   ctx: GenericQueryCtx<GenericDataModel>,
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
+  limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
 ): Promise<unknown> {
-  return await ctx.runQuery(reference, args, { transactionLimits: NESTED_TRANSACTION_LIMITS });
+  return await ctx.runQuery(reference, args, { transactionLimits: limits });
 }
 
 function ineligible(
@@ -452,12 +473,13 @@ export async function completeQueryRows(
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
   rows: QueryRow[],
   authored: unknown,
+  sent: QueryRow[] = rows,
 ) {
   const current = currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
-  const base = rows.every((row) => row.mergeFields.length === 0)
-    ? await plainLiveResult(rows)
-    : await ctx.runQuery(component.protocol.pull, { runtime: current, rows });
+  const base = sent.every((row) => row.mergeFields.length === 0)
+    ? await plainLiveResult(sent)
+    : await ctx.runQuery(component.protocol.pull, { runtime: current, rows: sent });
   return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
 }
 

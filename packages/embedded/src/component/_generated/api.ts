@@ -29,11 +29,13 @@ import type * as merge_rows from "../merge/rows.js";
 import type * as merge_slots from "../merge/slots.js";
 import type * as merge_tree from "../merge/tree.js";
 import type * as model from "../model.js";
+import type * as pages from "../pages.js";
 import type * as protocol from "../protocol.js";
 import type * as pull from "../pull.js";
 import type * as retention from "../retention.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
+import type * as rows from "../rows.js";
 import type * as server from "../server.js";
 import type * as time from "../time.js";
 
@@ -66,11 +68,13 @@ const fullApi: ApiFromModules<{
   "merge/slots": typeof merge_slots;
   "merge/tree": typeof merge_tree;
   model: typeof model;
+  pages: typeof pages;
   protocol: typeof protocol;
   pull: typeof pull;
   retention: typeof retention;
   rev: typeof rev;
   revision: typeof revision;
+  rows: typeof rows;
   server: typeof server;
   time: typeof time;
 }> = anyApi as any;
