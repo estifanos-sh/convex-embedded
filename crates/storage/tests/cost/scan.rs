@@ -39,7 +39,21 @@ fn schema() -> StoreSchema {
     }
 }
 
+/// Ids out of creation order, as hosted ids a pull delivers are.
+fn scattered(row: u32) -> String {
+    format!("{:08x}", row.wrapping_mul(2_654_435_761))
+}
+
+/// Ids in creation order, as the runtime mints them: one prefix, then a counter.
+fn minted(row: u32) -> String {
+    format!("issues|{:016x}{row:016x}", 0x5eed_u64)
+}
+
 fn seeded(rows: usize) -> EmbeddedStore {
+    seeded_with(rows, scattered)
+}
+
+fn seeded_with(rows: usize, id: fn(u32) -> String) -> EmbeddedStore {
     let path = storage::testkit::Scratch::path(&format!("default_scan_{rows}.db"));
     let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
@@ -51,8 +65,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
             .iter()
             .map(|row| DocWrite {
                 table: "issues".to_owned(),
-                // Ids out of creation order, as generated ids are.
-                id: format!("{:08x}", row.wrapping_mul(2_654_435_761)),
+                id: id(*row),
                 data: storage::testkit::data(&format!(r#"{{"title":"issue {row}"}}"#)),
                 cols: Vec::<(String, ColValue)>::new(),
                 creation_time: 1_000.0 + f64::from(*row),
@@ -109,16 +122,27 @@ fn a_default_order_page_costs_the_page_not_the_table() {
     );
 }
 
-/// A page of a device table reads its rows and nothing else: each document's default-order entry
-/// and its row. Device rows carry no projection versions, so the page probes no projection per id.
+/// A page of a device table reads its rows and nothing else: each document's default-order entry,
+/// then its rows in one batched read, which seeks once per block the rows span rather than once
+/// per row, whether they sit in the memtable or in segments. Device rows carry no projection
+/// versions, so the page probes no projection per id.
 #[test]
 fn a_device_page_reads_no_projection_versions() {
-    let (first, next) = page_steps(&seeded(1_000));
-    println!("cost matrix: device page of {PAGE} work first={first} resumed={next}");
-    assert!(
-        first <= 2 * PAGE as u64 + 8 && next <= 2 * PAGE as u64 + 8,
-        "a device page of {PAGE} rows cost {first} and {next} work"
+    let store = seeded_with(1_000, minted);
+    let resident = page_steps(&store);
+    store.wal().write().expect("checkpoint");
+    let folded = page_steps(&store);
+    println!(
+        "cost matrix: device page of {PAGE} work memtable first={} resumed={}, \
+         segments first={} resumed={}",
+        resident.0, resident.1, folded.0, folded.1
     );
+    for (label, (first, next)) in [("memtable", resident), ("segments", folded)] {
+        assert!(
+            first <= PAGE as u64 + 8 && next <= PAGE as u64 + 8,
+            "a device page of {PAGE} rows from the {label} cost {first} and {next} work"
+        );
+    }
 }
 
 /// Hydrating a table, page by page to its end, returning each document as its value: the engine

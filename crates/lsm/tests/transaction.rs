@@ -1,5 +1,6 @@
 //! A transaction reads its own writes and range deletions over the engine, commits them as one frame, and an
-//! abandoned one leaves nothing; drawn operation sequences hold this against a model.
+//! abandoned one leaves nothing; drawn operation sequences hold this against a model, for point, batched
+//! and scanned reads alike.
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -83,6 +84,21 @@ proptest! {
             }
             for index in 0..40 {
                 prop_assert_eq!(transaction.read(&key(index)).expect("read"), staged.get(&key(index)).cloned());
+            }
+            for batch in [
+                (0..40).collect::<Vec<u8>>(),
+                (0..40).step_by(11).collect(),
+                (0..40).rev().collect(),
+                vec![3, 3, 30, 2, 39],
+            ] {
+                let keys: Vec<Vec<u8>> = batch.iter().map(|index| key(*index)).collect();
+                let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+                let mut read = vec![None; keys.len()];
+                transaction
+                    .read_many(&borrowed, &mut |at, value| read[at] = Some(value.to_vec()))
+                    .expect("read many");
+                let expected: Vec<_> = keys.iter().map(|held| staged.get(held).cloned()).collect();
+                prop_assert_eq!(read, expected);
             }
             let all = transaction
                 .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)

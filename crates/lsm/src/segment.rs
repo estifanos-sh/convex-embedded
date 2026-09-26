@@ -382,6 +382,23 @@ impl Table {
             .partition_point(|place| place.first.as_slice() <= key);
         after.checked_sub(1)
     }
+
+    /// Whether block `number`'s range holds `key`.
+    fn covers(&self, number: usize, key: &[u8]) -> bool {
+        self.index[number].first.as_slice() <= key
+            && self
+                .index
+                .get(number + 1)
+                .is_none_or(|next| key < next.first.as_slice())
+    }
+}
+
+/// How far a batched read reaches past the key it looks up: its last key, and the keys it has
+/// left, this one among them.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    pub(crate) last: &'a [u8],
+    pub(crate) remaining: usize,
 }
 
 struct Place {
@@ -551,6 +568,85 @@ impl Segment {
             visit(block.value(at));
             true
         }))
+    }
+
+    /// [`Self::read`] for one key of an ascending batch: a key within `held`, the block the
+    /// batch last decoded here, is found there without the filter, the block index or the cache.
+    /// A block the batch decodes becomes `held`, and costs one seek.
+    pub(crate) fn read_near(
+        &self,
+        key: &[u8],
+        held: &mut Option<(usize, Arc<Block>)>,
+        reach: Reach<'_>,
+        seeks: &mut usize,
+        visit: &mut dyn FnMut(Option<&[u8]>),
+    ) -> Result<bool, Error> {
+        let table = &self.table;
+        let near = held
+            .as_ref()
+            .is_some_and(|(number, _)| table.covers(*number, key));
+        if !near {
+            if !table.filter.may_hold(filter::hash(key)) {
+                return Ok(false);
+            }
+            let Some(number) = table.containing(key) else {
+                return Ok(false);
+            };
+            *seeks += 1;
+            *held = Some((number, self.ahead(table, number, reach)?));
+        }
+        let Some((_, block)) = held.as_ref() else {
+            return Ok(false);
+        };
+        Ok(block.find(key).is_some_and(|at| {
+            visit(block.value(at));
+            true
+        }))
+    }
+
+    /// Block `number`, read with the uncached blocks after it that the batch will reach when it
+    /// has at least one key left for each: a batch of neighbouring keys reads its blocks in one
+    /// file read, and a sparse one reads only the blocks it needs.
+    fn ahead(&self, table: &Table, number: usize, reach: Reach<'_>) -> Result<Arc<Block>, Error> {
+        if let Some(block) = self.cache.read(self.id, number) {
+            return Ok(block);
+        }
+        let end = table.containing(reach.last).unwrap_or(number).max(number);
+        let mut last = number;
+        if end - number < reach.remaining {
+            let mut bytes = table.index[number].size as usize;
+            while last < end
+                && bytes + table.index[last + 1].size as usize <= READAHEAD_MAX
+                && self.cache.read(self.id, last + 1).is_none()
+            {
+                last += 1;
+                bytes += table.index[last].size as usize;
+            }
+        }
+        if last == number {
+            return self.block(table, number);
+        }
+        let start = table.index[number].at;
+        let mut buffer =
+            vec![
+                0;
+                usize::try_from(table.index[last].at + u64::from(table.index[last].size) - start)
+                    .unwrap_or(0)
+            ];
+        self.file.read(start, &mut buffer)?;
+        let mut first = None;
+        for at in number..=last {
+            let place = &table.index[at];
+            let from = usize::try_from(place.at - start).unwrap_or(0);
+            let bytes = buffer
+                .get(from..from + place.size as usize)
+                .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?
+                .to_vec();
+            let block = Arc::new(Block::decode(bytes)?);
+            self.cache.write(self.id, at, &block, false);
+            first.get_or_insert(block);
+        }
+        first.ok_or_else(|| Error::corrupt("segment", "an empty read"))
     }
 
     fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {

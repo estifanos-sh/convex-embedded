@@ -33,6 +33,55 @@ fn scan(engine: &Engine) -> usize {
         .len()
 }
 
+/// Keys in store order, so a run of them is neighbours.
+fn ordered(index: u32) -> Vec<u8> {
+    format!("o{index:08x}").into_bytes()
+}
+
+/// A batch of `rows` neighbouring keys from a cold store of `total`: its file reads and seeks.
+fn batched(total: u32, first: u32, rows: u32) -> (usize, usize) {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut batch = Batch::new();
+    for index in 0..total {
+        batch.write(ordered(index), vec![b'v'; 200]);
+    }
+    engine.commit(batch, false).expect("commit");
+    engine.checkpoint().expect("checkpoint");
+    drop(engine);
+    let engine = Arc::new(Engine::open(Arc::clone(&io) as _, "store").expect("reopen"));
+    let keys: Vec<Vec<u8>> = (first..first + rows).map(ordered).collect();
+    let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    let before = io.reads();
+    let mut found = 0;
+    let seeks = engine
+        .transaction()
+        .read_many(&borrowed, &mut |_, _| found += 1)
+        .expect("read many");
+    assert_eq!(found, rows as usize);
+    (io.reads() - before, seeks)
+}
+
+/// Law: a batched read of neighbouring keys costs the blocks it spans, not a lookup per key, at
+/// any store size: one seek per block and one file read for the run of them.
+#[test]
+fn a_batched_read_of_neighbours_seeks_once_per_block_at_any_size() {
+    let rows = 100;
+    let blocks = (rows as usize * 212).div_ceil(4_096) + 1;
+    for total in [2_000, 20_000] {
+        let (reads, seeks) = batched(total, total / 2, rows);
+        eprintln!("BATCH {total} keys: {reads} reads, {seeks} seeks for about {blocks} blocks");
+        assert!(
+            seeks <= blocks,
+            "{total} keys: {seeks} seeks for about {blocks} blocks"
+        );
+        assert!(
+            reads <= 1,
+            "{total} keys: {reads} file reads for one run of blocks"
+        );
+    }
+}
+
 #[test]
 fn a_full_scan_reads_runs_of_blocks_per_call_at_any_size() {
     for rows in [8_000, 80_000] {

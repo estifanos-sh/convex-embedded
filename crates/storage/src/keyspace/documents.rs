@@ -766,16 +766,37 @@ impl Documents<'_, '_> {
             return Err(error);
         }
         if bodies && path != Path::Ids {
-            for (hit, doc) in &mut out {
-                *doc = Some(self.fetch(&prefix, &hit.id)?.ok_or_else(|| {
-                    StorageError::Unsatisfiable(format!(
-                        "an index entry names a missing document {}",
-                        hit.id
-                    ))
-                })?);
-            }
+            self.bodies(&prefix, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// Reads the document each hit names in one batched read, its keys in ascending order so
+    /// neighbouring rows share their engine seeks.
+    fn bodies(&mut self, prefix: &Key, out: &mut [(Hit, Option<Doc>)]) -> Result<(), StorageError> {
+        let keys: Vec<Key> = out
+            .iter()
+            .map(|(hit, _)| self.row_key(prefix, &hit.id))
+            .collect();
+        let mut order: Vec<usize> = (0..keys.len()).collect();
+        order.sort_unstable_by(|left, right| keys[*left].as_bytes().cmp(keys[*right].as_bytes()));
+        let sorted: Vec<&[u8]> = order.iter().map(|at| keys[*at].as_bytes()).collect();
+        let mut failed = None;
+        self.keys
+            .read_many(&sorted, &mut |at, value| match Doc::decode(value) {
+                Ok(doc) => out[order[at]].1 = Some(doc),
+                Err(error) => failed = Some(error),
+            })?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        match out.iter().find(|(_, doc)| doc.is_none()) {
+            Some((hit, _)) => Err(StorageError::Unsatisfiable(format!(
+                "an index entry names a missing document {}",
+                hit.id
+            ))),
+            None => Ok(()),
+        }
     }
 }
 

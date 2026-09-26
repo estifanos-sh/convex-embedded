@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{btree_map, BTreeMap};
+use std::iter::Peekable;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -7,7 +8,7 @@ use crate::frame::{Held, Item, Op, Place, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
-use crate::segment::{Builder, Segment};
+use crate::segment::{Block, Builder, Reach, Segment};
 use crate::{Error, Io};
 
 /// Bytes of merge output a commit writes for each byte it appends, at least: tiering rewrites each
@@ -298,6 +299,71 @@ impl Engine {
             }
         }
         Ok(false)
+    }
+
+    /// Hands the live value of each of `keys` to `visit` with its position among them, borrowed
+    /// from where the engine keeps it, under one lock. Keys in ascending order share their
+    /// lookups: a key the memtable walk reaches within `STEPS` entries of the last, or one within
+    /// the block a segment last decoded, is found without a seek, so a batch of neighbouring keys
+    /// costs about one seek per block it spans. Answers the seeks it made.
+    pub(crate) fn read_many(
+        &self,
+        overlay: &Layer,
+        keys: &[&[u8]],
+        visit: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<usize, Error> {
+        let state = self.state()?;
+        let mut walks = vec![Walk::new(&state.memtable, &state.log)];
+        if let Some(frozen) = &state.frozen {
+            walks.push(Walk::new(&frozen.memtable, &frozen.log));
+        }
+        let mut held: Vec<Option<(usize, Arc<Block>)>> =
+            state.segments.iter().map(|_| None).collect();
+        let last = keys.last().copied().unwrap_or_default();
+        let mut seeks = 0;
+        let mut previous: Option<&[u8]> = None;
+        'keys: for (at, &key) in keys.iter().enumerate() {
+            let ascending = previous.is_some_and(|previous| previous < key);
+            previous = Some(key);
+            match overlay.points.get(key) {
+                Some(Some(value)) => {
+                    visit(at, value);
+                    continue;
+                }
+                Some(None) => continue,
+                None if overlay.ranges.covers(key) => continue,
+                None => {}
+            }
+            for walk in &mut walks {
+                match walk.find(key, ascending, &mut seeks) {
+                    Some(None) => continue 'keys,
+                    Some(Some(Held::Value(value))) => {
+                        visit(at, value);
+                        continue 'keys;
+                    }
+                    Some(Some(place)) => {
+                        visit(at, &walk.log.read(place)?);
+                        continue 'keys;
+                    }
+                    None => {}
+                }
+            }
+            let reach = Reach {
+                last,
+                remaining: keys.len() - at,
+            };
+            for (segment, block) in state.segments.iter().zip(&mut held) {
+                let found = segment.read_near(key, block, reach, &mut seeks, &mut |value| {
+                    if let Some(value) = value {
+                        visit(at, value);
+                    }
+                })?;
+                if found || segment.ranges().covers(key) {
+                    break;
+                }
+            }
+        }
+        Ok(seeks)
     }
 
     /// Up to `limit` live entries within the bounds, in `order`.
@@ -1052,6 +1118,66 @@ impl Engine {
     }
 }
 
+/// Entries a batched read steps a memtable walk forward before it seeks instead.
+const STEPS: usize = 8;
+
+/// A batched read's place in one memtable: the entries at and after the last key it looked up.
+struct Walk<'a> {
+    layer: &'a Layer<Held>,
+    log: &'a Log,
+    cursor: Option<Peekable<btree_map::Range<'a, Vec<u8>, Option<Held>>>>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(layer: &'a Layer<Held>, log: &'a Log) -> Self {
+        Self {
+            layer,
+            log,
+            cursor: None,
+        }
+    }
+
+    /// What the memtable holds for `key`: `Some(None)` when it deletes it, `None` when it says
+    /// nothing. A key `ascending` past the last one walks on from it, within `STEPS` entries.
+    #[expect(
+        clippy::option_option,
+        reason = "a layer that deletes a key and one that says nothing of it differ"
+    )]
+    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<&'a Held>> {
+        let points = &self.layer.points;
+        if !points.is_empty() {
+            let seek = |seeks: &mut usize| {
+                *seeks += 1;
+                points
+                    .range::<[u8], _>((Bound::Included(key), Bound::Unbounded))
+                    .peekable()
+            };
+            let mut cursor = match self.cursor.take() {
+                Some(cursor) if ascending => cursor,
+                _ => seek(seeks),
+            };
+            let mut steps = 0;
+            while cursor.peek().is_some_and(|(held, _)| held.as_slice() < key) {
+                if steps == STEPS {
+                    cursor = seek(seeks);
+                    break;
+                }
+                cursor.next();
+                steps += 1;
+            }
+            let hit = cursor
+                .peek()
+                .filter(|(held, _)| held.as_slice() == key)
+                .map(|(_, value)| value.as_ref());
+            self.cursor = Some(cursor);
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        self.layer.ranges.covers(key).then_some(None)
+    }
+}
+
 /// Writes staged over an engine. Dropping it abandons them.
 pub struct Transaction {
     engine: Arc<Engine>,
@@ -1078,6 +1204,16 @@ impl Transaction {
             None if self.overlay.ranges.covers(key) => Ok(false),
             None => self.engine.read_with(key, visit),
         }
+    }
+
+    /// Hands the live value of each of `keys` to `visit` with its position among them; keys in
+    /// ascending order share lookups. Answers the seeks the engine made.
+    pub fn read_many(
+        &self,
+        keys: &[&[u8]],
+        visit: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<usize, Error> {
+        self.engine.read_many(&self.overlay, keys, visit)
     }
 
     pub fn scan(
