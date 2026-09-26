@@ -38,7 +38,6 @@ pub(crate) const PAYLOAD_CLEANUP_CURSOR_KEY: &str = "payload_cleanup_cursor";
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
-pub(crate) const COMMIT_SEQ_HIGH_PREFIX: &str = "commit_seq_high:";
 
 pub(crate) const CREATE_BOOTSTRAP: &str = "\
 CREATE TABLE IF NOT EXISTS __embedded_bootstrap (\

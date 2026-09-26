@@ -380,12 +380,9 @@ fn a_one_field_update_appends_about_its_row() {
         .expect("update");
     let frame = log_bytes(&path) - before;
     println!("UPDATE one field of a {row} byte row appended {frame} log bytes");
-    // The design's bound is row + 64. Beside the row's own op (its 43-byte key) and the 16-byte
-    // frame header, the frame still carries the bootstrap commit-sequence high mark as a generic
-    // table row (66 bytes) until the mark moves into the commit record, so the gate ratchets at
-    // row + 130.
+    // The design's bound: the row, its key, the frame header and the commit-sequence mark.
     assert!(
-        frame <= row + 130,
+        frame <= row + 70,
         "a one-field update of a {row} byte row appended {frame} log bytes"
     );
 }

@@ -7,6 +7,7 @@ use super::{
     TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
     NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
+use crate::keyspace::marks::Mark;
 
 fn path_lock(path: &str) -> Arc<Guarded<()>> {
     let key = lock_key(path);
@@ -212,14 +213,6 @@ impl EmbeddedStore {
         format!(
             "{}{}",
             sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
-            self.identity_key.read()
-        )
-    }
-
-    pub(super) fn commit_seq_high_key(&self) -> String {
-        format!(
-            "{}{}",
-            sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
             self.identity_key.read()
         )
     }
@@ -721,17 +714,13 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
-        let key = self.store().commit_seq_high_key();
-        self.bootstrap_read(&key)?
-            .map(|bytes| {
-                let text = std::str::from_utf8(&bytes).map_err(|error| {
+        let identity = self.store().identity_key.read();
+        self.driver
+            .keys(|keys| keys.mark_read(Mark::CommitSeq, &identity))?
+            .map(|high| {
+                i64::try_from(high).map_err(|_| {
                     StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not UTF-8: {error}"
-                    ))
-                })?;
-                text.parse::<i64>().map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a commit sequence: {error}"
+                        "the commit-sequence mark {high} is past an i64"
                     ))
                 })
             })
@@ -739,16 +728,27 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_high_raise(&self, value: i64) -> Result<(), StorageError> {
-        if value <= 0 {
+        let Ok(value) = u64::try_from(value) else {
+            return Ok(());
+        };
+        if value == 0 {
             return Ok(());
         }
-        if value <= self.commit_seq_high_read()?.unwrap_or(0) {
-            return Ok(());
-        }
-        self.write_bootstrap(
-            &self.store().commit_seq_high_key(),
-            value.to_string().as_bytes(),
-        )
+        let identity = self.store().identity_key.read();
+        self.driver.keys(|keys| {
+            if keys.mark_read(Mark::CommitSeq, &identity)?.unwrap_or(0) < value {
+                keys.mark_write(Mark::CommitSeq, &identity, value);
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn commit_seq_high_delete(&self) -> Result<(), StorageError> {
+        let identity = self.store().identity_key.read();
+        self.driver.keys(|keys| {
+            keys.mark_delete(Mark::CommitSeq, &identity);
+            Ok(())
+        })
     }
 
     pub(super) fn commit_seq_note(&self, value: i64) {

@@ -4,6 +4,7 @@
 
 pub(crate) mod documents;
 pub(crate) mod key;
+pub(crate) mod marks;
 
 use std::ops::Bound;
 
