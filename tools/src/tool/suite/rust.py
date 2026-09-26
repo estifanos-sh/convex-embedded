@@ -38,7 +38,29 @@ class Rust:
                 return
             self.shell.say(f"nextest filter: {affected}")
             selected = ["-E", affected]
+        extra, packages = self.packages(extra)
+        if packages:
+            selected = ["-E", " | ".join(f"package({name})" for name in packages)]
         self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
+
+    @classmethod
+    def packages(cls, extra: list[str]) -> tuple[list[str], list[str]]:
+        """Turn `-p <crate>` into a filter over one workspace build.
+
+        Narrowing the build by package unifies other features, so every crate below it rebuilds,
+        and the next full run rebuilds them back.
+        """
+        rest: list[str] = []
+        names: list[str] = []
+        args = iter(extra)
+        for arg in args:
+            if arg in {"-p", "--package"}:
+                names.append(next(args, ""))
+            elif arg.startswith("--package="):
+                names.append(arg.removeprefix("--package="))
+            else:
+                rest.append(arg)
+        return rest, [name for name in names if name]
 
     def affected(self) -> str | None:
         """Return a nextest filter over the changed crates and every crate depending on them."""
