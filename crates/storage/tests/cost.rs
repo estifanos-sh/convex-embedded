@@ -21,5 +21,7 @@ mod reads;
 mod scan;
 #[path = "cost/sequence.rs"]
 mod sequence;
+#[path = "cost/space.rs"]
+mod space;
 #[path = "cost/stress.rs"]
 mod stress;

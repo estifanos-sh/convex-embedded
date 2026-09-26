@@ -1,3 +1,4 @@
+use crate::keyspace::documents::Stored;
 use crate::sql;
 use crate::store::{
     decode_base64_field, json_decode, json_f64, json_i64, json_optional_i64, json_optional_str,
@@ -16,15 +17,18 @@ impl Txn<'_> {
         &self,
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {
-        let materialized = self
+        match self
             .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
-            == Some(b"complete");
-        if materialized {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
+        {
+            Some(b"complete") => {
+                return Ok(MigrationStep {
+                    done: true,
+                    records: 0,
+                })
+            }
+            Some(b"devices") => return self.materialize_devices_step(),
+            _ => {}
         }
         let cursor = self
             .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
@@ -45,7 +49,7 @@ impl Txn<'_> {
         let page = self.origin_page_read(generation, &cursor, 512)?;
         if page.is_empty() {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"devices")?;
                 self.driver.execute(
                     sql::bootstrap::DELETE_BOOTSTRAP,
                     vec![text_value(
@@ -54,7 +58,7 @@ impl Txn<'_> {
                 )
             })?;
             return Ok(MigrationStep {
-                done: true,
+                done: false,
                 records: 0,
             });
         }
@@ -205,7 +209,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         match kind {
             OriginKind::Identity => self.materialize_identity(record),
-            OriginKind::DeviceDocument => self.materialize_device_document(value),
             OriginKind::LocalField => self.materialize_local_field(record, value),
             OriginKind::Mutation => self.materialize_mutation(record, value),
             OriginKind::PushEnvelope => self.materialize_push_envelope(record, value),
@@ -243,25 +246,145 @@ impl Txn<'_> {
         )
     }
 
-    fn materialize_device_document(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        let table_name = json_str(value, "table")?;
+    /// Copies one page of the source generation's device documents into the candidate, table by
+    /// table in name order; answers `done` once every device table is copied. A device row is
+    /// kept once, in its generation's documents, so the source generation is its only copy.
+    fn materialize_devices_step(&self) -> Result<MigrationStep, StorageError> {
+        let generation = self.driver.generation();
+        let source = self.devices_source(generation)?;
+        let cursor = self
+            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
+            .map(|bytes| DeviceCursor::decode(&bytes))
+            .transpose()?;
+        let Some((table, identity, rows)) = self.devices_page_read(source, cursor.as_ref())? else {
+            self.atomic(|| {
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
+                    )],
+                )
+            })?;
+            return Ok(MigrationStep {
+                done: true,
+                records: 0,
+            });
+        };
+        let records = rows.len();
+        let entered = cursor
+            .as_ref()
+            .is_none_or(|cursor| cursor.table != table || cursor.identity != identity);
+        let next = DeviceCursor {
+            after: rows.last().map(|row| row.key.clone()),
+            table: table.clone(),
+            identity: identity.clone(),
+        };
+        self.atomic(|| {
+            if source == generation && entered {
+                self.driver.keys(|keys| {
+                    keys.documents_unindex(generation, &table, &identity);
+                    Ok(())
+                })?;
+            }
+            let previous_identity = self.identity_key.read();
+            self.identity_key.write(identity.clone());
+            let written = rows
+                .iter()
+                .try_for_each(|row| self.materialize_device_row(&table, row));
+            self.identity_key.write(previous_identity);
+            written?;
+            self.write_bootstrap(
+                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+                &next.encode(),
+            )
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records,
+        })
+    }
+
+    /// The generation whose device documents materialization copies: the source's, or, once the
+    /// setup ran and finalization reset the candidate, the candidate's own, which hold the
+    /// setup's writes and are laid out again in place under the target.
+    fn devices_source(&self, generation: i64) -> Result<i64, StorageError> {
+        let setup_ran = self
+            .bootstrap_read(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
+            .as_deref()
+            == Some(b"complete");
+        let finalizing = self
+            .bootstrap_read(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
+            .as_deref()
+            == Some(b"running");
+        if setup_ran && finalizing {
+            return Ok(generation);
+        }
+        self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
+            .ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "candidate has no source generation; the active store was preserved".to_owned(),
+                )
+            })
+    }
+
+    /// The next page of the source generation's device documents past `cursor`, with their table
+    /// and identity; `None` once no device table has rows left.
+    fn devices_page_read(
+        &self,
+        source: i64,
+        cursor: Option<&DeviceCursor>,
+    ) -> Result<Option<(String, String, Vec<Stored>)>, StorageError> {
+        let bound = self.driver.generation();
+        self.driver.generation_write(source);
+        let schema = self.stored_schema_manifest();
+        self.driver.generation_write(bound);
+        let schema = schema?.ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "the source generation has no stored schema manifest".to_owned(),
+            )
+        })?;
+        let mut tables: Vec<&str> = schema
+            .tables
+            .iter()
+            .filter(|table| table.placement == TablePlacement::Device)
+            .map(|table| table.name.as_str())
+            .collect();
+        tables.sort_unstable();
+        for table in tables {
+            let after = match cursor {
+                Some(cursor) if table < cursor.table.as_str() => continue,
+                Some(cursor) if table == cursor.table => cursor.after.as_deref(),
+                _ => None,
+            };
+            let page = self
+                .driver
+                .keys(|keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
+            if let Some((identity, rows)) = page {
+                return Ok(Some((table.to_owned(), identity, rows)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn materialize_device_row(&self, table_name: &str, row: &Stored) -> Result<(), StorageError> {
         let table = self.store().runtime(table_name)?;
         if table.def.placement != TablePlacement::Device {
             return Err(StorageError::Unsatisfiable(format!(
-                "originated device document targets non-device table {table_name}"
+                "a device document targets non-device table {table_name}"
             )));
         }
-        let data = json_str(value, "data")?;
-        let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-            .map_err(|error| json_decode(&error.to_string()))?;
+        let object =
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&row.doc.data)
+                .map_err(|error| json_decode(&error.to_string()))?;
         let columns = crate::field::extract_cols(&table.def, &object)?;
         self.doc_write(
             &DocWrite {
                 table: table_name.to_owned(),
-                id: json_str(value, "id")?.to_owned(),
-                data: data.to_owned(),
+                id: row.id.clone(),
+                data: row.doc.data.clone(),
                 cols: columns,
-                creation_time: json_f64(value, "creationTime")?,
+                creation_time: row.doc.creation_time,
             },
             &table,
             false,
@@ -723,5 +846,55 @@ impl Txn<'_> {
             },
             json_i64(value, "updatedTime")?,
         )
+    }
+}
+
+/// Device documents a materialization copies per step.
+const DEVICE_PAGE: usize = 512;
+
+/// Where the device copy resumes: the table and identity partition it is in, and the key of the
+/// last document it copied there.
+struct DeviceCursor {
+    table: String,
+    identity: String,
+    after: Option<Vec<u8>>,
+}
+
+impl DeviceCursor {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for field in [self.table.as_bytes(), self.identity.as_bytes()] {
+            out.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_le_bytes());
+            out.extend_from_slice(field);
+        }
+        if let Some(after) = &self.after {
+            out.extend_from_slice(after);
+        }
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let corrupt = || {
+            StorageError::IncompatibleStore("candidate device copy cursor is corrupt".to_owned())
+        };
+        let mut rest = bytes;
+        let mut text = || -> Result<String, StorageError> {
+            let size = rest
+                .get(..4)
+                .and_then(|size| size.try_into().ok())
+                .map(u32::from_le_bytes)
+                .ok_or_else(corrupt)? as usize;
+            let field = rest.get(4..4 + size).ok_or_else(corrupt)?;
+            let field = String::from_utf8(field.to_vec()).map_err(|_| corrupt())?;
+            rest = &rest[4 + size..];
+            Ok(field)
+        };
+        let table = text()?;
+        let identity = text()?;
+        Ok(Self {
+            table,
+            identity,
+            after: (!rest.is_empty()).then(|| rest.to_vec()),
+        })
     }
 }

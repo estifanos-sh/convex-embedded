@@ -665,3 +665,120 @@ fn migration_source_schema_carries_document_and_local_field_validators() {
         serde_json::json!([{ "field": "draft", "validator": { "type": "string" } }]),
     );
 }
+
+fn device_schema(hash: char, indexed: bool) -> StoreSchema {
+    let device = |name: &str, indexed: bool| TableDef {
+        name: name.to_owned(),
+        placement: TablePlacement::Device,
+        columns: if indexed {
+            vec![storage::ColumnDef {
+                name: "kind".to_owned(),
+                field: None,
+            }]
+        } else {
+            vec![]
+        },
+        merge_fields: vec![],
+        local_fields: vec![],
+        document: None,
+        indexes: if indexed {
+            vec![storage::IndexDef {
+                name: "by_kind".to_owned(),
+                fields: vec!["kind".to_owned()],
+                columns: None,
+            }]
+        } else {
+            vec![]
+        },
+    };
+    StoreSchema {
+        hash: hash.to_string().repeat(64),
+        setup_hash: String::new(),
+        tables: vec![device("notes", indexed), device("preferences", false)],
+    }
+}
+
+#[test]
+fn device_rows_carry_across_a_migration_that_indexes_them() {
+    let path = storage::testkit::Scratch::path("migration_device_rows.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&device_schema('0', false)).unwrap();
+    let note = |row: usize| storage::DocWrite {
+        table: "notes".to_owned(),
+        id: format!("notes|{row:032}"),
+        data: serde_json::json!({"kind": format!("k{}", row % 7), "row": row}).to_string(),
+        cols: vec![],
+        creation_time: store.clock().read().unwrap(),
+    };
+    for start in (0..1_100).step_by(250) {
+        store
+            .doc()
+            .commit(
+                support::doc_writes((start..(start + 250).min(1_100)).map(note).collect()),
+                &support::device_options(),
+            )
+            .unwrap();
+    }
+    store
+        .doc()
+        .commit(
+            support::doc_writes(vec![storage::DocWrite {
+                table: "preferences".to_owned(),
+                id: "preferences|1".to_owned(),
+                data: r#"{"theme":"dark"}"#.to_owned(),
+                cols: vec![],
+                creation_time: store.clock().read().unwrap(),
+            }]),
+            &support::device_options(),
+        )
+        .unwrap();
+
+    let target = device_schema('1', true);
+    let candidate = support::prepare_migration(&store, &target).unwrap();
+    assert!(candidate.required);
+    support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
+    store
+        .migration()
+        .complete(candidate.candidate_generation)
+        .unwrap();
+    store.migration().unbind().unwrap();
+    commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
+
+    let all = support::paged_ids(
+        &store,
+        &storage::ReadSpec {
+            table: "notes".to_owned(),
+            ..storage::ReadSpec::default()
+        },
+        200,
+    );
+    assert_eq!(
+        all,
+        (0..1_100)
+            .map(|row| format!("notes|{row:032}"))
+            .collect::<Vec<_>>()
+    );
+    let kind = support::paged_ids(
+        &store,
+        &storage::ReadSpec {
+            table: "notes".to_owned(),
+            index: Some("by_kind".to_owned()),
+            bounds: Some(vec![storage::Bound::Eq {
+                value: storage::ColValue::Text("k3".to_owned()),
+            }]),
+            ..storage::ReadSpec::default()
+        },
+        50,
+    );
+    assert_eq!(
+        kind,
+        (0..1_100)
+            .filter(|row| row % 7 == 3)
+            .map(|row| format!("notes|{row:032}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        read_doc(&store, "preferences", "preferences|1").unwrap()["theme"],
+        "dark"
+    );
+}

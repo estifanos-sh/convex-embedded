@@ -1,8 +1,8 @@
 use super::{
     origin_encode, origin_hash, origin_key, remote_result_content_hash, sql, text_value,
-    CommitOptions, CommitResult, Digest, DocWrite, FileStore, IdMapping, MutationCall,
-    MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob,
-    Sha256, StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
+    CommitOptions, CommitResult, Digest, FileStore, IdMapping, MutationCall, MutationStatus,
+    OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob, Sha256,
+    StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
 };
 use base64::Engine as _;
 
@@ -217,25 +217,6 @@ impl Txn<'_> {
                 "resultProjectionHash": result_projection_hash.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
                 "stateHash": base64::engine::general_purpose::STANDARD.encode(state_hash),
                 "updatedTime": now_ms,
-            }),
-        )
-    }
-
-    pub(super) fn origin_device_document_write(
-        &self,
-        write: &DocWrite,
-    ) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::DeviceDocument,
-            &origin_key(&[write.table.as_bytes(), write.id.as_bytes()]),
-            &serde_json::json!({
-                "table": write.table,
-                "id": write.id,
-                "data": write.data,
-                "columns": write.cols.iter().map(|(name, value)| {
-                    serde_json::json!([name, base64::engine::general_purpose::STANDARD.encode(value.encode_key())])
-                }).collect::<Vec<_>>(),
-                "creationTime": write.creation_time,
             }),
         )
     }

@@ -227,6 +227,13 @@ fn length(size: usize) -> u32 {
     u32::try_from(size).unwrap_or(u32::MAX)
 }
 
+/// A document as a generation stores it, with the key that resumes a read past it.
+pub(crate) struct Stored {
+    pub(crate) id: String,
+    pub(crate) doc: Doc,
+    pub(crate) key: Vec<u8>,
+}
+
 /// One table's documents in one identity's partition of the active generation.
 pub(crate) struct Documents<'k, 't> {
     keys: &'k mut Keys<'t>,
@@ -256,6 +263,110 @@ impl<'t> Keys<'t> {
     pub(crate) fn documents_drop_generation(&mut self, generation: i64) {
         let prefix = Key::new(DOCUMENTS).int(generation);
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+    }
+
+    /// Up to `limit` documents of `table` in `generation` past `after`, the key of a document an
+    /// earlier page returned, all in one identity's partition, with that identity; `None` past
+    /// the last. Partitions go in order and each one's rows in creation order: its rows are one
+    /// range, and its id and index entries are skipped by one seek past the partition.
+    pub(crate) fn documents_rows(
+        &mut self,
+        generation: i64,
+        table: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Option<(String, Vec<Stored>)>, StorageError> {
+        let table = Key::new(DOCUMENTS).int(generation).text(table);
+        let width = table.as_bytes().len();
+        let identity = |key: &[u8]| -> Result<String, StorageError> {
+            String::from_utf8(Fields::new(key, width).bytes()?).map_err(|_| decoded("a partition"))
+        };
+        let mut seek = table.as_bytes().to_vec();
+        if let Some(after) = after {
+            let held = identity(after)?;
+            let partition = table.clone().text(&held);
+            let found = self.stored_rows(&partition, Bound::Excluded(after), limit)?;
+            if !found.is_empty() {
+                return Ok(Some((held, found)));
+            }
+            seek = partition.end();
+        }
+        loop {
+            let Some((first, _)) = self
+                .scan(
+                    Bound::Included(&seek),
+                    Bound::Excluded(&table.end()),
+                    lsm::Order::Asc,
+                    1,
+                )?
+                .into_iter()
+                .next()
+            else {
+                return Ok(None);
+            };
+            let held = identity(&first)?;
+            let partition = table.clone().text(&held);
+            let start = partition.clone().tag(ROWS).into_bytes();
+            let found = self.stored_rows(&partition, Bound::Included(&start), limit)?;
+            if !found.is_empty() {
+                return Ok(Some((held, found)));
+            }
+            seek = partition.end();
+        }
+    }
+
+    fn stored_rows(
+        &mut self,
+        partition: &Key,
+        lower: Bound<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<Stored>, StorageError> {
+        let rows = partition.clone().tag(ROWS);
+        let width = rows.as_bytes().len();
+        self.scan(lower, Bound::Excluded(&rows.end()), lsm::Order::Asc, limit)?
+            .into_iter()
+            .map(|(key, value)| {
+                let mut fields = Fields::new(&key, width);
+                let Some(ColValue::Real(creation_time)) = ColValue::decode_key(&fields.bytes()?)
+                else {
+                    return Err(decoded("a creation time"));
+                };
+                let Some(ColValue::Text(id)) = ColValue::decode_key(&fields.bytes()?) else {
+                    return Err(decoded("a document id"));
+                };
+                Ok(Stored {
+                    id,
+                    doc: Doc::decode(creation_time, &value)?,
+                    key,
+                })
+            })
+            .collect()
+    }
+
+    /// Deletes every document of `generation` except those of `kept` tables.
+    pub(crate) fn documents_drop_except(&mut self, generation: i64, kept: &[&str]) {
+        let prefix = Key::new(DOCUMENTS).int(generation);
+        let mut tables: Vec<Key> = kept
+            .iter()
+            .map(|table| prefix.clone().text(table))
+            .collect();
+        tables.sort();
+        let mut lower = prefix.as_bytes().to_vec();
+        for table in tables {
+            self.delete_range(lower, table.as_bytes().to_vec());
+            lower = table.end();
+        }
+        self.delete_range(lower, prefix.end());
+    }
+
+    /// Deletes the index entries of one identity's partition of `table` in `generation`.
+    pub(crate) fn documents_unindex(&mut self, generation: i64, table: &str, identity: &str) {
+        let entries = Key::new(DOCUMENTS)
+            .int(generation)
+            .text(table)
+            .text(identity)
+            .tag(INDEX);
+        self.delete_range(entries.as_bytes().to_vec(), entries.end());
     }
 
     /// Deletes every document in every generation.

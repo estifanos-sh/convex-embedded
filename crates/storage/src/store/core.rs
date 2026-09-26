@@ -569,8 +569,25 @@ impl Txn<'_> {
                     .execute(&sql::documents::drop_table(&table), Vec::new())?;
             }
         }
+        // Once the setup ran, the candidate's device documents are the source's with the setup's
+        // writes over them, and no other copy holds those writes: they are kept for
+        // materialization to lay out again under the target.
+        let setup_ran = self
+            .bootstrap_read(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
+            .as_deref()
+            == Some(b"complete");
+        let kept: Vec<&str> = if setup_ran {
+            schema
+                .tables
+                .iter()
+                .filter(|table| table.placement == TablePlacement::Device)
+                .map(|table| table.name.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.driver.keys(|keys| {
-            keys.documents_drop_generation(generation);
+            keys.documents_drop_except(generation, &kept);
             Ok(())
         })?;
         self.create_system_schema()?;

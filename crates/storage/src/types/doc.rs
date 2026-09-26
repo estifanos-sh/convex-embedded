@@ -1248,7 +1248,6 @@ impl IndexDef {
     }
 }
 
-
 /// A local document id the store minted for a projected server row: the table, then 32 hex
 /// characters of the server id's digest.
 #[derive(Clone, Copy)]

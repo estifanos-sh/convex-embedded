@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 #[repr(i64)]
 pub(crate) enum OriginKind {
     Identity = 1,
-    DeviceDocument = 2,
     LocalField = 3,
     Mutation = 4,
     PushEnvelope = 5,
@@ -36,7 +35,6 @@ impl OriginKind {
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
             1 => Ok(Self::Identity),
-            2 => Ok(Self::DeviceDocument),
             3 => Ok(Self::LocalField),
             4 => Ok(Self::Mutation),
             5 => Ok(Self::PushEnvelope),
@@ -181,7 +179,6 @@ pub(crate) fn origin_encode(value: &serde_json::Value) -> Result<Vec<u8>, Storag
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
         OriginKind::Identity => "identity-json",
-        OriginKind::DeviceDocument => "device-document-json",
         OriginKind::LocalField => "local-field-json",
         OriginKind::Mutation => "mutation-json",
         OriginKind::PushEnvelope => "push-envelope-json",
@@ -202,7 +199,6 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
 fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
     [
         OriginKind::Identity,
-        OriginKind::DeviceDocument,
         OriginKind::LocalField,
         OriginKind::Mutation,
         OriginKind::PushEnvelope,

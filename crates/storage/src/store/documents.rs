@@ -1055,19 +1055,6 @@ impl Txn<'_> {
                     self.capture_initial_merge_wire_ops(&initial_merge, result.commit_seq)?;
             }
         }
-        for write in &batch.doc_writes {
-            if self.store().def(&write.table)?.placement == TablePlacement::Device {
-                self.origin_device_document_write(write)?;
-            }
-        }
-        for delete in &batch.deletes {
-            if self.store().def(&delete.table)?.placement == TablePlacement::Device {
-                self.origin_delete(
-                    OriginKind::DeviceDocument,
-                    &origin_key(&[delete.table.as_bytes(), delete.id.as_bytes()]),
-                )?;
-            }
-        }
         if options.is_local() {
             self.origin_merge_effects_write(&result)?;
         }

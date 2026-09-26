@@ -220,7 +220,6 @@ pub(super) fn origin_payload_references(
         OriginKind::Revision => vec![decode_base64_field(&value, "snapshotHash")?],
         OriginKind::MergeEffect
         | OriginKind::Identity
-        | OriginKind::DeviceDocument
         | OriginKind::LocalField
         | OriginKind::Mutation
         | OriginKind::PushEnvelope
