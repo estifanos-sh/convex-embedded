@@ -12,6 +12,10 @@ use crate::store::{
 };
 use base64::Engine as _;
 
+/// A page of a source generation's device documents: its table, identity, rows, and the codec
+/// the generation wrote them under.
+type DevicePage = (String, String, Vec<Stored>, crate::data::Data);
+
 impl Txn<'_> {
     pub(crate) fn materialize_candidate_step(
         &self,
@@ -256,7 +260,9 @@ impl Txn<'_> {
             .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| DeviceCursor::decode(&bytes))
             .transpose()?;
-        let Some((table, identity, rows)) = self.devices_page_read(source, cursor.as_ref())? else {
+        let Some((table, identity, rows, data)) =
+            self.devices_page_read(source, cursor.as_ref())?
+        else {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
                 self.driver.execute(
@@ -291,7 +297,7 @@ impl Txn<'_> {
             self.identity_key.write(identity.clone());
             let written = rows
                 .iter()
-                .try_for_each(|row| self.materialize_device_row(&table, row));
+                .try_for_each(|row| self.materialize_device_row(&table, &data, row));
             self.identity_key.write(previous_identity);
             written?;
             self.write_bootstrap(
@@ -334,7 +340,7 @@ impl Txn<'_> {
         &self,
         source: i64,
         cursor: Option<&DeviceCursor>,
-    ) -> Result<Option<(String, String, Vec<Stored>)>, StorageError> {
+    ) -> Result<Option<DevicePage>, StorageError> {
         let bound = self.driver.generation();
         self.driver.generation_write(source);
         let schema = self.stored_schema_manifest();
@@ -361,33 +367,39 @@ impl Txn<'_> {
                 .driver
                 .keys(|keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
             if let Some((identity, rows)) = page {
-                return Ok(Some((table.to_owned(), identity, rows)));
+                let def = schema.tables.iter().find(|def| def.name == table);
+                let data = def.map(crate::data::Data::of).unwrap_or_default();
+                return Ok(Some((table.to_owned(), identity, rows, data)));
             }
         }
         Ok(None)
     }
 
-    fn materialize_device_row(&self, table_name: &str, row: &Stored) -> Result<(), StorageError> {
+    /// Copies a source document, read under the codec of the generation that wrote it.
+    fn materialize_device_row(
+        &self,
+        table_name: &str,
+        source: &crate::data::Data,
+        row: &Stored,
+    ) -> Result<(), StorageError> {
         let table = self.store().runtime(table_name)?;
         if table.def.placement != TablePlacement::Device {
             return Err(StorageError::Unsatisfiable(format!(
                 "a device document targets non-device table {table_name}"
             )));
         }
-        let object =
-            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&row.doc.data)
-                .map_err(|error| json_decode(&error.to_string()))?;
-        let columns = crate::field::extract_cols(&table.def, &object)?;
+        let fields = source.decode(&row.doc.data)?;
+        let columns = crate::data::Data::cols(&table.def, &fields)?;
         let entries = Doc {
             creation_time: row.doc.creation_time,
-            data: String::new(),
+            data: Vec::new(),
             cols: table.key_cols(&columns),
         };
         self.doc_write(
             &DocWrite {
                 table: table_name.to_owned(),
                 id: row.id.clone(),
-                data: row.doc.data.clone(),
+                data: crate::Value::Object(fields).encode(),
                 cols: columns,
                 creation_time: row.doc.creation_time,
             },
@@ -484,8 +496,7 @@ impl Txn<'_> {
                     let doc_write = DocWrite {
                         table: table_name.to_owned(),
                         id: document_id.to_owned(),
-                        data: serde_json::to_string(data)
-                            .map_err(|error| json_decode(&error.to_string()))?,
+                        data: crate::json::decode(data.clone())?.encode(),
                         cols,
                         creation_time: after_image
                             .get("creationTime")

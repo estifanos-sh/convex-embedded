@@ -2,11 +2,10 @@ use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
 use super::{
-    durable_doc_data, hex, millis, origin_key, parse_json_row, read_json_path,
-    resolve_pending_commit_ts, set_json_path, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
-    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
-    Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError, TableDef,
-    TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms, wall_ns, Arc,
+    ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt,
+    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError,
+    TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
 use crate::types::Bound;
@@ -207,6 +206,11 @@ pub(super) fn doc_scan(
     Ok((scan, None))
 }
 
+#[cold]
+fn unread() -> StorageError {
+    StorageError::Unsatisfiable("a page read without its documents".to_owned())
+}
+
 /// Whether `id` lies within an id bound.
 fn id_admits(bound: &Bound, id: &str) -> bool {
     let id = ColValue::Text(id.to_owned()).encode_key();
@@ -368,43 +372,49 @@ impl Txn<'_> {
             None
         };
         let kept = &hits[..hits.len().min(page_size)];
-        let (text, ids) = match projection {
+        let data = &runtime.layout.data;
+        let (docs, ids) = match projection {
             Projection::Docs => {
-                let mut docs = Vec::with_capacity(kept.len());
-                for (hit, doc) in kept {
-                    let doc = doc.as_ref().ok_or_else(|| {
-                        StorageError::Unsatisfiable("a page read without its documents".to_owned())
-                    })?;
-                    let mut stored = String::new();
-                    crate::row::append_doc(&mut stored, &hit.id, hit.creation_time, &doc.data)?;
-                    docs.push((hit.id.clone(), stored));
-                }
-                let ids = docs.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+                let ids = kept
+                    .iter()
+                    .map(|(hit, _)| hit.id.clone())
+                    .collect::<Vec<_>>();
                 let fields = page_merge_fields(table, spec.merge.as_deref());
-                let rows = self.materialize_merge_rows_fields(
-                    table,
-                    &fields,
-                    &docs,
-                    super::dirty::Reader::Caller,
-                )?;
-                (format!("[{}]", rows.join(",")), ids)
-            }
-            Projection::Keys => {
-                let mut ids = String::from("[");
-                let mut cts = String::from("[");
-                for (at, (hit, _)) in kept.iter().enumerate() {
-                    if at > 0 {
-                        ids.push(',');
-                        cts.push(',');
+                let mut docs = Vec::with_capacity(kept.len());
+                if fields.is_empty() {
+                    for (hit, doc) in kept {
+                        let doc = doc.as_ref().ok_or_else(unread)?;
+                        docs.push(data.document(&hit.id, hit.creation_time, &doc.data)?);
                     }
-                    crate::row::append_json_string(&mut ids, &hit.id);
-                    crate::row::append_f64(&mut cts, hit.creation_time)?;
+                } else {
+                    let mut rows = Vec::with_capacity(kept.len());
+                    for (hit, doc) in kept {
+                        let doc = doc.as_ref().ok_or_else(unread)?;
+                        rows.push((
+                            hit.id.clone(),
+                            data.json(&hit.id, hit.creation_time, &doc.data)?,
+                        ));
+                    }
+                    for row in self.materialize_merge_rows_fields(
+                        table,
+                        &fields,
+                        &rows,
+                        super::dirty::Reader::Caller,
+                    )? {
+                        docs.push(crate::json::parse(&row)?);
+                    }
                 }
-                (format!("{{\"ids\":{ids}],\"cts\":{cts}]}}"), Vec::new())
+                (docs, ids)
             }
+            Projection::Keys => (
+                kept.iter()
+                    .map(|(hit, _)| crate::data::Data::key(&hit.id, hit.creation_time))
+                    .collect(),
+                Vec::new(),
+            ),
         };
         Ok(Page {
-            text,
+            docs,
             cursor,
             versions: self.page_versions(&spec.table, &ids)?,
             local_fields: self.page_local_fields(&spec.table, &ids)?,
@@ -512,11 +522,11 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Option<String>, StorageError> {
+    ) -> Result<Option<crate::data::Fields>, StorageError> {
         let table = self.store().runtime(table)?;
-        Ok(self
-            .documents(&table, |documents| documents.read(id))?
-            .map(|doc| doc.data))
+        self.documents(&table, |documents| documents.read(id))?
+            .map(|doc| table.layout.data.decode(&doc.data))
+            .transpose()
     }
 
     pub(super) fn doc_has(&self, table: &str, id: &str) -> Result<bool, StorageError> {
@@ -524,32 +534,50 @@ impl Txn<'_> {
         self.documents(&table, |documents| documents.has(id))
     }
 
+    /// The document as Convex JSON text, for what keeps documents as JSON: revisions, merge seeds
+    /// and the sync edge.
     pub(super) fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        self.doc_read_fields(table, id, None, super::dirty::Reader::Store)
+        let table = self.store().runtime(table)?;
+        let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
+            return Ok(None);
+        };
+        let row = table.layout.data.json(id, doc.creation_time, &doc.data)?;
+        let selected = page_merge_fields(&table.def, None);
+        self.materialize_merge_row_fields(
+            &table.def,
+            &selected,
+            (id, &row),
+            super::dirty::Reader::Store,
+        )
+        .map(Some)
     }
 
-    pub(super) fn doc_read_fields(
+    /// The document, materialising only the merge `fields` the caller discloses (`None` keeps
+    /// every declared one).
+    pub(super) fn doc_value(
         &self,
         table: &str,
         id: &str,
         fields: Option<&[String]>,
-        reader: super::dirty::Reader,
-    ) -> Result<Option<String>, StorageError> {
+    ) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
-        let stored = self
-            .documents(&table, |documents| documents.read(id))?
-            .map(|doc| {
-                let mut text = String::new();
-                crate::row::append_doc(&mut text, id, doc.creation_time, &doc.data)?;
-                Ok::<_, StorageError>(text)
-            })
-            .transpose()?;
+        let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
+            return Ok(None);
+        };
+        let data = &table.layout.data;
         let selected = page_merge_fields(&table.def, fields);
-        stored
-            .as_deref()
-            .map(|row| self.materialize_merge_row_fields(&table.def, &selected, (id, row), reader))
-            .transpose()
+        if selected.is_empty() {
+            return data.document(id, doc.creation_time, &doc.data).map(Some);
+        }
+        let row = data.json(id, doc.creation_time, &doc.data)?;
+        let row = self.materialize_merge_row_fields(
+            &table.def,
+            &selected,
+            (id, &row),
+            super::dirty::Reader::Caller,
+        )?;
+        crate::json::parse(&row).map(Some)
     }
 
     pub(super) fn local_fields_read(
@@ -1094,14 +1122,14 @@ impl Txn<'_> {
         doc_write: &DocWrite,
         table: &TableRuntime,
         rows: &BatchRows<'_>,
-    ) -> Result<Vec<(String, serde_json::Value)>, StorageError> {
+    ) -> Result<Vec<(String, value::Value)>, StorageError> {
         if table.def.placement != TablePlacement::Replicated
             || table.def.merge_fields.is_empty()
             || rows.fresh(&doc_write.table, &doc_write.id)
         {
             return Ok(Vec::new());
         }
-        let mut stored: Option<Option<serde_json::Value>> = None;
+        let mut stored: Option<Option<crate::data::Fields>> = None;
         let mut carried = Vec::new();
         for field in &table.def.merge_fields {
             let seeded = rows.seeded(&doc_write.table, &doc_write.id, &field.field);
@@ -1117,25 +1145,16 @@ impl Txn<'_> {
                 continue;
             }
             if stored.is_none() {
-                let row = self
-                    .documents(table, |documents| documents.read(&doc_write.id))?
-                    .map(|doc| {
-                        let mut text = String::new();
-                        crate::row::append_doc(
-                            &mut text,
-                            &doc_write.id,
-                            doc.creation_time,
-                            &doc.data,
-                        )?;
-                        Ok::<_, StorageError>(text)
-                    })
-                    .transpose()?;
-                stored = Some(row.as_deref().map(parse_json_row).transpose()?);
+                stored = Some(
+                    self.documents(table, |documents| documents.read(&doc_write.id))?
+                        .map(|doc| table.layout.data.decode(&doc.data))
+                        .transpose()?,
+                );
             }
             if let Some(value) = stored
                 .as_ref()
                 .and_then(Option::as_ref)
-                .and_then(|row| read_json_path(row, &field.field))
+                .and_then(|row| crate::data::Data::path(row, &field.field))
             {
                 carried.push((field.field.clone(), value.clone()));
             }
@@ -1143,30 +1162,64 @@ impl Txn<'_> {
         Ok(carried)
     }
 
+    /// The fields a write stores: its data without the declared merge fields (but those `keep`
+    /// names), with the `carried` ones set.
+    fn durable_fields(
+        table: &TableDef,
+        data: &[u8],
+        keep: &[String],
+        carried: Vec<(String, value::Value)>,
+    ) -> Result<crate::data::Fields, StorageError> {
+        let value::Value::Object(mut fields) =
+            value::Value::decode(data).map_err(|refusal| StorageError::Decode {
+                expected: "document data",
+                index: refusal.at,
+                got: refusal.expected.to_owned(),
+            })?
+        else {
+            return Err(StorageError::Decode {
+                expected: "document data object",
+                index: 0,
+                got: "another value".to_owned(),
+            });
+        };
+        if table.placement == TablePlacement::Replicated {
+            if let Some(field) = table
+                .local_fields
+                .iter()
+                .find(|field| fields.contains_key(&field.field))
+            {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "replicated document write contains device-only field {}.{}",
+                    table.name, field.field
+                )));
+            }
+        }
+        for field in &table.merge_fields {
+            if !keep.iter().any(|kept| kept == &field.field) {
+                crate::data::Data::remove(&mut fields, &field.field);
+            }
+        }
+        for (field, value) in carried {
+            crate::data::Data::set(&mut fields, &field, value);
+        }
+        Ok(fields)
+    }
+
     fn doc_write_carrying(
         &self,
         doc_write: &DocWrite,
         table: &TableRuntime,
         data_only: bool,
-        carried: Vec<(String, serde_json::Value)>,
+        carried: Vec<(String, value::Value)>,
     ) -> Result<(), StorageError> {
-        let keep = self.candidate_seed_keep(&table.def, &doc_write.id)?;
-        let mut data = durable_doc_data(&table.def, &doc_write.data, &keep)?;
-        if !carried.is_empty() {
-            let serde_json::Value::Object(mut object) = parse_json_row(&data)? else {
-                return Err(StorageError::Unsatisfiable(
-                    "durable document is not an object".to_owned(),
-                ));
-            };
-            for (field, value) in carried {
-                set_json_path(&mut object, &field, value);
-            }
-            data = serde_json::to_string(&object).map_err(|error| StorageError::Decode {
-                expected: "durable ordinary document JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        }
+        let keep = if table.def.merge_fields.is_empty() {
+            Vec::new()
+        } else {
+            self.candidate_seed_keep(&table.def, &doc_write.id)?
+        };
+        let fields = Self::durable_fields(&table.def, &doc_write.data, &keep, carried)?;
+        let data = table.layout.data.encode(&fields);
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, data)

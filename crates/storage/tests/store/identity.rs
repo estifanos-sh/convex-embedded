@@ -53,6 +53,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         .doc()
         .read("issues", id)
         .unwrap()
+        .map(|doc| storage::testkit::text(&doc))
         .unwrap()
         .contains("from a"));
     assert!(store
@@ -68,6 +69,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         .doc()
         .read("issues", id)
         .unwrap()
+        .map(|doc| storage::testkit::text(&doc))
         .unwrap()
         .contains("from b"));
     assert!(store
@@ -144,6 +146,7 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
         .doc()
         .read("issues", id)
         .unwrap()
+        .map(|doc| storage::testkit::text(&doc))
         .unwrap()
         .contains("offline"));
     assert!(reopened.doc().read("issues", pending_id).unwrap().is_none());

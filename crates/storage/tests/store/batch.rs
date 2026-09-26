@@ -93,7 +93,7 @@ fn doc(id: &str, data: Value, creation_time: f64) -> DocWrite {
     DocWrite {
         table: "notes".into(),
         id: id.into(),
-        data: data.to_string(),
+        data: storage::testkit::data(&data.to_string()),
         cols: vec![],
         creation_time,
     }
@@ -203,11 +203,9 @@ fn batched_page_sidecars_match_every_per_row_read() {
             ..ReadSpec::default()
         })
         .unwrap();
-    let key_ids: Vec<String> = serde_json::from_str::<Value>(&keys.text).unwrap()["ids"]
-        .as_array()
-        .unwrap()
+    let key_ids: Vec<String> = storage::testkit::parse_docs(&keys)
         .iter()
-        .map(|value| value.as_str().unwrap().to_owned())
+        .map(|value| value["_id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(
         ids, key_ids,
@@ -224,8 +222,8 @@ fn batched_page_sidecars_match_every_per_row_read() {
         })
         .unwrap();
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
-            .expect("a per-row document is JSON");
+        let per_row: Value =
+            storage::json::encode(&store.doc().read("notes", id).unwrap().unwrap());
         assert_eq!(doc, &per_row, "materialized document for {id}");
 
         assert_eq!(
@@ -298,8 +296,8 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         "ids arrive in stable ascending order"
     );
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
-            .expect("a per-row document is JSON");
+        let per_row: Value =
+            storage::json::encode(&store.doc().read("notes", id).unwrap().unwrap());
         assert_eq!(doc, &per_row, "materialized document for {id}");
     }
 }

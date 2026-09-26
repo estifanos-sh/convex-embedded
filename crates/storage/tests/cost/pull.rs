@@ -60,7 +60,7 @@ fn splice(store: &EmbeddedStore, index: usize) -> MergeWireOp {
                     vec![DocWrite {
                         table: "issues".into(),
                         id: "source".into(),
-                        data: r#"{"title":"source"}"#.into(),
+                        data: storage::testkit::data(r#"{"title":"source"}"#),
                         cols: vec![],
                         creation_time: store.clock().read().expect("clock"),
                     }]

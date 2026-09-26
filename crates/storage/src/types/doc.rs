@@ -336,18 +336,17 @@ pub enum DocRead {
 /// What one read of a document batch answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocAnswer {
-    Doc(Option<String>),
+    Doc(Option<value::Value>),
     Page(Page),
     Version(Option<i64>),
 }
 
-/// One page of a scan, as a single JSON text. For document scans the text is a JSON array of
-/// materialized documents (`[{"_id":…,"_creationTime":…,…fields}, …]`); for key scans it is
-/// `{"ids":[…],"cts":[…]}`. One string crosses the JS boundary per page and one `JSON.parse`
-/// decodes it — never one per document. `cursor` is `None` when the scan is exhausted.
+/// One page of a scan: each document as the value a reader is handed (`_id`, `_creationTime`,
+/// then its fields); a key page's documents hold only their `_id` and `_creationTime`. `cursor`
+/// is `None` when the scan is exhausted.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
-    pub text: String,
+    pub docs: Vec<value::Value>,
     pub cursor: Option<String>,
     /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
     /// outside compact app-row JSON and is empty for key pages.
@@ -360,14 +359,13 @@ pub struct Page {
 
 /// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.
 ///
-/// `data` is always compact JSON object text (the `encode()` output of the runtime): it starts
-/// with `{`, carries no `_id`/`_creationTime` keys, and has no insignificant whitespace. The
-/// page splicer relies on this invariant; any future writer (replication) must preserve it.
+/// `data` is the binary value encoding of an object ([`value::Value::encode`]) without the
+/// `_id`/`_creationTime` keys, which the store keeps in the row's key.
 #[derive(Debug, Clone)]
 pub struct DocWrite {
     pub table: String,
     pub id: String,
-    pub data: String,
+    pub data: Vec<u8>,
     pub cols: Vec<(String, ColValue)>,
     pub creation_time: f64,
 }
@@ -398,7 +396,9 @@ impl<'de> Deserialize<'de> for DocWrite {
         Ok(DocWrite {
             table: wire.table,
             id: wire.id,
-            data: wire.data,
+            data: crate::json::parse_pending(&wire.data)
+                .map_err(|error| de::Error::custom(format!("invalid document data: {error}")))?
+                .encode(),
             cols: wire
                 .cols
                 .into_iter()
@@ -565,9 +565,25 @@ impl WriteBatch {
 impl DocWrite {
     /// The document as a page reader would materialize it.
     pub(crate) fn row(&self) -> Result<String, StorageError> {
-        let mut row = String::new();
-        crate::row::append_doc(&mut row, &self.id, self.creation_time, &self.data)?;
-        Ok(row)
+        let value::Value::Object(mut fields) =
+            value::Value::decode(&self.data).map_err(|refusal| StorageError::Decode {
+                expected: "document data",
+                index: refusal.at,
+                got: refusal.expected.to_owned(),
+            })?
+        else {
+            return Err(StorageError::Decode {
+                expected: "document data object",
+                index: 0,
+                got: "another value".to_owned(),
+            });
+        };
+        fields.insert("_id".to_owned(), value::Value::String(self.id.clone()));
+        fields.insert(
+            "_creationTime".to_owned(),
+            value::Value::Float64(self.creation_time),
+        );
+        Ok(crate::json::text(&value::Value::Object(fields)))
     }
 
     /// A server projection row as a local document write, keeping its creation time when the
@@ -597,13 +613,7 @@ impl DocWrite {
             .unwrap_or(crate::clock::float(now_ms));
         object.remove("_id");
         let cols = crate::field::extract_cols(table, &object)?;
-        let data = serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| {
-            StorageError::Decode {
-                expected: "remote projection data",
-                index: 0,
-                got: e.to_string(),
-            }
-        })?;
+        let data = crate::json::decode(serde_json::Value::Object(object))?.encode();
         Ok(Self {
             cols,
             creation_time,

@@ -31,7 +31,7 @@ fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
         .map(|i| DocWrite {
             table: "issues".into(),
             id: format!("doc{i:05}"),
-            data: r#"{"body":"","title":"t"}"#.into(),
+            data: storage::testkit::data(r#"{"body":"","title":"t"}"#),
             cols: vec![("status".into(), ColValue::Text("open".into()))],
             creation_time: store.clock().read().unwrap(),
         })
@@ -75,7 +75,7 @@ fn seed_plain_rows(store: &EmbeddedStore, count: usize) {
         .map(|i| DocWrite {
             table: "vals".into(),
             id: format!("r{i:06}"),
-            data: r#"{"v":0}"#.into(),
+            data: storage::testkit::data(r#"{"v":0}"#),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
             creation_time: store.clock().read().unwrap(),
         })

@@ -19,7 +19,7 @@ fn write(store: &EmbeddedStore, index: usize, title: &str) -> DocWrite {
     DocWrite {
         table: "issues".into(),
         id: format!("doc{index:05}"),
-        data: format!(r#"{{"body":"","title":"{title}"}}"#),
+        data: storage::testkit::data(&format!(r#"{{"body":"","title":"{title}"}}"#)),
         cols: vec![("status".into(), ColValue::Text("open".into()))],
         creation_time: store.clock().read().expect("clock"),
     }

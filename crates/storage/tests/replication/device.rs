@@ -73,6 +73,7 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         .doc()
         .read("issues", "i1")
         .unwrap()
+        .map(|doc| storage::testkit::text(&doc))
         .unwrap()
         .find("expanded")
         .is_none());
@@ -167,7 +168,7 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
     let row = DocWrite {
         table: "preferences".into(),
         id: "p1".into(),
-        data: serde_json::json!({ "compact": true }).to_string(),
+        data: storage::testkit::data(&serde_json::json!({ "compact": true }).to_string()),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     };
@@ -412,12 +413,14 @@ fn replicated_base_rows_reject_declared_device_fields() {
     .unwrap();
     store.setup(&schema()).unwrap();
     let mut row = issue(&store, "i1", "first", "open");
-    row.data = serde_json::json!({
-        "expanded": true,
-        "status": "open",
-        "title": "first"
-    })
-    .to_string();
+    row.data = storage::testkit::data(
+        &serde_json::json!({
+            "expanded": true,
+            "status": "open",
+            "title": "first"
+        })
+        .to_string(),
+    );
 
     assert!(store
         .doc()

@@ -4,7 +4,6 @@
 use base64::Engine as _;
 use storage::{EmbeddedStore, FieldAt, StorageError};
 
-use crate::json;
 use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
@@ -14,6 +13,7 @@ use crate::{
     OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Scalar, ScheduledJob,
     Schema, Token, VisibilityGroup, WalWrite, WriteBatch,
 };
+use storage::json;
 
 impl From<StorageError> for Failure {
     #[cold]
@@ -33,21 +33,22 @@ fn json(text: &str, what: &str) -> Result<serde_json::Value, Failure> {
     serde_json::from_str(text).map_err(|_| invalid(what))
 }
 
-/// The largest document text the store keeps.
+/// The largest document the store keeps, measured as its Convex JSON text.
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
-/// A document's data as the store keeps it: an object, within the size bound.
-fn document(data: &Value) -> Result<String, Failure> {
+/// A document's data as the store takes it: an object within the size bound, in the binary
+/// value encoding.
+fn document(data: &Value) -> Result<Vec<u8>, Failure> {
     if !matches!(data, Value::Object(_)) {
         return Err(invalid(
             "document data: stored document data must be an object",
         ));
     }
-    let text = json::text(data);
-    if text.len() > MAX_DOCUMENT_BYTES {
-        return Err(oversized(text.len()));
+    let size = json::size(data);
+    if size > MAX_DOCUMENT_BYTES {
+        return Err(oversized(size));
     }
-    Ok(text)
+    Ok(data.encode())
 }
 
 #[cold]
@@ -366,7 +367,7 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
             job_id: job.job_id,
             kind,
             name: job.name,
-            args: json::value(&job.args)?,
+            args: json::parse_pending(&job.args)?,
             due_time: job.due_time,
             state,
             lease_until,
@@ -417,7 +418,7 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 .into_iter()
                 .map(|write| {
                     Ok(storage::LocalFieldWrite {
-                        value: json::to_json(&write.value),
+                        value: json::encode(&write.value),
                         table: write.table,
                         id: write.id,
                         field: write.field,
@@ -545,7 +546,7 @@ impl CommitResult {
                             },
                             table: change.table,
                             id: change.id,
-                            row: change.row.as_deref().map(json::stored).transpose()?,
+                            row: change.row.as_deref().map(json::parse).transpose()?,
                         })
                     })
                     .collect::<Result<_, Failure>>()?
@@ -852,7 +853,11 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
             commit_seq: record.commit_seq,
             error: record.error,
             mutation_id: record.mutation_id,
-            result: record.result.as_deref().map(json::value).transpose()?,
+            result: record
+                .result
+                .as_deref()
+                .map(json::parse_pending)
+                .transpose()?,
             status: match record.status {
                 storage::MutationStatus::Accepted => crate::MutationStatus::Accepted,
                 storage::MutationStatus::Committed => crate::MutationStatus::Committed,
@@ -1035,17 +1040,13 @@ impl Handler for EmbeddedStore {
         id: String,
         merge: Option<Vec<String>>,
     ) -> Result<Option<Value>, Failure> {
-        self.doc()
-            .read_fields(&table, &id, merge.as_deref())?
-            .as_deref()
-            .map(json::stored)
-            .transpose()
+        Ok(self.doc().read_fields(&table, &id, merge.as_deref())?)
     }
 
     fn doc_local_fields_read(&self, table: String, id: String) -> Result<Value, Failure> {
-        json::from_json(serde_json::Value::Object(
+        Ok(json::decode(serde_json::Value::Object(
             self.doc().local_fields().read(&table, &id)?,
-        ))
+        ))?)
     }
 
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure> {
@@ -1089,12 +1090,7 @@ impl Handler for EmbeddedStore {
             .map(|refusal| match refusal {
                 Some(Failure(error)) => DocReadAnswer::Error { error },
                 None => match answers.next() {
-                    Some(Ok(storage::DocAnswer::Doc(doc))) => {
-                        match doc.as_deref().map(json::stored).transpose() {
-                            Ok(doc) => DocReadAnswer::Doc { doc },
-                            Err(Failure(error)) => DocReadAnswer::Error { error },
-                        }
-                    }
+                    Some(Ok(storage::DocAnswer::Doc(doc))) => DocReadAnswer::Doc { doc },
                     Some(Ok(storage::DocAnswer::Page(page))) => match page.try_into() {
                         Ok(page) => DocReadAnswer::Page { page },
                         Err(Failure(error)) => DocReadAnswer::Error { error },
@@ -1114,13 +1110,14 @@ impl Handler for EmbeddedStore {
     }
 
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure> {
-        self.remote()
+        Ok(self
+            .remote()
             .doc()
             .read(&table, &id)?
             .and_then(|state| state.server_row)
             .as_deref()
-            .map(json::stored)
-            .transpose()
+            .map(json::parse)
+            .transpose()?)
     }
 
     fn doc_commit(&self, commit: DocCommit) -> Result<i64, Failure> {
@@ -1458,17 +1455,12 @@ impl TryFrom<storage::Page> for Page {
             Some(
                 page.local_fields
                     .into_iter()
-                    .map(|(id, fields)| {
-                        Ok((id, json::from_json(serde_json::Value::Object(fields))?))
-                    })
+                    .map(|(id, fields)| Ok((id, json::decode(serde_json::Value::Object(fields))?)))
                     .collect::<Result<_, Failure>>()?,
             )
         };
-        let Value::Array(docs) = json::stored(&page.text)? else {
-            return Err(invalid("page of documents"));
-        };
         Ok(Self {
-            docs,
+            docs: page.docs,
             cursor: page.cursor,
             versions: page.versions,
             local_fields,

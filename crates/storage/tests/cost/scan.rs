@@ -53,7 +53,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
                 table: "issues".to_owned(),
                 // Ids out of creation order, as generated ids are.
                 id: format!("{:08x}", row.wrapping_mul(2_654_435_761)),
-                data: format!(r#"{{"title":"issue {row}"}}"#),
+                data: storage::testkit::data(&format!(r#"{{"title":"issue {row}"}}"#)),
                 cols: Vec::<(String, ColValue)>::new(),
                 creation_time: 1_000.0 + f64::from(*row),
             })
@@ -118,5 +118,56 @@ fn a_device_page_reads_no_projection_versions() {
     assert!(
         first <= PAGE as u64 + 8 && next <= PAGE as u64 + 8,
         "a device page of {PAGE} rows cost {first} and {next} work"
+    );
+}
+
+/// Hydrating a table, page by page to its end, returning each document as its value: the engine
+/// work and the heap blocks it takes per row.
+fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64) {
+    let before = store.work();
+    let (usage, read) = crate::HEAP.measure(|| {
+        let mut read = 0;
+        let mut cursor = None;
+        loop {
+            let page = store
+                .doc()
+                .page()
+                .read(&ReadSpec {
+                    table: "issues".to_owned(),
+                    order: Order::Asc,
+                    page_size: Some(PAGE),
+                    cursor,
+                    ..ReadSpec::default()
+                })
+                .expect("page");
+            read += page.docs.len();
+            cursor = page.cursor;
+            if cursor.is_none() {
+                return read;
+            }
+        }
+    });
+    assert_eq!(read, rows);
+    let rows = rows as u64;
+    ((store.work() - before) / rows, usage.blocks / rows)
+}
+
+/// Law: hydrating a table costs each row the same whatever the table's size: the engine work and
+/// the allocations per row stay flat from 1k to 10k rows.
+#[test]
+fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
+    let (small_work, small_blocks) = hydrate(&seeded(1_000), 1_000);
+    let (large_work, large_blocks) = hydrate(&seeded(10_000), 10_000);
+    println!(
+        "cost matrix: hydrate per row work 1k={small_work} 10k={large_work}, \
+         blocks 1k={small_blocks} 10k={large_blocks}"
+    );
+    assert!(
+        large_work <= small_work + 1,
+        "hydrate work per row grows with the table: 1k={small_work} 10k={large_work}"
+    );
+    assert!(
+        large_blocks <= small_blocks + small_blocks / 4,
+        "hydrate allocations per row grow with the table: 1k={small_blocks} 10k={large_blocks}"
     );
 }

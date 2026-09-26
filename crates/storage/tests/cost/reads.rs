@@ -100,7 +100,7 @@ fn store(name: &str) -> EmbeddedStore {
                 doc_writes: vec![DocWrite {
                     table: "notes".to_owned(),
                     id: "n1".to_owned(),
-                    data: r#"{"body":"","doc":{}}"#.to_owned(),
+                    data: storage::testkit::data(r#"{"body":"","doc":{}}"#),
                     cols: Vec::<(String, ColValue)>::new(),
                     creation_time: 1.0,
                 }],

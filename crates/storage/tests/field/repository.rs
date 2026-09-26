@@ -48,14 +48,13 @@ fn document_input(kind: MergeFieldKind) -> &'static str {
 }
 
 fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
-    serde_json::from_str::<serde_json::Value>(
+    storage::json::encode(
         &store
             .doc()
             .read("issues", "row-1")
             .expect(context)
             .expect(context),
-    )
-    .expect(context)["body"]
+    )["body"]
         .clone()
 }
 
@@ -79,7 +78,7 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
                     // The runtime stages the post-splice value, exactly as `text.splice` does.
-                    data: r#"{"body":"hello world","title":"draft"}"#.to_owned(),
+                    data: storage::testkit::data(r#"{"body":"hello world","title":"draft"}"#),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
@@ -129,7 +128,9 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
                 doc_writes: vec![DocWrite {
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
-                    data: r#"{"body":"hello first second","title":"draft"}"#.to_owned(),
+                    data: storage::testkit::data(
+                        r#"{"body":"hello first second","title":"draft"}"#,
+                    ),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
@@ -183,7 +184,7 @@ fn splice_batch(fresh: bool) -> WriteBatch {
         doc_writes: vec![DocWrite {
             table: "issues".to_owned(),
             id: "row-1".to_owned(),
-            data: r#"{"body":"x","title":"draft"}"#.to_owned(),
+            data: storage::testkit::data(r#"{"body":"x","title":"draft"}"#),
             cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
             creation_time: 1.0,
         }],
@@ -309,7 +310,7 @@ fn seed_text_document(store: &EmbeddedStore) {
                 doc_writes: vec![DocWrite {
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
-                    data: document_input(MergeFieldKind::Text).to_owned(),
+                    data: storage::testkit::data(document_input(MergeFieldKind::Text)),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
@@ -660,7 +661,8 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
         .read("issues", &local_id)
         .expect("read seeded row")
         .expect("seeded row is present");
-    let value = serde_json::from_str::<serde_json::Value>(&row).expect("decode seeded row");
+    let value = storage::json::encode(&row);
+    let row = storage::testkit::text(&row);
     assert_eq!(
         value["title"], "draft",
         "a plain column must survive the seed"

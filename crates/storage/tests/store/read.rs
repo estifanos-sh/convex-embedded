@@ -92,14 +92,14 @@ fn read_page_boolean_index_values() {
             DocWrite {
                 table: "flags".into(),
                 id: "yes".into(),
-                data: r#"{"active":true}"#.into(),
+                data: storage::testkit::data(r#"{"active":true}"#),
                 cols: vec![("active".into(), ColValue::Bool(true))],
                 creation_time: store.clock().read().unwrap(),
             },
             DocWrite {
                 table: "flags".into(),
                 id: "no".into(),
-                data: r#"{"active":false}"#.into(),
+                data: storage::testkit::data(r#"{"active":false}"#),
                 cols: vec![("active".into(), ColValue::Bool(false))],
                 creation_time: store.clock().read().unwrap(),
             },
@@ -203,14 +203,14 @@ fn read_page_total_with_exact_null_and_undefined() {
     let missing = DocWrite {
         table: "issues".into(),
         id: "missing".into(),
-        data: r#"{"title":"M"}"#.into(),
+        data: storage::testkit::data(r#"{"title":"M"}"#),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     };
     let explicit_null = DocWrite {
         table: "issues".into(),
         id: "null".into(),
-        data: r#"{"title":"N","status":null}"#.into(),
+        data: storage::testkit::data(r#"{"title":"N","status":null}"#),
         cols: vec![("status".into(), ColValue::Null)],
         creation_time: store.clock().read().unwrap(),
     };
@@ -475,7 +475,7 @@ fn order_key_matches_convex_total_order() {
         .map(|(id, v)| DocWrite {
             table: "vals".into(),
             id: (*id).to_owned(),
-            data: "{}".into(),
+            data: storage::testkit::data("{}"),
             cols: v
                 .clone()
                 .map(|v| vec![("v".to_owned(), v)])
@@ -603,7 +603,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
         .map(|i| DocWrite {
             table: "vals".into(),
             id: format!("r{i:06}"),
-            data: r#"{"v":0}"#.into(),
+            data: storage::testkit::data(r#"{"v":0}"#),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
             creation_time: store.clock().read().unwrap(),
         })

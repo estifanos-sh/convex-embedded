@@ -18,6 +18,7 @@ use std::ops::Bound;
 
 use super::key::{Fields, Key};
 use super::Keys;
+use crate::data::Data;
 use crate::error::StorageError;
 use crate::types::{ColValue, TableDef};
 
@@ -58,6 +59,8 @@ pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
     /// The table whose documents these are, and whose declared columns index them.
     def: TableDef,
+    /// How the table's rows are encoded.
+    pub(crate) data: Data,
 }
 
 /// A stored document: its creation time, data, and its declared columns' order keys, which only a
@@ -65,7 +68,7 @@ pub(crate) struct Layout {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
     pub(crate) creation_time: f64,
-    pub(crate) data: String,
+    pub(crate) data: Vec<u8>,
     pub(crate) cols: Vec<Vec<u8>>,
 }
 
@@ -134,14 +137,14 @@ impl Layout {
         Self {
             indexes,
             def: def.clone(),
+            data: Data::of(def),
         }
     }
 
     /// The declared columns' order keys a stored document's data holds.
-    fn cols(&self, data: &str) -> Result<Vec<Vec<u8>>, StorageError> {
-        let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-            .map_err(|_| decoded("a stored document object"))?;
-        Ok(crate::field::extract_cols(&self.def, &fields)
+    fn cols(&self, data: &[u8]) -> Result<Vec<Vec<u8>>, StorageError> {
+        let fields = self.data.decode(data)?;
+        Ok(Data::cols(&self.def, &fields)
             .unwrap_or_default()
             .iter()
             .map(|(_, value)| value.encode_key())
@@ -288,15 +291,15 @@ fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColVa
 
 impl Doc {
     fn encode(&self) -> Vec<u8> {
-        self.data.as_bytes().to_vec()
+        self.data.clone()
     }
 
-    fn decode(creation_time: f64, bytes: &[u8]) -> Result<Self, StorageError> {
-        Ok(Self {
+    fn decode(creation_time: f64, bytes: &[u8]) -> Self {
+        Self {
             creation_time,
-            data: String::from_utf8(bytes.to_vec()).map_err(|_| decoded("a stored document"))?,
+            data: bytes.to_vec(),
             cols: Vec::new(),
-        })
+        }
     }
 }
 
@@ -408,7 +411,7 @@ impl<'t> Keys<'t> {
                 let id = read_id(&mut fields, table)?;
                 Ok(Stored {
                     id,
-                    doc: Doc::decode(creation_time, &value)?,
+                    doc: Doc::decode(creation_time, &value),
                     key,
                 })
             })
@@ -487,10 +490,10 @@ impl Documents<'_, '_> {
 
     fn fetch(&mut self, creation_time: f64, id: &str) -> Result<Option<Doc>, StorageError> {
         let key = self.row_key(creation_time, id);
-        self.keys
+        Ok(self
+            .keys
             .read(key.as_bytes())?
-            .map(|bytes| Doc::decode(creation_time, &bytes))
-            .transpose()
+            .map(|bytes| Doc::decode(creation_time, &bytes)))
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
@@ -571,7 +574,7 @@ impl Documents<'_, '_> {
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(&mut self, id: &str, data: String) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(&mut self, id: &str, data: Vec<u8>) -> Result<bool, StorageError> {
         let Some(mut doc) = self.read(id)? else {
             return Ok(false);
         };
@@ -651,7 +654,7 @@ impl Documents<'_, '_> {
             )?;
             let doc = match (bodies, scan.path) {
                 (false, _) => None,
-                (true, Path::Rows) => Some(Doc::decode(hit.creation_time, &value)?),
+                (true, Path::Rows) => Some(Doc::decode(hit.creation_time, &value)),
                 (true, _) => Some(self.fetch(hit.creation_time, &hit.id)?.ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
                         "an index entry names a missing document {}",

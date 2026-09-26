@@ -255,7 +255,8 @@ mod rows {
                         ..ReadSpec::default()
                     })
                     .expect("documents");
-                let docs: serde_json::Value = serde_json::from_str(&page.text).expect("page");
+                let docs: serde_json::Value =
+                    serde_json::Value::Array(storage::testkit::parse_docs(&page));
                 for doc in docs.as_array().into_iter().flatten() {
                     let mut line = String::new();
                     canonical(doc, &mut line);

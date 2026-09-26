@@ -7,7 +7,6 @@
 //! addons, the browser's WASM exports, and the mobile bridge.
 
 mod call;
-mod json;
 mod remote;
 mod store;
 #[cfg(feature = "testkit")]

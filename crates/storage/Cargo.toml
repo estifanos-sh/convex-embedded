@@ -27,6 +27,7 @@ sha2 = { workspace = true }
 # file, so this is removable; it needs a SHA-1 replacement for `Uuid::new_v5`.
 turso_core = { workspace = true, features = ["conn_raw_api", "fs", "uuid"] }
 thiserror = { workspace = true }
+value = { workspace = true }
 rustc-hash = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
@@ -46,6 +47,8 @@ hegeltest = { workspace = true }
 # drawn histories its laws read.
 merge = { workspace = true, features = ["testkit"] }
 testkit = { workspace = true }
+# Drawn values, for the Convex JSON codec's laws.
+value = { workspace = true, features = ["testkit"] }
 # The crate's own tests take their store paths from its testkit.
 storage = { path = ".", features = ["testkit"] }
 # Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown;

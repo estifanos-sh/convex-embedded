@@ -52,7 +52,7 @@ fn open_preserves_a_readable_store_with_data() {
         })
         .unwrap();
     assert!(
-        page.text.contains("kept"),
+        storage::testkit::text(&storage::Value::Array(page.docs)).contains("kept"),
         "a readable store is never reset: its rows survive reopen",
     );
 }

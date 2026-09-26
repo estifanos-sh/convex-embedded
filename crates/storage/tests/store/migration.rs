@@ -680,7 +680,19 @@ fn device_schema(hash: char, indexed: bool) -> StoreSchema {
         },
         merge_fields: vec![],
         local_fields: vec![],
-        document: None,
+        // The two generations' validators name different fields, so each keeps its rows under
+        // another shape and migration re-encodes every row it copies.
+        document: Some(if indexed {
+            serde_json::json!({"type": "object", "value": {
+                "kind": {"fieldType": {"type": "string"}, "optional": false},
+                "theme": {"fieldType": {"type": "string"}, "optional": true},
+            }})
+        } else {
+            serde_json::json!({"type": "object", "value": {
+                "row": {"fieldType": {"type": "number"}, "optional": false},
+                "zone": {"fieldType": {"type": "string"}, "optional": true},
+            }})
+        }),
         indexes: if indexed {
             vec![storage::IndexDef {
                 name: "by_kind".to_owned(),
@@ -706,7 +718,9 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
     let note = |row: usize| storage::DocWrite {
         table: "notes".to_owned(),
         id: format!("notes|{row:032}"),
-        data: serde_json::json!({"kind": format!("k{}", row % 7), "row": row}).to_string(),
+        data: storage::testkit::data(
+            &serde_json::json!({"kind": format!("k{}", row % 7), "row": row}).to_string(),
+        ),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     };
@@ -725,7 +739,7 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
             support::doc_writes(vec![storage::DocWrite {
                 table: "preferences".to_owned(),
                 id: "preferences|1".to_owned(),
-                data: r#"{"theme":"dark"}"#.to_owned(),
+                data: storage::testkit::data(r#"{"theme":"dark"}"#),
                 cols: vec![],
                 creation_time: store.clock().read().unwrap(),
             }]),
@@ -780,6 +794,11 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
     assert_eq!(
         read_doc(&store, "preferences", "preferences|1").unwrap()["theme"],
         "dark"
+    );
+    let note = read_doc(&store, "notes", &format!("notes|{:032}", 1_003)).unwrap();
+    assert_eq!(
+        (&note["kind"], &note["row"]),
+        (&serde_json::json!("k2"), &serde_json::json!(1_003))
     );
 }
 
@@ -836,7 +855,7 @@ fn local_fields_carry_across_migrations_with_and_without_their_row() {
             support::doc_writes(vec![storage::DocWrite {
                 table: "notes".to_owned(),
                 id: "notes|1".to_owned(),
-                data: r#"{"title":"pulled"}"#.to_owned(),
+                data: storage::testkit::data(r#"{"title":"pulled"}"#),
                 cols: vec![],
                 creation_time: store.clock().read().unwrap(),
             }]),
@@ -897,7 +916,7 @@ fn a_setup_s_device_rows_and_fields_survive_finalization() {
     let note = |row: usize, text: &str| storage::DocWrite {
         table: "notes".to_owned(),
         id: format!("notes|{row:032}"),
-        data: serde_json::json!({"kind": text, "row": row}).to_string(),
+        data: storage::testkit::data(&serde_json::json!({"kind": text, "row": row}).to_string()),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     };

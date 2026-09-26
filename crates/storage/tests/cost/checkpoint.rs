@@ -13,12 +13,12 @@ use support::vals_schema;
 
 use crate::HEAP;
 
-fn batch(store: &EmbeddedStore, id: &str, data: String, value: i64) -> WriteBatch {
+fn batch(store: &EmbeddedStore, id: &str, data: &str, value: i64) -> WriteBatch {
     WriteBatch {
         doc_writes: vec![DocWrite {
             table: "vals".into(),
             id: id.into(),
-            data,
+            data: storage::testkit::data(data),
             cols: vec![("v".into(), ColValue::Integer(value))],
             creation_time: store.clock().read().unwrap(),
         }],
@@ -55,7 +55,7 @@ fn checkpoint_cost_at_wal_depth() {
         let data = format!(r#"{{"v":1,"payload":"{payload}","round":{rounds}}}"#);
         store
             .doc()
-            .commit(batch(&store, "seed", data, 1), &CommitOptions::default())
+            .commit(batch(&store, "seed", &data, 1), &CommitOptions::default())
             .unwrap();
     }
     let frame_count = frames(&path);
@@ -64,7 +64,7 @@ fn checkpoint_cost_at_wal_depth() {
     let mut commit_allocations = Vec::new();
     let mut commit_bytes = Vec::new();
     for i in 0..20 {
-        let write = batch(&store, "hot", format!(r#"{{"v":{i}}}"#), i);
+        let write = batch(&store, "hot", &format!(r#"{{"v":{i}}}"#), i);
         let allocations = HEAP.process().blocks;
         let bytes = HEAP.process().allocated;
         let start = Instant::now();
@@ -89,7 +89,7 @@ fn checkpoint_cost_at_wal_depth() {
     reopened.setup(&vals_schema()).unwrap();
     let reopen_us = start.elapsed().as_micros();
     let value = reopened.doc().read("vals", "hot").unwrap().unwrap();
-    assert!(value.contains("\"v\":19"));
+    assert!(storage::testkit::text(&value).contains("\"v\":19"));
     println!(
         "target={target} frames={frame_count} wal_bytes={wal_bytes} seed_rounds={rounds} commit_us={commits:?} commit_allocations={commit_allocations:?} commit_allocated_bytes={commit_bytes:?} checkpoint_us={checkpoint_us} checkpoint_allocations={checkpoint_allocations} checkpoint_allocated_bytes={checkpoint_bytes} reopen_us={reopen_us}"
     );

@@ -1,9 +1,11 @@
 pub mod clock;
 mod contract;
+mod data;
 mod driver;
 mod error;
 mod field;
 mod guarded;
+pub mod json;
 mod keyspace;
 mod kv;
 #[cfg(target_arch = "wasm32")]
@@ -48,3 +50,4 @@ pub use types::{
     RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
     TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };
+pub use value::Value;

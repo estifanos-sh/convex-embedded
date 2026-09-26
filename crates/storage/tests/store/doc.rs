@@ -188,7 +188,7 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
             doc_writes: vec![DocWrite {
                 table: "issues".into(),
                 id: "i1".into(),
-                data: r#"{"title":"after"}"#.into(),
+                data: storage::testkit::data(r#"{"title":"after"}"#),
                 cols: vec![("status".into(), ColValue::Text("open".into()))],
                 creation_time,
             }],
@@ -260,14 +260,14 @@ fn supports_camel_case_indexed_fields() {
             DocWrite {
                 table: "documents".into(),
                 id: "documents|old".into(),
-                data: r#"{"title":"Old","updatedAt":10}"#.into(),
+                data: storage::testkit::data(r#"{"title":"Old","updatedAt":10}"#),
                 cols: vec![("idx_updatedat".into(), ColValue::Integer(10))],
                 creation_time: store.clock().read().unwrap(),
             },
             DocWrite {
                 table: "documents".into(),
                 id: "documents|new".into(),
-                data: r#"{"title":"New","updatedAt":20}"#.into(),
+                data: storage::testkit::data(r#"{"title":"New","updatedAt":20}"#),
                 cols: vec![("idx_updatedat".into(), ColValue::Integer(20))],
                 creation_time: store.clock().read().unwrap(),
             },
@@ -356,7 +356,7 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
         doc_writes(vec![DocWrite {
             table: "notes".into(),
             id: "n1".into(),
-            data: r#"{"text":"kept"}"#.into(),
+            data: storage::testkit::data(r#"{"text":"kept"}"#),
             cols: vec![],
             creation_time: store.clock().read().unwrap(),
         }]),
@@ -381,7 +381,9 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
             doc_writes(vec![DocWrite {
                 table: "documents".into(),
                 id: "documents|indexed".into(),
-                data: r#"{"slug":"indexed","title":"Indexed","updatedAt":36}"#.into(),
+                data: storage::testkit::data(
+                    r#"{"slug":"indexed","title":"Indexed","updatedAt":36}"#,
+                ),
                 cols: vec![
                     ("idx_slug".into(), ColValue::Text("indexed".into())),
                     ("idx_updatedat".into(), ColValue::Integer(36)),
@@ -579,7 +581,7 @@ fn splices_empty_documents_without_a_trailing_comma() {
         doc_writes(vec![DocWrite {
             table: "t".into(),
             id: "empty".into(),
-            data: "{}".into(),
+            data: storage::testkit::data("{}"),
             cols: vec![],
             creation_time: store.clock().read().unwrap(),
         }]),
@@ -618,7 +620,7 @@ fn splices_ids_that_need_json_escaping() {
         doc_writes(vec![DocWrite {
             table: "t".into(),
             id: id.into(),
-            data: r#"{"v":1}"#.into(),
+            data: storage::testkit::data(r#"{"v":1}"#),
             cols: vec![],
             creation_time: store.clock().read().unwrap(),
         }]),
@@ -660,7 +662,7 @@ fn creation_times_round_trip_exactly_through_page_text() {
             doc_writes(vec![DocWrite {
                 table: "t".into(),
                 id: format!("f{i}"),
-                data: "{}".into(),
+                data: storage::testkit::data("{}"),
                 cols: vec![],
                 creation_time: *ct,
             }]),
@@ -689,7 +691,7 @@ fn rejects_corrupt_non_object_data_when_splicing() {
         doc_writes(vec![DocWrite {
             table: "t".into(),
             id: "bad".into(),
-            data: "[1]".into(),
+            data: storage::testkit::data("[1]"),
             cols: vec![],
             creation_time: store.clock().read().unwrap(),
         }]),
@@ -714,7 +716,7 @@ fn wal_write_truncates_and_preserves_data() {
                     doc_writes: vec![DocWrite {
                         cols: Vec::new(),
                         creation_time: f64::from(index),
-                        data: format!(r#"{{"title":"row {index}"}}"#),
+                        data: storage::testkit::data(&format!(r#"{{"title":"row {index}"}}"#)),
                         id: format!("issues|{index:03}"),
                         table: "issues".into(),
                     }],
@@ -745,7 +747,9 @@ fn wal_write_truncates_and_preserves_data() {
             ..ReadSpec::default()
         })
         .unwrap();
-    assert!(page.text.contains("row 49"));
+    assert!(storage::testkit::parse_docs(&page)
+        .iter()
+        .any(|doc| doc["title"] == "row 49"));
 }
 
 /// Commits only ever append to the WAL; folding it back into the database is the store's job.
@@ -949,7 +953,7 @@ fn note_write(store: &EmbeddedStore, data: &str) -> WriteBatch {
     doc_writes(vec![DocWrite {
         table: "notes".into(),
         id: "n1".into(),
-        data: data.into(),
+        data: storage::testkit::data(data),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     }])
@@ -1472,4 +1476,65 @@ fn a_document_batch_answers_each_read_in_order_and_fails_each_alone() {
         &DocAnswer::Version(store.doc().version().read("issues", "a").unwrap())
     );
     assert!(store.doc().read_batch(&[]).unwrap().is_empty());
+}
+
+/// Law: a row reads back as the value it was written, whether its fields are ones its table's
+/// validator names, ones it lacks, or absent, and whatever their types.
+#[test]
+fn a_row_reads_back_as_written_under_its_shape() {
+    let store = EmbeddedStore::open(":memory:", "", "").unwrap();
+    store
+        .setup(&StoreSchema {
+            hash: "7".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "shaped".into(),
+                placement: TablePlacement::Device,
+                local_fields: vec![],
+                columns: vec![],
+                merge_fields: vec![],
+                document: Some(serde_json::json!({"type": "object", "value": {
+                    "count": {"fieldType": {"type": "int64"}, "optional": false},
+                    "missing": {"fieldType": {"type": "string"}, "optional": true},
+                    "nested": {"fieldType": {"type": "any"}, "optional": false},
+                }})),
+                indexes: vec![],
+            }],
+        })
+        .unwrap();
+    let fields = std::collections::BTreeMap::from([
+        ("count".to_owned(), Value::Int64(-7)),
+        (
+            "nested".to_owned(),
+            Value::Object(std::collections::BTreeMap::from([
+                ("bytes".to_owned(), Value::Bytes(vec![0, 255])),
+                (
+                    "list".to_owned(),
+                    Value::Array(vec![Value::Null, Value::Float64(-0.0)]),
+                ),
+            ])),
+        ),
+        ("undeclared".to_owned(), Value::Boolean(true)),
+    ]);
+    let creation_time = store.clock().read().unwrap();
+    store
+        .doc()
+        .commit(
+            doc_writes(vec![DocWrite {
+                table: "shaped".into(),
+                id: "shaped|1".into(),
+                data: Value::Object(fields.clone()).encode(),
+                cols: vec![],
+                creation_time,
+            }]),
+            &device_options(),
+        )
+        .unwrap();
+    let mut expected = fields;
+    expected.insert("_id".to_owned(), Value::String("shaped|1".to_owned()));
+    expected.insert("_creationTime".to_owned(), Value::Float64(creation_time));
+    assert_eq!(
+        store.doc().read("shaped", "shaped|1").unwrap(),
+        Some(Value::Object(expected))
+    );
 }

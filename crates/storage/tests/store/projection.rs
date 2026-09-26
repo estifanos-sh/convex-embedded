@@ -61,7 +61,7 @@ fn splice(store: &EmbeddedStore, index: i64, delete: i64, insert: &str, first: b
                     doc_writes: vec![DocWrite {
                         table: "notes".to_owned(),
                         id: "note-1".to_owned(),
-                        data: "{}".to_owned(),
+                        data: storage::testkit::data("{}"),
                         cols: Vec::new(),
                         creation_time: 1.0,
                     }],

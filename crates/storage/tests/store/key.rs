@@ -56,7 +56,7 @@ fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
         .map(|(id, v)| DocWrite {
             table: "vals".into(),
             id: (*id).into(),
-            data: r#"{"v":0}"#.into(),
+            data: storage::testkit::data(r#"{"v":0}"#),
             cols: vec![("v".into(), v.clone())],
             creation_time: store.clock().read().expect("clock"),
         })
@@ -144,7 +144,7 @@ proptest! {
             .map(|(i, v)| DocWrite {
                 table: "vals".into(),
                 id: format!("r{i}"),
-                data: r#"{"v":0}"#.into(),
+                data: storage::testkit::data(r#"{"v":0}"#),
                 cols: vec![("v".into(), v.clone())],
                 creation_time: store.clock().read().expect("clock advances"),
             })
@@ -211,7 +211,7 @@ proptest! {
             .map(|(i, v)| DocWrite {
                 table: "vals".into(),
                 id: format!("r{i}"),
-                data: r#"{"v":0}"#.into(),
+                data: storage::testkit::data(r#"{"v":0}"#),
                 cols: vec![("v".into(), v.clone())],
                 creation_time: store.clock().read().expect("clock"),
             })

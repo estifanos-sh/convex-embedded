@@ -14,7 +14,9 @@ fn commit(store: &EmbeddedStore, round: i64) {
                 doc_writes: vec![DocWrite {
                     table: "vals".into(),
                     id: format!("row-{}", round % 8),
-                    data: format!(r#"{{"v":{round},"payload":"{payload}"}}"#),
+                    data: storage::testkit::data(&format!(
+                        r#"{{"v":{round},"payload":"{payload}"}}"#
+                    )),
                     cols: vec![("v".into(), ColValue::Integer(round))],
                     creation_time: store.clock().read().unwrap(),
                 }],
@@ -63,5 +65,5 @@ fn a_due_log_folds_in_steps_of_at_most_their_budget() {
         .read("vals", &format!("row-{}", round % 8))
         .unwrap()
         .unwrap();
-    assert!(latest.contains(&format!("\"v\":{round},")));
+    assert_eq!(storage::json::encode(&latest)["v"], round);
 }

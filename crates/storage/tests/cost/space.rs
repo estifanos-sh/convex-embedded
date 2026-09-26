@@ -58,14 +58,24 @@ fn index(name: &str, fields: &[&str]) -> IndexDef {
     }
 }
 
-fn table(name: &str, columns: &[&str], indexes: Vec<IndexDef>) -> TableDef {
+/// A table whose document validator declares `fields`, as the bench's schema does.
+fn table(name: &str, fields: &[&str], columns: &[&str], indexes: Vec<IndexDef>) -> TableDef {
+    let value: serde_json::Map<String, serde_json::Value> = fields
+        .iter()
+        .map(|field| {
+            (
+                (*field).to_owned(),
+                serde_json::json!({ "fieldType": { "type": "any" }, "optional": false }),
+            )
+        })
+        .collect();
     TableDef {
         name: name.into(),
         placement: TablePlacement::Device,
         local_fields: vec![],
         columns: columns.iter().map(|name| column(name)).collect(),
         merge_fields: vec![],
-        document: None,
+        document: Some(serde_json::json!({ "type": "object", "value": value })),
         indexes,
     }
 }
@@ -78,20 +88,34 @@ fn schema() -> StoreSchema {
         tables: vec![
             table(
                 "issues",
+                &[
+                    "key",
+                    "team",
+                    "state",
+                    "assignee",
+                    "priority",
+                    "sortOrder",
+                    "title",
+                    "description",
+                    "createdAt",
+                    "updatedAt",
+                ],
                 &["team", "state", "sortOrder", "assignee", "updatedAt"],
                 vec![
                     index("by_team_state", &["team", "state", "sortOrder"]),
                     index("by_assignee", &["assignee", "updatedAt"]),
                 ],
             ),
-            table("labels", &[], vec![]),
+            table("labels", &["key", "name", "color"], &[], vec![]),
             table(
                 "issueLabels",
+                &["issue", "label"],
                 &["label", "issue"],
                 vec![index("by_label", &["label"]), index("by_issue", &["issue"])],
             ),
             table(
                 "comments",
+                &["issue", "author", "body", "createdAt"],
                 &["issue", "createdAt"],
                 vec![index("by_issue", &["issue", "createdAt"])],
             ),
@@ -153,7 +177,7 @@ fn write(
     DocWrite {
         table: table.into(),
         id,
-        data: data.to_string(),
+        data: storage::testkit::data(&data.to_string()),
         cols,
         creation_time: store.clock().read().expect("clock"),
     }
@@ -193,7 +217,10 @@ fn load(store: &EmbeddedStore, issues: usize) -> u64 {
     let flush = |pending: &mut Vec<DocWrite>, app: &mut u64| {
         *app += pending
             .iter()
-            .map(|write| write.data.len() as u64)
+            .map(|write| {
+                let data = storage::Value::decode(&write.data).expect("document data");
+                storage::json::size(&data) as u64
+            })
             .sum::<u64>();
         store
             .doc()
@@ -287,10 +314,9 @@ fn a_linear_load_is_stored_within_its_json() {
         hundredths % 100
     );
     assert_eq!(origins, 0, "device rows were copied into the origin log");
-    // The design's bound is 1.2x (binary values without field names); JSON-text values hold it at
-    // 1.28x, so the gate ratchets there until they land.
+    // Binary values under their table's shape hold it at 1.13x.
     assert!(
-        hundredths <= 130,
+        hundredths <= 120,
         "a Linear load of {ISSUES} issues took {stored} bytes for {app} bytes of JSON"
     );
 }
@@ -334,7 +360,13 @@ fn a_one_field_update_appends_about_its_row() {
         &["team", "state", "sortOrder", "assignee", "updatedAt"],
     );
     update.creation_time = created;
-    let row = update.data.len() as u64;
+    // The row as the store keeps it: its values under the table's shape, without field names.
+    let storage::Value::Object(fields) = storage::Value::decode(&update.data).expect("data") else {
+        panic!("an issue is an object");
+    };
+    let row = value::Shape::new(fields.keys().cloned())
+        .encode(&fields)
+        .len() as u64;
     let before = log_bytes(&path);
     store
         .doc()

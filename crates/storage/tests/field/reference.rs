@@ -362,7 +362,7 @@ fn authoring_into_a_locally_deleted_row_is_refused_before_a_counter_is_spent() {
                 doc_writes: vec![DocWrite {
                     table: "lists".to_owned(),
                     id: "list-1".to_owned(),
-                    data: r#"{"body":{}}"#.to_owned(),
+                    data: storage::testkit::data(r#"{"body":{}}"#),
                     cols: Vec::new(),
                     creation_time: store.clock().read().unwrap(),
                 }],
@@ -391,7 +391,7 @@ fn row(store: &EmbeddedStore, id: &str) {
                 doc_writes: vec![DocWrite {
                     table: "lists".to_owned(),
                     id: id.to_owned(),
-                    data: r#"{"body":{}}"#.to_owned(),
+                    data: storage::testkit::data(r#"{"body":{}}"#),
                     cols: Vec::new(),
                     creation_time: store.clock().read().unwrap(),
                 }],
@@ -419,7 +419,7 @@ fn row_ids(store: &EmbeddedStore) -> Vec<String> {
             ..ReadSpec::default()
         })
         .unwrap();
-    let rows: Vec<Value> = serde_json::from_str(&page.text).unwrap();
+    let rows: Vec<Value> = storage::testkit::parse_docs(&page);
     rows.iter()
         .map(|row| row["_id"].as_str().unwrap().to_owned())
         .collect()

@@ -160,7 +160,7 @@ pub(crate) fn vals_schema() -> StoreSchema {
 
 /// Parse a page's JSON text into documents.
 pub(crate) fn parse_docs(page: &Page) -> Vec<serde_json::Value> {
-    serde_json::from_str(&page.text).expect("doc page text is valid JSON")
+    storage::testkit::parse_docs(page)
 }
 
 /// The `_id`s of a page, in page order.
@@ -177,7 +177,7 @@ pub(crate) fn read_doc(store: &EmbeddedStore, table: &str, id: &str) -> Option<s
         .doc()
         .read(table, id)
         .unwrap()
-        .map(|text| serde_json::from_str(&text).expect("doc text is valid JSON"))
+        .map(|doc| storage::json::encode(&doc))
 }
 
 /// Commit a batch with default (local) options.
@@ -193,7 +193,7 @@ pub(crate) fn user(store: &EmbeddedStore, id: &str, email: &str) -> DocWrite {
     DocWrite {
         table: "users".into(),
         id: id.into(),
-        data: format!(r#"{{"profile":{{"email":"{email}"}}}}"#),
+        data: storage::testkit::data(&format!(r#"{{"profile":{{"email":"{email}"}}}}"#)),
         cols: vec![("idx_profile_email".into(), ColValue::Text(email.into()))],
         creation_time: store.clock().read().unwrap(),
     }
@@ -204,7 +204,7 @@ pub(crate) fn user_without_email(store: &EmbeddedStore, id: &str) -> DocWrite {
     DocWrite {
         table: "users".into(),
         id: id.into(),
-        data: r#"{"profile":{}}"#.into(),
+        data: storage::testkit::data(r#"{"profile":{}}"#),
         cols: vec![],
         creation_time: store.clock().read().unwrap(),
     }
@@ -215,7 +215,7 @@ pub(crate) fn issue(store: &EmbeddedStore, id: &str, title: &str, status: &str) 
     DocWrite {
         table: "issues".into(),
         id: id.into(),
-        data: format!(r#"{{"title":"{title}"}}"#),
+        data: storage::testkit::data(&format!(r#"{{"title":"{title}"}}"#)),
         cols: vec![("status".into(), ColValue::Text(status.into()))],
         creation_time: store.clock().read().unwrap(),
     }
@@ -226,7 +226,7 @@ pub(crate) fn flag(store: &EmbeddedStore, id: &str, active: ColValue) -> DocWrit
     DocWrite {
         table: "flags".into(),
         id: id.into(),
-        data: r#"{"active":true}"#.into(),
+        data: storage::testkit::data(r#"{"active":true}"#),
         cols: vec![("active".into(), active)],
         creation_time: store.clock().read().unwrap(),
     }

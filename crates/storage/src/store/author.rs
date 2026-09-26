@@ -94,16 +94,8 @@ impl Txn<'_> {
                 .iter()
                 .find(|write| write.table == op.row.table && write.id == op.row.document_id)
             {
-                let row =
-                    serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
-                        StorageError::Decode {
-                            expected: "merge seed document JSON",
-                            index: 0,
-                            got: error.to_string(),
-                        }
-                    })?;
-                if let Some(value) = read_json_path(&row, &op.field) {
-                    seeds.insert(key, value.clone());
+                if let Some(value) = crate::data::Data::json_path(&write.data, &op.field)? {
+                    seeds.insert(key, value);
                 }
             }
         }
@@ -120,18 +112,11 @@ impl Txn<'_> {
             if !rows.fresh(&write.table, &write.id) {
                 continue;
             }
-            let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
-                StorageError::Decode {
-                    expected: "fresh document JSON",
-                    index: 0,
-                    got: error.to_string(),
-                }
-            })?;
             for field in &self.store().def(&write.table)?.merge_fields {
                 if rows.seeded(&write.table, &write.id, &field.field) {
                     continue;
                 }
-                let Some(value) = read_json_path(&row, &field.field) else {
+                let Some(value) = crate::data::Data::json_path(&write.data, &field.field)? else {
                     continue;
                 };
                 values.push(InitialMergeValue {
@@ -139,7 +124,7 @@ impl Txn<'_> {
                     row_id: write.id.clone(),
                     field: field.field.clone(),
                     kind: field.kind,
-                    value: value.clone(),
+                    value,
                 });
             }
         }

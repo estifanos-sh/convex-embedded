@@ -521,7 +521,7 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
                 doc_writes: vec![DocWrite {
                     table: "issues".into(),
                     id: "source".into(),
-                    data: r#"{"title":"source"}"#.into(),
+                    data: storage::testkit::data(r#"{"title":"source"}"#),
                     cols: vec![("status".into(), ColValue::Text("open".into()))],
                     creation_time: source.clock().read().unwrap(),
                 }],

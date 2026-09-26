@@ -87,7 +87,7 @@ fn write_candidate_stress_partition(
             .map(|index| DocWrite {
                 table: "documents".to_owned(),
                 id: format!("documents|{index:032x}"),
-                data: format!(r#"{{"value":{index}}}"#),
+                data: storage::testkit::data(&format!(r#"{{"value":{index}}}"#)),
                 cols: vec![],
                 creation_time: f64::from(u32::try_from(index).unwrap()) + 1.0,
             })

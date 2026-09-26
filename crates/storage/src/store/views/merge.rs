@@ -1,8 +1,6 @@
 use super::FieldAt;
 use super::{scoped, subviews};
-use crate::store::{
-    hex, parse_json_row, read_json_path, MergeGroupDraft, MergeOp, Sha256, StorageError,
-};
+use crate::store::{hex, MergeGroupDraft, MergeOp, Sha256, StorageError};
 use sha2::Digest;
 
 scoped! {
@@ -425,8 +423,7 @@ impl Materialized<'_> {
                     let Some(stored) = txn.doc_data_read(at.table, at.row_id)? else {
                         return Ok(absent());
                     };
-                    let row = parse_json_row(&stored)?;
-                    if read_json_path(&row, at.field).is_some() {
+                    if crate::data::Data::path(&stored, at.field).is_some() {
                         return Ok(absent());
                     }
                     txn.ensure_merge_manifest_for(at, definition.kind)?

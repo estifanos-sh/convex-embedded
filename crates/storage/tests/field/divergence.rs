@@ -157,7 +157,7 @@ fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
                 doc_writes: vec![DocWrite {
                     table: "issues".into(),
                     id: "o".into(),
-                    data: "{}".into(),
+                    data: storage::testkit::data("{}"),
                     cols: vec![],
                     creation_time: origin.clock().read().unwrap(),
                 }],

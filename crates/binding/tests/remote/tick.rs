@@ -27,10 +27,6 @@ fn reroot_schema() -> StoreSchema {
     }
 }
 
-fn parse_docs(text: &str) -> Vec<serde_json::Value> {
-    serde_json::from_str(text).unwrap()
-}
-
 fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> storage::RemotePageWrite {
     let members = projections
         .iter()
@@ -85,7 +81,7 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
             5,
         ))
         .unwrap();
-    let docs = parse_docs(
+    let docs = storage::testkit::parse_docs(
         &store
             .doc()
             .page()
@@ -94,8 +90,7 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
                 order: Order::Asc,
                 ..Default::default()
             })
-            .unwrap()
-            .text,
+            .unwrap(),
     );
     let local_id = docs[0]["_id"].as_str().unwrap().to_owned();
 
@@ -106,7 +101,7 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
                 doc_writes: vec![DocWrite {
                     cols: vec![("status".into(), ColValue::Text("local".into()))],
                     creation_time: store.clock().read().unwrap(),
-                    data: r#"{"title":"local dirty"}"#.into(),
+                    data: storage::testkit::data(r#"{"title":"local dirty"}"#),
                     id: local_id.clone(),
                     table: "issues".into(),
                 }],

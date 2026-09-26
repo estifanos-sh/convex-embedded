@@ -56,7 +56,7 @@ fn insert(store: &EmbeddedStore, id: &str) {
                 doc_writes: vec![DocWrite {
                     table: "issues".into(),
                     id: id.into(),
-                    data: "{}".into(),
+                    data: storage::testkit::data("{}"),
                     cols: vec![],
                     creation_time: store.clock().read().unwrap(),
                 }],

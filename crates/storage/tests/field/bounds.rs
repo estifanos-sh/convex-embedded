@@ -64,7 +64,7 @@ fn store(name: &str) -> EmbeddedStore {
                 doc_writes: vec![DocWrite {
                     table: "notes".to_owned(),
                     id: "n1".to_owned(),
-                    data: r#"{"inline":{},"paged":{}}"#.to_owned(),
+                    data: storage::testkit::data(r#"{"inline":{},"paged":{}}"#),
                     cols: Vec::<(String, ColValue)>::new(),
                     creation_time: 1.0,
                 }],
@@ -145,14 +145,13 @@ fn refused(result: Result<impl std::fmt::Debug, StorageError>) {
 fn an_inline_field_past_its_key_bound_reads_typed_and_one_at_it_reads_whole() {
     let store = store("bounds-inline.db");
     assign(&store, "inline", 0..1024);
-    let row: Value = serde_json::from_str(
+    let row: Value = storage::json::encode(
         &store
             .doc()
             .read("notes", "n1")
             .expect("a field at its bound reads")
             .expect("row"),
-    )
-    .expect("json");
+    );
     assert_eq!(
         row["inline"].as_object().map(serde_json::Map::len),
         Some(1024)
@@ -176,14 +175,13 @@ fn an_inline_field_past_its_key_bound_reads_typed_and_one_at_it_reads_whole() {
 fn a_paged_field_past_every_inline_bound_reads_its_handle_and_bounded_pages() {
     let store = store("bounds-paged.db");
     assign(&store, "paged", 0..2048);
-    let row: Value = serde_json::from_str(
+    let row: Value = storage::json::encode(
         &store
             .doc()
             .read_fields("notes", "n1", Some(&["paged".to_owned()]))
             .expect("a paged field is never projected")
             .expect("row"),
-    )
-    .expect("json");
+    );
     assert_eq!(row["paged"]["kind"], "docField");
     let page: Value = serde_json::from_str(
         &store
