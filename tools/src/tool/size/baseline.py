@@ -75,6 +75,37 @@ class Baseline:
             },
         )
 
+    def merge(self, base: Baseline, theirs: Baseline) -> Baseline:
+        """Return this baseline with `theirs`'s change since `base` applied, entry by entry.
+
+        Two lanes that each accepted their own bytes conflict in this file; each entry keeps this
+        side's bytes plus the other side's delta, so neither lane's accepted change is lost and the
+        size gate then measures the stacked build against it.
+        """
+        return Baseline(
+            crates=Baseline.combine(self.crates, base.crates, theirs.crates),
+            functions=Baseline.combine(self.functions, base.functions, theirs.functions),
+        )
+
+    @staticmethod
+    def combine(
+        ours: dict[str, int],
+        base: dict[str, int],
+        theirs: dict[str, int],
+    ) -> dict[str, int]:
+        merged: dict[str, int] = {}
+        for name in ours.keys() | theirs.keys():
+            mine, was, other = ours.get(name), base.get(name), theirs.get(name)
+            if was is None:
+                merged[name] = max(size for size in (mine, other) if size is not None)
+            elif mine is None or other is None:
+                kept = other if mine is None else mine
+                if kept is not None and kept != was:
+                    merged[name] = kept
+            else:
+                merged[name] = mine + other - was
+        return merged
+
     def write(self, path: Path) -> None:
         data: dict[str, Any] = {
             "large": self.LARGE,

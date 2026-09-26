@@ -64,6 +64,13 @@ class Size(Command):
         )
         parser.add_argument("--out", type=Path, help="where the JSON report goes")
         parser.add_argument("--compare", type=Path, help="a previous JSON report")
+        parser.add_argument(
+            "--merge",
+            nargs=4,
+            type=Path,
+            metavar=("BASE", "OURS", "THEIRS", "OUTPUT"),
+            help="merge two baselines' changes since BASE into OUTPUT (tool stack's resolver)",
+        )
 
     @property
     def names(self) -> Path:
@@ -81,6 +88,10 @@ class Size(Command):
 
     @override
     def run(self, args: Namespace) -> None:
+        if args.merge:
+            base, ours, theirs, output = args.merge
+            Baseline.open(ours).merge(Baseline.open(base), Baseline.open(theirs)).write(output)
+            return
         report: dict[str, Any] = {}
         if args.part in {Part.WASM, Part.ALL}:
             report["wasm"] = self.wasm(build=not args.no_build)

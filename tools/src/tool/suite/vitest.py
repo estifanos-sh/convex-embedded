@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import os
 from typing import TYPE_CHECKING
 
@@ -8,6 +9,8 @@ from tool.core.outcome import Outcome
 from tool.core.tally import Tally
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tool.core.shell import Env, Shell
     from tool.core.workspace import Workspace
 
@@ -36,35 +39,91 @@ class Vitest:
         reports = self.workspace.scratch / "vitest"
         reports.mkdir(exist_ok=True)
         report = reports / f"{project}.{os.getpid()}.json"
-        report.unlink(missing_ok=True)
         with (
             Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
             Dist.open(self.workspace).read(leased, what) as reading,
         ):
             sized = any("maxWorkers" in arg for arg in extra)
             lease = Lease.decode(reading.env)
-            code = reading.run(
-                self.workspace.vp,
-                "test",
-                "run",
-                *self.CONFIG,
-                "--project",
-                project,
-                "--reporter=default",
-                "--reporter=json",
-                f"--outputFile.json={report}",
-                *([] if sized or lease is None else [f"--maxWorkers={lease.cores}"]),
-                *extra,
-                cwd=self.workspace.package,
-                env={**self.workspace.environment(), **(env or {})},
-                check=False,
-            )
-        tally = Tally.open(report)
+            workers = [] if sized or lease is None else [f"--maxWorkers={lease.cores}"]
+            environment = {**self.workspace.environment(), **(env or {})}
+            code = self.pass_(reading, project, report, (*workers, *extra), environment)
+            tally = Tally.open(report)
+            dropped = self.dropped(reading, project, report, extra) if code != 0 else ()
+            if tally is not None and tally.failed == 0 and dropped:
+                # A worker vitest could not start (the host was too busy to spawn it within its
+                # fixed 60 s) leaves its files out of the report; they run once more on their own.
+                self.shell.say(f"vitest {project}: rerunning {len(dropped)} unstarted files")
+                again = reports / f"{project}.{os.getpid()}.again.json"
+                code = self.pass_(reading, project, again, (*workers, *dropped), environment)
+                rerun = Tally.open(again)
+                tally = None if rerun is None else tally + rerun
+                again.unlink(missing_ok=True)
         if tally is not None and code != 0 and tally.failed == 0:
             tally = replace(tally, errors=1)
         if report.exists():
             report.replace(reports / f"{project}.json")
         return tally
+
+    def pass_(
+        self,
+        reading: Shell,
+        project: str,
+        report: Path,
+        args: tuple[str, ...],
+        env: Env,
+    ) -> int:
+        report.unlink(missing_ok=True)
+        return reading.run(
+            self.workspace.vp,
+            "test",
+            "run",
+            *self.CONFIG,
+            "--project",
+            project,
+            "--reporter=default",
+            "--reporter=json",
+            f"--outputFile.json={report}",
+            *args,
+            cwd=self.workspace.package,
+            env=env,
+            check=False,
+        )
+
+    def dropped(
+        self,
+        reading: Shell,
+        project: str,
+        report: Path,
+        extra: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Return the project's files the run's report holds no result for."""
+        try:
+            ran = {suite["name"] for suite in json.loads(report.read_text())["testResults"]}
+        except OSError, ValueError, KeyError:
+            return ()
+        listing = report.with_suffix(".list.json")
+        filters = [arg for arg in extra if not arg.startswith("-")]
+        reading.run(
+            self.workspace.vp,
+            "test",
+            "list",
+            *self.CONFIG,
+            "--project",
+            project,
+            "--filesOnly",
+            f"--json={listing}",
+            *filters,
+            cwd=self.workspace.package,
+            check=False,
+        )
+        try:
+            listed = [entry["file"] for entry in json.loads(listing.read_text())]
+        except OSError, ValueError, KeyError, TypeError:
+            return ()
+        finally:
+            listing.unlink(missing_ok=True)
+        return tuple(file for file in listed if file not in ran)
 
     @staticmethod
     def evidenced(lane: str, tally: Tally | None, *, skips: bool = False) -> Outcome:
