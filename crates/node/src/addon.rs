@@ -7,8 +7,11 @@
 )]
 
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use binding::{Mode, Reply};
+use futures_util::task::noop_waker_ref;
+use futures_util::FutureExt;
 use napi::bindgen_prelude::{ToNapiValue, Uint8Array};
 use napi::{Env, JsFunction, JsObject, JsUnknown, NapiValue};
 use napi_derive::napi;
@@ -44,7 +47,7 @@ impl Store {
         match binding::route(&request) {
             Some(Mode::Lane) => self.lane_call(env, &request),
             Some(Mode::Sync) => reply(env, binding::answer(&*self.lane.store()?, &request)),
-            Some(Mode::Remote) => Ok(self.remote_call(env, &request)?.into_unknown()),
+            Some(Mode::Remote) => self.remote_call(env, &request),
             None => reply(env, Reply::refused(binding::Refusal::operation())),
         }
     }
@@ -71,16 +74,30 @@ impl Store {
         Ok(self.lane.run(env, request.to_vec())?.into_unknown())
     }
 
-    fn remote_call(&self, env: Env, request: &[u8]) -> napi::Result<JsObject> {
+    /// A remote call's reply: on this thread when it settles at once, as a frame handed to the
+    /// actor does; otherwise a promise the executor settles.
+    fn remote_call(&self, env: Env, request: &[u8]) -> napi::Result<JsUnknown> {
         let call = match binding::RemoteCall::decode(request) {
             Ok(call) => call,
-            Err(refusal) => {
-                let refused = Reply::refused(refusal);
-                return crate::remote::execute(env, async move { refused });
-            }
+            Err(refusal) => return reply(env, Reply::refused(refusal)),
         };
         let lane = Lane::clone(&self.lane);
-        crate::remote::execute(env, async move { call.answer(&lane).await })
+        let mut answer = async move { call.answer(&lane).await }.boxed();
+        if let Poll::Ready(answer) = answer
+            .as_mut()
+            .poll(&mut Context::from_waker(noop_waker_ref()))
+        {
+            return reply(env, answer);
+        }
+        let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
+        remote::executor::spawn(
+            async move {
+                let answer = answer.await;
+                deferred.resolve(move |_| Ok(Uint8Array::from(answer)));
+            }
+            .boxed(),
+        );
+        Ok(promise.into_unknown())
     }
 }
 
@@ -96,72 +113,98 @@ fn reply(env: Env, reply: Vec<u8>) -> napi::Result<JsUnknown> {
 
 #[napi]
 impl Store {
-    #[napi]
-    pub async fn open(
+    /// Opens the store on a thread of its own, answering once it has.
+    #[napi(ts_return_type = "Promise<Store>")]
+    pub fn open(
+        env: Env,
         path: String,
         selector_key: Option<String>,
         default_identity_key: Option<String>,
-    ) -> napi::Result<Store> {
-        let selector_key = selector_key.unwrap_or_default();
-        let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-        let inner = open_inner(path, selector_key, default_identity_key).await?;
-        Ok(Store {
-            lane: Lane::new(inner),
-        })
+    ) -> napi::Result<JsObject> {
+        let (deferred, promise) = env.create_deferred()?;
+        std::thread::Builder::new()
+            .name("convex-embedded-open".to_owned())
+            .spawn(move || {
+                let selector_key = selector_key.unwrap_or_default();
+                let default_identity_key =
+                    default_identity_key.unwrap_or_else(|| selector_key.clone());
+                match open_inner(path, selector_key, default_identity_key) {
+                    Ok(inner) => deferred.resolve(move |_| {
+                        Ok(Store {
+                            lane: Lane::new(inner),
+                        })
+                    }),
+                    Err(error) => deferred.reject(error),
+                }
+            })
+            .map_err(|e| napi::Error::from_reason(format!("failed to spawn open thread: {e}")))?;
+        Ok(promise)
     }
 
     /// Close the store. Jobs already posted drain first, then the storage thread is joined.
-    #[napi]
-    pub async fn close(&self) -> napi::Result<()> {
-        let inner = { self.lane.lock().take() };
-        if let Some(mut inner) = inner {
-            let remote_result = if let Some(remote) = inner.remote.take() {
-                remote.close().await.map_err(crate::remote::remote_error)
-            } else {
-                Ok(())
-            };
-            let Inner {
-                store,
-                jobs,
-                thread,
-                remote: _,
-                host: _,
-            } = inner;
-            let (closed, close_result) = std::sync::mpsc::channel();
-            let sent = jobs
-                .send(Box::new(move |store: &EmbeddedStore| {
-                    closed.send(store.close()).ok();
-                }))
-                .is_ok();
-            drop(jobs);
-            if let Some(thread) = thread {
-                thread
-                    .join()
-                    .map_err(|_| napi::Error::from_reason("storage thread panicked"))?;
-            }
-            if !sent {
-                return Err(napi::Error::from_reason(
-                    "storage thread stopped before close",
-                ));
-            }
-            if let Ok(result) = close_result.try_recv() {
-                result.map_err(crate::lane::storage_error)?;
-            } else {
-                store.close().map_err(crate::lane::storage_error)?;
-            }
-            drop(store);
-            remote_result?;
-        }
-        Ok(())
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn close(&self, env: Env) -> napi::Result<JsObject> {
+        let (deferred, promise) = env.create_deferred()?;
+        let lane = Lane::clone(&self.lane);
+        std::thread::Builder::new()
+            .name("convex-embedded-close".to_owned())
+            .spawn(move || match close_lane(&lane) {
+                Ok(()) => deferred.resolve(|env| env.get_undefined()),
+                Err(error) => deferred.reject(error),
+            })
+            .map_err(|e| napi::Error::from_reason(format!("failed to spawn close thread: {e}")))?;
+        Ok(promise)
     }
 }
 
-async fn open_inner(
+/// Closes the replication client first, while its frames can still reach it, then the store.
+fn close_lane(lane: &Lane) -> napi::Result<()> {
+    let remote = lane.lock().as_ref().and_then(|inner| inner.remote.clone());
+    let remote_result = remote.map_or(Ok(()), |remote| {
+        remote::executor::block_on(remote.close()).map_err(crate::remote::remote_error)
+    });
+    let Some(inner) = lane.lock().take() else {
+        return remote_result;
+    };
+    let Inner {
+        store,
+        jobs,
+        thread,
+        remote: _,
+        host: _,
+    } = inner;
+    let (closed, close_result) = std::sync::mpsc::channel();
+    let sent = jobs
+        .send(Box::new(move |store: &EmbeddedStore| {
+            closed.send(store.close()).ok();
+        }))
+        .is_ok();
+    drop(jobs);
+    if let Some(thread) = thread {
+        thread
+            .join()
+            .map_err(|_| napi::Error::from_reason("storage thread panicked"))?;
+    }
+    if !sent {
+        return Err(napi::Error::from_reason(
+            "storage thread stopped before close",
+        ));
+    }
+    if let Ok(result) = close_result.try_recv() {
+        result.map_err(crate::lane::storage_error)?;
+    } else {
+        store.close().map_err(crate::lane::storage_error)?;
+    }
+    drop(store);
+    remote_result
+}
+
+fn open_inner(
     path: String,
     selector_key: String,
     default_identity_key: String,
 ) -> napi::Result<Inner> {
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
     let thread = std::thread::Builder::new()
         .name("convex-embedded-storage".to_owned())
@@ -180,7 +223,7 @@ async fn open_inner(
         })
         .map_err(|e| napi::Error::from_reason(format!("failed to spawn storage thread: {e}")))?;
     let store = ready_rx
-        .await
+        .recv()
         .map_err(|_| napi::Error::from_reason("storage thread terminated during open"))?
         .map_err(crate::lane::storage_error)?;
     Ok(Inner {

@@ -109,12 +109,13 @@ class ExpoRemote implements NativeRemote {
     this.poll = this.run(++this.generation);
   }
 
+  // The client answers its host's calls until it has closed: closing sends and waits on the socket.
   async close(): Promise<void> {
     if (!this.active) return;
-    this.active = false;
     try {
       await this.inner.close();
     } finally {
+      this.active = false;
       await this.poll;
       this.poll = undefined;
       this.pollError = undefined;
@@ -144,6 +145,18 @@ class ExpoRemote implements NativeRemote {
     return this.inner.answer(id, reply);
   }
 
+  frame(message: string) {
+    return this.inner.frame(message);
+  }
+
+  closed(reason: string) {
+    return this.inner.closed(reason);
+  }
+
+  wake() {
+    return this.inner.wake();
+  }
+
   private failed(): void {
     if (this.pollError) throw this.pollError;
   }
@@ -152,7 +165,9 @@ class ExpoRemote implements NativeRemote {
     const live = () => this.active && generation === this.generation;
     while (live()) {
       try {
-        for (const request of await this.inner.next()) {
+        const requests = await this.inner.next();
+        if (requests.length === 0) return;
+        for (const request of requests) {
           if (!live()) return;
           void this.calls
             .answer(request.call)

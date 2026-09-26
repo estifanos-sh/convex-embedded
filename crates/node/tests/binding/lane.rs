@@ -1,8 +1,8 @@
 use node::testkit::binding::{lane_store, Job};
 use storage::EmbeddedStore;
 
-#[tokio::test]
-async fn native_remote_store_counts_only_successful_write_jobs() {
+#[test]
+fn native_remote_store_counts_only_successful_write_jobs() {
     use remote::{RemoteStore, StoreJob};
 
     let path = storage::testkit::Scratch::path("node_remote_store_write_count.db");
@@ -31,9 +31,9 @@ async fn native_remote_store_counts_only_successful_write_jobs() {
     assert_eq!(remote.jobs().writes, 1);
     remote.run(job(true, false)).unwrap();
     assert_eq!(remote.jobs().writes, 1);
-    remote.queue(job(true, true)).await.unwrap();
+    remote::executor::block_on(remote.queue(job(true, true))).unwrap();
     assert_eq!(remote.jobs().writes, 2);
-    remote.queue(job(true, false)).await.unwrap();
+    remote::executor::block_on(remote.queue(job(true, false))).unwrap();
     assert_eq!(remote.jobs().writes, 2);
     assert_eq!(remote.jobs().count, 5);
 

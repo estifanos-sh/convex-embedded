@@ -285,7 +285,7 @@ async fn native_actor_waits_for_socket_without_a_pull_command() {
         NativeStore::new(store),
         transport,
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
 

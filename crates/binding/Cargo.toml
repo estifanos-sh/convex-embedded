@@ -16,6 +16,7 @@ testkit = ["dep:hegeltest", "value/testkit"]
 
 [dependencies]
 base64 = { workspace = true }
+futures-util = { workspace = true }
 remote = { workspace = true }
 serde_json = { workspace = true }
 storage = { workspace = true }
@@ -28,4 +29,7 @@ hegeltest = { workspace = true, optional = true }
 [dev-dependencies]
 binding = { path = ".", features = ["testkit"] }
 hegeltest = { workspace = true }
+# The resident's test drives the actor over the in-process store.
+remote = { workspace = true, features = ["testkit"] }
 storage = { workspace = true, features = ["testkit"] }
+uuid = { workspace = true }

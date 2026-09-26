@@ -5,9 +5,11 @@ use std::{
     time::Duration,
 };
 
+use futures_channel::oneshot;
 use futures_util::future::{select, Either};
 use serde::Deserialize;
-use tokio::sync::{mpsc, oneshot};
+
+use crate::channel::{self, Receiver, Sender, TrySendError};
 
 use crate::{
     config::RemoteConfig,
@@ -112,8 +114,8 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
 
 seam! {
 pub(crate) enum RemoteCommand {
-    /// Only [`crate::RemoteClient`] sends this, and that client is native-only: a browser host has
-    /// no executor to await a convergence pull on, so it drives the actor with `PullReady`.
+    /// Only a native host's pull sends this: a browser host drives the actor frame by frame with
+    /// `PullReady` and never awaits a convergence pull.
     #[cfg(not(target_arch = "wasm32"))]
     PullOnce {
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
@@ -144,7 +146,7 @@ seam! {
 /// host holding this never borrows the driver and never has to own an executor of its own.
 #[derive(Clone)]
 pub struct RemoteHandle {
-    commands: mpsc::Sender<RemoteCommand>,
+    commands: Sender<RemoteCommand>,
     exit: RemoteEnd,
 }
 }
@@ -192,10 +194,10 @@ impl RemoteHandle {
         self.commands
             .try_send(RemoteCommand::ScopeWrite { scope, response })
             .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
+                TrySendError::Full(_) => {
                     RemoteError::Command("remote command queue is full".to_owned())
                 }
-                mpsc::error::TrySendError::Closed(_) => self
+                TrySendError::Closed(_) => self
                     .exit
                     .read()
                     .map_or(RemoteError::Closed, RemoteError::Exited),
@@ -249,7 +251,7 @@ enum ActorEvent {
 seam! {
 pub struct RemoteDriver {
     /// The command stream [`Self::run`] consumes; [`Self::handle`] feeds it.
-    commands: mpsc::Receiver<RemoteCommand>,
+    commands: Receiver<RemoteCommand>,
     handle: RemoteHandle,
     exit: ExitSender,
     session: Session,
@@ -325,7 +327,7 @@ impl RemoteDriver {
         uploader: impl RemoteUploader + Send + 'static,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
-        let (sender, commands) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
+        let (sender, commands) = channel::channel(REMOTE_COMMAND_CAPACITY);
         let (exit, exit_receiver) = ExitSender::new();
         Self {
             commands,
@@ -731,7 +733,7 @@ impl RemoteDriver {
         if self.exit.traps() {
             self.exit.watch_panics();
         }
-        let (_, claimed) = mpsc::channel(1);
+        let (_, claimed) = channel::channel(1);
         let mut commands = std::mem::replace(&mut self.commands, claimed);
         // The exit is published when the run loop ends: by returning, or by a panic unwinding out
         // of it. A panic caught inside the actor ends nothing and publishes nothing.
@@ -753,7 +755,7 @@ impl RemoteDriver {
 
     async fn drive<F>(
         &mut self,
-        commands: &mut mpsc::Receiver<RemoteCommand>,
+        commands: &mut Receiver<RemoteCommand>,
         observe: F,
     ) -> RemoteResult<()>
     where
@@ -919,7 +921,7 @@ impl RemoteDriver {
     /// the actor loop owes an ordering to.
     async fn wait_for_actor_event(
         &mut self,
-        mut commands: Option<&mut mpsc::Receiver<RemoteCommand>>,
+        mut commands: Option<&mut Receiver<RemoteCommand>>,
     ) -> ActorEvent {
         let mut active = self.subscriptions.writes.active.as_mut();
         let receive = self.session.transport.receive_wait();
@@ -1015,7 +1017,7 @@ impl RemoteDriver {
     async fn run_command(
         &mut self,
         command: RemoteCommand,
-        commands: &mpsc::Receiver<RemoteCommand>,
+        commands: &Receiver<RemoteCommand>,
     ) -> RemoteResult<bool> {
         self.turn_begin();
         match command {

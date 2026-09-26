@@ -7,14 +7,12 @@ use std::{
     },
 };
 
-use binding::{Failure, HostRequest, RemoteOptions, Tick};
+use binding::{Failure, HostRequest, RemoteOptions, Resident, Tick};
+use futures_channel::oneshot;
+use remote::executor::block_on;
 use remote::AuthenticationToken;
-use remote::{
-    RemoteAuth, RemoteClient, RemoteConfig, RemoteScope, RemoteStore, RemoteTick, StoreJob,
-    StoreJobs,
-};
+use remote::{RemoteAuth, RemoteConfig, RemoteScope, RemoteStore, RemoteTick, StoreJob, StoreJobs};
 use storage::StorageError;
-use tokio::sync::oneshot;
 
 use crate::host::Job;
 
@@ -160,7 +158,7 @@ impl binding::HostPort for RemoteEvents {
 
 #[derive(Clone)]
 pub(crate) struct RemoteHost {
-    client: RemoteClient,
+    resident: Resident,
     events: RemoteEvents,
 }
 
@@ -169,18 +167,17 @@ impl RemoteHost {
         let mut config = RemoteConfig::try_from(options)?;
         let events = RemoteEvents::new();
         config.auth = events.auth();
-        let observer = events.clone();
         let exit = events.clone();
-        let client = RemoteClient::open(
+        let resident = Resident::open(
             config,
             MobileRemoteStore {
                 jobs,
                 job_count: Arc::new(AtomicUsize::new(0)),
             },
-            move |tick| observer.notify(tick),
-            move |error| exit.actor_exit(error),
+            events.clone(),
+            move |error| exit.actor_exit(Some(error.to_string())),
         )?;
-        Ok(Self { client, events })
+        Ok(Self { resident, events })
     }
 
     pub(crate) fn events(&self) -> &RemoteEvents {
@@ -188,21 +185,35 @@ impl RemoteHost {
     }
 
     pub(crate) fn pull(&self) -> Result<Tick, Failure> {
-        Ok(self.client.block_on(self.client.pull())?.into())
+        Ok(block_on(self.resident.pull())?.into())
     }
 
     pub(crate) fn identity(&self) -> Result<String, Failure> {
-        Ok(self.client.block_on(self.client.identity())?)
+        Ok(block_on(self.resident.identity())?)
     }
 
     pub(crate) fn scope_write(&self, json: &str) -> Result<(), Failure> {
         let scope = RemoteScope::decode(json)?;
-        Ok(self.client.block_on(self.client.scope_write(scope))?)
+        Ok(block_on(self.resident.scope_write(scope))?)
+    }
+
+    #[must_use]
+    pub(crate) fn frame(&self, message: String) -> bool {
+        self.resident.frame(message)
+    }
+
+    pub(crate) fn closed(&self, reason: String) {
+        self.resident.closed(reason);
+    }
+
+    pub(crate) fn wake(&self) {
+        self.resident.wake();
     }
 
     pub(crate) fn close(self) -> Result<(), Failure> {
+        let closed = block_on(self.resident.close());
         self.events.cancel();
-        Ok(self.client.block_on(self.client.close())?)
+        Ok(closed?)
     }
 }
 
@@ -266,6 +277,8 @@ mod tests {
     use remote::AuthenticationToken;
     use remote::{RemoteAuth, RemoteError, RemoteStore, StoreJob};
     use storage::StorageError;
+
+    use remote::executor::block_on;
 
     use super::{MobileRemoteStore, RemoteEvents};
     use crate::host::Job;
@@ -461,13 +474,10 @@ mod tests {
         let RemoteAuth::Fetcher(fetcher) = events.auth() else {
             panic!("mobile auth must use the event fetcher");
         };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime should build")
-            .block_on(async {
-                let task = tokio::spawn((fetcher.as_ref())(true));
-                tokio::task::yield_now().await;
+        {
+            {
+                let fetch = Arc::clone(&fetcher);
+                let task = std::thread::spawn(move || block_on((fetch.as_ref())(true)));
                 let queued = events.next();
                 assert_eq!(queued.len(), 1);
                 assert_eq!(
@@ -484,11 +494,12 @@ mod tests {
                     .expect("auth response should resolve");
 
                 let token = task
-                    .await
+                    .join()
                     .expect("auth task should not panic")
                     .expect("auth should resolve");
                 assert!(matches!(token, AuthenticationToken::User(value) if value == "token"));
-            });
+            }
+        }
     }
 
     #[test]
@@ -499,12 +510,7 @@ mod tests {
         };
         events.cancel();
 
-        let error = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime should build")
-            .block_on((fetcher.as_ref())(false))
-            .expect_err("auth after close must fail");
+        let error = block_on((fetcher.as_ref())(false)).expect_err("auth after close must fail");
 
         assert!(error.to_string().contains("closed"));
         assert!(events.next().is_empty());

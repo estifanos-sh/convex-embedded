@@ -40,15 +40,15 @@ macro_rules! seam {
     };
 }
 
+pub mod channel;
 mod chunk;
-#[cfg(not(target_arch = "wasm32"))]
-mod client;
 seam! {
 mod codec;
 mod config;
 }
 pub mod driver;
 mod error;
+pub mod executor;
 seam! {
 mod protocol;
 }
@@ -64,8 +64,6 @@ pub mod upload;
 
 use std::collections::BTreeMap;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use client::RemoteClient;
 pub use codec::Number;
 pub use config::{
     AuthTokenFetcher, ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming,
@@ -76,7 +74,7 @@ pub use driver::{
 };
 pub use error::RemoteError;
 pub use push::RuntimeWireIdentity;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 pub use store::NativeStore;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
 pub use sync::AuthenticationToken;

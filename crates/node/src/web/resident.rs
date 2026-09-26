@@ -14,7 +14,7 @@ use storage::EmbeddedStore;
 
 use crate::jobs::LaneStore;
 use crate::web::host::Port;
-use crate::web::transport::{Transport, Uploader};
+use binding::{Transport, Uploader};
 
 /// Bounds the browser transport's queued actor frames and bytes before it refuses more.
 const REMOTE_INGRESS_FRAMES: usize = 128;
@@ -58,9 +58,9 @@ impl Resident {
         let driver = RemoteDriver::open(
             config,
             LaneStore::new(Arc::clone(store)),
-            Transport::new(signals),
+            Transport::new(Port, signals),
             remote::SystemClock::default(),
-            Uploader::new(),
+            Uploader::new(Port),
         );
         Ok(Self {
             ingress: Arc::new(ingress),
@@ -108,7 +108,7 @@ impl Resident {
         std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .spawn(move || {
-                crate::web::executor::block_on(driver.run(|tick: RemoteTick| {
+                remote::executor::block_on(driver.run(|tick: RemoteTick| {
                     binding::Host { port: Port }.notify(&Tick::from(tick));
                 }))
                 .ok();
@@ -203,5 +203,17 @@ impl binding::Remote for Web {
         _reply: Vec<u8>,
     ) -> impl Future<Output = Result<(), Failure>> + Send {
         std::future::ready(Err(Web::polled()))
+    }
+
+    fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send {
+        std::future::ready(self.resident().map(|remote| remote.ingress.frame(message)))
+    }
+
+    fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.resident().map(|remote| remote.ingress.closed(reason)))
+    }
+
+    fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.resident().map(|remote| remote.ingress.wake()))
     }
 }

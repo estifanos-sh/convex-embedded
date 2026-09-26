@@ -3114,6 +3114,17 @@ function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
   out.u32(id);
   out.bytes(reply);
 }
+function requestRemoteFrame(out: Writer, message: string): void {
+  out.u32(70);
+  out.str(message);
+}
+function requestRemoteClosed(out: Writer, reason: string): void {
+  out.u32(71);
+  out.str(reason);
+}
+function requestRemoteWake(out: Writer): void {
+  out.u32(72);
+}
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
   out.bool(forceRefreshToken);
@@ -3714,6 +3725,9 @@ export interface NativeRemote {
   scopeWrite(scope: string): Promise<void>;
   next(): Promise<HostRequest[]>;
   answer(id: number, reply: Uint8Array): Promise<void>;
+  frame(message: string): Promise<boolean>;
+  closed(reason: string): Promise<void>;
+  wake(): Promise<void>;
 }
 
 class RemoteCalls implements NativeRemote {
@@ -3753,6 +3767,21 @@ class RemoteCalls implements NativeRemote {
   async answer(id: number, reply: Uint8Array): Promise<void> {
     const out = new Writer();
     requestRemoteAnswer(out, id, reply);
+    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+  }
+  async frame(message: string): Promise<boolean> {
+    const out = new Writer();
+    requestRemoteFrame(out, message);
+    return Reader.reply(await this.transport.call(out.finish()), (input) => input.bool());
+  }
+  async closed(reason: string): Promise<void> {
+    const out = new Writer();
+    requestRemoteClosed(out, reason);
+    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+  }
+  async wake(): Promise<void> {
+    const out = new Writer();
+    requestRemoteWake(out);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
 }
@@ -4093,6 +4122,9 @@ export interface Operations {
   "remote.scopeWrite": [scope: string];
   "remote.next": [];
   "remote.answer": [id: number, reply: Uint8Array];
+  "remote.frame": [message: string];
+  "remote.closed": [reason: string];
+  "remote.wake": [];
 }
 
 export interface HostOperations {
@@ -4253,6 +4285,9 @@ const REQUESTS: Requests = {
   "remote.scopeWrite": requestRemoteScopeWrite,
   "remote.next": requestRemoteNext,
   "remote.answer": requestRemoteAnswer,
+  "remote.frame": requestRemoteFrame,
+  "remote.closed": requestRemoteClosed,
+  "remote.wake": requestRemoteWake,
 };
 
 const HOSTS: Hosts = {
@@ -4337,6 +4372,9 @@ const PATHS: (keyof Operations)[] = [
   "remote.scopeWrite",
   "remote.next",
   "remote.answer",
+  "remote.frame",
+  "remote.closed",
+  "remote.wake",
 ];
 
 type Codecs = {

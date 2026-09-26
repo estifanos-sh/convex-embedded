@@ -1,10 +1,10 @@
-//! The browser transport the resident remote actor drives: a socket and an uploader, each a call
-//! to the worker's host.
+//! The replication client's socket and uploader, each a call to its host: the browser worker's,
+//! the Node and Bun addon's JavaScript, or the mobile bridge's. What the host's socket receives
+//! returns through the actor's [`HostIngress`](remote::HostIngress).
 
 use std::time::Duration;
 
-use binding::Failure;
-use futures_util::future::{BoxFuture, FutureExt};
+use futures_util::future::{select, BoxFuture, Either, FutureExt};
 use remote::{
     sync::ClientMessage,
     transport::{ConnectRequest, TransportEvent},
@@ -12,35 +12,35 @@ use remote::{
     HostIngressReceiver, RemoteError, RemoteResult, RemoteTransport,
 };
 
-use crate::web::host::Port;
+use crate::{Failure, Host, HostPort, Upload};
 
 #[cold]
 #[inline(never)]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "passed as a fn item to Result::map_err, which hands over the error by value"
-)]
 fn transport(Failure(message): Failure) -> RemoteError {
     RemoteError::Transport(message)
 }
 
-pub(crate) struct Transport {
-    host: binding::Host<Port>,
+fn millis(duration: Duration) -> u32 {
+    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+}
+
+pub struct Transport<P> {
+    host: Host<P>,
     signals: HostIngressReceiver,
 }
 
-impl Transport {
-    pub(crate) fn new(signals: HostIngressReceiver) -> Self {
+impl<P> Transport<P> {
+    pub const fn new(port: P, signals: HostIngressReceiver) -> Self {
         Self {
-            host: binding::Host { port: Port },
+            host: Host { port },
             signals,
         }
     }
 }
 
-impl RemoteTransport for Transport {
+impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
-        let url = request.sync_url.to_string();
+        let url = request.sync_url.clone();
         let connect = ClientMessage::Connect {
             session_id: request.session_id,
             connection_count: request.connection_count,
@@ -65,16 +65,15 @@ impl RemoteTransport for Transport {
     /// The bounded foreground read: the same ingress channel, given up on once the host reports
     /// that `timeout` has elapsed.
     fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
         async move {
             if let Some(event) = self.signals.try_next_event() {
                 return event;
             }
             let waited = std::pin::pin!(self.signals.next_event());
-            let slept = std::pin::pin!(self.host.sleep(timeout_ms));
-            match futures_util::future::select(waited, slept).await {
-                futures_util::future::Either::Left((event, _)) => event,
-                futures_util::future::Either::Right((slept, _)) => {
+            let slept = std::pin::pin!(self.host.sleep(millis(timeout)));
+            match select(waited, slept).await {
+                Either::Left((event, _)) => event,
+                Either::Right((slept, _)) => {
                     slept.map(|()| TransportEvent::Timeout).map_err(transport)
                 }
             }
@@ -87,8 +86,7 @@ impl RemoteTransport for Transport {
     }
 
     fn arm_wake(&mut self, delay: Duration) {
-        self.host
-            .arm_wake(u32::try_from(delay.as_millis()).unwrap_or(u32::MAX));
+        self.host.arm_wake(millis(delay));
     }
 
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
@@ -100,30 +98,29 @@ impl RemoteTransport for Transport {
     }
 }
 
-/// Browser remote uploader bridge. The driver's upload lane claims a pending upload, resolves an
-/// upload URL through the `embedded:upload` mutation, then routes the blob transfer back to the
-/// worker host. The host POSTs the bytes (or, in tests, loops them straight into the local upload
-/// path) and returns the hosted storage id.
-pub(crate) struct Uploader {
-    host: binding::Host<Port>,
+/// The driver's upload lane claims a pending upload and resolves its upload URL through the
+/// `embedded:upload` mutation; the host POSTs the bytes (or, in the browser's tests, loops them
+/// into the local upload path) and answers the hosted storage id.
+pub struct Uploader<P> {
+    host: Host<P>,
 }
 
-impl Uploader {
-    pub(crate) fn new() -> Self {
+impl<P> Uploader<P> {
+    pub const fn new(port: P) -> Self {
         Self {
-            host: binding::Host { port: Port },
+            host: Host { port },
         }
     }
 }
 
-impl RemoteUploader for Uploader {
+impl<P: HostPort + Send + Sync> RemoteUploader for Uploader<P> {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
-        let upload = binding::Upload {
+        let upload = Upload {
             bytes: request.bytes,
             content_type: request.content_type,
             local_storage_id: request.local_storage_id,
             sha256: request.sha256,
-            size: i64::try_from(request.size).unwrap_or(i64::MAX),
+            size: request.size,
             upload_url: request.upload_url,
         };
         async move {

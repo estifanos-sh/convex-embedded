@@ -1,9 +1,11 @@
 #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
 use std::{panic::PanicHookInfo, sync::Weak};
-use std::{pin::pin, sync::Arc};
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
+use std::pin::pin;
 
 use futures_util::future::select;
-use tokio::sync::watch;
 
 use crate::{RemoteError, RemoteResult};
 
@@ -63,9 +65,39 @@ impl From<&RemoteError> for RemoteExit {
 /// What the exit cell holds: nothing while the actor runs, then how it ended.
 type Ended = Option<Result<(), RemoteExit>>;
 
+/// The exit cell: how the actor ended, once it has, and whether its writer is still there.
+struct Cell {
+    state: Mutex<CellState>,
+}
+
+struct CellState {
+    ended: Ended,
+    written: bool,
+    waiting: Vec<Waker>,
+}
+
+impl Cell {
+    fn lock(&self) -> MutexGuard<'_, CellState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, ended: Ended, open: bool) {
+        let mut state = self.lock();
+        if ended.is_some() {
+            state.ended = ended;
+        }
+        state.written |= !open;
+        let waiting = std::mem::take(&mut state.waiting);
+        drop(state);
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+}
+
 /// The actor's end of its exit cell.
 pub struct ExitSender {
-    cell: Arc<watch::Sender<Ended>>,
+    cell: Arc<Cell>,
     /// Whether a panic halts the actor's thread where it is raised, as wasm's abort does, rather
     /// than unwinding out of its run loop.
     #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
@@ -75,13 +107,19 @@ pub struct ExitSender {
 impl ExitSender {
     #[must_use]
     pub fn new() -> (Self, RemoteEnd) {
-        let (sender, receiver) = watch::channel(None);
+        let cell = Arc::new(Cell {
+            state: Mutex::new(CellState {
+                ended: None,
+                written: false,
+                waiting: Vec::new(),
+            }),
+        });
         let exit = Self {
-            cell: Arc::new(sender),
+            cell: Arc::clone(&cell),
             #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
             traps: cfg!(target_arch = "wasm32"),
         };
-        (exit, RemoteEnd(receiver))
+        (exit, RemoteEnd(cell))
     }
 
     /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
@@ -97,7 +135,7 @@ impl ExitSender {
     }
 
     pub fn write(&self, ended: Result<(), RemoteExit>) {
-        self.cell.send_replace(Some(ended));
+        self.cell.write(Some(ended), true);
     }
 
     /// Publishes a panic on the calling thread as this actor's exit, for an actor that traps.
@@ -113,12 +151,12 @@ impl ExitSender {
     #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
     pub fn watch_panics(&self) {
         let thread = std::thread::current().id();
-        let exit: Weak<watch::Sender<Ended>> = Arc::downgrade(&self.cell);
+        let exit: Weak<Cell> = Arc::downgrade(&self.cell);
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == thread {
                 if let Some(exit) = exit.upgrade() {
-                    exit.send_replace(Some(Err(RemoteExit::trapped(info))));
+                    exit.write(Some(Err(RemoteExit::trapped(info))), true);
                 }
             }
             previous(info);
@@ -126,10 +164,16 @@ impl ExitSender {
     }
 }
 
+impl Drop for ExitSender {
+    fn drop(&mut self) {
+        self.cell.write(None, false);
+    }
+}
+
 /// Observes how a resident actor ends without holding its command stream open, so a host can
 /// wait on the actor for its whole life without keeping it alive.
 #[derive(Clone)]
-pub struct RemoteEnd(watch::Receiver<Ended>);
+pub struct RemoteEnd(Arc<Cell>);
 
 impl RemoteEnd {
     /// Resolves once the actor has ended: `Ok` when it was closed, its terminal error otherwise.
@@ -140,13 +184,20 @@ impl RemoteEnd {
     }
 
     pub fn read(&self) -> Option<RemoteExit> {
-        self.0.borrow().clone().and_then(Result::err)
+        self.0.lock().ended.clone().and_then(Result::err)
     }
 
     /// Resolves once the actor has ended or its cell is gone.
     pub async fn published(&self) {
-        let mut receiver = self.0.clone();
-        receiver.wait_for(Option::is_some).await.ok();
+        poll_fn(|cx| {
+            let mut state = self.0.lock();
+            if state.ended.is_some() || state.written {
+                return Poll::Ready(());
+            }
+            state.waiting.push(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
     }
 
     /// Resolves once the actor has ended, by `closed` or by a published end, with its error.

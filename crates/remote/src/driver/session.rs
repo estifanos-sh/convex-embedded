@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::{collections::HashMap, time::Duration};
 
 use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
-use tokio::sync::oneshot;
+use futures_channel::oneshot;
 use uuid::Uuid;
 
 use super::{dispatch::PushLane, server_ts_ms};
@@ -256,15 +256,15 @@ impl Session {
         let deadline = self.operation_deadline();
         loop {
             match result.try_recv() {
-                Ok(result) => {
+                Ok(Some(result)) => {
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     return Ok((result, tick));
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {}
-                Err(oneshot::error::TryRecvError::Closed) if pushes.replay.is_discarding() => {
+                Ok(None) => {}
+                Err(oneshot::Canceled) if pushes.replay.is_discarding() => {
                     continue;
                 }
-                Err(oneshot::error::TryRecvError::Closed) => {
+                Err(oneshot::Canceled) => {
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     self.carry_tick(tick);
                     return Err(RemoteError::protocol("mutation response channel closed"));

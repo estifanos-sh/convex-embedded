@@ -9,6 +9,7 @@ import {
   type NativeMerge,
 } from "./call";
 import { Host } from "./host";
+import { SocketTransport } from "./socket";
 import { encodeColKeys } from "./keys";
 import {
   decodeCandidate,
@@ -118,6 +119,8 @@ export class NativeStore implements StoreBinding {
   readonly schedule: StoreBinding["schedule"];
   readonly remote: StoreBinding["remote"];
   readonly leader: StoreBinding["leader"];
+  /** The socket the replication client runs over, when this store opened it. */
+  private socket?: SocketTransport;
 
   constructor(
     protected readonly native: NativeBinding,
@@ -266,7 +269,19 @@ export class NativeStore implements StoreBinding {
     };
     this.remote = {
       start: async (options) => {
-        this.host.start(options);
+        const socket =
+          options.transport === undefined
+            ? new SocketTransport(
+                {
+                  frame: (message) => remote.frame(message),
+                  closed: (reason) => remote.closed(reason),
+                  wake: () => remote.wake(),
+                },
+                options,
+              )
+            : undefined;
+        this.socket = socket;
+        this.host.start({ ...options, transport: options.transport ?? socket });
         await remote.start({
           url: options.url,
           schemaHash: options.schemaHash,
@@ -287,6 +302,8 @@ export class NativeStore implements StoreBinding {
       close: async () => {
         await remote.close();
         this.host.stop();
+        await this.socket?.close();
+        this.socket = undefined;
       },
       pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
       identity: async () => decodeJson(await remote.identity()),

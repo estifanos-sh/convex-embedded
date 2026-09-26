@@ -1,5 +1,7 @@
-//! Where the browser module's futures run: one executor thread, fed every remote call the worker
-//! makes, polling them together so one waiting on the actor never holds back another.
+//! Where a host's futures run: the calling thread, parked between polls, or one executor thread
+//! fed every future a host hands it, polled together so one waiting on the actor never holds back
+//! another. The host's own event loop drives the I/O they wait on, so this is all the runtime there
+//! is.
 
 use std::future::Future;
 use std::pin::pin;
@@ -9,7 +11,8 @@ use std::thread::Thread;
 
 use futures_util::future::{select, BoxFuture, Either};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+use crate::channel::{unbounded, Sender};
 
 /// Wakes a parked thread.
 struct Unpark(Thread);
@@ -25,7 +28,7 @@ impl Wake for Unpark {
 }
 
 /// Runs `future` to completion on this thread, parking it between polls.
-pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);
@@ -37,12 +40,12 @@ pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-static EXECUTOR: OnceLock<UnboundedSender<BoxFuture<'static, ()>>> = OnceLock::new();
+static EXECUTOR: OnceLock<Sender<BoxFuture<'static, ()>>> = OnceLock::new();
 
 /// Runs `future` on the executor thread, started with the first one.
-pub(crate) fn spawn(future: BoxFuture<'static, ()>) {
+pub fn spawn(future: BoxFuture<'static, ()>) {
     let sender = EXECUTOR.get_or_init(|| {
-        let (sender, mut receiver) = unbounded_channel::<BoxFuture<'static, ()>>();
+        let (sender, mut receiver) = unbounded::<BoxFuture<'static, ()>>();
         std::thread::Builder::new()
             .name("convex-embedded-executor".to_owned())
             .spawn(move || {
@@ -69,5 +72,5 @@ pub(crate) fn spawn(future: BoxFuture<'static, ()>) {
             .ok();
         sender
     });
-    sender.send(future).ok();
+    sender.try_send(future).ok();
 }

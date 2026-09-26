@@ -68,6 +68,18 @@ impl binding::Remote for StoreHost {
                 .and_then(|remote| remote.events().answer(id, reply)),
         )
     }
+
+    fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send {
+        std::future::ready(self.remote().map(|remote| remote.frame(message)))
+    }
+
+    fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.remote().map(|remote| remote.closed(reason)))
+    }
+
+    fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.remote().map(|remote| remote.wake()))
+    }
 }
 
 pub(crate) struct StoreHost {
@@ -195,11 +207,16 @@ impl StoreHost {
         Ok(())
     }
 
+    /// The client stays reachable while it closes: closing waits on the socket, whose frames and
+    /// host answers arrive through it.
     fn stop(&self) -> Result<(), Failure> {
-        match lock(&self.remote).take() {
-            Some(remote) => remote.close(),
-            None => Ok(()),
-        }
+        let remote = lock(&self.remote).clone();
+        let Some(remote) = remote else {
+            return Ok(());
+        };
+        let closed = remote.close();
+        lock(&self.remote).take();
+        closed
     }
 
     fn close(&self) -> BridgeResult<()> {

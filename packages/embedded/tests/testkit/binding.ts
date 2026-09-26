@@ -1413,6 +1413,9 @@ export const OPERATIONS: {
   "remote.scopeWrite": (tc) => [tc.draw(TEXT)],
   "remote.next": () => [],
   "remote.answer": (tc) => [tc.draw(U32), Uint8Array.from(tc.draw(BYTES))],
+  "remote.frame": (tc) => [tc.draw(TEXT)],
+  "remote.closed": (tc) => [tc.draw(TEXT)],
+  "remote.wake": () => [],
 };
 
 /** Drawn arguments of every host operation, by path. */

@@ -12,8 +12,9 @@
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `lane` (a store job, the
  * default), `sync` (answered on the calling thread without the database) or `remote` (the
  * replication client's). `remote.next` and `remote.answer` carry the host's calls over a
- * transport that cannot call its host (the mobile bridge), which polls for them instead. `host`
- * operations run the other way: the artifact calls the host and
+ * transport that cannot call its host (the mobile bridge), which polls for them instead;
+ * `remote.frame`, `remote.closed` and `remote.wake` hand the client what its host's socket and
+ * timers produced. `host` operations run the other way: the artifact calls the host and
  * awaits its answer, or posts to it (`mode: "post"`) without waiting.
  */
 export const BINDING_DECLARATION = {
@@ -541,6 +542,9 @@ export const BINDING_DECLARATION = {
     "remote.scopeWrite": { mode: "remote", args: { scope: "json" } },
     "remote.next": { mode: "remote", returns: "HostRequest[]" },
     "remote.answer": { mode: "remote", args: { id: "u32", reply: "bytes" } },
+    "remote.frame": { mode: "remote", args: { message: "str" }, returns: "bool" },
+    "remote.closed": { mode: "remote", args: { reason: "str" } },
+    "remote.wake": { mode: "remote" },
   },
   host: {
     auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },

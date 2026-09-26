@@ -286,14 +286,14 @@ fn a_mutation_response_settles_exactly_the_request_it_names() {
             match receivers.remove(&id) {
                 Some(mut receiver) => {
                     assert!(answered);
-                    assert_eq!(receiver.try_recv().unwrap(), result);
+                    assert_eq!(receiver.try_recv().unwrap(), Some(result));
                 }
                 None => assert!(!answered, "a response to no unanswered request is refused"),
             }
         }
         for receiver in receivers.values_mut() {
             assert!(
-                receiver.try_recv().is_err(),
+                matches!(receiver.try_recv(), Ok(None)),
                 "an unanswered mutation stays pending"
             );
         }
@@ -330,7 +330,7 @@ fn an_encoded_client_message_reads_back_field_for_field() {
             "issues:read".parse().unwrap(),
             BTreeMap::from([(key.clone(), arg.clone())]),
         );
-        client.mutation("issues:write".parse().unwrap(), BTreeMap::new());
+        drop(client.mutation("issues:write".parse().unwrap(), BTreeMap::new()));
         let read = |client: &mut SyncClient| -> JsonValue {
             serde_json::from_str(&client.pop_next_message().unwrap().encode()).unwrap()
         };

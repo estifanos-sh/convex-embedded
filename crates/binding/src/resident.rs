@@ -1,0 +1,101 @@
+//! The replication client of a host that runs its own socket (the Node and Bun addon, the mobile
+//! bridge): the actor alone on a thread of its own, its I/O a call to the host, and what the
+//! host's socket and timers produce handed back through its ingress.
+
+use std::sync::Arc;
+
+use remote::{
+    executor, HostIngress, RemoteConfig, RemoteDriver, RemoteEnd, RemoteError, RemoteHandle,
+    RemoteResult, RemoteScope, RemoteStore, RemoteTick, SystemClock,
+};
+
+use crate::transport::{Transport, Uploader};
+use crate::{Failure, Host, HostPort, Tick};
+
+/// Bounds the frames, and their bytes, queued for the actor before the host is refused more.
+const INGRESS_FRAMES: usize = 128;
+const INGRESS_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Resident {
+    ingress: Arc<HostIngress>,
+    handle: RemoteHandle,
+    end: RemoteEnd,
+}
+
+impl Resident {
+    /// Starts the actor. It posts every tick it settles to the host; `exit` sees the error it
+    /// ended with, if any.
+    pub fn open<P>(
+        config: RemoteConfig,
+        store: impl RemoteStore + Send + 'static,
+        port: P,
+        exit: impl FnOnce(&RemoteError) + Send + 'static,
+    ) -> Result<Self, Failure>
+    where
+        P: HostPort + Clone + Send + Sync + 'static,
+    {
+        let (ingress, signals) = HostIngress::new(INGRESS_FRAMES, INGRESS_BYTES);
+        let driver = RemoteDriver::open(
+            config,
+            store,
+            Transport::new(port.clone(), signals),
+            SystemClock::default(),
+            Uploader::new(port.clone()),
+        );
+        let resident = Self {
+            ingress: Arc::new(ingress),
+            handle: driver.handle(),
+            end: driver.end(),
+        };
+        let host = Host { port };
+        std::thread::Builder::new()
+            .name("convex-embedded-remote".to_owned())
+            .spawn(move || {
+                let observe = |tick: RemoteTick| host.notify(&Tick::from(tick));
+                if let Err(error) = executor::block_on(driver.run(observe)) {
+                    exit(&error);
+                }
+            })
+            .map_err(|error| Failure(format!("failed to spawn the remote thread: {error}")))?;
+        Ok(resident)
+    }
+
+    /// Offers the actor one frame its host's socket received; `false` means the host must fail
+    /// its own input.
+    #[must_use]
+    pub fn frame(&self, message: String) -> bool {
+        self.ingress.frame(message)
+    }
+
+    pub fn closed(&self, reason: String) {
+        self.ingress.closed(reason);
+    }
+
+    pub fn wake(&self) {
+        self.ingress.wake();
+    }
+
+    /// One convergence pull: waits on the deployment for what the scope owes.
+    pub async fn pull(&self) -> RemoteResult<RemoteTick> {
+        self.handle.pull_once().await
+    }
+
+    pub async fn identity(&self) -> RemoteResult<String> {
+        self.handle.identity().await
+    }
+
+    pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.handle.scope_write(scope).await
+    }
+
+    /// Closes the actor and answers once it has ended, with the error it ended with.
+    pub async fn close(&self) -> RemoteResult<()> {
+        let closed = match self.handle.close().await {
+            Err(RemoteError::Closed | RemoteError::Exited(_)) => Ok(()),
+            result => result,
+        };
+        self.end.finished().await?;
+        closed
+    }
+}

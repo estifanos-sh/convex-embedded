@@ -3,11 +3,9 @@
 //! worker, so each store call answers there, inline, and a replication call the actor answers
 //! returns a pending token the host queue settles.
 
-pub(crate) mod executor;
 pub mod host;
 pub mod memory;
 pub(crate) mod resident;
-pub(crate) mod transport;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -42,7 +40,7 @@ fn storage(error: storage::StorageError) -> Failure {
 /// A call answered off the owner: pending under a token until the host queue settles it.
 fn pending(reply: impl std::future::Future<Output = Vec<u8>> + Send + 'static) -> *mut u8 {
     let token = Queue::token();
-    executor::spawn(
+    remote::executor::spawn(
         async move {
             let reply = reply.await;
             Queue::settled(token, &reply);
@@ -153,7 +151,7 @@ pub extern "C" fn store_close(handle: u32) -> *mut u8 {
     };
     pending(async move {
         let closed = remote.close().await.map_err(Failure::from);
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = futures_channel::oneshot::channel();
         let store = Arc::clone(&web.store);
         Queue::job(Box::new(move || {
             sender.send(store.close().map_err(storage)).ok();

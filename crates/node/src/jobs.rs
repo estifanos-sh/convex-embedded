@@ -102,7 +102,7 @@ impl RemoteStore for LaneStore {
     }
 
     fn queue(&self, job: StoreJob) -> remote::RemoteStoreFuture<()> {
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
         if let Err(error) = self.post(
             false,
             self.lane_job(job, move || {

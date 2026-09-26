@@ -193,6 +193,9 @@ export class FakeBinding implements NativeBinding {
       scopeWrite: undrawn("remote.scopeWrite"),
       next: undrawn("remote.next"),
       answer: undrawn("remote.answer"),
+      frame: undrawn("remote.frame"),
+      closed: undrawn("remote.closed"),
+      wake: undrawn("remote.wake"),
       ...this.drawn.remote?.(),
     };
   }

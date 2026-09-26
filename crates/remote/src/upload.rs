@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
 use std::{future::Future, pin::Pin};
 
 use serde::{Deserialize, Serialize};
@@ -27,72 +25,6 @@ pub struct RemoteUploadReceipt {
 
 pub trait RemoteUploader {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_>;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug)]
-pub struct HttpRemoteUploader {
-    client: Result<reqwest::Client, String>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl HttpRemoteUploader {
-    /// Build an uploader whose blob POST cannot outlive the upload lease written around it.
-    ///
-    /// `connect_timeout` only fires while no connection exists, so it can never cut a transfer
-    /// short. `read_timeout` resets on every response frame, so a slow-but-progressing receipt
-    /// read survives; before the response arrives reqwest holds it as a fixed deadline covering
-    /// connect, body send and header wait. That deadline is `operation_timeout` rather than a
-    /// separate number because the driver's `upload_lease_write` already expires at that instant,
-    /// after which another claimant may take the same blob.
-    #[must_use]
-    pub fn new(operation_timeout: Duration) -> Self {
-        Self {
-            client: reqwest::Client::builder()
-                .connect_timeout(operation_timeout)
-                .read_timeout(operation_timeout)
-                .build()
-                .map_err(|error| format!("upload client could not be built: {error}")),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl RemoteUploader for HttpRemoteUploader {
-    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
-        let client = self.client.clone();
-        Box::pin(async move {
-            let client = client.map_err(RemoteError::InvalidConfig)?;
-            let mut builder = client.post(&request.upload_url).body(request.bytes);
-            if let Some(content_type) = request.content_type {
-                builder = builder.header(reqwest::header::CONTENT_TYPE, content_type);
-            }
-            let response = builder
-                .send()
-                .await
-                .map_err(|error| RemoteError::Transport(format!("upload POST failed: {error}")))?;
-            let status = response.status();
-            let body = response.text().await.map_err(|error| {
-                RemoteError::Transport(format!("upload response failed: {error}"))
-            })?;
-            if !status.is_success() {
-                return Err(RemoteError::Transport(format!(
-                    "upload POST failed with status {status}: {body}"
-                )));
-            }
-            let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
-                RemoteError::Protocol(format!("upload response was not JSON: {error}"))
-            })?;
-            let storage_id = value
-                .as_object()
-                .and_then(|object| object.get("storageId"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| RemoteError::protocol("upload response missing storageId"))?;
-            Ok(RemoteUploadReceipt {
-                storage_id: storage_id.to_owned(),
-            })
-        })
-    }
 }
 
 /// The `embedded:upload` request: the pending blob's identity and size under the current runtime.

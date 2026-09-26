@@ -12,7 +12,9 @@ use remote::sync::{
 
 use futures_util::{future::BoxFuture, FutureExt};
 
-use tokio::sync::{mpsc, oneshot, Notify};
+use futures_channel::oneshot;
+use remote::channel as mpsc;
+use tokio::sync::Notify;
 
 use remote::driver::{
     dispatch::{InflightPush, ReplayLane},
@@ -43,8 +45,6 @@ use remote::sync::{ConvexError, FunctionResult, Value};
 
 #[path = "driver/actor.rs"]
 mod actor;
-#[path = "driver/client.rs"]
-mod client;
 #[path = "driver/exit.rs"]
 mod exit;
 #[path = "driver/history.rs"]
@@ -65,8 +65,6 @@ mod result;
 mod scope;
 #[path = "driver/store.rs"]
 mod store;
-#[path = "driver/upload.rs"]
-mod upload;
 #[path = "driver/verdict.rs"]
 mod verdict;
 #[path = "driver/write.rs"]
@@ -124,7 +122,7 @@ fn test_driver(
         NativeStore::new(store),
         transport,
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     )
 }
 
@@ -1298,7 +1296,7 @@ fn pull_lane_driver(
         NativeStore::new(documents_merge_store(name)),
         TraceTransport { trace },
         clock,
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     let subscription = RemoteSubscription {

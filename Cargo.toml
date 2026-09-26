@@ -57,6 +57,7 @@ anyhow = "1"
 base64 = "0.22"
 binding = { path = "crates/binding" }
 value = { path = "crates/value" }
+futures-channel = "0.3"
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom03 = { version = "0.3", package = "getrandom" }
@@ -73,7 +74,6 @@ napi-derive = "2"
 num-bigint = "0.4"
 proptest = "1.11"
 remote = { path = "crates/remote" }
-reqwest = { version = "0.12.28", default-features = false }
 rustc-hash = "2"
 serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
@@ -84,7 +84,6 @@ storage = { path = "crates/storage" }
 testkit = { path = "crates/testkit" }
 thiserror = "2"
 tokio = "1"
-tokio-tungstenite = "0.28.0"
 tracing = { version = "0.1", default-features = false }
 turso_core = { version = "0.7", default-features = false }
 uuid = "1.6"

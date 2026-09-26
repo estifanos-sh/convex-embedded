@@ -19,11 +19,11 @@ testkit = []
 [dependencies]
 anyhow = { workspace = true }
 binding = { workspace = true }
+futures-channel = { workspace = true }
 futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "sync"] }
 # No artifact installs a tracing subscriber, so every event Turso emits is dead at runtime; the
 # level cap compiles them out of release builds. Nothing here calls `tracing`.
 tracing = { workspace = true, features = ["release_max_level_off"] }

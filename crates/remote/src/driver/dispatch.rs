@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use serde::{de::value::StrDeserializer, Deserialize};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
-use tokio::sync::oneshot;
+use futures_channel::oneshot;
 use uuid::Uuid;
 
 use super::{
@@ -235,13 +235,13 @@ impl PushLane {
             return Ok(None);
         };
         match inflight.result.try_recv() {
-            Ok(result) => Ok(Some((inflight, result))),
-            Err(oneshot::error::TryRecvError::Empty) => {
+            Ok(Some(result)) => Ok(Some((inflight, result))),
+            Ok(None) => {
                 self.inflight.push_front(inflight);
                 Ok(None)
             }
-            Err(oneshot::error::TryRecvError::Closed) if self.replay.is_discarding() => Ok(None),
-            Err(oneshot::error::TryRecvError::Closed) => Err(RemoteError::protocol("remote push response channel closed")),
+            Err(oneshot::Canceled) if self.replay.is_discarding() => Ok(None),
+            Err(oneshot::Canceled) => Err(RemoteError::protocol("remote push response channel closed")),
         }
     }
 
@@ -436,12 +436,12 @@ impl PushLane {
             return Ok(());
         };
         let result = match inflight.result.try_recv() {
-            Ok(result) => result,
-            Err(oneshot::error::TryRecvError::Empty) => {
+            Ok(Some(result)) => result,
+            Ok(None) => {
                 self.progress = Some(inflight);
                 return Ok(());
             }
-            Err(oneshot::error::TryRecvError::Closed) => {
+            Err(oneshot::Canceled) => {
                 if self.replay.is_discarding() {
                     return Ok(());
                 }

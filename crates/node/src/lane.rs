@@ -11,7 +11,9 @@ use napi::bindgen_prelude::Uint8Array;
 use napi::{Env, JsObject};
 use storage::{EmbeddedStore, StorageError};
 
-use crate::remote::{Host, Resident};
+use binding::Resident;
+
+use crate::remote::Host;
 
 pub(crate) use crate::jobs::Job;
 

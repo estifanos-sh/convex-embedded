@@ -93,12 +93,6 @@ impl ConvexClientHeader {
         }
         Ok(Self(value))
     }
-
-    #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 impl Default for ConvexClientHeader {

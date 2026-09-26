@@ -3976,7 +3976,7 @@ pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
         0..=2 | 4..=42 | 44..=62 => Mode::Lane,
         3 | 43 => Mode::Sync,
-        63..=69 => Mode::Remote,
+        63..=72 => Mode::Remote,
         _ => return None,
     })
 }
@@ -5085,6 +5085,9 @@ pub trait Remote {
         id: u32,
         reply: Vec<u8>,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
+    fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send;
+    fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send;
+    fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
 /// One call to the replication client, its arguments decoded.
@@ -5097,6 +5100,9 @@ pub enum RemoteCall {
     RemoteScopeWrite { scope: String },
     RemoteNext,
     RemoteAnswer { id: u32, reply: Vec<u8> },
+    RemoteFrame { message: String },
+    RemoteClosed { reason: String },
+    RemoteWake,
 }
 
 impl RemoteCall {
@@ -5120,6 +5126,13 @@ impl RemoteCall {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
+            70 => Self::RemoteFrame {
+                message: input.str()?,
+            },
+            71 => Self::RemoteClosed {
+                reason: input.str()?,
+            },
+            72 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5142,6 +5155,11 @@ impl RemoteCall {
             Self::RemoteAnswer { id, reply } => {
                 reply_remote_answer(remote.remote_answer(id, reply).await)
             }
+            Self::RemoteFrame { message } => reply_remote_frame(remote.remote_frame(message).await),
+            Self::RemoteClosed { reason } => {
+                reply_remote_closed(remote.remote_closed(reason).await)
+            }
+            Self::RemoteWake => reply_remote_wake(remote.remote_wake().await),
         }
     }
 }
@@ -5197,6 +5215,26 @@ fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Vec<u8> {
 }
 
 fn reply_remote_answer(result: Result<(), Failure>) -> Vec<u8> {
+    Reply::done(result)
+}
+
+fn reply_remote_frame(result: Result<bool, Failure>) -> Vec<u8> {
+    match result {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.bool(value);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    }
+}
+
+fn reply_remote_closed(result: Result<(), Failure>) -> Vec<u8> {
+    Reply::done(result)
+}
+
+fn reply_remote_wake(result: Result<(), Failure>) -> Vec<u8> {
     Reply::done(result)
 }
 
@@ -6268,6 +6306,17 @@ mod calls {
                     out.u32(*id);
                     out.bytes(reply);
                 }
+                Self::RemoteFrame { message } => {
+                    out.u64(70);
+                    out.str(message);
+                }
+                Self::RemoteClosed { reason } => {
+                    out.u64(71);
+                    out.str(reason);
+                }
+                Self::RemoteWake => {
+                    out.u64(72);
+                }
             }
         }
 
@@ -6290,13 +6339,20 @@ mod calls {
                     id: input.u32()?,
                     reply: input.bytes()?,
                 },
+                70 => Self::RemoteFrame {
+                    message: input.str()?,
+                },
+                71 => Self::RemoteClosed {
+                    reason: input.str()?,
+                },
+                72 => Self::RemoteWake,
                 _ => return Ok(None),
             }))
         }
 
         #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
         pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(6)) {
+            match tc.draw(gs::integers::<u64>().max_value(9)) {
                 0 => Self::RemoteStart {
                     options: RemoteOptions::draw(tc),
                 },
@@ -6309,10 +6365,17 @@ mod calls {
                     scope: tc.draw(gs::text().max_size(12)),
                 },
                 5 => Self::RemoteNext,
-                _ => Self::RemoteAnswer {
+                6 => Self::RemoteAnswer {
                     id: tc.draw(gs::integers::<u32>()),
                     reply: tc.draw(gs::binary().max_size(12)),
                 },
+                7 => Self::RemoteFrame {
+                    message: tc.draw(gs::text().max_size(12)),
+                },
+                8 => Self::RemoteClosed {
+                    reason: tc.draw(gs::text().max_size(12)),
+                },
+                _ => Self::RemoteWake,
             }
         }
     }

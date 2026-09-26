@@ -50,7 +50,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         NativeStore::new(Arc::clone(&store)),
         TraceTransport { trace },
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     #[expect(

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use binding::{Failure, Writer};
-use tokio::sync::oneshot;
+use futures_channel::oneshot;
 
 use crate::web::memory;
 

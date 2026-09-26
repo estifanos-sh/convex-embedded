@@ -63,7 +63,7 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
         NativeStore::new(store),
         transport,
         clock.clone(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     let pushed = driver.ready(false, || false).await.unwrap();
@@ -127,7 +127,7 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
             trace: Arc::clone(&trace),
         },
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     let pushed = driver.ready(false, || false).await.unwrap();
@@ -176,7 +176,7 @@ async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
             trace: Arc::clone(&trace),
         },
         clock.clone(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     let pushed = driver.ready(false, || false).await.unwrap();
@@ -241,7 +241,7 @@ async fn a_failed_consumed_progress_report_is_retried() {
             trace: Arc::clone(&trace),
         },
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
 
@@ -275,7 +275,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
             trace: Arc::clone(&trace),
         },
         SystemClock::default(),
-        remote::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+        remote::testkit::Unreachable,
     );
     driver.session.connected = true;
     storage::testkit::envelope_write(

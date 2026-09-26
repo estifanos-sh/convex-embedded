@@ -2,8 +2,8 @@
 
 use std::{sync::Arc, time::Duration};
 
+use crate::channel::Receiver;
 use storage::EmbeddedStore;
-use tokio::sync::mpsc;
 
 use super::{RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission};
 use crate::{
@@ -89,7 +89,7 @@ impl RemoteDriver {
     pub async fn command(
         &mut self,
         command: RemoteCommand,
-        receiver: &mpsc::Receiver<RemoteCommand>,
+        receiver: &Receiver<RemoteCommand>,
     ) -> RemoteResult<bool> {
         self.run_command(command, receiver).await
     }

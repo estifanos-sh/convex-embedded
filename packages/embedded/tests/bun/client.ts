@@ -63,7 +63,7 @@ describe("Bun threadsafe function crossings", () => {
       await native.Store.open(databasePath("tsfn"), "selector", "unauthenticated"),
       new Host(),
     );
-    // `Store.open` and every method below resolve on the JS thread from napi-rs's tokio runtime,
+    // `Store.open` and every method below resolve on the JS thread from a thread of the addon's,
     // which is the threadsafe-function path the whole engine depends on.
     expect(typeof store.clock().read()).toBe("number");
     await expect(store.fence().write()).rejects.toThrow();

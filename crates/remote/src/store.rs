@@ -142,13 +142,14 @@ impl dyn RemoteStore + Send {
     }
 }
 
-/// The in-process adapter: a job runs on the caller's thread, a queued job on a blocking task.
-#[cfg(not(target_arch = "wasm32"))]
+/// The in-process adapter tests drive the actor with: a job runs on the caller's thread, a queued
+/// job on a thread of its own once its future is first polled.
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 pub struct NativeStore {
     pub(crate) embedded: std::sync::Arc<EmbeddedStore>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 impl NativeStore {
     #[must_use]
     pub fn new(embedded: std::sync::Arc<EmbeddedStore>) -> Self {
@@ -156,7 +157,7 @@ impl NativeStore {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 impl RemoteStore for NativeStore {
     fn jobs(&self) -> StoreJobs {
         StoreJobs::default()
@@ -170,14 +171,12 @@ impl RemoteStore for NativeStore {
     fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
         let store = std::sync::Arc::clone(&self.embedded);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || (job.run)(&store))
-                .await
-                .map_err(|error| {
-                    StorageError::Unsatisfiable(format!(
-                        "projection storage task terminated: {error}"
-                    ))
-                })?;
-            Ok(())
+            let (done, ran) = futures_channel::oneshot::channel();
+            std::thread::spawn(move || {
+                (job.run)(&store);
+                done.send(()).ok();
+            });
+            ran.await.map_err(|_| terminated())
         })
     }
 

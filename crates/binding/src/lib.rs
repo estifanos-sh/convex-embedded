@@ -8,17 +8,23 @@
 
 mod call;
 mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod resident;
 mod store;
 #[cfg(feature = "testkit")]
 mod testkit;
+mod transport;
 
 use std::future::Future;
 
 pub use call::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use resident::Resident;
 #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 pub use testkit::draw;
 #[cfg(feature = "testkit")]
 pub use testkit::{echo, Call, TYPES};
+pub use transport::{Transport, Uploader};
 pub use value::{Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
