@@ -18,6 +18,9 @@ class Tally:
     failed: int = 0
     skipped: int = 0
     failures: tuple[str, ...] = ()
+    # Runs whose runner exited failing although no test did: a file vitest could not start, or an
+    # unhandled error, leaves its tests out of the report instead of failing them.
+    errors: int = 0
 
     def __add__(self, other: Tally) -> Tally:
         return Tally(
@@ -25,6 +28,7 @@ class Tally:
             self.failed + other.failed,
             self.skipped + other.skipped,
             self.failures + other.failures,
+            self.errors + other.errors,
         )
 
     @classmethod

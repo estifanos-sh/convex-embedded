@@ -1,3 +1,4 @@
+from dataclasses import replace
 import os
 from typing import TYPE_CHECKING
 
@@ -42,7 +43,7 @@ class Vitest:
         ):
             sized = any("maxWorkers" in arg for arg in extra)
             lease = Lease.decode(reading.env)
-            reading.run(
+            code = reading.run(
                 self.workspace.vp,
                 "test",
                 "run",
@@ -59,6 +60,8 @@ class Vitest:
                 check=False,
             )
         tally = Tally.open(report)
+        if tally is not None and code != 0 and tally.failed == 0:
+            tally = replace(tally, errors=1)
         if report.exists():
             report.replace(reports / f"{project}.json")
         return tally
@@ -70,10 +73,15 @@ class Vitest:
             return Outcome(
                 problems=(f"The {lane} lane wrote no JSON report, so nothing shows it ran.",),
             )
-        if tally.executed == 0:
-            return Outcome(tally, (f"The {lane} lane executed no tests.",))
-        if tally.failed > 0:
-            return Outcome(tally, (f"The {lane} lane reported {tally.failed} failing tests.",))
-        if tally.skipped > 0 and not skips:
-            return Outcome(tally, (f"The {lane} lane skipped or deferred {tally.skipped} tests.",))
-        return Outcome(tally)
+        problem = (
+            f"The {lane} lane executed no tests."
+            if tally.executed == 0
+            else f"The {lane} lane reported {tally.failed} failing tests."
+            if tally.failed > 0
+            else f"The {lane} lane exited failing with no failing test; its log names the error."
+            if tally.errors > 0
+            else f"The {lane} lane skipped or deferred {tally.skipped} tests."
+            if tally.skipped > 0 and not skips
+            else None
+        )
+        return Outcome(tally, () if problem is None else (problem,))

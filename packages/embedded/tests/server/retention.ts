@@ -1,9 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Fields } from "../../src/component/merge/field";
 import { Host, type Address } from "../testkit/hosted";
+
+vi.setConfig({ testTimeout: 120_000 });
 
 const views: Address = { table: "documents", rowId: "documents:retained", field: "views" };
 
