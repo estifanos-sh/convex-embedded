@@ -2,9 +2,10 @@
 //! its later writes. For any drawn history of document commits (inserts, updates and deletes),
 //! WAL fences, leader fence writes, checkpoints, bounded checkpoint steps and reopens, a cut after
 //! any file operation reopens to a store whose rows are the rows after some prefix of its commits,
-//! each whole, no shorter than what a returned fence, leader fence write, checkpoint or close
-//! covered; whose index agrees with its rows; whose leader fence is past every fence write that
-//! returned; and which accepts and fences later work.
+//! each whole, no shorter than what a returned fence, checkpoint or close covered; whose index
+//! agrees with its rows; whose leader fence is past every leader fence write such a durable point
+//! covered (a leader fence write is not one itself: only in-browser peers read it, and a power
+//! cut ends them all); and which accepts and fences later work.
 
 #![cfg(feature = "testkit")]
 
@@ -24,13 +25,14 @@ fn open(io: &Arc<MemoryIo>, path: &str) -> EmbeddedStore {
     store
 }
 
-/// After each step: the operations journaled, the commits made and fenced, and the leader fence
-/// the last returned fence write holds.
+/// After each step: the operations journaled, the commits made and fenced, the leader fence the
+/// last durable point covered, and the last leader fence written.
 struct Mark {
     operations: usize,
     made: usize,
     fenced: usize,
     leader: i64,
+    written: i64,
 }
 
 /// The rows a store holds, by id, with the write that set each.
@@ -87,10 +89,11 @@ impl Run {
             made: 0,
             fenced: 0,
             leader: 0,
+            written: 0,
         }];
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(3).max_value(16)) {
             let last = marks.last().expect("a mark");
-            let (mut fenced, mut leader) = (last.fenced, last.leader);
+            let (mut fenced, mut leader, mut written) = (last.fenced, last.leader, last.written);
             match tc.draw(gs::integers::<u8>().max_value(9)) {
                 0..=4 => {
                     commit(tc, &store, &mut model, &mut next);
@@ -99,19 +102,20 @@ impl Run {
                 5 => {
                     store.wal().fence_write().expect("fence");
                     fenced = states.len() - 1;
+                    leader = written;
                 }
                 6 => {
-                    leader = store
+                    written = store
                         .fence()
                         .write()
                         .expect("leader fence")
                         .parse()
                         .expect("fence");
-                    fenced = states.len() - 1;
                 }
                 7 => {
                     store.wal().write().expect("checkpoint");
                     fenced = states.len() - 1;
+                    leader = written;
                 }
                 8 => {
                     let frames = tc.draw(gs::integers::<u64>().min_value(1).max_value(64));
@@ -121,6 +125,7 @@ impl Run {
                     store.close().expect("close");
                     drop(store);
                     fenced = states.len() - 1;
+                    leader = written;
                     store = open(&io, &path);
                 }
             }
@@ -129,6 +134,7 @@ impl Run {
                 made: states.len() - 1,
                 fenced,
                 leader,
+                written,
             });
         }
         Self {

@@ -1,5 +1,7 @@
 import os
+from pathlib import Path
 import re
+import shutil
 import sys
 from typing import TYPE_CHECKING, override
 from urllib.parse import urlparse
@@ -23,8 +25,8 @@ Next steps:
 The iOS and Android builds need a toolchain this setup does not configure; run
 `uv run tool setup --mobile` to report what is missing before a build finds out for you.
 
-Remote authorization tests also need CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY in
-packages/embedded/tests/fixture/.env.local."""
+With --link, the remote lane's fixture project, deployment and admin key are provisioned into
+packages/embedded/tests/fixture/.env.local when missing."""
 
 
 class Setup(Command):
@@ -50,6 +52,8 @@ class Setup(Command):
             Preflight(self.workspace, self.shell).report()
         interactive = sys.stdin.isatty() and not os.environ.get("CI") and not args.yes
         self.deployment(interactive=interactive, link=args.link)
+        if args.link:
+            self.fixture()
         url = self.workspace.deployment_url()
         if not url:
             fix = f"set VITE_CONVEX_URL in {self.workspace.env_path}"
@@ -104,6 +108,68 @@ class Setup(Command):
                 self.output.warning("Enter a valid https:// Convex URL, or press Ctrl-C to cancel.")
             self.write("VITE_CONVEX_URL", answer)
             self.output.result(f"Set VITE_CONVEX_URL in {env_path}.")
+
+    FIXTURE_PROJECT = "convex-embedded-fixture"
+    # What `convex dev --configure` writes into a new project directory beside the deployment:
+    # the CLI's AI guidance and agent skills, none of which the fixture keeps.
+    AI_FILES = ("AGENTS.md", "CLAUDE.md", ".agents", ".claude", "skills-lock.json")
+
+    def fixture(self) -> None:
+        """Provision the remote lane's fixture: its project, deployment and admin key.
+
+        Each step runs only when the fixture's `.env.local` lacks what it provides, and no secret
+        passes through output.
+        """
+        directory = self.workspace.package / "tests/fixture"
+        env = directory / ".env.local"
+        stored = Workspace.dotenv(env)
+        if not stored.get("CONVEX_DEPLOYMENT"):
+            team = re.search(r"# team: ([^,\s]+)", self.workspace.env_path.read_text())
+            if team is None:
+                raise MissingError(what="the Convex team", fix="run `uv run tool setup --link`")
+            self.shell.run(
+                self.workspace.bin("convex"),
+                "dev",
+                "--once",
+                "--configure",
+                "new",
+                "--team",
+                team.group(1),
+                "--project",
+                self.FIXTURE_PROJECT,
+                cwd=directory,
+            )
+            for name in self.AI_FILES:
+                path = directory / name
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+            shutil.rmtree(directory / "convex/_generated/ai", ignore_errors=True)
+        if not Workspace.dotenv(env).get("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"):
+            with self.workspace.temporary("fixture-key-") as scratch:
+                saved = Path(scratch) / "key.env"
+                self.shell.read(
+                    self.workspace.bin("convex"),
+                    "deployment",
+                    "token",
+                    "create",
+                    "fixture-tests",
+                    "--save-env",
+                    saved,
+                    cwd=directory,
+                )
+                key = Workspace.dotenv(saved).get("CONVEX_DEPLOY_KEY", "")
+            if not key:
+                raise MissingError(what="the fixture's deploy key", fix="check `convex login`")
+            current = env.read_text() if env.exists() else ""
+            kept = [
+                line
+                for line in current.splitlines()
+                if not line.startswith("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY=")
+            ]
+            env.write_text("\n".join([*kept, f"CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY={key}"]) + "\n")
+            self.output.result(f"Wrote the fixture's admin key to {env}.")
 
     def write(self, name: str, value: str) -> None:
         path = self.workspace.env_path
