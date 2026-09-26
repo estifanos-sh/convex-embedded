@@ -61,6 +61,8 @@ class Build(Command):
         "{ paths: [require.resolve('@napi-rs/cli/package.json')] }), '..', 'lib', "
         "'wasm32-wasip1-threads')"
     )
+    # OPFS files the engine's store keeps: its manifest, logs and about log2(bytes) segments.
+    POOL: ClassVar[int] = 16
 
     @override
     @classmethod
@@ -263,10 +265,37 @@ class Build(Command):
             # Still under the `dist` lock: wasm-opt rewrites the module in place.
             self.optimize(artifact, names=names)
             pages = Wasm(artifact.read_bytes()).memory()
+            # The files the store keeps beside its storage path, which the worker opens before it
+            # instantiates the module: the engine's pool of manifest, logs and segments.
+            files = ["", *(f"-{at}" for at in range(1, self.POOL))]
             (output / "memory.json").write_text(
-                json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
+                json.dumps({"initialMemoryPages": pages, "files": files}, separators=(",", ":"))
+                + "\n",
             )
         self.shell.say(f"Built WASM artifact: {artifact}")
+        return artifact
+
+    def lsm(self) -> Path:
+        """Build the log-structured engine's WASM module the browser bench loads."""
+        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "lsm build") as built:
+            built.run(
+                "cargo",
+                "build",
+                "-p",
+                "lsm",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+            )
+        output = self.workspace.package / "dist/lsm"
+        output.mkdir(parents=True, exist_ok=True)
+        artifact = output / "lsm.wasm"
+        shutil.copyfile(
+            self.workspace.target_dir / "wasm32-unknown-unknown/release/lsm.wasm",
+            artifact,
+        )
+        self.shell.say(f"Built engine WASM module: {artifact}")
         return artifact
 
     def optimize(self, artifact: Path, *, names: bool = False) -> None:
