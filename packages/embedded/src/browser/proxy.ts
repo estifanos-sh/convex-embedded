@@ -67,12 +67,15 @@ export interface BrowserGlobal {
  * One worker generation: the dedicated worker, the page's claim on its storage-owner lock, and
  * the init it answered. `claim` answers whether the page owned storage when it first asked; a
  * follower keeps `queued` requesting the lock and holds it, once it arrives, until `released`.
+ * `posted` settles once the init is on its way, which is all an ownership grant waits for: a
+ * follower's init answers only once some leader serves it, and that leader may be this page.
  */
 interface Link {
   /** What ended the generation, once it is disposed. */
   ended?: Error;
   owner: boolean;
   readonly claim: PromiseWithResolvers<boolean>;
+  readonly posted: PromiseWithResolvers<void>;
   readonly queued: AbortController;
   readonly released: PromiseWithResolvers<void>;
   ready: Promise<void>;
@@ -478,6 +481,7 @@ export class WorkerRunner implements EmbeddedRunner {
     const link: Link = {
       claim: Promise.withResolvers<boolean>(),
       owner: false,
+      posted: Promise.withResolvers<void>(),
       queued: new AbortController(),
       ready: Promise.resolve(),
       released: Promise.withResolvers<void>(),
@@ -490,10 +494,11 @@ export class WorkerRunner implements EmbeddedRunner {
       worker,
     };
     worker.start?.();
+    link.posted.promise.catch(() => undefined);
     const { init, auth } = this;
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
-      const localConfigured = await this.request(
+      const answered = this.request(
         link,
         {
           identity,
@@ -514,6 +519,8 @@ export class WorkerRunner implements EmbeddedRunner {
         },
         { timeoutMs: this.initTimeoutMs },
       );
+      link.posted.resolve();
+      const localConfigured = await answered;
       this.local.configured = localConfigured === true;
       if (this.observed) this.observe(link);
       // The worker holds its own lock from before it answers init until it dies; a worker the
@@ -581,7 +588,7 @@ export class WorkerRunner implements EmbeddedRunner {
 
   /** Tells the worker once that this page now owns storage. */
   private async own(link: Link): Promise<void> {
-    await link.ready;
+    await link.posted.promise;
     if (link.owner) return;
     link.owner = true;
     await this.send(link, { op: "owner" });
@@ -741,6 +748,7 @@ export class WorkerRunner implements EmbeddedRunner {
     link.ended = error;
     link.stop();
     link.claim.reject(error);
+    link.posted.reject(error);
     link.queued.abort();
     link.released.resolve();
     if (options.terminate) {

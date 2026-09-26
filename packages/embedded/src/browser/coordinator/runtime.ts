@@ -76,6 +76,8 @@ export class Coordinator {
   private readonly desired = new Map<number, WatchOpen>();
   private readonly ready = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
+  /** Settles once this worker holds its own lock, which its followers watch for its death. */
+  private leased: Promise<void> | undefined;
   private highest: Term | undefined;
   private answered = false;
   private beacon: Timer | undefined;
@@ -149,7 +151,8 @@ export class Coordinator {
     try {
       this.control = this.listen(controlChannelName(this.identity.storageId));
       this.inbox = this.listen(workerName(this.scope, this.workerId));
-      await this.hold(this.workerId, () => this.lease.promise);
+      this.leased = this.hold(this.workerId, () => this.lease.promise);
+      await this.leased;
       if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
       this.seek();
       await this.ready.promise;
@@ -433,6 +436,7 @@ export class Coordinator {
     this.stopSeeking();
     this.leave();
     this.state = { kind: "promoting" };
+    await this.leased;
     const runtime = await this.runtime(this.init, (response) => this.post(response));
     let leader: Leader | undefined;
     try {
