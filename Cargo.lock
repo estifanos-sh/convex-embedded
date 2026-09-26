@@ -1404,6 +1404,7 @@ dependencies = [
  "convex",
  "futures-util",
  "jni",
+ "mobile",
  "remote",
  "serde_json",
  "storage",

@@ -10,11 +10,15 @@ mod host;
 #[cfg(target_os = "android")]
 mod jni;
 mod remote;
+#[cfg(feature = "testkit")]
+mod testkit;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_open_path,
     cem_request, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
 };
+#[cfg(feature = "testkit")]
+pub use testkit::Idle;
 
 use thiserror::Error;
 

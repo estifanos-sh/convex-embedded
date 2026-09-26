@@ -12,6 +12,10 @@ name = "convex_embedded_mobile"
 crate-type = ["rlib", "staticlib", "cdylib"]
 doctest = false
 
+[features]
+# The storage worker's idle gap, shortened, for the idle-checkpoint test.
+testkit = []
+
 [dependencies]
 anyhow = { workspace = true }
 binding = { workspace = true }
@@ -29,6 +33,7 @@ tracing = { workspace = true, features = ["release_max_level_off"] }
 jni = { workspace = true }
 
 [dev-dependencies]
+mobile = { path = ".", features = ["testkit"] }
 binding = { workspace = true, features = ["testkit"] }
 serde_json = { workspace = true }
 storage = { workspace = true, features = ["testkit"] }
