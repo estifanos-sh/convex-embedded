@@ -324,8 +324,23 @@ impl Segment {
     }
 
     /// Writes `entries`, which are sorted and unique by key, over `ranges`, and syncs the file
-    /// before returning.
+    /// before returning. A write that fails deletes what it wrote, so it holds no pool slot.
     pub(crate) fn write(
+        io: &dyn Io,
+        base: &str,
+        id: u64,
+        cache: &Arc<Cache>,
+        entries: &mut dyn Iterator<Item = Result<Entry, Error>>,
+        ranges: &Ranges,
+    ) -> Result<Self, Error> {
+        let written = Self::build(io, base, id, cache, entries, ranges);
+        if written.is_err() {
+            io.delete(&Self::name(base, id)).ok();
+        }
+        written
+    }
+
+    fn build(
         io: &dyn Io,
         base: &str,
         id: u64,

@@ -318,3 +318,102 @@ fn a_full_disk_at_any_write_of_a_fold_and_merge_leaves_the_commit_and_the_store_
         );
     }
 }
+
+/// Files over a sixteen-slot pool whose segment writes fail while `failing`, as a full disk
+/// refuses a fold after its segment took a slot.
+struct Refusing {
+    pool: PoolIo,
+    failing: Arc<AtomicBool>,
+}
+
+struct RefusingFile {
+    file: Arc<dyn File>,
+    segment: bool,
+    failing: Arc<AtomicBool>,
+}
+
+impl Io for Refusing {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        Ok(Arc::new(RefusingFile {
+            file: self.pool.open(name)?,
+            segment: name.contains(".segment."),
+            failing: Arc::clone(&self.failing),
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        self.pool.delete(name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        self.pool.has(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        self.pool.names()
+    }
+}
+
+impl File for RefusingFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        if self.segment && self.failing.load(Ordering::Relaxed) {
+            return Err(Error::Io {
+                file: "segment".to_owned(),
+                detail: "the disk is full".to_owned(),
+            });
+        }
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.file.sync()
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.file.truncate(size)
+    }
+}
+
+/// Law: a fold that fails partway frees the slot its segment took, so failed folds never fill a
+/// pool: the pool holds only what the engine keeps, and a fold succeeds once writes do.
+#[test]
+fn repeated_failed_folds_never_exhaust_the_pool() {
+    let memory = MemoryIo::new();
+    let slots = (0..16)
+        .map(|slot| memory.open(&format!("pool-{slot}")).expect("slot"))
+        .collect();
+    let failing = Arc::new(AtomicBool::new(false));
+    let files = Arc::new(Refusing {
+        pool: PoolIo::open(slots).expect("pool"),
+        failing: Arc::clone(&failing),
+    });
+    let engine = Engine::open(Arc::clone(&files) as _, "store").expect("open");
+    for round in 0..40u8 {
+        let mut batch = Batch::new();
+        batch.write(vec![b'k', round], vec![round; 64 * 1024]);
+        engine.commit(batch, true).expect("commit");
+        failing.store(true, Ordering::Relaxed);
+        assert!(
+            engine.checkpoint().is_err(),
+            "round {round}: the fold succeeded"
+        );
+        failing.store(false, Ordering::Relaxed);
+        let mut held = files.names().expect("names");
+        held.retain(|name| name.contains(".segment."));
+        let mut kept = engine.files().expect("files");
+        kept.retain(|name| name.contains(".segment."));
+        held.sort();
+        kept.sort();
+        assert_eq!(held, kept, "round {round}: a failed fold kept a slot");
+    }
+    engine.checkpoint().expect("a fold once writes succeed");
+    assert_eq!(keys(&engine), 40);
+}

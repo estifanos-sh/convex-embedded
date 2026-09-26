@@ -559,7 +559,6 @@ impl Engine {
         let segment = match written {
             Ok(segment) => segment,
             Err(error) => {
-                io.delete(&Segment::name(&self.name, id)).ok();
                 if error == Error::Indeterminate {
                     state.ended = true;
                 }
