@@ -23,7 +23,9 @@ const MASK = 0xffffffffffffffffn;
  * Index sort keys: a tuple of Convex values encoded so that comparing the bytes orders the tuples
  * exactly as Convex's index does (`compareValues`, and the backend's `values_to_bytes`). A string
  * or bytes element escapes `0x00` as `0x00 0xff` and ends at `0x00`, below every tag, so a tuple
- * sorts before any tuple it prefixes.
+ * sorts before any tuple it prefixes. The id closes every key as a string, as the backend's
+ * `IndexKey::to_bytes` writes it (`ConvexValue::String` of the encoded id): within one table every
+ * id has one length and base32 keeps byte order, so ties order by internal id.
  */
 export class IndexKey {
   readonly #bytes: number[] = [];
@@ -32,6 +34,22 @@ export class IndexKey {
     const key = new IndexKey();
     for (const value of values) key.#value(value);
     return Uint8Array.from(key.#bytes);
+  }
+
+  /** The fields an index's keys hold, in order: the declared ones and then the id. */
+  static fields(declared: readonly string[]): string[] {
+    return declared.at(-1) === "_id" ? [...declared] : [...declared, "_id"];
+  }
+
+  /** Keys encoded one element each, joined into the key of their tuple. */
+  static join(parts: readonly Uint8Array[]): Uint8Array {
+    const joined = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      joined.set(part, offset);
+      offset += part.length;
+    }
+    return joined;
   }
 
   /** An exclusive lower bound just below `key`: every key ends in the id's `0x00` terminator. */

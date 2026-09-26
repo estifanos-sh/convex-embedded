@@ -137,6 +137,23 @@ describe("embedded:page", () => {
     expect(issues(first) + issues(second)).toBe(100);
   });
 
+  test("a handler that throws answers the page refused and keeps the holders it read before the throw", async () => {
+    const app = new App();
+    await seed(app, ["a"], 5);
+    const { answered } = await app.page("v", {
+      kind: "open",
+      functionName: "app:issues",
+      args: { team: "a", paginationOpts: { numItems: PAGE_ROWS, cursor: null } },
+    });
+    const page = only(answered.pages);
+    expect(page.refused).toMatch(/not a member/);
+    const holders = await app.inspect<Holder[]>("holders", { pageId: page.pageId });
+    expect(holders).toHaveLength(1);
+    const [held] = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+    expect(held?.members).toEqual([]);
+    expect(held?.dirty).toBe(false);
+  });
+
   test("a page belongs to its replica's identity: another identity's rerun or close finds nothing", async () => {
     const app = new App();
     await seed(app, ["a"], 5);

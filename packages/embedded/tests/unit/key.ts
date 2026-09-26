@@ -24,7 +24,8 @@ const scalar: gs.Generator<Value> = gs.oneOf<Value>(
   gs.booleans(),
   gs.text({ maxSize: 4 }),
   gs.sampledFrom<Value>(["", "\u0000", "a", "a\u0000", "a\u0000b", "\u{10000}", "￿"]),
-  gs.binary({ maxSize: 4 }).map((bytes) => bytes.slice().buffer),
+  // A copy: a drawn buffer may be a view of Node's shared pool, which later allocations rewrite.
+  gs.binary({ maxSize: 4 }).map((bytes) => Uint8Array.from(bytes).buffer),
 );
 
 const value = (depth: number): gs.Generator<Value> =>
@@ -103,4 +104,54 @@ test("a string or bytes element that another extends by NUL sorts first whatever
     expect(sign(convexOrder(left, right))).toBe(-1);
     expect(sign(IndexKey.compare(IndexKey.encode(left), IndexKey.encode(right)))).toBe(-1);
   }
+});
+
+const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
+
+/** A document id as the backend encodes it: base32 of the table number, internal id and footer. */
+const documentId = (table: number, internal: Uint8Array, footer: Uint8Array): string => {
+  const varint: number[] = [];
+  for (let rest = table; ; rest = Math.floor(rest / 128)) {
+    varint.push(rest < 128 ? rest : (rest % 128) | 0x80);
+    if (rest < 128) break;
+  }
+  let text = "";
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of [...varint, ...internal, ...footer]) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      text += ALPHABET[(buffer >> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  return bits > 0 ? text + ALPHABET[(buffer << (5 - bits)) & 31] : text;
+};
+
+const byteOrder = (left: Uint8Array, right: Uint8Array): number => {
+  for (let index = 0; index < left.length; index += 1) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+};
+
+test("rows with equal index values and creation time order by internal id, as the backend's index does", () => {
+  hegel.test((tc) => {
+    const table = tc.draw(gs.sampledFrom([1, 17, 127, 128, 10_000, 2 ** 28]));
+    const prefix = tc.draw(gs.arrays(value(1), { maxSize: 2 }));
+    tc.assume(wellFormed(prefix));
+    const creation = tc.draw(gs.floats({ minValue: 0, maxValue: 2e12 }));
+    const internal = gs.binary({ minSize: 16, maxSize: 16 });
+    const left = tc.draw(internal);
+    const right = tc.draw(gs.oneOf(gs.just(left), internal));
+    const footer = gs.binary({ minSize: 2, maxSize: 2 });
+    const key = (id: Uint8Array) =>
+      IndexKey.encode([...prefix, creation, documentId(table, id, tc.draw(footer))]);
+    const ordered = sign(byteOrder(left, right));
+    if (ordered === 0) return;
+    expect(sign(IndexKey.compare(key(left), key(right)))).toBe(ordered);
+  }, settings(2_000));
 });

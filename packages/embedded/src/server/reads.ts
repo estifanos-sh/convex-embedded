@@ -33,7 +33,7 @@ export class Reads {
   range(table: string, index: string, range: Range, paged?: Paged): void {
     const declared = this.indexes.get(table)?.get(index);
     if (declared === undefined) throw new Error(`Unknown index ${table}.${index}.`);
-    const fields = declared.at(-1) === "_id" ? declared : [...declared, "_id"];
+    const fields = IndexKey.fields(declared);
     const length = range.equal.length;
     const shape = { table, index, fields, length };
     const topic = bytes(IndexKey.topic([table, index, ...range.equal]));

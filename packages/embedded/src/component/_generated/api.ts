@@ -14,6 +14,7 @@ import type * as commit from "../commit.js";
 import type * as crons from "../crons.js";
 import type * as cursor from "../cursor.js";
 import type * as definitions from "../definitions.js";
+import type * as fan from "../fan.js";
 import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
 import type * as materialize from "../materialize.js";
@@ -53,6 +54,7 @@ const fullApi: ApiFromModules<{
   crons: typeof crons;
   cursor: typeof cursor;
   definitions: typeof definitions;
+  fan: typeof fan;
   ledger: typeof ledger;
   local: typeof local;
   materialize: typeof materialize;

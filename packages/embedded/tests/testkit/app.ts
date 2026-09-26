@@ -2,6 +2,7 @@ import {
   componentsGeneric,
   defineSchema,
   makeFunctionReference,
+  mutationGeneric,
   paginationOptsValidator,
   queryGeneric,
   type GenericMutationCtx,
@@ -52,6 +53,23 @@ export const issues = replicated.query({
   },
 });
 
+/** A team's issues read whole, beside the paginated reads of the same prefix. */
+export const everything = replicated.query({
+  args: { team: v.string() },
+  handler: async (ctx, { team }) => {
+    const user = (await ctx.auth.getUserIdentity())?.subject ?? "";
+    const member = await ctx.db
+      .query("members")
+      .withIndex("by_team_and_user", (q) => q.eq("team", team).eq("user", user))
+      .unique();
+    if (member === null) throw new ConvexError("not a member");
+    return await ctx.db
+      .query("issues")
+      .withIndex("by_team", (q) => q.eq("team", team))
+      .collect();
+  },
+});
+
 export const followed = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
@@ -62,6 +80,43 @@ export const followed = replicated.query({
       .paginate(paginationOpts);
     const followedIssues = await Promise.all(page.page.map((follow) => ctx.db.get(follow.issue)));
     return { ...page, page: followedIssues.filter((issue) => issue !== null) };
+  },
+});
+
+/** The writes the row-sync gates draw, each through the replicated builder so it reaches the fan. */
+export const write = replicated.mutation({
+  args: {
+    op: v.union(
+      v.literal("add"),
+      v.literal("rename"),
+      v.literal("move"),
+      v.literal("remove"),
+      v.literal("join"),
+      v.literal("leave"),
+    ),
+    team: v.string(),
+    user: v.string(),
+    title: v.string(),
+    id: v.optional(v.string()),
+    count: v.optional(v.number()),
+  },
+  handler: async (ctx, { op, team, user, title, id, count }) => {
+    const issue = id === undefined ? null : ctx.db.normalizeId("issues", id);
+    if (op === "add") {
+      for (let index = 0; index < (count ?? 1); index += 1) {
+        await ctx.db.insert("issues", { team, title: `${title}-${index}` });
+      }
+    } else if (op === "rename" && issue !== null) await ctx.db.patch(issue, { title });
+    else if (op === "move" && issue !== null) await ctx.db.patch(issue, { team });
+    else if (op === "remove" && issue !== null) await ctx.db.delete(issue);
+    else if (op === "join") await ctx.db.insert("members", { team, user });
+    else if (op === "leave") {
+      const member = await ctx.db
+        .query("members")
+        .withIndex("by_team_and_user", (q) => q.eq("team", team).eq("user", user))
+        .first();
+      if (member !== null) await ctx.db.delete(member._id);
+    }
   },
 });
 
@@ -89,7 +144,42 @@ const inspect = {
     args: {},
     handler: async (ctx) => await ctx.db.query("shapes").collect(),
   }),
+  jobs: queryGeneric({
+    args: {},
+    handler: async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect())
+        .filter((job) => job.state.kind === "pending" && job.name === "rows:fan")
+        .map((job) => ({ id: job._id, args: job.args[0] as Record<string, unknown> })),
+  }),
+  /** Copies a page and its holders to `replicas` more replicas, numbered from `from`. */
+  clone: mutationGeneric({
+    args: { pageId: v.string(), from: v.number(), replicas: v.number() },
+    handler: async (ctx, { pageId, from, replicas }) => {
+      const page = await ctx.db.get("pages", pageId as never);
+      if (page === null) throw new Error("no page");
+      const held = await ctx.db
+        .query("holders")
+        .withIndex("by_pageid", (q) => q.eq("pageId", pageId))
+        .collect();
+      const { _id, _creationTime, ...fields } = page as Record<string, unknown>;
+      for (let index = from; index < from + replicas; index += 1) {
+        const replicaId = (index + 1).toString(16).padStart(32, "0");
+        const copy = await ctx.db.insert("pages", { ...fields, replicaId } as never);
+        for (const { _id: _holder, _creationTime: _at, ...holder } of held) {
+          await ctx.db.insert("holders", { ...holder, replicaId, pageId: copy } as never);
+        }
+      }
+    },
+  }),
+  cancel: mutationGeneric({
+    args: { id: v.id("_scheduled_functions") },
+    handler: async (ctx, { id }) => {
+      await ctx.scheduler.cancel(id);
+    },
+  }),
 };
+
+export type Job = { id: string; args: Record<string, unknown> };
 
 export const runtime = {
   schemaHash: "schema",
@@ -161,7 +251,59 @@ export class App {
     });
   }
 
-  async inspect<T>(name: "holders" | "pages" | "shapes", args: Record<string, unknown>) {
+  /** One replicated write under `user`, with what its transaction read and wrote. */
+  async write(user: string, args: Record<string, unknown>) {
+    return await this.as(user).run(async (ctx) => {
+      await ctx.runMutation(makeFunctionReference<"mutation">("app:write"), {
+        team: "a",
+        user,
+        title: "t",
+        ...args,
+      });
+      return await measured(ctx);
+    });
+  }
+
+  /** Copies a held page to `replicas` more replicas, numbered from `from`, in bounded slices. */
+  async clone(pageId: string, from: number, replicas: number) {
+    for (let start = 0; start < replicas; start += 500) {
+      await this.convex.run(async (ctx) => {
+        await ctx.runMutation(child<"mutation">("inspect/clone"), {
+          pageId,
+          from: from + start,
+          replicas: Math.min(500, replicas - start),
+        });
+      });
+    }
+  }
+
+  /** The fan jobs scheduled and not yet run; timers are faked, so none runs on its own. */
+  async jobs(): Promise<Job[]> {
+    return await this.inspect<Job[]>("jobs", {});
+  }
+
+  /** Runs one fan job as the scheduler would, measured, and retires its scheduled entry. */
+  async fanJob(job: Job): Promise<Cost> {
+    const cost = await this.convex.run(async (ctx) => {
+      await ctx.runMutation(child<"mutation">("rows/fan"), job.args);
+      return await measured(ctx);
+    });
+    await this.convex.run(async (ctx) => {
+      await ctx.runMutation(child<"mutation">("inspect/cancel"), { id: job.id });
+    });
+    return cost;
+  }
+
+  /** Every fan job, including those the jobs schedule, until none is pending. */
+  async fan(): Promise<Cost[]> {
+    const costs: Cost[] = [];
+    for (let jobs = await this.jobs(); jobs.length > 0; jobs = await this.jobs()) {
+      for (const job of jobs) costs.push(await this.fanJob(job));
+    }
+    return costs;
+  }
+
+  async inspect<T>(name: "holders" | "pages" | "shapes" | "jobs", args: Record<string, unknown>) {
     return await this.convex.run(
       async (ctx) => (await ctx.runQuery(child<"query">(`inspect/${name}`), args)) as T,
     );
@@ -176,6 +318,7 @@ export type PageResult = {
   pageId: string;
   pending?: true;
   closed?: true;
+  refused?: string;
   members: Array<{ table: string; rowId: string }>;
   changes: Array<{ op: string; table: string; rowId: string }>;
   removed: Array<{ table: string; rowId: string }>;

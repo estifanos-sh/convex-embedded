@@ -21,7 +21,10 @@ const schema = defineEmbeddedSchema({
   preferences: localTable({ compact: v.boolean() }),
 });
 
-const component = componentApi({ protocol: { installation: {}, pull: reference("embedded") } });
+const component = componentApi({
+  protocol: { installation: {}, pull: reference("embedded") },
+  rows: { changed: reference("embedded/rows:changed") },
+});
 
 describe("explicit function placement", () => {
   test("projects omitted fields before replicated query control flow", async () => {

@@ -19,7 +19,11 @@ export default defineSchema({
    */
   pages: defineTable(pageValidator.fields).index("by_replicaid_and_dirty", ["replicaId", "dirty"]),
 
-  /** One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there. */
+  /**
+   * One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there.
+   * Among one replica's holders with one `lo`, the widest sorts last, so a descending read of the
+   * index meets it first.
+   */
   holders: defineTable({
     topic: v.bytes(),
     replicaId: v.string(),
@@ -27,7 +31,7 @@ export default defineSchema({
     hi: v.bytes(),
     pageId: v.id("pages"),
   })
-    .index("by_topic_and_replicaid_and_lo", ["topic", "replicaId", "lo"])
+    .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
     .index("by_pageid", ["pageId"]),
 
   /** Each index range shape some page reads; inserted once, never updated. */

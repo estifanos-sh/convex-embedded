@@ -71,6 +71,8 @@ const componentCausalReadReference = protocol("causalRead");
 const componentMaterializeReference = protocol("materialize");
 /** Stands in for any component mutation a handler may run mid-transaction, such as `merge.remove`. */
 const componentMergeRemoveReference = child("merge/remove");
+/** Receives the rows a replicated mutation wrote, for the fan. */
+const componentRowsChangedReference = child("rows/changed");
 const component = componentApi({
   protocol: {
     pull: componentPullReference,
@@ -1369,6 +1371,7 @@ describe("server surface", () => {
         get: {},
       },
       merge: { remove: componentMergeRemoveReference },
+      rows: { changed: componentRowsChangedReference },
     });
     const rowId = "counters:1";
     const rows = new Map<string, Record<string, unknown>>(
@@ -1468,6 +1471,7 @@ describe("server surface", () => {
           commits.push(args);
           return settlementStub;
         }
+        if (reference === componentRowsChangedReference) return null;
         throw new Error("Unexpected component mutation during replay.");
       },
     };

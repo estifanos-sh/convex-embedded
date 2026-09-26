@@ -9,6 +9,7 @@ import type {
 } from "convex/server";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
+import type { ChangedRow } from "../component/fan";
 import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
@@ -18,6 +19,7 @@ import { docField } from "../schema/document";
 import { ProjectedQuery } from "./hosted";
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
+import { IndexKey } from "./key";
 import { Reads } from "./reads";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure, QueryRow } from "./query";
@@ -317,6 +319,36 @@ export class Capture implements HostedWriter {
       changes.push(await wireChange(this.installation, touched.table, touched.id, current));
     }
     return changes;
+  }
+
+  /**
+   * Each row this mutation wrote plain state to, with the key elements its table's indexes read
+   * of it now, for the fan. A row inserted and deleted here was never visible and is left out.
+   */
+  async changed(): Promise<ChangedRow[]> {
+    const rows: ChangedRow[] = [];
+    for (const touched of this.touched.values()) {
+      if (!touched.plain) continue;
+      const current = await this.known(touched.table, touched.id);
+      if (current === null && touched.inserted) continue;
+      const fields = new Set(
+        [...(this.installation.indexes.get(touched.table)?.values() ?? [])].flatMap((declared) =>
+          IndexKey.fields(declared),
+        ),
+      );
+      rows.push({
+        table: touched.table,
+        id: touched.id,
+        keys:
+          current === null
+            ? []
+            : [...fields].map((field) => ({
+                field,
+                key: IndexKey.encode([fieldValue(current, field)]).slice().buffer,
+              })),
+      });
+    }
+    return rows;
   }
 
   mergeOnlyRows(): Set<string> {

@@ -788,6 +788,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
+      changed: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          rows: Array<{
+            id: string;
+            keys: Array<{ field: string; key: ArrayBuffer }>;
+            table: string;
+          }>;
+        },
+        null,
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",

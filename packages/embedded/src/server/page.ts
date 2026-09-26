@@ -62,6 +62,8 @@ const pageResultValidator = v.union(
     continueCursor: v.union(v.string(), v.null()),
   }),
   v.object({ pageId: v.string(), closed: v.literal(true) }),
+  /** The handler threw: the page holds no rows, and what it read before the throw stays held. */
+  v.object({ pageId: v.string(), refused: v.string(), removed: v.array(rowValidator) }),
 );
 
 type PageRequest = Infer<typeof pageRequestValidator>;
@@ -76,6 +78,8 @@ interface Span {
   query: string;
   args: Record<string, unknown>;
   cursor: string | null;
+  /** The order its paginated read ran in, once some run has seen it. */
+  order: Order | undefined;
   /** The boundary a page after the first starts past: its predecessor's `edge`. */
   near: ArrayBuffer | undefined;
   end: { endCursor: string; far: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
@@ -90,6 +94,8 @@ interface Run {
   count: number;
   continueCursor: string | null;
   isDone: boolean;
+  /** The handler's error, when it threw. */
+  refused?: string;
 }
 
 /**
@@ -167,6 +173,7 @@ export class Page {
       throw new Error(`An embedded page reads 1 to ${PAGE_ROWS} items.`);
     }
     let near: ArrayBuffer | undefined;
+    let order: Order | undefined;
     if (cursor !== null) {
       const [before] =
         request.after === undefined
@@ -180,14 +187,17 @@ export class Page {
         throw new Error("An embedded page past the first opens after the page it continues.");
       }
       near = edge;
+      order = before?.order;
     }
-    const span: Span = { query: request.functionName, args, cursor, near, end: undefined };
+    const span: Span = { query: request.functionName, args, cursor, order, near, end: undefined };
     const run = await this.run(ctx, span, typeof numItems === "number" ? numItems : undefined);
     const piece = await this.piece(span, run, run.isDone ? null : run.continueCursor);
     const [pageId] = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
       pages: [piece],
     });
+    if (run.refused !== undefined)
+      return { pageId: pageId ?? "", refused: run.refused, removed: [] };
     return await this.answer(ctx, request.runtime, pageId ?? "", run, piece.members, new Map(), []);
   }
 
@@ -209,6 +219,7 @@ export class Page {
       query: page.query,
       args,
       cursor: page.cursor,
+      order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
         page.endCursor === null || far === undefined
@@ -255,15 +266,17 @@ export class Page {
       results.push(
         run === undefined
           ? { pageId, pending: true }
-          : await this.answer(
-              ctx,
-              runtime,
-              pageId,
-              run,
-              input.members,
-              prior,
-              index === 0 ? removed : [],
-            ),
+          : run.refused !== undefined
+            ? { pageId, refused: run.refused, removed }
+            : await this.answer(
+                ctx,
+                runtime,
+                pageId,
+                run,
+                input.members,
+                prior,
+                index === 0 ? removed : [],
+              ),
       );
     }
     return results;
@@ -285,12 +298,13 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { result, rows, reads } = await invokeQueryCapture(
+    const { result, rows, reads, refused } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
       args,
       PAGE_LIMITS,
+      true,
     );
     const answered = record(result);
     const continueCursor =
@@ -310,7 +324,16 @@ export class Page {
       paged = { order, lo, hi, edge };
       return { topic: read.topic, lo, hi, ...(read.shape ? { shape: read.shape } : {}) };
     });
-    return { result, rows, reads: resolved, paged, count, continueCursor, isDone };
+    return {
+      result,
+      rows,
+      reads: resolved,
+      paged,
+      count,
+      continueCursor,
+      isDone,
+      ...(refused === undefined ? {} : { refused }),
+    };
   }
 
   private async piece(span: Span, run: Run, endCursor: string | null): Promise<PageInput> {
@@ -319,9 +342,11 @@ export class Page {
       args: span.args,
       cursor: span.cursor,
       endCursor,
-      ...(run.paged === undefined
-        ? {}
-        : { order: run.paged.order, lo: run.paged.lo, hi: run.paged.hi, edge: run.paged.edge }),
+      ...(run.paged !== undefined
+        ? { order: run.paged.order, lo: run.paged.lo, hi: run.paged.hi, edge: run.paged.edge }
+        : run.refused !== undefined && span.order !== undefined
+          ? this.bounds(span, span.order)
+          : {}),
       members: await this.members(run.rows),
       dirty: false,
       holders: run.reads.map(({ topic, lo, hi }) => ({ topic, lo, hi })),
@@ -331,22 +356,29 @@ export class Page {
 
   /** The rest of a split too long for one mutation: held dirty, with nothing registered yet. */
   private pending(span: Span, order: Order): PageInput {
-    const near = span.cursor === null ? undefined : span.near;
-    const far = span.end?.far;
     return {
       query: span.query,
       args: span.args,
       cursor: span.cursor,
       endCursor: span.end?.endCursor ?? null,
+      ...this.bounds(span, order),
+      members: [],
+      dirty: true,
+      holders: [],
+      shapes: [],
+    };
+  }
+
+  /** The span's pinned coverage, kept by a page whose run did not read it. */
+  private bounds(span: Span, order: Order): Pick<PageInput, "order" | "lo" | "hi" | "edge"> {
+    const near = span.cursor === null ? undefined : span.near;
+    const far = span.end?.far;
+    return {
       order,
       ...(order === "asc"
         ? { ...(near ? { lo: near } : {}), ...(far ? { hi: far } : {}) }
         : { ...(far ? { lo: far } : {}), ...(near ? { hi: near } : {}) }),
       ...(span.end ? { edge: span.end.edge } : {}),
-      members: [],
-      dirty: true,
-      holders: [],
-      shapes: [],
     };
   }
 

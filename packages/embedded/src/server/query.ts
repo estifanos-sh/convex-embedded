@@ -84,6 +84,8 @@ const transportValidator = v.union(
     installation: v.string(),
     stack: v.array(v.string()),
     topLevel: v.boolean(),
+    /** A page's run: a handler that throws answers the reads it made before the throw. */
+    page: v.optional(v.boolean()),
   }),
   v.object({
     kind: v.literal("live"),
@@ -121,6 +123,12 @@ const transportResultValidator = v.union(
     installation: v.string(),
     result: v.any(),
     rows: v.array(trackedRowValidator),
+    reads: v.array(readValidator),
+  }),
+  v.object({
+    embeddedResult: v.literal("refused"),
+    installation: v.string(),
+    message: v.string(),
     reads: v.array(readValidator),
   }),
   v.object({
@@ -226,13 +234,25 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                       "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
                     );
                   }
-                  capture.add(nested.rows);
                   capture.reads?.add(nested.reads);
+                  if (nested.embeddedResult === "refused") throw new Error(nested.message);
+                  capture.add(nested.rows);
                   return nested.result;
                 },
           ),
         };
-        const result = await handler(appCtx, authoredArgs);
+        let result: unknown;
+        try {
+          result = await handler(appCtx, authoredArgs);
+        } catch (error) {
+          if (transport?.kind !== "capture" || transport.page !== true) throw error;
+          return {
+            embeddedResult: "refused" as const,
+            installation: provenance,
+            message: error instanceof Error ? error.message : String(error),
+            reads: capture.reads?.list() ?? [],
+          };
+        }
         if (transport === undefined) return result;
         const rows = openFields(capture.read(), decodeCapability(result, "docField"));
         if (transport.kind === "live" && transport.topLevel) {
@@ -280,13 +300,20 @@ export async function invokeQueryCapture(
   functionName: string,
   args: unknown,
   limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
-): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[] }> {
+  page = false,
+): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[]; refused?: string }> {
   const installation = componentIdentity(component);
   const result = transportResult(
     await runQuery(
       ctx,
       makeFunctionReference<"query">(functionName),
-      withTransport(args, { kind: "capture", installation, stack: [], topLevel: true }),
+      withTransport(args, {
+        kind: "capture",
+        installation,
+        stack: [],
+        topLevel: true,
+        ...(page ? { page } : {}),
+      }),
       limits,
     ),
   );
@@ -298,6 +325,9 @@ export async function invokeQueryCapture(
   }
   if (result.installation !== installation) {
     throw new Error("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
+  }
+  if (result.embeddedResult === "refused") {
+    return { result: null, rows: [], reads: result.reads, refused: result.message };
   }
   return { result: result.result, rows: result.rows, reads: result.reads };
 }
@@ -338,7 +368,9 @@ function ineligible(
 /** A nested query's result when it came back through the Embedded transport, else `undefined`. */
 function transportResult(value: unknown): QueryTransportResult | undefined {
   if (typeof value !== "object" || value === null || !("embeddedResult" in value)) return undefined;
-  return value.embeddedResult === "eligible" || value.embeddedResult === "ineligible"
+  return value.embeddedResult === "eligible" ||
+    value.embeddedResult === "ineligible" ||
+    value.embeddedResult === "refused"
     ? (value as QueryTransportResult)
     : undefined;
 }

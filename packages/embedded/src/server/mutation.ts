@@ -113,6 +113,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         if (deleted.length > 0) {
           await ctx.runMutation(component.protocol.detach, { rows: deleted });
         }
+        await fan(ctx, installation, capture);
         return result;
       }
       assertReplicated(manifest, functionName, "mutation");
@@ -228,6 +229,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
         revisions: [],
       };
+      await fan(ctx, installation, capture);
       const committed = await ctx
         .runMutation(component.protocol.commit, {
           request: {
@@ -273,6 +275,16 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
     __embeddedPlacement: "replicated" as const,
     __embeddedMergeDisclosure: disclosure,
   });
+}
+
+/** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */
+async function fan(
+  ctx: GenericMutationCtx<GenericDataModel>,
+  installation: Embedded,
+  capture: Capture,
+): Promise<void> {
+  const rows = await capture.changed();
+  if (rows.length > 0) await ctx.runMutation(installation.component.rows.changed, { rows });
 }
 
 function hostedIntentCtx(
