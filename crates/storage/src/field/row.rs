@@ -184,9 +184,8 @@ fn json_to_col(value: Option<&JsonValue>) -> Result<ColValue, StorageError> {
         JsonValue::Bool(value) => Ok(ColValue::Bool(*value)),
         JsonValue::String(value) => Ok(ColValue::Text(value.clone())),
         JsonValue::Number(value) => {
-            if let Some(n) = value.as_i64() {
-                Ok(ColValue::Integer(n))
-            } else if let Some(n) = value.as_f64() {
+            // A bare Convex JSON number is a float64; an int64 is tagged `$integer`.
+            if let Some(n) = value.as_f64() {
                 Ok(ColValue::Real(n))
             } else {
                 Err(StorageError::Decode {

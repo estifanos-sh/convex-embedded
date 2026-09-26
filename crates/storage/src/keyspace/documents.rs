@@ -1,14 +1,18 @@
 //! A table's documents, per generation and identity, in three keyspaces under one prefix
 //! `[DOCUMENTS][generation][table][identity]`:
 //!
-//! - rows, clustered in creation order: `[ROWS][creation time][id]` → the document's data and its
-//!   declared columns' index keys, so reading a table in creation order is one sequential scan;
+//! - rows, clustered in creation order: `[ROWS][creation time][id]` → the document's data alone,
+//!   so reading a table in creation order is one sequential scan;
 //! - ids: `[IDS][id]` → the creation time, so a point read is two point reads;
 //! - index entries: `[INDEX][index][column…]` → empty, the columns being the index's physical
 //!   ones, which end with the creation time and id, so an entry names its row without a lookup.
 //!
-//! Every column is its value's order key (`ColValue::encode_key`) as a byte field, so keys order
-//! as the values do; a creation time is always a real and an id always text.
+//! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
+//! (`<table>|<32 hex>`) is its sixteen bytes after a tag, and any other id its text after another
+//! tag. A declared column is its value's order key (`ColValue::encode_key`) as a byte field, so
+//! keys order as the values do. The row keeps no copy of its index keys: an update or delete
+//! derives the old ones from the stored data, so an entry the write leaves unchanged is not
+//! rewritten.
 
 use std::ops::Bound;
 
@@ -24,6 +28,11 @@ const INDEX: u8 = 2;
 
 const CREATION_TIME: &str = "creation_time_ms";
 const ID: &str = "id";
+
+/// An id minted for its own table, as sixteen bytes.
+const MINTED: u8 = 1;
+/// Any other id, as its text.
+const NAMED: u8 = 2;
 
 /// Where an index column's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,12 +53,15 @@ pub(crate) struct Index {
 
 /// How a table's documents are kept: the indexes that hold entries. `by_id` is the id keyspace
 /// and `by_creation_time` the rows' own order, so neither holds entries.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
+    /// The table whose documents these are, and whose declared columns index them.
+    def: TableDef,
 }
 
-/// A stored document: its creation time, data, and its declared columns' order keys.
+/// A stored document: its creation time, data, and its declared columns' order keys, which only a
+/// write carries; a read derives them from the data when it needs them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
     pub(crate) creation_time: f64,
@@ -119,7 +131,21 @@ impl Layout {
                     .collect(),
             })
             .collect();
-        Self { indexes }
+        Self {
+            indexes,
+            def: def.clone(),
+        }
+    }
+
+    /// The declared columns' order keys a stored document's data holds.
+    fn cols(&self, data: &str) -> Result<Vec<Vec<u8>>, StorageError> {
+        let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
+            .map_err(|_| decoded("a stored document object"))?;
+        Ok(crate::field::extract_cols(&self.def, &fields)
+            .unwrap_or_default()
+            .iter()
+            .map(|(_, value)| value.encode_key())
+            .collect())
     }
 
     /// Whether an index with these keys orders exactly as the rows do.
@@ -175,56 +201,103 @@ impl Layout {
     }
 }
 
-/// `value` as a column of `name` holds it: a creation time is a real and an id text.
-fn column(name: &str, value: &ColValue) -> ColValue {
+/// The sixteen bytes of an id the runtime minted for `table`, if `id` is one.
+fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
+    let hex = id.strip_prefix(table)?.strip_prefix('|')?.as_bytes();
+    if hex.len() != 32 {
+        return None;
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 16];
+    for (at, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
+        out[at] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
+fn id_field(key: Key, table: &str, id: &str) -> Key {
+    match minted(table, id) {
+        Some(bytes) => key.tag(MINTED).fixed(&bytes),
+        None => key.tag(NAMED).text(id),
+    }
+}
+
+fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
+    match fields.tag()? {
+        MINTED => {
+            let bytes = fields.fixed(16)?;
+            let mut id = String::with_capacity(table.len() + 33);
+            id.push_str(table);
+            id.push('|');
+            for byte in bytes {
+                id.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+                id.push(char::from(b"0123456789abcdef"[usize::from(byte & 0xF)]));
+            }
+            Ok(id)
+        }
+        NAMED => String::from_utf8(fields.bytes()?).map_err(|_| decoded("a document id")),
+        _ => Err(decoded("a document id")),
+    }
+}
+
+/// A creation time's eight order-key bytes.
+fn time(creation_time: f64) -> [u8; 8] {
+    let key = ColValue::Real(creation_time).encode_key();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&key[1..9]);
+    out
+}
+
+fn read_time(fields: &mut Fields<'_>) -> Result<f64, StorageError> {
+    let mut key = [0u8; 9];
+    key[0] = 0x03;
+    key[1..].copy_from_slice(fields.fixed(8)?);
+    match ColValue::decode_key(&key) {
+        Some(ColValue::Real(creation_time)) => Ok(creation_time),
+        _ => Err(decoded("a creation time")),
+    }
+}
+
+/// `key` extended by `value` as the physical column `name` of `table` holds it. A bound of
+/// another type than the column holds sorts below or above every key, as its type does.
+fn column(key: Key, table: &str, name: &str, value: &ColValue) -> Key {
     match (name, value) {
-        (CREATION_TIME, ColValue::Integer(int)) => ColValue::Real(crate::clock::float(*int)),
-        _ => value.clone(),
+        (CREATION_TIME, ColValue::Real(real)) => key.fixed(&time(*real)),
+        (CREATION_TIME, ColValue::Integer(int)) => key.fixed(&time(crate::clock::float(*int))),
+        (CREATION_TIME, ColValue::Undefined | ColValue::Null) => key.fixed(&[0; 8]),
+        (CREATION_TIME, _) => key.fixed(&[0xFF; 8]),
+        (ID, ColValue::Text(id)) => id_field(key, table, id),
+        (ID, ColValue::Undefined | ColValue::Null) => key.tag(0),
+        (ID, _) => key.tag(0xFF),
+        _ => key.bytes(&value.encode_key()),
+    }
+}
+
+/// The value of the physical column `name` at the start of `fields`.
+fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColValue, StorageError> {
+    match name {
+        CREATION_TIME => read_time(fields).map(ColValue::Real),
+        ID => read_id(fields, table).map(ColValue::Text),
+        _ => ColValue::decode_key(&fields.bytes()?).ok_or_else(|| decoded("a document order key")),
     }
 }
 
 impl Doc {
     fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(
-            8 + self.data.len() + self.cols.iter().map(|col| 4 + col.len()).sum::<usize>(),
-        );
-        out.extend_from_slice(&length(self.data.len()).to_le_bytes());
-        out.extend_from_slice(self.data.as_bytes());
-        out.extend_from_slice(&length(self.cols.len()).to_le_bytes());
-        for col in &self.cols {
-            out.extend_from_slice(&length(col.len()).to_le_bytes());
-            out.extend_from_slice(col);
-        }
-        out
+        self.data.as_bytes().to_vec()
     }
 
     fn decode(creation_time: f64, bytes: &[u8]) -> Result<Self, StorageError> {
-        let corrupt = || decoded("a stored document");
-        let mut rest = bytes;
-        let take = |rest: &mut &[u8]| -> Result<Vec<u8>, StorageError> {
-            let size = rest.get(..4).ok_or_else(corrupt)?;
-            let size = u32::from_le_bytes(size.try_into().map_err(|_| corrupt())?) as usize;
-            let field = rest.get(4..4 + size).ok_or_else(corrupt)?.to_vec();
-            *rest = &rest[4 + size..];
-            Ok(field)
-        };
-        let data = String::from_utf8(take(&mut rest)?).map_err(|_| corrupt())?;
-        let count = rest.get(..4).ok_or_else(corrupt)?;
-        let count = u32::from_le_bytes(count.try_into().map_err(|_| corrupt())?) as usize;
-        rest = &rest[4..];
-        let cols = (0..count)
-            .map(|_| take(&mut rest))
-            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             creation_time,
-            data,
-            cols,
+            data: String::from_utf8(bytes.to_vec()).map_err(|_| decoded("a stored document"))?,
+            cols: Vec::new(),
         })
     }
-}
-
-fn length(size: usize) -> u32 {
-    u32::try_from(size).unwrap_or(u32::MAX)
 }
 
 /// A document as a generation stores it, with the key that resumes a read past it.
@@ -238,13 +311,14 @@ pub(crate) struct Stored {
 pub(crate) struct Documents<'k, 't> {
     keys: &'k mut Keys<'t>,
     layout: &'k Layout,
+    table: &'k str,
     prefix: Key,
 }
 
 impl<'t> Keys<'t> {
     pub(crate) fn documents<'k>(
         &'k mut self,
-        table: &str,
+        table: &'k str,
         identity: &str,
         layout: &'k Layout,
     ) -> Documents<'k, 't> {
@@ -255,6 +329,7 @@ impl<'t> Keys<'t> {
         Documents {
             keys: self,
             layout,
+            table,
             prefix,
         }
     }
@@ -276,6 +351,7 @@ impl<'t> Keys<'t> {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Result<Option<(String, Vec<Stored>)>, StorageError> {
+        let table_name = table;
         let table = Key::new(DOCUMENTS).int(generation).text(table);
         let width = table.as_bytes().len();
         let identity = |key: &[u8]| -> Result<String, StorageError> {
@@ -285,7 +361,7 @@ impl<'t> Keys<'t> {
         if let Some(after) = after {
             let held = identity(after)?;
             let partition = table.clone().text(&held);
-            let found = self.stored_rows(&partition, Bound::Excluded(after), limit)?;
+            let found = self.stored_rows(&partition, table_name, Bound::Excluded(after), limit)?;
             if !found.is_empty() {
                 return Ok(Some((held, found)));
             }
@@ -307,7 +383,7 @@ impl<'t> Keys<'t> {
             let held = identity(&first)?;
             let partition = table.clone().text(&held);
             let start = partition.clone().tag(ROWS).into_bytes();
-            let found = self.stored_rows(&partition, Bound::Included(&start), limit)?;
+            let found = self.stored_rows(&partition, table_name, Bound::Included(&start), limit)?;
             if !found.is_empty() {
                 return Ok(Some((held, found)));
             }
@@ -318,6 +394,7 @@ impl<'t> Keys<'t> {
     fn stored_rows(
         &mut self,
         partition: &Key,
+        table: &str,
         lower: Bound<&[u8]>,
         limit: usize,
     ) -> Result<Vec<Stored>, StorageError> {
@@ -327,13 +404,8 @@ impl<'t> Keys<'t> {
             .into_iter()
             .map(|(key, value)| {
                 let mut fields = Fields::new(&key, width);
-                let Some(ColValue::Real(creation_time)) = ColValue::decode_key(&fields.bytes()?)
-                else {
-                    return Err(decoded("a creation time"));
-                };
-                let Some(ColValue::Text(id)) = ColValue::decode_key(&fields.bytes()?) else {
-                    return Err(decoded("a document id"));
-                };
+                let creation_time = read_time(&mut fields)?;
+                let id = read_id(&mut fields, table)?;
                 Ok(Stored {
                     id,
                     doc: Doc::decode(creation_time, &value)?,
@@ -378,18 +450,12 @@ impl<'t> Keys<'t> {
 
 impl Documents<'_, '_> {
     fn row_key(&self, creation_time: f64, id: &str) -> Key {
-        self.prefix
-            .clone()
-            .tag(ROWS)
-            .bytes(&ColValue::Real(creation_time).encode_key())
-            .bytes(&ColValue::Text(id.to_owned()).encode_key())
+        let key = self.prefix.clone().tag(ROWS).fixed(&time(creation_time));
+        id_field(key, self.table, id)
     }
 
     fn id_key(&self, id: &str) -> Key {
-        self.prefix
-            .clone()
-            .tag(IDS)
-            .bytes(&ColValue::Text(id.to_owned()).encode_key())
+        id_field(self.prefix.clone().tag(IDS), self.table, id)
     }
 
     fn index_prefix(&self, index: &Index) -> Key {
@@ -400,8 +466,8 @@ impl Documents<'_, '_> {
         let mut key = self.index_prefix(index);
         for source in &index.columns {
             key = match source {
-                Source::CreationTime => key.bytes(&ColValue::Real(doc.creation_time).encode_key()),
-                Source::Id => key.bytes(&ColValue::Text(id.to_owned()).encode_key()),
+                Source::CreationTime => key.fixed(&time(doc.creation_time)),
+                Source::Id => id_field(key, self.table, id),
                 Source::Column(at) => {
                     key.bytes(doc.cols.get(*at).map_or(&[0x00][..], Vec::as_slice))
                 }
@@ -438,27 +504,56 @@ impl Documents<'_, '_> {
         Ok(self.creation_time(id)?.is_some())
     }
 
-    /// Writes `doc` under `id`, replacing what the id held and every index entry it had.
+    /// Writes `doc` under `id`, replacing what the id held; of its index entries, only those whose
+    /// keys change are deleted and written.
     pub(crate) fn write(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
-        if let Some(old) = self.read(id)? {
-            self.unindex(id, &old);
-            if old.creation_time.to_bits() != doc.creation_time.to_bits() {
-                let stale = self.row_key(old.creation_time, id);
+        let held = self.creation_time(id)?;
+        let old = match held {
+            Some(creation_time) if !self.layout.indexes.is_empty() => self
+                .fetch(creation_time, id)?
+                .map(|old| self.with_cols(old))
+                .transpose()?,
+            _ => None,
+        };
+        for index in &self.layout.indexes {
+            let entry = self.index_key(index, id, doc);
+            if let Some(old) = &old {
+                let stale = self.index_key(index, id, old);
+                if stale == entry {
+                    continue;
+                }
                 self.keys.delete(stale.into_bytes());
             }
+            self.keys.write(entry.into_bytes(), Vec::new());
+        }
+        match held {
+            Some(creation_time) if creation_time.to_bits() == doc.creation_time.to_bits() => {}
+            Some(creation_time) => {
+                let stale = self.row_key(creation_time, id);
+                self.keys.delete(stale.into_bytes());
+                self.write_id(id, doc.creation_time);
+            }
+            None => self.write_id(id, doc.creation_time),
         }
         let row = self.row_key(doc.creation_time, id);
         self.keys.write(row.into_bytes(), doc.encode());
+        Ok(())
+    }
+
+    fn write_id(&mut self, id: &str, creation_time: f64) {
         let key = self.id_key(id);
         self.keys.write(
             key.into_bytes(),
-            doc.creation_time.to_bits().to_be_bytes().to_vec(),
+            creation_time.to_bits().to_be_bytes().to_vec(),
         );
+    }
+
+    /// Writes every index entry of `doc`, for a partition whose entries were dropped.
+    pub(crate) fn index(&mut self, id: &str, doc: &Doc) {
         for index in &self.layout.indexes {
             let entry = self.index_key(index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        Ok(())
     }
 
     fn unindex(&mut self, id: &str, doc: &Doc) {
@@ -466,6 +561,12 @@ impl Documents<'_, '_> {
             let entry = self.index_key(index, id, doc);
             self.keys.delete(entry.into_bytes());
         }
+    }
+
+    /// `doc` with the order keys its data holds, which its index entries were written under.
+    fn with_cols(&self, mut doc: Doc) -> Result<Doc, StorageError> {
+        doc.cols = self.layout.cols(&doc.data)?;
+        Ok(doc)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
@@ -485,7 +586,10 @@ impl Documents<'_, '_> {
         let Some(doc) = self.read(id)? else {
             return Ok(false);
         };
-        self.unindex(id, &doc);
+        if !self.layout.indexes.is_empty() {
+            let doc = self.with_cols(doc.clone())?;
+            self.unindex(id, &doc);
+        }
         let row = self.row_key(doc.creation_time, id);
         self.keys.delete(row.into_bytes());
         let key = self.id_key(id);
@@ -509,17 +613,7 @@ impl Documents<'_, '_> {
             1,
         )?;
         last.first()
-            .map(|(key, _)| {
-                let mut fields = Fields::new(key, rows.as_bytes().len());
-                match ColValue::decode_key(&fields.bytes()?) {
-                    Some(ColValue::Real(creation_time)) => Ok(creation_time),
-                    _ => Err(StorageError::Decode {
-                        expected: "a creation time",
-                        index: 0,
-                        got: "another order key".to_owned(),
-                    }),
-                }
-            })
+            .map(|(key, _)| read_time(&mut Fields::new(key, rows.as_bytes().len())))
             .transpose()
     }
 
@@ -536,7 +630,7 @@ impl Documents<'_, '_> {
             Path::Ids => self.prefix.clone().tag(IDS),
             Path::Index(at) => self.index_prefix(&self.layout.indexes[at]),
         };
-        let (lower, upper) = range(&base, &columns, scan);
+        let (lower, upper) = range(&base, self.table, &columns, scan);
         let order = if scan.descending {
             lsm::Order::Desc
         } else {
@@ -547,7 +641,14 @@ impl Documents<'_, '_> {
             .scan(as_slice(&lower), as_slice(&upper), order, scan.limit)?;
         let mut out = Vec::with_capacity(entries.len());
         for (key, value) in entries {
-            let hit = hit(&key, &value, base.as_bytes().len(), &columns, scan.path)?;
+            let hit = hit(
+                &key,
+                &value,
+                base.as_bytes().len(),
+                self.table,
+                &columns,
+                scan.path,
+            )?;
             let doc = match (bodies, scan.path) {
                 (false, _) => None,
                 (true, Path::Rows) => Some(Doc::decode(hit.creation_time, &value)?),
@@ -574,13 +675,18 @@ fn width(path: Path, columns: &[String]) -> usize {
 }
 
 /// The keys a scan reads: its equalities and range under `base`, narrowed past its cursor.
-fn range(base: &Key, columns: &[String], scan: &Scan) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+fn range(
+    base: &Key,
+    table: &str,
+    columns: &[String],
+    scan: &Scan,
+) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     let at = |values: &[ColValue]| {
         values
             .iter()
             .zip(columns)
             .fold(base.clone(), |key, (value, name)| {
-                key.bytes(&column(name, value).encode_key())
+                column(key, table, name, value)
             })
     };
     let equal = at(&scan.equal);
@@ -632,16 +738,14 @@ fn hit(
     key: &[u8],
     value: &[u8],
     skip: usize,
+    table: &str,
     columns: &[String],
     path: Path,
 ) -> Result<Hit, StorageError> {
     let mut fields = Fields::new(key, skip);
     let mut values = Vec::with_capacity(columns.len());
-    for _ in 0..width(path, columns) {
-        values.push(
-            ColValue::decode_key(&fields.bytes()?)
-                .ok_or_else(|| decoded("a document order key"))?,
-        );
+    for name in columns.iter().take(width(path, columns)) {
+        values.push(read_column(&mut fields, table, name)?);
     }
     let named = |name: &str| {
         columns

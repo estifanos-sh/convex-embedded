@@ -1,4 +1,4 @@
-use crate::keyspace::documents::Stored;
+use crate::keyspace::documents::{Doc, Stored};
 use crate::sql;
 use crate::store::{
     decode_base64_field, json_decode, json_f64, json_i64, json_optional_i64, json_optional_str,
@@ -378,6 +378,11 @@ impl Txn<'_> {
             serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&row.doc.data)
                 .map_err(|error| json_decode(&error.to_string()))?;
         let columns = crate::field::extract_cols(&table.def, &object)?;
+        let entries = Doc {
+            creation_time: row.doc.creation_time,
+            data: String::new(),
+            cols: table.key_cols(&columns),
+        };
         self.doc_write(
             &DocWrite {
                 table: table_name.to_owned(),
@@ -388,7 +393,13 @@ impl Txn<'_> {
             },
             &table,
             false,
-        )
+        )?;
+        // The partition's entries were dropped as materialization entered it, so the write,
+        // which skips entries whose keys it leaves unchanged, may not have written them.
+        self.documents(&table, |documents| {
+            documents.index(&row.id, &entries);
+            Ok(())
+        })
     }
 
     fn materialize_local_field(

@@ -41,6 +41,13 @@ impl Key {
         self
     }
 
+    /// Bytes of a field whose width every key of its keyspace shares, so it needs no terminator.
+    #[must_use]
+    pub(crate) fn fixed(mut self, value: &[u8]) -> Self {
+        self.0.extend_from_slice(value);
+        self
+    }
+
     /// One tag byte, for a field whose values are few and fixed.
     #[must_use]
     pub(crate) fn tag(mut self, tag: u8) -> Self {
@@ -85,6 +92,20 @@ impl<'a> Fields<'a> {
     /// The fields of `key` after its first `skip` bytes.
     pub(crate) fn new(key: &'a [u8], skip: usize) -> Self {
         Self(key.get(skip..).unwrap_or_default())
+    }
+
+    /// The next `width` bytes, a field [`Key::fixed`] wrote.
+    pub(crate) fn fixed(&mut self, width: usize) -> Result<&'a [u8], StorageError> {
+        let field = self
+            .0
+            .get(..width)
+            .ok_or_else(|| corrupt("a fixed key field"))?;
+        self.0 = &self.0[width..];
+        Ok(field)
+    }
+
+    pub(crate) fn tag(&mut self) -> Result<u8, StorageError> {
+        Ok(self.fixed(1)?[0])
     }
 
     pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, StorageError> {
