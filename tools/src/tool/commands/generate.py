@@ -1,8 +1,10 @@
 from typing import TYPE_CHECKING, override
 
 from tool.contract.contract import Contract
+from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
+from tool.core.lock import Lock
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -15,6 +17,8 @@ class Generate(Command):
     summary = (
         "Regenerate contracts and the component API, rebuild dist, and nudge a running convex dev."
     )
+
+    LOCAL = "anonymous:anonymous-embedded"
 
     @override
     @classmethod
@@ -33,14 +37,23 @@ class Generate(Command):
         workspace = self.workspace
         [generated] = Contract.open(workspace, shell)
         generated.write(workspace, shell)
-        shell.run(
-            workspace.bin("convex"),
-            "codegen",
-            "--component-dir",
-            "packages/embedded/src/component",
-            "--typecheck",
-            "disable",
-        )
+        # Component codegen pushes a synthetic app to a deployment for analysis. It goes to the
+        # package's local anonymous backend, never the shared cloud deployment (whose pushes every
+        # lane would otherwise touch); lanes share that one backend, so they take it in turn.
+        lock = Lock.open(Budget.open(shell.env).directory / "codegen.lock")
+        try:
+            shell.run(
+                workspace.bin("convex"),
+                "codegen",
+                "--component-dir",
+                "src/component",
+                "--typecheck",
+                "disable",
+                cwd=workspace.package,
+                env={"CONVEX_DEPLOYMENT": self.LOCAL},
+            )
+        finally:
+            lock.close()
         # `build:ts` is `vp pack` as a cached Vite Task, so an unchanged package skips the rebuild.
         shell.run(workspace.vp, "run", "build:ts", cwd=workspace.package)
         # `convex dev` resolves the component through `dist/` and rebundles only when its config

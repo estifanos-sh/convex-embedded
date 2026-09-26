@@ -99,7 +99,17 @@ class Surfaces:
     )
     # The fixed drawn set of histories, generated at run time and never stored.
     DRAWN = ("run", "-q", "--locked", "-p", "merge", "--features", "testkit", "--example", "drawn")
-    RUSTDOC = ("-Z", "unstable-options", "--output-format", "json", "--cap-lints", "allow")
+    # Dependencies are capped; the workspace's own crates build warning-free or the contract fails.
+    RUSTDOC = (
+        "-Z",
+        "unstable-options",
+        "--output-format",
+        "json",
+        "--cap-lints",
+        "allow",
+        "-D",
+        "warnings",
+    )
     TSC = (
         "--ignoreConfig",
         "--declaration",

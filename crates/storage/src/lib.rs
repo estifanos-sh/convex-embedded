@@ -1,3 +1,7 @@
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(unreachable_pub, reason = "reachable only as storage::testkit::Cell")
+)]
 mod cell;
 pub mod clock;
 mod contract;
