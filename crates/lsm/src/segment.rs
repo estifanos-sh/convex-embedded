@@ -3,7 +3,9 @@
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per block; the value
 //! varint is 0 for a deletion and the value's length plus one otherwise. Then
-//! an index of every block's first key and place, followed by the segment's range deletions
+//! an index of every block's place, first key and last key, so a scan decodes only blocks holding
+//! a key in its range, each key as the length it shares with the key before it (the block before's
+//! last, or its own first) and the length of the rest as varints, then the rest; followed by the segment's range deletions
 //! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each, and a Bloom filter
 //! over every key it holds `[length u32][bits]`; then a footer
 //! `[index offset u64][index length u32][index checksum u32][magic u32]`.
@@ -26,7 +28,7 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
 const FOOTER: usize = 20;
-const MAGIC: u32 = 0x4c53_4d32;
+const MAGIC: u32 = 0x4c53_4d33;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
@@ -140,6 +142,7 @@ impl Builder {
         };
         self.index.push(Place {
             first,
+            last: self.last.clone(),
             at: self.at + self.out.len() as u64,
             size: length(self.block.len() + 8),
         });
@@ -177,11 +180,13 @@ impl Builder {
             self.hashes = Vec::new();
             let mut table = Vec::new();
             table.extend_from_slice(&length(self.index.len()).to_le_bytes());
+            let mut previous: &[u8] = &[];
             for place in &self.index {
                 table.extend_from_slice(&place.at.to_le_bytes());
                 table.extend_from_slice(&place.size.to_le_bytes());
-                table.extend_from_slice(&length(place.first.len()).to_le_bytes());
-                table.extend_from_slice(&place.first);
+                write_key(&mut table, previous, &place.first);
+                write_key(&mut table, &place.first, &place.last);
+                previous = &place.last;
             }
             table.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
             for (lower, upper) in ranges.iter() {
@@ -269,6 +274,29 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Writes `key` as the length it shares with `base`, then the length and bytes of the rest.
+fn write_key(out: &mut Vec<u8>, base: &[u8], key: &[u8]) {
+    let shared = base
+        .iter()
+        .zip(key)
+        .take_while(|(held, new)| held == new)
+        .count();
+    varint(out, shared);
+    varint(out, key.len() - shared);
+    out.extend_from_slice(&key[shared..]);
+}
+
+/// The key [`write_key`] wrote at `at` against `base`, advancing `at` past it.
+fn read_key(bytes: &[u8], at: &mut usize, base: &[u8]) -> Option<Vec<u8>> {
+    let shared = read_varint(bytes, at)?;
+    let suffix = read_varint(bytes, at)?;
+    let tail = bytes.get(*at..at.checked_add(suffix)?)?;
+    *at += suffix;
+    let mut key = base.get(..shared)?.to_vec();
+    key.extend_from_slice(tail);
+    Some(key)
 }
 
 impl Block {
@@ -375,12 +403,34 @@ impl Block {
 }
 
 impl Table {
-    /// The block whose range holds `key`, if any does.
-    fn containing(&self, key: &[u8]) -> Option<usize> {
+    /// The last block whose first key is at most `key`, if any is.
+    fn preceding(&self, key: &[u8]) -> Option<usize> {
         let after = self
             .index
             .partition_point(|place| place.first.as_slice() <= key);
         after.checked_sub(1)
+    }
+
+    /// The block whose first and last keys enclose `key`, if any does.
+    fn containing(&self, key: &[u8]) -> Option<usize> {
+        self.preceding(key)
+            .filter(|&number| key <= self.index[number].last.as_slice())
+    }
+
+    /// The blocks holding a key within the bounds, `first..=last`, or `None` when none can.
+    fn overlapping(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Option<(usize, usize)> {
+        let index = &self.index;
+        let first = match lower {
+            Bound::Included(key) => index.partition_point(|place| place.last.as_slice() < key),
+            Bound::Excluded(key) => index.partition_point(|place| place.last.as_slice() <= key),
+            Bound::Unbounded => 0,
+        };
+        let end = match upper {
+            Bound::Included(key) => index.partition_point(|place| place.first.as_slice() <= key),
+            Bound::Excluded(key) => index.partition_point(|place| place.first.as_slice() < key),
+            Bound::Unbounded => index.len(),
+        };
+        (first < end).then(|| (first, end - 1))
     }
 
     /// Whether block `number`'s range holds `key`.
@@ -403,6 +453,7 @@ pub(crate) struct Reach<'a> {
 
 struct Place {
     first: Vec<u8>,
+    last: Vec<u8>,
     at: u64,
     size: u32,
 }
@@ -483,7 +534,8 @@ impl Segment {
                 .unwrap_or_default(),
         );
         let mut rest = &table[4..];
-        let mut index = Vec::with_capacity(count as usize);
+        let mut index: Vec<Place> = Vec::with_capacity(count as usize);
+        let mut previous: &[u8] = &[];
         for _ in 0..count {
             let at = u64::from_le_bytes(
                 rest.get(..8)
@@ -497,12 +549,17 @@ impl Segment {
                     .try_into()
                     .unwrap_or_default(),
             );
-            let (first, next) = take(&rest[12..])?;
+            let mut at_key = 12;
+            let first = read_key(rest, &mut at_key, previous).ok_or_else(|| corrupt("index"))?;
+            let last = read_key(rest, &mut at_key, &first).ok_or_else(|| corrupt("index"))?;
+            let next = &rest[at_key..];
             index.push(Place {
-                first: first.to_vec(),
+                first,
+                last,
                 at,
                 size,
             });
+            previous = &index[index.len() - 1].last;
             rest = next;
         }
         let count = u32::from_le_bytes(
@@ -544,7 +601,7 @@ impl Segment {
         table
             .index
             .iter()
-            .map(|place| place.first.len() + std::mem::size_of::<Place>())
+            .map(|place| place.first.len() + place.last.len() + std::mem::size_of::<Place>())
             .sum::<usize>()
             + table.filter.bytes()
     }
@@ -611,7 +668,7 @@ impl Segment {
         if let Some(block) = self.cache.read(self.id, number) {
             return Ok(block);
         }
-        let end = table.containing(reach.last).unwrap_or(number).max(number);
+        let end = table.preceding(reach.last).unwrap_or(number).max(number);
         let mut last = number;
         if end - number < reach.remaining {
             let mut bytes = table.index[number].size as usize;
@@ -642,11 +699,17 @@ impl Segment {
                 .get(from..from + place.size as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?
                 .to_vec();
-            let block = Arc::new(Block::decode(bytes)?);
+            let block = self.decode(bytes)?;
             self.cache.write(self.id, at, &block, false);
             first.get_or_insert(block);
         }
         first.ok_or_else(|| Error::corrupt("segment", "an empty read"))
+    }
+
+    fn decode(&self, bytes: Vec<u8>) -> Result<Arc<Block>, Error> {
+        #[cfg(feature = "testkit")]
+        self.cache.decoded();
+        Block::decode(bytes).map(Arc::new)
     }
 
     fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {
@@ -656,7 +719,7 @@ impl Segment {
         let place = &table.index[number];
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
-        let block = Arc::new(Block::decode(bytes)?);
+        let block = self.decode(bytes)?;
         self.cache.write(self.id, number, &block, false);
         Ok(block)
     }
@@ -669,20 +732,9 @@ impl Segment {
         descending: bool,
     ) -> Source<'a> {
         let table = &self.table;
-        let first = match lower {
-            Bound::Included(key) | Bound::Excluded(key) => table.containing(key).unwrap_or(0),
-            Bound::Unbounded => 0,
-        };
-        let last = match upper {
-            Bound::Included(key) | Bound::Excluded(key) => table.containing(key),
-            Bound::Unbounded => table.index.len().checked_sub(1),
-        };
-        let Some(last) = last else {
+        let Some((first, last)) = table.overlapping(lower, upper) else {
             return Box::new(std::iter::empty());
         };
-        if table.index.is_empty() || first > last {
-            return Box::new(std::iter::empty());
-        }
         let blocks = Blocks {
             segment: self,
             index: &table.index,
@@ -763,7 +815,7 @@ impl Blocks<'_> {
             .get(from..from + place.size as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?
             .to_vec();
-        let block = Arc::new(Block::decode(bytes)?);
+        let block = segment.decode(bytes)?;
         segment
             .cache
             .write(segment.id, number, &block, self.read >= CACHED);

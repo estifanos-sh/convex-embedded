@@ -1,8 +1,10 @@
 //! A scan reads runs of blocks in one call each, and leaves the cache to the reads that repeat.
 
+use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use hegel::{generators as gs, tuples, Hegel, TestCase};
 use lsm::{Batch, Engine, MemoryIo, Options, Order};
 
 fn key(index: u32) -> Vec<u8> {
@@ -239,4 +241,212 @@ fn the_cache_holds_at_most_its_budget_of_decoded_blocks() {
         cached <= budget,
         "the cache holds {cached} bytes past {budget}"
     );
+}
+
+/// Keys `r<round>/<index>` for one round's family, so each checkpoint's segment holds a disjoint
+/// run of the key space and a gap after it that no segment holds.
+fn family(round: u32, index: u32) -> Vec<u8> {
+    format!("r{round:04}/{index:06}").into_bytes()
+}
+
+/// Blocks decoded by one scan of `[lower, upper)` on an engine that caches none.
+fn decoded(engine: &Engine, lower: &[u8], upper: &[u8]) -> (usize, usize) {
+    let before = engine.decoded();
+    let found = engine
+        .scan(
+            Bound::Included(lower),
+            Bound::Excluded(upper),
+            Order::Asc,
+            usize::MAX,
+        )
+        .expect("scan")
+        .len();
+    (engine.decoded() - before, found)
+}
+
+/// Law: a range scan decodes only the blocks whose keys span meets its range, however many
+/// segments the store keeps: a family's scan decodes the blocks its rows span, and a scan of the
+/// gap after it at most the one block that straddles it, at ten times the rounds as at one.
+#[test]
+fn a_range_scan_decodes_only_the_blocks_holding_its_keys_at_any_segment_count() {
+    const ROWS: u32 = 200;
+    // A family's entries (about 60 bytes each) span four blocks, and a fifth when it straddles.
+    let spanned = (ROWS as usize * 60).div_ceil(4_096) + 1;
+    for rounds in [4u32, 40] {
+        let io = Arc::new(MemoryIo::new());
+        let options = Options {
+            cache: 0,
+            ..Options::default()
+        };
+        let engine = Engine::open_with(Arc::clone(&io) as _, "store", options).expect("open");
+        for round in 0..rounds {
+            let mut batch = Batch::new();
+            for index in 0..ROWS {
+                batch.write(family(round, index), vec![b'v'; 48]);
+            }
+            engine.commit(batch, false).expect("commit");
+            engine.checkpoint().expect("checkpoint");
+        }
+        drop(engine);
+        let engine = Engine::open_with(Arc::clone(&io) as _, "store", options).expect("reopen");
+        let segments = engine
+            .files()
+            .expect("files")
+            .iter()
+            .filter(|name| name.contains("segment"))
+            .count();
+        let (mut family_blocks, mut gap_blocks) = (0, 0);
+        for round in 0..rounds {
+            let (blocks, found) = decoded(&engine, &family(round, 0), &family(round, ROWS));
+            assert_eq!(found, ROWS as usize);
+            assert!(
+                blocks <= spanned,
+                "{rounds} rounds over {segments} segments: a family scan decoded {blocks} blocks"
+            );
+            family_blocks += blocks;
+            let gap = format!("r{round:04}/x").into_bytes();
+            let (blocks, found) = decoded(&engine, &gap, format!("r{round:04}/y").as_bytes());
+            assert_eq!(found, 0);
+            assert!(
+                blocks <= 1,
+                "{rounds} rounds over {segments} segments: an empty gap's scan decoded {blocks} \
+                 blocks, more than the one that can straddle it"
+            );
+            gap_blocks += blocks;
+        }
+        eprintln!(
+            "RANGE {rounds} rounds over {segments} segments: {family_blocks} blocks for the \
+             families, {gap_blocks} for the gaps"
+        );
+    }
+}
+
+/// A drawn scan: its lower and upper bounds, and whether it descends.
+type Query = (Bound<Vec<u8>>, Bound<Vec<u8>>, bool);
+
+fn drawn_bound(tc: &TestCase) -> Bound<Vec<u8>> {
+    let at = tc.draw(gs::integers::<u16>().max_value(900));
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => Bound::Unbounded,
+        1 => Bound::Included(spread(at)),
+        _ => Bound::Excluded(spread(at)),
+    }
+}
+
+/// Every other key of the drawn space is written, so a drawn bound falls in a gap as often as on
+/// a key.
+fn spread(at: u16) -> Vec<u8> {
+    format!("k{at:05}").into_bytes()
+}
+
+/// Whether the bounds admit no key; the engine, like a `BTreeMap`, is not asked such a range.
+fn inverted(lower: &Bound<Vec<u8>>, upper: &Bound<Vec<u8>>) -> bool {
+    match (lower, upper) {
+        (Bound::Included(low), Bound::Included(high)) => low > high,
+        (
+            Bound::Included(low) | Bound::Excluded(low),
+            Bound::Included(high) | Bound::Excluded(high),
+        ) => low >= high,
+        _ => false,
+    }
+}
+
+fn modelled(
+    model: &BTreeMap<Vec<u8>, Vec<u8>>,
+    lower: &Bound<Vec<u8>>,
+    upper: &Bound<Vec<u8>>,
+    order: Order,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let range = model
+        .range::<Vec<u8>, _>((lower.as_ref(), upper.as_ref()))
+        .map(|(key, value)| (key.clone(), value.clone()));
+    match order {
+        Order::Asc => range.collect(),
+        Order::Desc => range.rev().collect(),
+    }
+}
+
+fn as_slice(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+    bound.as_ref().map(Vec::as_slice)
+}
+
+/// Law: skipping blocks and segments by their first and last keys leaves every scan and point
+/// read what the model holds, over drawn writes, deletions and range deletions across several
+/// segments and a reopen, in either order and under every kind of bound.
+#[test]
+fn a_bounded_scan_over_drawn_segments_returns_what_the_model_holds() {
+    Hegel::new(|tc: TestCase| {
+        let io = Arc::new(MemoryIo::new());
+        let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+        let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        let rounds = tc.draw(gs::integers::<u8>().min_value(1).max_value(5));
+        for _ in 0..rounds {
+            let ops = tc.draw(
+                gs::vecs(tuples!(
+                    gs::integers::<u16>().max_value(450),
+                    gs::integers::<u8>().max_value(9),
+                ))
+                .max_size(400),
+            );
+            let mut batch = Batch::new();
+            for (at, op) in ops {
+                let key = spread(at * 2);
+                match op {
+                    0 => {
+                        batch.delete(key.clone());
+                        model.remove(&key);
+                    }
+                    1 => {
+                        let upper = spread(at * 2 + 9);
+                        batch.delete_range(key.clone(), upper.clone());
+                        let covered: Vec<Vec<u8>> = model
+                            .range(key..upper)
+                            .map(|(key, _)| key.clone())
+                            .collect();
+                        for key in covered {
+                            model.remove(&key);
+                        }
+                    }
+                    _ => {
+                        let value = vec![op; 40];
+                        batch.write(key.clone(), value.clone());
+                        model.insert(key, value);
+                    }
+                }
+            }
+            engine.commit(batch, false).expect("commit");
+            engine.checkpoint().expect("checkpoint");
+        }
+        let queries: Vec<Query> = (0..8)
+            .map(|_| (drawn_bound(&tc), drawn_bound(&tc), tc.draw(gs::booleans())))
+            .collect();
+        let engine = if tc.draw(gs::booleans()) {
+            drop(engine);
+            Engine::open(Arc::clone(&io) as _, "store").expect("reopen")
+        } else {
+            engine
+        };
+        for (lower, upper, descending) in queries
+            .iter()
+            .filter(|(lower, upper, _)| !inverted(lower, upper))
+        {
+            let order = if *descending { Order::Desc } else { Order::Asc };
+            let scanned = engine
+                .scan(as_slice(lower), as_slice(upper), order, usize::MAX)
+                .expect("scan");
+            assert_eq!(scanned, modelled(&model, lower, upper, order));
+            for bound in [lower, upper] {
+                if let Bound::Included(key) | Bound::Excluded(key) = bound {
+                    assert_eq!(engine.read(key).expect("read"), model.get(key).cloned());
+                }
+            }
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }

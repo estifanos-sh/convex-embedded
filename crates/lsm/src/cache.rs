@@ -11,6 +11,8 @@ use crate::segment::Block;
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
+    #[cfg(feature = "testkit")]
+    decoded: std::sync::atomic::AtomicUsize,
 }
 
 struct Entry {
@@ -30,7 +32,22 @@ impl Cache {
         Self {
             budget,
             state: Mutex::default(),
+            #[cfg(feature = "testkit")]
+            decoded: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Counts a block decoded from its bytes, cached or not.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn decoded(&self) {
+        self.decoded
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Blocks decoded since the engine opened.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn blocks(&self) -> usize {
+        self.decoded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {

@@ -1,0 +1,74 @@
+//! A Linear detail read (an issue, its label links and its comments, each through its `by_issue`
+//! index) on a cold store decodes the blocks its keys sit in and no others: the issue's row block,
+//! each index's entries and the rows they name, however large the store.
+
+use crate::support;
+
+use storage::{Bound, ColValue, DocRead, EmbeddedStore, ReadSpec};
+use support::linear::{id, load, schema, Random};
+
+const DETAILS: usize = 200;
+
+fn page(table: &str, issue: &str) -> DocRead {
+    DocRead::Page(ReadSpec {
+        table: table.into(),
+        index: Some("by_issue".into()),
+        bounds: Some(vec![Bound::Eq {
+            value: ColValue::Text(issue.to_owned()),
+        }]),
+        page_size: Some(64),
+        ..ReadSpec::default()
+    })
+}
+
+/// Blocks decoded per detail read of `DETAILS` drawn issues, on a store of `issues` reopened cold.
+fn decoded(issues: usize) -> f64 {
+    let path = storage::testkit::Scratch::path(&format!("detail_{issues}.db"));
+    let text = path.to_str().expect("utf-8");
+    {
+        let store = EmbeddedStore::open(text, "", "").expect("open");
+        store.setup(&schema()).expect("setup");
+        load(&store, issues);
+        store.wal().write().expect("checkpoint");
+        store.close().expect("close");
+    }
+    let store = EmbeddedStore::open(text, "", "").expect("reopen");
+    store.setup(&schema()).expect("setup");
+    let mut random = Random(9);
+    let before = store.decoded();
+    for _ in 0..DETAILS {
+        let issue = id(
+            "issues",
+            random.below(u32::try_from(issues).expect("issues")) as usize,
+        );
+        let reads = [
+            DocRead::Doc {
+                table: "issues".into(),
+                id: issue.clone(),
+                fields: None,
+            },
+            page("issueLabels", &issue),
+            page("comments", &issue),
+        ];
+        let answers = store.doc().read_batch(&reads).expect("detail");
+        assert!(answers.iter().all(Result::is_ok));
+    }
+    let blocks = store.decoded() - before;
+    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+    let per = blocks as f64 / DETAILS as f64;
+    println!("DETAIL {issues} issues: {blocks} blocks decoded for {DETAILS} cold details ({per:.2} each)");
+    per
+}
+
+/// Law: a cold detail read decodes at most the issue's row block, one block of each index's
+/// entries, and the blocks its links' and comments' rows span, at ten times the store as at one.
+#[test]
+fn a_cold_detail_decodes_only_the_blocks_its_keys_sit_in_at_any_size() {
+    for issues in [1_000, 10_000] {
+        let per = decoded(issues);
+        assert!(
+            per <= 4.0,
+            "{issues} issues: a cold detail decoded {per:.2} blocks"
+        );
+    }
+}

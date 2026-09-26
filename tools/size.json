@@ -7,7 +7,7 @@
     "imbl": 368080,
     "remote": 312170,
     "core": 291042,
-    "alloc": 285707,
+    "alloc": 285694,
     "serde_json": 172175,
     "binding": 167233,
     "serde": 101291,

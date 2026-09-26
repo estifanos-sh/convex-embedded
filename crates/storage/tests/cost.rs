@@ -7,6 +7,8 @@ mod support;
 mod batch;
 #[path = "cost/bounds.rs"]
 mod bounds;
+#[path = "cost/detail.rs"]
+mod detail;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]

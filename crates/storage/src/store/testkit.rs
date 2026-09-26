@@ -374,6 +374,12 @@ impl EmbeddedStore {
         self.driver.work()
     }
 
+    /// Segment blocks the engine has decoded since the store opened.
+    #[must_use]
+    pub fn decoded(&self) -> usize {
+        self.driver.decoded()
+    }
+
     /// Runs `sql` in a read transaction, so a test can tamper with what the store holds.
     pub fn sql_execute(&self, sql: &str) -> Result<(), StorageError> {
         self.sql_execute_with(sql, Vec::new())

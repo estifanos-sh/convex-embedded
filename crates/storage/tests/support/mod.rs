@@ -3,6 +3,8 @@
     reason = "shared by several test crates, each using a subset"
 )]
 
+pub(crate) mod linear;
+
 use serde_json::{json, Value};
 use storage::{
     ColValue, ColumnDef, CommitOptions, CommitResult, DocWrite, EmbeddedStore, IndexDef,

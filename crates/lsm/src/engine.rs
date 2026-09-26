@@ -852,6 +852,12 @@ impl Engine {
         })
     }
 
+    /// Segment blocks the engine has decoded since it opened, from a read or a cache miss alike.
+    #[cfg(feature = "testkit")]
+    pub fn decoded(&self) -> usize {
+        self.cache.blocks()
+    }
+
     /// The files the engine keeps: its manifest, its current log, and the segments the manifest
     /// names.
     pub fn files(&self) -> Result<Vec<String>, Error> {

@@ -444,6 +444,11 @@ impl Driver {
     }
 
     #[cfg(feature = "testkit")]
+    pub(crate) fn decoded(&self) -> usize {
+        self.engine.decoded()
+    }
+
+    #[cfg(feature = "testkit")]
     pub(crate) fn work(&self) -> u64 {
         self.work.load(Ordering::Relaxed)
     }
