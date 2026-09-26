@@ -125,7 +125,8 @@ describe("package entrypoint contract", () => {
 
   test("published metadata names only current package paths", () => {
     for (const path of packageJson.files) {
-      if (path.includes("*")) continue;
+      // The mobile libraries are release artifacts; `tool build mobile verify` checks them.
+      if (path.includes("*") || path.startsWith("native/")) continue;
       expect(existsSync(join(packageRoot, path)), path).toBe(true);
     }
     for (const path of exportPaths(packageJson.exports)) {
