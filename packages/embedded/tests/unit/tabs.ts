@@ -76,4 +76,31 @@ describe("browser tabs coordinate one store", () => {
     expect(await origin.until(() => write.settled, 4_000)).toBe(true);
     expect(write.state).toBe("resolved");
   });
+
+  test("a follower promoting to owner ignores its outgoing leader's last announcement", async () => {
+    const origin = new Origin();
+    const [a, b, c] = [origin.tab("a"), origin.tab("b"), origin.tab("c")];
+    const opened = [a.open(), b.open()];
+    expect(await origin.until(() => opened.every((open) => open.settled), 2_000)).toBe(true);
+    // The leader answers a new tab's seek, and the answer is still in flight when its page goes.
+    origin.schedule = {
+      death: () => 0,
+      frame: (from, _to, frame) =>
+        from.name.startsWith("a/") && frame.op === "lead" ? undefined : 0,
+      message: () => 0,
+      open: () => 500,
+    };
+    const late = c.open();
+    expect(await origin.until(() => origin.channels.held.length > 0, 1_000)).toBe(true);
+    a.close();
+    expect(await origin.until(() => b.worker?.coordinator?.state.kind === "promoting", 1_000)).toBe(
+      true,
+    );
+    origin.channels.release();
+    expect(await origin.until(() => late.settled, 4_000)).toBe(true);
+    expect(late.state).toBe("resolved");
+    expect(b.errors.map(String)).toEqual([]);
+    expect(origin.owner()).toBe(b);
+    expect(b.worker?.coordinator?.state.kind).toBe("leader");
+  });
 });

@@ -324,9 +324,9 @@ export class Coordinator {
   private lead(term: Term): void {
     if (term.leaderId === this.workerId || this.state.kind === "closed") return;
     if (!this.accept(term)) return;
-    if (this.state.kind === "leader" || this.state.kind === "promoting") {
-      return this.fail(new Error("A newer browser leader term superseded this runtime."));
-    }
+    // `accept` failed a newer term already; a known one is the outgoing leader's, announced
+    // before its page released storage to this one, and the fence this worker writes supersedes it.
+    if (this.state.kind === "leader" || this.state.kind === "promoting") return;
     if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
     this.stopSeeking();
     this.leave();
