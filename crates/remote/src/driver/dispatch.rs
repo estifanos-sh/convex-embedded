@@ -372,7 +372,13 @@ impl PushLane {
         let consumed_seq = session
             .store
             .read(|store| Ok(store.remote().consumed_seq()?))?;
-        tick.sent += session.ensure_connected().await?;
+        // A connect the transport refuses is the socket being down, not the actor failing: the
+        // envelopes stay queued, and the dispatch after the reconnect wake sends them.
+        match session.ensure_connected().await {
+            Ok(sent) => tick.sent += sent,
+            Err(error) if error.is_transient() => return Ok(tick),
+            Err(error) => return Err(error),
+        }
         for envelope in ready {
             let Some(envelope) = session
                 .store

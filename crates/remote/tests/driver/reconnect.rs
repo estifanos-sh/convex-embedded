@@ -74,3 +74,38 @@ fn a_wait_that_lost_its_connection_reconnects_before_its_deadline() {
         "three refused connects at 250 ms each took {elapsed} ms"
     );
 }
+
+#[test]
+fn a_push_whose_connect_is_refused_waits_for_the_reconnect_instead_of_ending_the_actor() {
+    crate::task::block_on(async move {
+        let store = test_store("remote-reconnect-dispatch.db");
+        storage::testkit::envelope_write(
+            &store,
+            "queued",
+            1,
+            &replay_envelope_json("queued", 1),
+            1,
+        )
+        .unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            connect_failures: 1,
+            ..TransportTrace::default()
+        }));
+        let mut driver = test_driver(
+            store,
+            TraceTransport {
+                trace: Arc::clone(&trace),
+            },
+        );
+        driver.session.connected = false;
+
+        let refused = driver.pushes.dispatch(&mut driver.session).await.unwrap();
+        assert_eq!(refused.push_attempted, 0);
+        assert!(!driver.session.connected);
+        assert_eq!(sent_mutation_frames(&trace), 0);
+
+        let dispatched = driver.pushes.dispatch(&mut driver.session).await.unwrap();
+        assert_eq!(dispatched.push_attempted, 1);
+        assert_eq!(sent_mutation_frames(&trace), 1);
+    });
+}
