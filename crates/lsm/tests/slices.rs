@@ -178,12 +178,12 @@ fn steps_finish_every_merge_under_way_and_then_answer_none_remains() {
     }
     let before = io.written();
     let mut steps = 0;
-    while engine.step(16 * KIB).expect("step") {
+    while engine.step(16 * KIB).expect("step").remaining > 0 {
         steps += 1;
         assert!(steps < 10_000, "steps never finished the merges");
     }
     assert!(io.written() > before, "the steps wrote no merge");
-    assert!(!engine.step(16 * KIB).expect("step"));
+    assert_eq!(engine.step(16 * KIB).expect("step").remaining, 0);
     let after = io.written();
     let mut small = Batch::new();
     small.write(b"small".to_vec(), vec![b's'; 48]);
@@ -231,4 +231,127 @@ fn a_fold_past_the_file_bound_finishes_the_merges_first() {
         "{most} files with a bound of four segments and merges"
     );
     assert_eq!(content(&engine).len(), 1_600);
+}
+
+/// A checkpoint step's budget: the host's 256 frames of 2 KiB, scaled to this store.
+const STEP: usize = 64 * KIB;
+
+/// Bytes a step writes past its budget, at most: the builder's buffered blocks, the entry that
+/// crosses the budget, and a manifest slot.
+const SLACK: usize = 24 * KIB;
+
+/// A fold bound above the backlog a host checkpoints, so the checkpoint, not a commit, folds it.
+fn stepped() -> Options {
+    Options {
+        backlog: 1024 * KIB as u64,
+        files: usize::MAX,
+        ..Options::default()
+    }
+}
+
+/// Law: a checkpoint step folds the log and runs merges in slices of its budget, so an author
+/// queued behind one waits for at most that budget of writes, however large the store and the
+/// merges the fold calls for; commits land between the steps, and the steps finish.
+#[test]
+fn a_checkpoint_step_writes_at_most_its_budget_at_any_size() {
+    let mut worst = Vec::new();
+    for commits in [250u32, 2_500] {
+        let io = Arc::new(MemoryIo::new());
+        let engine = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("open");
+        for commit in 0..commits {
+            engine.commit(batch(commit), false).expect("commit");
+        }
+        let mut next = commits;
+        for _ in 0..200 {
+            engine.commit(batch(next), false).expect("commit");
+            next += 1;
+        }
+        let mut most = 0;
+        let mut steps = 0;
+        loop {
+            let before = io.written();
+            let step = engine.step(STEP).expect("step");
+            most = most.max(io.written() - before);
+            steps += 1;
+            if step.remaining == 0 {
+                break;
+            }
+            assert!(
+                steps < 10_000,
+                "{commits} commits: the steps never finished"
+            );
+            engine
+                .commit(batch(next), false)
+                .expect("commit between steps");
+            next += 1;
+        }
+        eprintln!("STEP {commits} commits: {steps} steps, at most {most} bytes written by one");
+        assert!(
+            most <= STEP + SLACK,
+            "{commits} commits: one checkpoint step wrote {most} bytes"
+        );
+        assert!(
+            steps > 1,
+            "{commits} commits: one step folded the whole log"
+        );
+        assert_eq!(content(&engine).len(), next as usize * 4);
+        drop(engine);
+        let reopened = Engine::open_with(Arc::clone(&io) as _, "store", stepped()).expect("reopen");
+        assert_eq!(content(&reopened).len(), next as usize * 4);
+        worst.push(most);
+    }
+    assert!(
+        worst[1] * 4 <= worst[0] * 5,
+        "the most one step wrote grew from {} to {} bytes with a store ten times larger",
+        worst[0],
+        worst[1]
+    );
+}
+
+#[test]
+fn every_cut_inside_checkpoint_steps_reopens_to_a_fenced_commit_prefix() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut states = vec![BTreeMap::new()];
+    let mut marks = vec![(io.operations(), 0)];
+    for commit in 0..120 {
+        let durable = commit % 16 == 15;
+        engine.commit(batch(commit), durable).expect("commit");
+        if commit % 3 == 0 {
+            engine.step(8 * KIB).expect("step");
+        }
+        states.push(content(&engine));
+        let fenced = if durable {
+            states.len() - 1
+        } else {
+            marks.last().map_or(0, |mark| mark.1)
+        };
+        marks.push((io.operations(), fenced));
+    }
+    for at in (0..=io.operations()).step_by(5) {
+        let fenced = marks
+            .iter()
+            .filter(|mark| mark.0 <= at)
+            .map(|mark| mark.1)
+            .max()
+            .unwrap_or(0);
+        for cut in [Cut::None, Cut::All, Cut::Lost(0), Cut::Torn(1)] {
+            let image = Arc::new(io.image(at, |_, _| cut));
+            let reopened = Engine::open_with(image as _, "store", options())
+                .unwrap_or_else(|error| panic!("reopen after {at} operations: {error}"));
+            let found = content(&reopened);
+            let prefix = states
+                .iter()
+                .rposition(|state| *state == found)
+                .unwrap_or_else(|| panic!("after {at} operations the image is no commit prefix"));
+            assert!(
+                prefix >= fenced,
+                "after {at} operations the image holds {prefix} commits, {fenced} were fenced"
+            );
+            let mut more = Batch::new();
+            more.write(b"more".to_vec(), b"work".to_vec());
+            reopened.commit(more, true).expect("more work");
+            while reopened.step(8 * KIB).expect("step").remaining > 0 {}
+        }
+    }
 }

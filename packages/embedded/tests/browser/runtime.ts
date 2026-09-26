@@ -606,12 +606,11 @@ describe("browser runtime", () => {
     expect(ended).toEqual({ pullError: typed, runError: typed });
   }, 30_000);
 
-  // An author call queued behind a checkpoint waits for one fold of the log. The engine folds a
-  // due log whole, so the bound is the log a fold takes, which never grows with the store: the
-  // engine's own fold bound (`Options::backlog`, 8 MiB, 4,096 frames of `FRAME` bytes), past
-  // which a commit folds the log itself. The gate is counted work on the `store.checkpoint`
-  // spans, never wall time, over two checkpoints of a growing store, with authors landing
-  // between them.
+  // An author call queued behind a checkpoint waits for one step of it: the engine freezes the
+  // due log and folds it, then merges what the fold calls for, in steps of at most
+  // `WAL_WRITE_STEP_FRAMES` frames of work, while authors commit to the next log. The gate is
+  // counted work on the `store.checkpoint` spans, never wall time, over two checkpoints of a
+  // growing store: no step passes its bound, and authors land between the steps of one.
   test("bounds the checkpoint work an author call can wait behind", async () => {
     useIsolatedBrowserStorage("checkpoint-steps");
     const { ConvexEmbeddedClient } = await withTimeout(
@@ -664,11 +663,11 @@ describe("browser runtime", () => {
       expect(
         Math.max(...steps.map((step) => step.frames)),
         "the most frames one checkpoint job folded",
-      ).toBeLessThanOrEqual(4_096);
-      const first = order.indexOf("done");
+      ).toBeLessThanOrEqual(256);
+      const first = order.indexOf("step");
       expect(
-        order.slice(first + 1, order.indexOf("done", first + 1)),
-        "author commits land between checkpoints",
+        order.slice(first, order.indexOf("done")),
+        "author commits land between the steps of one checkpoint",
       ).toContain("commit");
     } finally {
       stop();

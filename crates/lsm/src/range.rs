@@ -123,11 +123,6 @@ impl<V: Clone> Layer<V> {
         self.points.is_empty() && self.ranges.is_empty()
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.points.clear();
-        self.ranges = Ranges::default();
-    }
-
     /// The bytes the layer's keys and ranges hold, with `value` bytes for each value.
     pub(crate) fn bytes(&self, value: impl Fn(&V) -> usize) -> usize {
         self.points

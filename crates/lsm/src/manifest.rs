@@ -5,13 +5,16 @@ use crate::{Error, File, Io};
 const SLOT: u64 = 4096;
 
 /// What a store is: the log generation that continues it, the sequence of that log's first
-/// frame, and the segments that hold everything before it, newest first. Two fixed slots hold the
-/// two latest versions; a publish overwrites the older one, so a torn publish leaves the other.
+/// frame, the frozen log a fold under way is writing into a segment, and the segments that hold
+/// everything before, newest first. Two fixed slots hold the two latest versions; a publish
+/// overwrites the older one, so a torn publish leaves the other.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Manifest {
     pub(crate) version: u64,
     pub(crate) generation: u64,
     pub(crate) first: u64,
+    /// The frozen log's generation and first sequence; its frames all precede `first`.
+    pub(crate) frozen: Option<(u64, u64)>,
     pub(crate) segments: Vec<u64>,
 }
 
@@ -27,6 +30,7 @@ impl Slots {
             version: 0,
             generation: 1,
             first: 1,
+            frozen: None,
             segments: Vec::new(),
         };
         for slot in 0..2 {
@@ -57,10 +61,13 @@ impl Slots {
 
 impl Manifest {
     fn encode(&self) -> Vec<u8> {
-        let mut payload = Vec::with_capacity(28 + 8 * self.segments.len());
+        let mut payload = Vec::with_capacity(44 + 8 * self.segments.len());
         payload.extend_from_slice(&self.version.to_le_bytes());
         payload.extend_from_slice(&self.generation.to_le_bytes());
         payload.extend_from_slice(&self.first.to_le_bytes());
+        let (frozen, frozen_first) = self.frozen.unwrap_or((0, 0));
+        payload.extend_from_slice(&frozen.to_le_bytes());
+        payload.extend_from_slice(&frozen_first.to_le_bytes());
         payload.extend_from_slice(&crate::frame::length(self.segments.len()).to_le_bytes());
         for segment in &self.segments {
             payload.extend_from_slice(&segment.to_le_bytes());
@@ -76,7 +83,7 @@ impl Manifest {
         let crc = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
         let size = usize::try_from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?)).ok()?;
         let payload = bytes.get(8..8usize.checked_add(size)?)?;
-        if size < 28 || crc32c::crc32c(payload) != crc {
+        if size < 44 || crc32c::crc32c(payload) != crc {
             return None;
         }
         let word = |at: usize| -> Option<u64> {
@@ -85,14 +92,16 @@ impl Manifest {
             ))
         };
         let count =
-            usize::try_from(u32::from_le_bytes(payload.get(24..28)?.try_into().ok()?)).ok()?;
+            usize::try_from(u32::from_le_bytes(payload.get(40..44)?.try_into().ok()?)).ok()?;
         let segments = (0..count)
-            .map(|index| word(28 + 8 * index))
+            .map(|index| word(44 + 8 * index))
             .collect::<Option<Vec<_>>>()?;
+        let (frozen, frozen_first) = (word(24)?, word(32)?);
         Some(Self {
             version: word(0)?,
             generation: word(8)?,
             first: word(16)?,
+            frozen: (frozen != 0).then_some((frozen, frozen_first)),
             segments,
         })
     }

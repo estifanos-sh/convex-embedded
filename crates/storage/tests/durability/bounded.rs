@@ -25,10 +25,11 @@ fn commit(store: &EmbeddedStore, round: i64) {
         .unwrap();
 }
 
-/// Law: once the log is due, one write folds all of it into a
-/// segment whatever its bound, the store is no longer due, and every commit survives a reopen.
+/// Law: once the log is due, a checkpoint runs as steps of at most their frame budget, commits
+/// land between the steps, the steps finish and leave the store no longer due, and every commit
+/// survives a reopen.
 #[test]
-fn a_due_log_folds_whole_in_one_write() {
+fn a_due_log_folds_in_steps_of_at_most_their_budget() {
     let path = storage::testkit::Scratch::path("wal-fold.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
@@ -37,9 +38,22 @@ fn a_due_log_folds_whole_in_one_write() {
         round += 1;
         commit(&store, round);
     }
-    let WalWrite { frames, remaining } = store.wal().write_bounded(64).unwrap();
-    assert_eq!(remaining, 0);
-    assert!(frames > 64, "the fold reported {frames} frames");
+    let mut steps = Vec::new();
+    loop {
+        let WalWrite { frames, remaining } = store.wal().write_bounded(64).unwrap();
+        steps.push(frames);
+        if remaining == 0 {
+            break;
+        }
+        assert!(steps.len() < 10_000, "the steps never finished");
+        round += 1;
+        commit(&store, round);
+    }
+    assert!(steps.len() > 1, "one step folded the log: {steps:?}");
+    assert!(
+        steps.iter().all(|frames| *frames <= 64),
+        "a step passed its budget: {steps:?}"
+    );
     assert!(!store.wal().checkpoint_due());
     drop(store);
     let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();

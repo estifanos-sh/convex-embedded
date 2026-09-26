@@ -15,13 +15,10 @@ use crate::row::Row;
 use crate::sql::PlanRef;
 use crate::sql::Query;
 
-/// A checkpoint the store asks for; the engine folds its whole log either way.
+/// A checkpoint the store asks for: one bounded step of folding and merging, or all of it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Checkpoint {
-    Step {
-        #[expect(dead_code, reason = "the engine folds its whole log in one step")]
-        frames: u64,
-    },
+    Step { frames: u64 },
     Truncate,
 }
 
@@ -31,7 +28,7 @@ pub(crate) fn text_value(value: impl Into<String>) -> Value {
 
 /// Log bytes one WAL frame stands for, so the host's frame budget reads the engine's backlog: the
 /// host's checkpoint falls due at half the backlog past which a commit folds the log itself, so
-/// a fold normally runs as its own job between commits rather than inside one.
+/// a fold normally runs as bounded steps between commits rather than inside one.
 const FRAME: u64 = 2048;
 
 /// The file system a store opens over.
@@ -134,15 +131,30 @@ impl Driver {
         self.generation.store(generation, Ordering::Release);
     }
 
-    /// Folds the engine's log into a segment; the engine folds whole, so a step answers every
-    /// frame backfilled and none left.
-    pub(crate) fn checkpoint(&self, _: Checkpoint) -> Result<(u64, u64), StorageError> {
+    /// Folds the engine's log into a segment and runs the merges that calls for, whole or in one
+    /// step of at most `frames` frames of work; answers the frames still pending and those done.
+    pub(crate) fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(u64, u64), StorageError> {
         self.live()?;
-        let frames = self.wal_frames()?;
-        self.engine
-            .checkpoint()
-            .map_err(|error| self.failed(error))?;
-        Ok((0, frames))
+        match checkpoint {
+            Checkpoint::Step { frames } => {
+                let budget = usize::try_from(frames.saturating_mul(FRAME)).unwrap_or(usize::MAX);
+                let step = self
+                    .engine
+                    .step(budget)
+                    .map_err(|error| self.failed(error))?;
+                Ok((
+                    step.remaining.div_ceil(FRAME),
+                    (step.work as u64).div_ceil(FRAME),
+                ))
+            }
+            Checkpoint::Truncate => {
+                let frames = self.wal_frames()?;
+                self.engine
+                    .checkpoint()
+                    .map_err(|error| self.failed(error))?;
+                Ok((0, frames))
+            }
+        }
     }
 
     /// Makes every later commit durable before it returns (FULL), or not (NORMAL).

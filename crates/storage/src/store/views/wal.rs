@@ -35,25 +35,24 @@ impl Wal<'_> {
         Ok(())
     }
 
-    /// One bounded step of [`Self::write`]: backfills at most `frames` WAL frames into the
-    /// database file, and truncates the log once every frame is backfilled.
+    /// One bounded step of [`Self::write`]: at most about `frames` frames of work folding the log
+    /// and merging what the fold calls for. The first step of a checkpoint freezes the log, and
+    /// commits between steps land in the next one, so the steps finish.
     ///
     /// A full checkpoint of a log past [`crate::WAL_CHECKPOINT_FRAMES`] is one store job that
-    /// writes every frame back; every author call queued behind it waits for all of it. A host
-    /// runs these steps as separate jobs so queued work interleaves between them.
+    /// folds all of it; every author call queued behind it waits for all of it. A host runs these
+    /// steps as separate jobs so queued work interleaves between them.
     pub fn write_bounded(&self, frames: u64) -> Result<WalWrite, StorageError> {
         self.store.read(|txn| {
             let (remaining, written) = txn.driver.checkpoint(Checkpoint::Step { frames })?;
-            if remaining > 0 {
-                return Ok(WalWrite {
-                    frames: written,
-                    remaining,
-                });
+            if remaining == 0 {
+                txn.store()
+                    .wal_checkpoint_due
+                    .store(false, Ordering::Release);
             }
-            Self::truncated(txn)?;
             Ok(WalWrite {
                 frames: written,
-                remaining: 0,
+                remaining,
             })
         })
     }
