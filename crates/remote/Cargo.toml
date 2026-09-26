@@ -31,4 +31,3 @@ hegeltest = { workspace = true }
 # The crate's own tests reach the driver's lanes through its testkit seams.
 remote = { path = ".", features = ["testkit"] }
 storage = { workspace = true, features = ["testkit"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

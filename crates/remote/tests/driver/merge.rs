@@ -143,164 +143,167 @@ fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
     );
 }
 
-#[tokio::test]
-async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = documents_merge_store("remote-merge-read-witness.db");
-    store
-        .remote()
-        .page()
-        .write(&documents_page_write("srv1"))
-        .unwrap();
-    let local_id = storage::testkit::parse_docs(
-        &store
-            .doc()
+#[test]
+fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() {
+    crate::task::block_on(async move {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = documents_merge_store("remote-merge-read-witness.db");
+        store
+            .remote()
             .page()
-            .read(&storage::ReadSpec {
-                table: "documents".to_owned(),
-                ..storage::ReadSpec::default()
-            })
-            .unwrap(),
-    )[0]["_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    storage::testkit::envelope_write(
-        &store,
-        "witness",
-        1,
-        &merge_witness_envelope_json(
-            &local_id,
-            &serde_json::json!([
-                { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                { "field": "title", "epoch": 0 },
-            ]),
-        ),
-        1,
-    )
-    .unwrap();
-
-    let mut driver = test_driver(Arc::clone(&store), transport);
-    driver.session.connected = true;
-    driver.dispatch().await.unwrap();
-    let prepared = &driver.pushes.inflight[0].envelope;
-    let remote::push::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
-        panic!("the queued witness is a point read");
-    };
-    assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
-    assert_eq!(
-        merge,
-        &[
-            remote::push::MergeReadWitness {
-                field: "body".to_owned(),
-                epoch: 4,
-                cursor: Some("cursor-7".to_owned()),
-            },
-            remote::push::MergeReadWitness {
-                field: "title".to_owned(),
-                epoch: 0,
-                cursor: None,
-            },
-        ]
-    );
-
-    let args = prepared
-        .args(&remote::push::ReplicaId::decode([1; 16]).unwrap(), 0)
+            .write(&documents_page_write("srv1"))
+            .unwrap();
+        let local_id = storage::testkit::parse_docs(
+            &store
+                .doc()
+                .page()
+                .read(&storage::ReadSpec {
+                    table: "documents".to_owned(),
+                    ..storage::ReadSpec::default()
+                })
+                .unwrap(),
+        )[0]["_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        storage::testkit::envelope_write(
+            &store,
+            "witness",
+            1,
+            &merge_witness_envelope_json(
+                &local_id,
+                &serde_json::json!([
+                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                    { "field": "title", "epoch": 0 },
+                ]),
+            ),
+            1,
+        )
         .unwrap();
-    let Value::Object(request) = &args["request"] else {
-        panic!("the request is an object");
-    };
-    let Value::Array(reads) = &request["reads"] else {
-        panic!("reads is an array");
-    };
-    let Value::Object(point) = &reads[0] else {
-        panic!("the point witness is an object");
-    };
-    assert_eq!(
-        point["merge"],
-        Value::Array(vec![
-            Value::Object(BTreeMap::from([
-                ("field".to_owned(), Value::String("body".to_owned())),
-                ("epoch".to_owned(), Value::Float64(4.0)),
-                ("cursor".to_owned(), Value::String("cursor-7".to_owned())),
-            ])),
-            Value::Object(BTreeMap::from([
-                ("field".to_owned(), Value::String("title".to_owned())),
-                ("epoch".to_owned(), Value::Float64(0.0)),
-            ])),
-        ])
-    );
+
+        let mut driver = test_driver(Arc::clone(&store), transport);
+        driver.session.connected = true;
+        driver.dispatch().await.unwrap();
+        let prepared = &driver.pushes.inflight[0].envelope;
+        let remote::push::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
+            panic!("the queued witness is a point read");
+        };
+        assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
+        assert_eq!(
+            merge,
+            &[
+                remote::push::MergeReadWitness {
+                    field: "body".to_owned(),
+                    epoch: 4,
+                    cursor: Some("cursor-7".to_owned()),
+                },
+                remote::push::MergeReadWitness {
+                    field: "title".to_owned(),
+                    epoch: 0,
+                    cursor: None,
+                },
+            ]
+        );
+
+        let args = prepared
+            .args(&remote::push::ReplicaId::decode([1; 16]).unwrap(), 0)
+            .unwrap();
+        let Value::Object(request) = &args["request"] else {
+            panic!("the request is an object");
+        };
+        let Value::Array(reads) = &request["reads"] else {
+            panic!("reads is an array");
+        };
+        let Value::Object(point) = &reads[0] else {
+            panic!("the point witness is an object");
+        };
+        assert_eq!(
+            point["merge"],
+            Value::Array(vec![
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("body".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(4.0)),
+                    ("cursor".to_owned(), Value::String("cursor-7".to_owned())),
+                ])),
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("title".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(0.0)),
+                ])),
+            ])
+        );
+    });
 }
 
-#[tokio::test]
-async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = documents_merge_store("remote-merge-witness-refresh.db");
-    store
-        .remote()
-        .page()
-        .write(&documents_page_write("srv1"))
-        .unwrap();
-    let local_id = storage::testkit::parse_docs(
-        &store
-            .doc()
+#[test]
+fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
+    crate::task::block_on(async move {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = documents_merge_store("remote-merge-witness-refresh.db");
+        store
+            .remote()
             .page()
-            .read(&storage::ReadSpec {
+            .write(&documents_page_write("srv1"))
+            .unwrap();
+        let local_id = storage::testkit::parse_docs(
+            &store
+                .doc()
+                .page()
+                .read(&storage::ReadSpec {
+                    table: "documents".to_owned(),
+                    ..storage::ReadSpec::default()
+                })
+                .unwrap(),
+        )[0]["_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        storage::testkit::envelope_write(
+            &store,
+            "witness",
+            1,
+            &merge_witness_envelope_json(
+                &local_id,
+                &serde_json::json!([
+                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                    { "field": "title", "epoch": 0 },
+                ]),
+            ),
+            1,
+        )
+        .unwrap();
+        // A pull integrated more of `body` after the group was authored; `title` has no manifest.
+        storage::testkit::manifest_write(
+            &store,
+            &storage::MergeFieldManifest {
                 table: "documents".to_owned(),
-                ..storage::ReadSpec::default()
-            })
-            .unwrap(),
-    )[0]["_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    storage::testkit::envelope_write(
-        &store,
-        "witness",
-        1,
-        &merge_witness_envelope_json(
-            &local_id,
-            &serde_json::json!([
-                { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                { "field": "title", "epoch": 0 },
-            ]),
-        ),
-        1,
-    )
-    .unwrap();
-    // A pull integrated more of `body` after the group was authored; `title` has no manifest.
-    storage::testkit::manifest_write(
-        &store,
-        &storage::MergeFieldManifest {
-            table: "documents".to_owned(),
-            row_id: local_id.clone(),
-            field: "body".to_owned(),
-            kind: storage::MergeFieldKind::Text,
-            epoch: 4,
-            version: 1,
-            frontier: Vec::new(),
-            accepted_frontier: Vec::new(),
-            accepted_cursor: Some("cursor-9".to_owned()),
-            checkpoint: None,
-            held: true,
-        },
-    )
-    .unwrap();
+                row_id: local_id.clone(),
+                field: "body".to_owned(),
+                kind: storage::MergeFieldKind::Text,
+                epoch: 4,
+                version: 1,
+                frontier: Vec::new(),
+                accepted_frontier: Vec::new(),
+                accepted_cursor: Some("cursor-9".to_owned()),
+                checkpoint: None,
+                held: true,
+            },
+        )
+        .unwrap();
 
-    let mut driver = test_driver(Arc::clone(&store), transport);
-    driver.session.connected = true;
-    driver.dispatch().await.unwrap();
-    let prepared = &driver.pushes.inflight[0].envelope;
-    let remote::push::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
-        panic!("the queued witness is a point read");
-    };
-    assert_eq!(
+        let mut driver = test_driver(Arc::clone(&store), transport);
+        driver.session.connected = true;
+        driver.dispatch().await.unwrap();
+        let prepared = &driver.pushes.inflight[0].envelope;
+        let remote::push::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
+            panic!("the queued witness is a point read");
+        };
+        assert_eq!(
         merge,
         &[
             remote::push::MergeReadWitness {
@@ -316,244 +319,253 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         ],
         "the dispatched witness names what the local manifest has integrated, and an unmanifested field keeps its authored witness"
     );
-    let queued = store.remote().envelope().list(1).unwrap();
-    let queued: serde_json::Value = serde_json::from_str(&queued[0]).unwrap();
-    assert_eq!(
-        queued["reads"][0]["merge"][0]["cursor"], "cursor-7",
-        "the durable envelope keeps the authored witness"
-    );
+        let queued = store.remote().envelope().list(1).unwrap();
+        let queued: serde_json::Value = serde_json::from_str(&queued[0]).unwrap();
+        assert_eq!(
+            queued["reads"][0]["merge"][0]["cursor"], "cursor-7",
+            "the durable envelope keeps the authored witness"
+        );
+    });
 }
 
-#[tokio::test]
-async fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime() {
-    for (name, schema_hash, module_graph_hash) in [
-        ("schema", "prior-schema", "local"),
-        ("modules", "local", "prior-modules"),
-    ] {
+#[test]
+fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime() {
+    crate::task::block_on(async move {
+        for (name, schema_hash, module_graph_hash) in [
+            ("schema", "prior-schema", "local"),
+            ("modules", "local", "prior-modules"),
+        ] {
+            let trace = Arc::new(Mutex::new(TransportTrace::default()));
+            let transport = TraceTransport {
+                trace: Arc::clone(&trace),
+            };
+            let store = test_store(&format!("remote-prior-release-envelope-{name}.db"));
+            let mut queued: serde_json::Value =
+                serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
+            queued["clientRuntime"]["schemaHash"] =
+                serde_json::Value::String(schema_hash.to_owned());
+            queued["clientRuntime"]["moduleGraphHash"] =
+                serde_json::Value::String(module_graph_hash.to_owned());
+            storage::testkit::envelope_write(&store, "queued", 1, &queued.to_string(), 1).unwrap();
+            let mut driver = test_driver(Arc::clone(&store), transport);
+            driver.session.connected = true;
+
+            driver.dispatch().await.unwrap();
+
+            assert_eq!(sent_mutation_frames(&trace), 1);
+            assert!(!driver.pushes.inflight.is_empty());
+        }
+    });
+}
+
+#[test]
+fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
+    crate::task::block_on(async move {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
             trace: Arc::clone(&trace),
         };
-        let store = test_store(&format!("remote-prior-release-envelope-{name}.db"));
+        let store = test_store("remote-newer-protocol-envelope.db");
         let mut queued: serde_json::Value =
             serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
-        queued["clientRuntime"]["schemaHash"] = serde_json::Value::String(schema_hash.to_owned());
-        queued["clientRuntime"]["moduleGraphHash"] =
-            serde_json::Value::String(module_graph_hash.to_owned());
+        queued["clientRuntime"]["contractId"] = serde_json::json!("sha256:unknown-contract");
         storage::testkit::envelope_write(&store, "queued", 1, &queued.to_string(), 1).unwrap();
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
-        driver.dispatch().await.unwrap();
+        let error = driver
+            .pushes
+            .dispatch(&mut driver.session)
+            .await
+            .unwrap_err();
 
-        assert_eq!(sent_mutation_frames(&trace), 1);
-        assert!(!driver.pushes.inflight.is_empty());
-    }
+        assert!(matches!(
+            error,
+            RemoteError::DeploymentMismatch(message) if message.contains("update the app")
+        ));
+        assert_eq!(sent_mutation_frames(&trace), 0);
+        assert_eq!(
+            store.remote().envelope().list(1).unwrap(),
+            vec![queued.to_string()]
+        );
+    });
 }
 
-#[tokio::test]
-async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = test_store("remote-newer-protocol-envelope.db");
-    let mut queued: serde_json::Value =
-        serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
-    queued["clientRuntime"]["contractId"] = serde_json::json!("sha256:unknown-contract");
-    storage::testkit::envelope_write(&store, "queued", 1, &queued.to_string(), 1).unwrap();
-    let mut driver = test_driver(Arc::clone(&store), transport);
-    driver.session.connected = true;
-
-    let error = driver
-        .pushes
-        .dispatch(&mut driver.session)
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        error,
-        RemoteError::DeploymentMismatch(message) if message.contains("update the app")
-    ));
-    assert_eq!(sent_mutation_frames(&trace), 0);
-    assert_eq!(
-        store.remote().envelope().list(1).unwrap(),
-        vec![queued.to_string()]
-    );
-}
-
-#[tokio::test]
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one linear scenario reads best unsplit"
 )]
-async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = documents_merge_store("remote-merge-rebase-retry.db");
+fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
+    crate::task::block_on(async move {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = documents_merge_store("remote-merge-rebase-retry.db");
 
-    store
-        .remote()
-        .page()
-        .write(&documents_page_write("srv1"))
-        .unwrap();
-    let page = store
-        .doc()
-        .page()
-        .read(&storage::ReadSpec {
-            table: "documents".to_owned(),
-            ..storage::ReadSpec::default()
-        })
-        .unwrap();
-    let local_id = storage::testkit::parse_docs(&page)[0]["_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let initial_payload = minted_initial("remote-merge-rebase-mint.db");
-    let pending = storage::testkit::intent_apply(
-        &store,
-        &storage::MergeRepositoryIntent {
-            effect_id: "edit:effect".to_owned(),
-            actor_id: "00000000000000000000000000000001".to_owned(),
-            table: "documents".to_owned(),
-            row_id: local_id.clone(),
-            field: "body".to_owned(),
-            kind: storage::MergeFieldKind::Text,
-            // A splice that inserts nothing and retracts nothing contributes no operation, so
-            // there is no group to author and no effect to retry. The rebase this test drives
-            // needs a real pending edit.
-            intent: storage::MergeRepositoryIntentKind::Operation(
-                storage::MergeOperation::TextSplice {
-                    index: 0,
-                    delete: 0,
-                    insert: "z".to_owned(),
-                },
-            ),
-            created_time: 2,
-        },
-    )
-    .unwrap()
-    .expect("the splice authors a pending effect");
-
-    let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
-        "edit",
-        1,
-        &local_id,
-        &pending.hash,
-    ))
-    .unwrap();
-    envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
-    envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-    storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
-
-    let mut driver = test_driver(Arc::clone(&store), transport);
-
-    let staged = PushEnvelope::decode(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
-    let (edit_send, edit_result) = oneshot::channel();
-    driver.pushes.inflight.push_back(InflightPush {
-        request_id: 0,
-        envelope: Box::new(staged),
-        direct: false,
-        result: edit_result,
-        sent_at: 0,
-        consumed_seq: 0,
-    });
-    edit_send.send(rebase_push_result("edit")).unwrap();
-    let rebase = driver.settle().unwrap();
-    assert_eq!(rebase.push_rebases, 1);
-    assert!(driver.pushes.inflight.is_empty());
-    assert!(driver.pushes.replay.is_waiting_for_remote_write());
-    assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
-
-    let page = documents_merge_effect_pull(
-        "srv1",
-        vec![remote_effect(
-            "remote:initial",
-            "cursor-1",
-            &initial_payload,
-        )],
-    );
-    let receipt = WriteQueue::receipt(&page).unwrap();
-    driver.subscriptions.writes.stage(PendingRemoteWrite {
-        pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
-        subscription: "documents:read:{}".to_owned(),
-        write: RemoteWrite::Page(page, receipt),
-    });
-    driver
-        .subscriptions
-        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
-    assert!(driver.pushes.replay.is_waiting_for_remote_write());
-    driver.drive_write(WriteAdmission::Next).await.unwrap();
-    assert_eq!(
         store
-            .merge()
-            .manifest()
-            .read(&storage::FieldAt::new("documents", &local_id, "body"))
+            .remote()
+            .page()
+            .write(&documents_page_write("srv1"))
+            .unwrap();
+        let page = store
+            .doc()
+            .page()
+            .read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap();
+        let local_id = storage::testkit::parse_docs(&page)[0]["_id"]
+            .as_str()
             .unwrap()
-            .and_then(|manifest| manifest.accepted_cursor),
-        Some("cursor-1".to_owned()),
-        "the authoritative pull advances the accepted append cursor"
-    );
-    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
-    driver.session.connected = true;
+            .to_owned();
 
-    driver.dispatch().await.unwrap();
+        let initial_payload = minted_initial("remote-merge-rebase-mint.db");
+        let pending = storage::testkit::intent_apply(
+            &store,
+            &storage::MergeRepositoryIntent {
+                effect_id: "edit:effect".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
+                table: "documents".to_owned(),
+                row_id: local_id.clone(),
+                field: "body".to_owned(),
+                kind: storage::MergeFieldKind::Text,
+                // A splice that inserts nothing and retracts nothing contributes no operation, so
+                // there is no group to author and no effect to retry. The rebase this test drives
+                // needs a real pending edit.
+                intent: storage::MergeRepositoryIntentKind::Operation(
+                    storage::MergeOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "z".to_owned(),
+                    },
+                ),
+                created_time: 2,
+            },
+        )
+        .unwrap()
+        .expect("the splice authors a pending effect");
 
-    assert_eq!(driver.pushes.inflight.len(), 1);
-    let prepared = &driver.pushes.inflight[0].envelope;
-    assert_eq!(prepared.mutation_id, "edit");
-    assert_eq!(prepared.commit_seq, 1);
-    assert_eq!(prepared.merge.len(), 1);
-    let prepared_hash = prepared.merge[0].hash.clone();
-    let prepared_row_id = prepared.merge[0].row_id.clone();
-    let prepared_effect_id = prepared.merge[0].effect_id.clone();
-    assert_eq!(
-        sent_mutation_frames(&trace),
-        1,
-        "re-dispatch sends exactly one mutation frame for the retained envelope"
-    );
+        let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
+            "edit",
+            1,
+            &local_id,
+            &pending.hash,
+        ))
+        .unwrap();
+        envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
 
-    let request_id = trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sent
-        .iter()
-        .find_map(|message| match message {
-            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-            _ => None,
-        })
-        .expect("re-dispatch emits a mutation frame");
-    trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .events
-        .extend(covering_mutation_events(
-            request_id,
-            applied_push_result_with_merge(
-                "edit",
-                &prepared_row_id,
-                &prepared_effect_id,
-                "cursor-2",
-                &prepared_hash,
-            ),
-        ));
+        let mut driver = test_driver(Arc::clone(&store), transport);
 
-    driver.receive_once(Duration::ZERO).await.unwrap();
-    driver.receive_once(Duration::ZERO).await.unwrap();
+        let staged = PushEnvelope::decode(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
+        let (edit_send, edit_result) = oneshot::channel();
+        driver.pushes.inflight.push_back(InflightPush {
+            request_id: 0,
+            envelope: Box::new(staged),
+            direct: false,
+            result: edit_result,
+            sent_at: 0,
+            consumed_seq: 0,
+        });
+        edit_send.send(rebase_push_result("edit")).unwrap();
+        let rebase = driver.settle().unwrap();
+        assert_eq!(rebase.push_rebases, 1);
+        assert!(driver.pushes.inflight.is_empty());
+        assert!(driver.pushes.replay.is_waiting_for_remote_write());
+        assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 
-    assert!(
-        driver.pushes.inflight.is_empty(),
-        "the applied settlement drains the retained envelope from the inflight window"
-    );
-    assert!(
-        store.remote().envelope().list(10).unwrap().is_empty(),
-        "the durable envelope is removed once the retry settles applied"
-    );
-    assert_eq!(
+        let page = documents_merge_effect_pull(
+            "srv1",
+            vec![remote_effect(
+                "remote:initial",
+                "cursor-1",
+                &initial_payload,
+            )],
+        );
+        let receipt = WriteQueue::receipt(&page).unwrap();
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: "documents:read:{}".to_owned(),
+            write: RemoteWrite::Page(page, receipt),
+        });
+        driver.subscriptions.start_next_write(
+            &driver.session,
+            &driver.pushes,
+            WriteAdmission::Next,
+        );
+        assert!(driver.pushes.replay.is_waiting_for_remote_write());
+        driver.drive_write(WriteAdmission::Next).await.unwrap();
+        assert_eq!(
+            store
+                .merge()
+                .manifest()
+                .read(&storage::FieldAt::new("documents", &local_id, "body"))
+                .unwrap()
+                .and_then(|manifest| manifest.accepted_cursor),
+            Some("cursor-1".to_owned()),
+            "the authoritative pull advances the accepted append cursor"
+        );
+        assert!(!driver.pushes.replay.is_waiting_for_remote_write());
+        driver.session.connected = true;
+
+        driver.dispatch().await.unwrap();
+
+        assert_eq!(driver.pushes.inflight.len(), 1);
+        let prepared = &driver.pushes.inflight[0].envelope;
+        assert_eq!(prepared.mutation_id, "edit");
+        assert_eq!(prepared.commit_seq, 1);
+        assert_eq!(prepared.merge.len(), 1);
+        let prepared_hash = prepared.merge[0].hash.clone();
+        let prepared_row_id = prepared.merge[0].row_id.clone();
+        let prepared_effect_id = prepared.merge[0].effect_id.clone();
+        assert_eq!(
+            sent_mutation_frames(&trace),
+            1,
+            "re-dispatch sends exactly one mutation frame for the retained envelope"
+        );
+
+        let request_id = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .find_map(|message| match message {
+                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .expect("re-dispatch emits a mutation frame");
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .extend(covering_mutation_events(
+                request_id,
+                applied_push_result_with_merge(
+                    "edit",
+                    &prepared_row_id,
+                    &prepared_effect_id,
+                    "cursor-2",
+                    &prepared_hash,
+                ),
+            ));
+
+        driver.receive_once(Duration::ZERO).await.unwrap();
+        driver.receive_once(Duration::ZERO).await.unwrap();
+
+        assert!(
+            driver.pushes.inflight.is_empty(),
+            "the applied settlement drains the retained envelope from the inflight window"
+        );
+        assert!(
+            store.remote().envelope().list(10).unwrap().is_empty(),
+            "the durable envelope is removed once the retry settles applied"
+        );
+        assert_eq!(
         store
             .merge()
             .manifest()
@@ -563,139 +575,142 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         Some("cursor-1".to_owned()),
         "a settlement places the own effect but observes nothing; only a pull advances the cursor"
     );
-    assert_eq!(
-        sent_mutation_frames(&trace),
-        1,
-        "no duplicate mutation frame is sent beyond the single legitimate re-dispatch"
-    );
+        assert_eq!(
+            sent_mutation_frames(&trace),
+            1,
+            "no duplicate mutation frame is sent beyond the single legitimate re-dispatch"
+        );
+    });
 }
 
-#[tokio::test]
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one linear scenario reads best unsplit"
 )]
-async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = documents_merge_store("remote-merge-applied-replay-observed.db");
-    store
-        .remote()
-        .page()
-        .write(&documents_page_write("srv1"))
-        .unwrap();
-    let local_id = storage::testkit::parse_docs(
-        &store
-            .doc()
-            .page()
-            .read(&storage::ReadSpec {
-                table: "documents".to_owned(),
-                ..storage::ReadSpec::default()
-            })
-            .unwrap(),
-    )[0]["_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let initial_payload = minted_initial("remote-merge-applied-replay-mint.db");
-    store
-        .remote()
-        .page()
-        .write(&documents_merge_effect_pull(
-            "srv1",
-            vec![remote_effect(
-                "remote:initial",
-                "cursor-1",
-                &initial_payload,
-            )],
-        ))
-        .unwrap();
-    let pending = storage::testkit::intent_apply(
-        &store,
-        &storage::MergeRepositoryIntent {
-            effect_id: "edit:effect".to_owned(),
-            actor_id: "00000000000000000000000000000001".to_owned(),
-            table: "documents".to_owned(),
-            row_id: local_id.clone(),
-            field: "body".to_owned(),
-            kind: storage::MergeFieldKind::Text,
-            intent: storage::MergeRepositoryIntentKind::Operation(
-                storage::MergeOperation::TextSplice {
-                    index: 2,
-                    delete: 0,
-                    insert: "!".to_owned(),
-                },
-            ),
-            created_time: 2,
-        },
-    )
-    .unwrap()
-    .expect("the splice authors a pending effect");
-    let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
-        "edit",
-        1,
-        &local_id,
-        &pending.hash,
-    ))
-    .unwrap();
-    envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
-    envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-    storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
-    store
-        .remote()
-        .page()
-        .write(&documents_merge_effect_pull(
-            "srv1",
-            vec![remote_effect("edit:effect", "cursor-2", &pending.payload)],
-        ))
-        .unwrap();
-
-    let mut driver = test_driver(Arc::clone(&store), transport);
-    driver.session.connected = true;
-    driver.dispatch().await.unwrap();
-    let prepared = &driver.pushes.inflight[0].envelope;
-    let row_id = prepared.merge[0].row_id.clone();
-    let effect_id = prepared.merge[0].effect_id.clone();
-    let request_id = trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sent
-        .iter()
-        .find_map(|message| match message {
-            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-            _ => None,
-        })
-        .expect("dispatch emits one mutation frame");
-    trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .events
-        .extend(covering_mutation_events(
-            request_id,
-            applied_push_result_with_merge(
-                "edit",
-                &row_id,
-                &effect_id,
-                "cursor-2",
-                &prepared.merge[0].hash,
-            ),
-        ));
-
-    driver.receive_once(Duration::ZERO).await.unwrap();
-    driver.receive_once(Duration::ZERO).await.unwrap();
-
-    assert!(store.remote().envelope().list(10).unwrap().is_empty());
-    assert_eq!(
+fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
+    crate::task::block_on(async move {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = documents_merge_store("remote-merge-applied-replay-observed.db");
         store
-            .merge()
-            .manifest()
-            .read(&storage::FieldAt::new("documents", &local_id, "body"))
+            .remote()
+            .page()
+            .write(&documents_page_write("srv1"))
+            .unwrap();
+        let local_id = storage::testkit::parse_docs(
+            &store
+                .doc()
+                .page()
+                .read(&storage::ReadSpec {
+                    table: "documents".to_owned(),
+                    ..storage::ReadSpec::default()
+                })
+                .unwrap(),
+        )[0]["_id"]
+            .as_str()
             .unwrap()
-            .and_then(|manifest| manifest.accepted_cursor),
-        Some("cursor-2".to_owned()),
-        "settling after a pull is an exact no-op"
-    );
+            .to_owned();
+
+        let initial_payload = minted_initial("remote-merge-applied-replay-mint.db");
+        store
+            .remote()
+            .page()
+            .write(&documents_merge_effect_pull(
+                "srv1",
+                vec![remote_effect(
+                    "remote:initial",
+                    "cursor-1",
+                    &initial_payload,
+                )],
+            ))
+            .unwrap();
+        let pending = storage::testkit::intent_apply(
+            &store,
+            &storage::MergeRepositoryIntent {
+                effect_id: "edit:effect".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
+                table: "documents".to_owned(),
+                row_id: local_id.clone(),
+                field: "body".to_owned(),
+                kind: storage::MergeFieldKind::Text,
+                intent: storage::MergeRepositoryIntentKind::Operation(
+                    storage::MergeOperation::TextSplice {
+                        index: 2,
+                        delete: 0,
+                        insert: "!".to_owned(),
+                    },
+                ),
+                created_time: 2,
+            },
+        )
+        .unwrap()
+        .expect("the splice authors a pending effect");
+        let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
+            "edit",
+            1,
+            &local_id,
+            &pending.hash,
+        ))
+        .unwrap();
+        envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
+        store
+            .remote()
+            .page()
+            .write(&documents_merge_effect_pull(
+                "srv1",
+                vec![remote_effect("edit:effect", "cursor-2", &pending.payload)],
+            ))
+            .unwrap();
+
+        let mut driver = test_driver(Arc::clone(&store), transport);
+        driver.session.connected = true;
+        driver.dispatch().await.unwrap();
+        let prepared = &driver.pushes.inflight[0].envelope;
+        let row_id = prepared.merge[0].row_id.clone();
+        let effect_id = prepared.merge[0].effect_id.clone();
+        let request_id = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .find_map(|message| match message {
+                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .expect("dispatch emits one mutation frame");
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .extend(covering_mutation_events(
+                request_id,
+                applied_push_result_with_merge(
+                    "edit",
+                    &row_id,
+                    &effect_id,
+                    "cursor-2",
+                    &prepared.merge[0].hash,
+                ),
+            ));
+
+        driver.receive_once(Duration::ZERO).await.unwrap();
+        driver.receive_once(Duration::ZERO).await.unwrap();
+
+        assert!(store.remote().envelope().list(10).unwrap().is_empty());
+        assert_eq!(
+            store
+                .merge()
+                .manifest()
+                .read(&storage::FieldAt::new("documents", &local_id, "body"))
+                .unwrap()
+                .and_then(|manifest| manifest.accepted_cursor),
+            Some("cursor-2".to_owned()),
+            "settling after a pull is an exact no-op"
+        );
+    });
 }

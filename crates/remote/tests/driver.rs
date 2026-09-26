@@ -14,7 +14,6 @@ use futures_util::{future::BoxFuture, FutureExt};
 
 use futures_channel::oneshot;
 use remote::channel as mpsc;
-use tokio::sync::Notify;
 
 use remote::driver::{
     dispatch::{InflightPush, ReplayLane},
@@ -42,6 +41,11 @@ use remote::{
 };
 
 use remote::sync::{ConvexError, FunctionResult, Value};
+
+#[path = "support/task.rs"]
+mod task;
+
+use task::Notify;
 
 #[path = "driver/actor.rs"]
 mod actor;
@@ -143,6 +147,9 @@ struct TransportTrace {
     /// Host waits this transport has issued. A wait is issued when `receive_wait` builds its
     /// future, so a caller that drops the future without reading it loses the event.
     waits_issued: usize,
+    /// Whether the last wait found nothing to take and nothing was sent since, so the actor has
+    /// handled everything this transport delivered.
+    parked: bool,
 }
 
 struct TraceTransport {
@@ -196,6 +203,7 @@ impl RemoteTransport for TraceTransport {
             _ => None,
         };
         trace.sent.push(message);
+        trace.parked = false;
         if let Some(request_id) = request_id {
             let settlement = trace
                 .mutation_settlements
@@ -262,7 +270,9 @@ impl RemoteTransport for TraceTransport {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             trace.waits_issued += 1;
-            trace.events.pop_front()
+            let event = trace.events.pop_front();
+            trace.parked = event.is_none();
+            event
         };
         match event {
             Some(event) => future::ready(Ok(event)).boxed(),
@@ -551,7 +561,7 @@ async fn wait_for_actor_trace(
     expected: &[&'static str],
     message: &'static str,
 ) {
-    tokio::time::timeout(Duration::from_secs(1), async {
+    crate::task::timeout(Duration::from_secs(1), async {
         loop {
             if trace
                 .lock()
@@ -561,7 +571,7 @@ async fn wait_for_actor_trace(
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            crate::task::yield_now().await;
         }
     })
     .await
@@ -579,7 +589,7 @@ impl RemoteTransport for WaitingTransport {
 
     fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async move {
-            tokio::time::sleep(timeout).await;
+            crate::task::sleep(timeout).await;
             Ok(TransportEvent::Timeout)
         }
         .boxed()
@@ -1437,11 +1447,8 @@ impl RemoteTransport for RecoveringTransport {
 /// Runs `driver` the way both hosts do: alone on a thread of its own.
 fn run_on_own_thread(driver: RemoteDriver) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.block_on(driver.run(|_| {}))
+            task::block_on(driver.run(|_| {}))
         }))
         .ok();
     })

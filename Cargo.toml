@@ -83,7 +83,6 @@ sha2 = "0.10"
 storage = { path = "crates/storage" }
 testkit = { path = "crates/testkit" }
 thiserror = "2"
-tokio = "1"
 tracing = { version = "0.1", default-features = false }
 turso_core = { version = "0.7", default-features = false }
 uuid = "1.6"

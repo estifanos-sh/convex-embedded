@@ -31,42 +31,44 @@ impl RemoteStore for RecordingStore {
     }
 }
 
-#[tokio::test]
-async fn a_job_the_host_never_ran_fails_instead_of_hanging() {
-    let jobs = Arc::new(Mutex::new(Vec::new()));
-    let boxed: Box<dyn RemoteStore + Send> = Box::new(RecordingStore {
-        jobs: Arc::clone(&jobs),
+#[test]
+fn a_job_the_host_never_ran_fails_instead_of_hanging() {
+    crate::task::block_on(async move {
+        let jobs = Arc::new(Mutex::new(Vec::new()));
+        let boxed: Box<dyn RemoteStore + Send> = Box::new(RecordingStore {
+            jobs: Arc::clone(&jobs),
+        });
+
+        assert!(boxed
+            .read(|store| Ok(store.remote().pending().read()?))
+            .is_err());
+        assert!(boxed
+            .write(|store| Ok(store.identity().write("k", None)?))
+            .is_err());
+        let page = RemotePageWrite {
+            subscription: String::new(),
+            members: Vec::new(),
+            projections: Vec::new(),
+            merge: Vec::new(),
+            blobs: Vec::new(),
+            cursor: None,
+            received_time: 0,
+            result: None,
+        };
+        assert!(boxed
+            .queue_write(move |store| store.remote().page().write(&page))
+            .await
+            .is_err());
+
+        let recorded = jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            recorded,
+            vec![("run", false), ("run", true), ("queue", true)]
+        );
     });
-
-    assert!(boxed
-        .read(|store| Ok(store.remote().pending().read()?))
-        .is_err());
-    assert!(boxed
-        .write(|store| Ok(store.identity().write("k", None)?))
-        .is_err());
-    let page = RemotePageWrite {
-        subscription: String::new(),
-        members: Vec::new(),
-        projections: Vec::new(),
-        merge: Vec::new(),
-        blobs: Vec::new(),
-        cursor: None,
-        received_time: 0,
-        result: None,
-    };
-    assert!(boxed
-        .queue_write(move |store| store.remote().page().write(&page))
-        .await
-        .is_err());
-
-    let recorded = jobs
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    assert_eq!(
-        recorded,
-        vec![("run", false), ("run", true), ("queue", true)]
-    );
 }
 
 fn seed_text_field(store: &EmbeddedStore) {
