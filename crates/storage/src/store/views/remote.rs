@@ -8,6 +8,7 @@ use crate::store::{
     RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn, Value,
     REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
+use crate::types::HeldRow;
 
 scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt }
 
@@ -421,6 +422,17 @@ impl ProjectionHead<'_> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.remote_projection_read(table, server_document_id)
+        })
+    }
+
+    /// Whether the store already holds each delivered row as delivered, answered from one
+    /// snapshot: its adopted hash is the delivered one, no local edit is rooted on it, and a live
+    /// row still has its document (a membership exit keeps the projection and drops the document).
+    pub fn has(&self, rows: &[HeldRow<'_>]) -> Result<Vec<bool>, StorageError> {
+        self.store.read(|txn| {
+            rows.iter()
+                .map(|row| txn.remote_projection_held(row))
+                .collect()
         })
     }
 }

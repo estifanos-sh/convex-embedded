@@ -50,6 +50,16 @@ impl RowHead {
     }
 }
 
+/// One row a pull delivered, as the store is asked whether it already holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldRow<'a> {
+    pub table: &'a str,
+    pub server_document_id: &'a str,
+    pub plain_hash: &'a str,
+    /// The delivery carries the row rather than its deletion.
+    pub live: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AuthoritativeRow {
     pub table: String,

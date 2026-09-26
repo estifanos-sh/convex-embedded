@@ -98,6 +98,10 @@ pub(crate) const READ_PROJECTION_BY_SERVER: &str = "\
 SELECT \"document_id\" FROM \"__embedded_projections\" INDEXED BY \
 ix__embedded_projections__server WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
 \"server_document_id\" = ?";
+pub(crate) const READ_PROJECTION_BASE_BY_SERVER: &str = "\
+SELECT document_id, rev_root_id, server_base FROM \"__embedded_projections\" INDEXED BY \
+ix__embedded_projections__server WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
+\"server_document_id\" = ?";
 pub(crate) const READ_PROJECTION_HEAD_BY_SERVER: &str = "\
 SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, \
 rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \

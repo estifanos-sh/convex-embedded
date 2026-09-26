@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sha2::{Digest, Sha256};
-use storage::{AuthoritativeRow, EmbeddedStore, WIRE_ENDPOINT_PULL};
+use storage::{AuthoritativeRow, WIRE_ENDPOINT_PULL};
 
 use super::{
     dispatch::PushLane,
@@ -630,14 +630,30 @@ impl PullLane {
         // Every row in this result is authoritative as of the transition that last moved the
         // results; a settlement that committed later carries a later clock and wins in the store.
         let authoritative_at = session.results_ts;
+        // A delivered row the store already holds is skipped. Acceptance is never derived from
+        // `last_result`: Convex delivers transitions, so a driver whose in-memory acceptance
+        // outlived the data it described (a store emptied by a devtools reset, storage clearing,
+        // OPFS eviction) would never be woken to refill it. The hosted live result carries every
+        // row, so this is one probe per delivered row in one snapshot; skipping unchanged rows
+        // without one needs the result to carry a delta.
         let changes = page.changes;
         let projections = session.store.read(move |store| {
-            let mut projections = Vec::with_capacity(changes.len());
-            for change in changes {
-                if change_is_settled(store, &change)? {
-                    continue;
-                }
-                projections.push(AuthoritativeRow {
+            let rows = changes
+                .iter()
+                .map(|change| storage::HeldRow {
+                    table: &change.row.table,
+                    server_document_id: &change.row.id,
+                    plain_hash: &change.plain_hash,
+                    live: change.row.row.is_some(),
+                })
+                .collect::<Vec<_>>();
+            let held = store.remote().projection().has(&rows)?;
+            drop(rows);
+            Ok(changes
+                .into_iter()
+                .zip(held)
+                .filter(|(_, held)| !held)
+                .map(|(change, _)| AuthoritativeRow {
                     projection_hash: pull_change_hash(&change.row),
                     table: change.row.table,
                     server_document_id: change.row.id,
@@ -648,9 +664,8 @@ impl PullLane {
                     local_document_id: None,
                     logical_clock: authoritative_at,
                     received_time: pulled_at,
-                });
-            }
-            Ok(projections)
+                })
+                .collect::<Vec<_>>())
         })?;
         let cursor = self
             .active(subscription)
@@ -897,34 +912,6 @@ impl PullLane {
             ..RemoteTick::default()
         })
     }
-}
-
-/// Whether the store already holds what this delivered change carries, and may therefore skip it.
-///
-/// Acceptance must never be derived from `last_result`: Convex delivers subscription
-/// *transitions*, so a driver whose in-memory acceptance outlives the data it described is never
-/// woken to reconsider, and a store emptied underneath it (devtools reset, storage clearing, OPFS
-/// eviction) can never be refilled. One indexed point read per changed row in the delivered page
-/// keeps the decision a statement about durable state, bounded by page size.
-fn change_is_settled(store: &EmbeddedStore, change: &pull::PullChange) -> RemoteResult<bool> {
-    let row = &change.row;
-    let Some(projection) = store.remote().projection().read(&row.table, &row.id)? else {
-        return Ok(false);
-    };
-    if projection.server_base.as_deref() != Some(change.plain_hash.as_str())
-        || projection.current_root_id.is_some()
-    {
-        return Ok(false);
-    }
-    if row.row.is_none() {
-        return Ok(true);
-    }
-    // A membership exit retains the projection metadata but drops the materialized document, so
-    // an equal hash alone does not mean the row is readable. Re-entry must rematerialize it.
-    Ok(store
-        .doc()
-        .read(&row.table, &projection.local_document_id)?
-        .is_some())
 }
 
 /// Content identity for a pull change's projection record: the LWW `server_base` stored after

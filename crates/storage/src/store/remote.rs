@@ -13,8 +13,8 @@ use super::{
 };
 use std::sync::Arc;
 
-use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
+use crate::types::{HeldRow, RecordOrder};
 use base64::Engine as _;
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
@@ -2284,6 +2284,31 @@ impl Txn<'_> {
             ],
             RowHead::decode,
         )
+    }
+
+    /// Whether the store holds one delivered row as delivered: one projection read and, for a
+    /// live row whose adopted hash still matches, one document probe.
+    pub(super) fn remote_projection_held(&self, held: &HeldRow<'_>) -> Result<bool, StorageError> {
+        Ident::decode(held.table)?;
+        let Some((document_id, root, base)) = self.driver.run_row(
+            sql::projections::READ_PROJECTION_BASE_BY_SERVER,
+            vec![
+                text_value(self.identity_key),
+                text_value(held.table),
+                text_value(held.server_document_id),
+            ],
+            |row| Ok((row.text(0)?, row.optional_text(1)?, row.optional_text(2)?)),
+        )?
+        else {
+            return Ok(false);
+        };
+        if root.is_some() || base.as_deref() != Some(held.plain_hash) {
+            return Ok(false);
+        }
+        if !held.live {
+            return Ok(true);
+        }
+        self.doc_has(held.table, &document_id)
     }
 
     pub(super) fn local_id_for_server(

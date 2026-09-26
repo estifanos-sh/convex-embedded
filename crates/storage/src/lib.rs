@@ -35,7 +35,7 @@ pub use store::{EmbeddedStore, FieldAt, WalWrite};
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, Disposition, DocAnswer,
-    DocRead, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent, IndexDef,
+    DocRead, DocWrite, FileMetadata, FileStore, HeldRow, IdMapping, IdMappingContent, IndexDef,
     LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MergeCheckpoint, MergeCheckpointRef,
     MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
     MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp,
