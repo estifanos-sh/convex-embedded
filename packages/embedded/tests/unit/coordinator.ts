@@ -13,7 +13,12 @@ import {
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { InitRequest, RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol";
+import type {
+  InitRequest,
+  ProgramImage,
+  RuntimeIdentity,
+  WorkerResponse,
+} from "../../src/browser/protocol";
 import {
   Coordinator,
   type Channels,
@@ -157,6 +162,83 @@ describe("browser deployment coordination", () => {
 
     expect(result(responses, 1)).toEqual({ id: 1, op: "result", result: false });
     await runtime.close();
+  });
+
+  test("the program an owner page compiled reaches the storage runtime, unanswered", async () => {
+    const responses: WorkerResponse[] = [];
+    const opened = Promise.withResolvers<Promise<ProgramImage | undefined>>();
+    const runtime = ownerCoordinatorRuntime(responses, async (_request, _post, program) => {
+      opened.resolve(program);
+      return pendingRemoteRuntime();
+    });
+    const image: ProgramImage = {
+      metadata: { files: [""], initialPages: 1 },
+      module: new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
+      streamed: true,
+    };
+
+    const started = runtime.start();
+    runtime.handle({ id: 2, op: "program", program: image, runnerId: "owner" });
+    await started;
+
+    expect(await await opened.promise).toBe(image);
+    expect(result(responses, 2)).toBeUndefined();
+    await runtime.close();
+  });
+
+  test("an owner writes its fence while its local modules load and answers once they have", async () => {
+    const responses: WorkerResponse[] = [];
+    const loaded = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const runtime = ownerCoordinatorRuntime(responses, async () =>
+      withRemote({
+        runner: {
+          local: { configured: true, ready: loaded.promise.then(() => void order.push("local")) },
+          changes: { subscribe: () => () => undefined },
+        },
+        store: {
+          close: async () => undefined,
+          leader: {
+            fence: {
+              write: async () => {
+                order.push("fence");
+                return String(++nextLeaderFence);
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const started = runtime.start();
+    await waitUntil(() => order.includes("fence"));
+    expect(result(responses, 1)).toBeUndefined();
+    loaded.resolve();
+    await started;
+
+    expect(order).toEqual(["fence", "local"]);
+    expect(result(responses, 1)).toEqual({ id: 1, op: "result", result: true });
+    await runtime.close();
+  });
+
+  test("an owner whose local modules fail to load fails its init", async () => {
+    const responses: WorkerResponse[] = [];
+    const runtime = ownerCoordinatorRuntime(responses, async () =>
+      withRemote({
+        runner: {
+          local: { configured: true, ready: Promise.reject(new Error("local module failed")) },
+          changes: { subscribe: () => () => undefined },
+        },
+        store: {
+          close: async () => undefined,
+          leader: { fence: { write: async () => String(++nextLeaderFence) } },
+        },
+      }),
+    );
+
+    await runtime.start();
+
+    expect(result(responses, 1)?.error?.message).toContain("local module failed");
   });
 
   test("a storage runtime opened beside a worker lock that fails is closed", async () => {

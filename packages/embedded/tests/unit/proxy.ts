@@ -45,6 +45,10 @@ function fakeWorker(): FakeWorker {
 
 const bundle = new BundleIdentity("modules", "schema");
 
+/** Page locks that grant every claim at once. */
+const granted = (): PageLocks =>
+  pageLocks({ request: async (_name, _options, callback) => await callback({}) });
+
 /** A runner over `worker` whose page holds the storage lock while the generation lives. */
 function runnerOver(
   worker: EmbeddedWorker,
@@ -107,15 +111,21 @@ describe("worker runner death surfacing", () => {
     await expect(runner.query("documents:read", {})).rejects.toThrow("worker died");
   });
 
-  test("an owner page hands its worker the module it compiled in the init", async () => {
+  test("an owner page posts its init before its compile settles and hands the module over after", async () => {
     const worker = fakeWorker();
     const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
     const metadata = { files: [""], initialPages: 300 };
-    const { runner } = runnerOver(worker, {}, async () => new Program(module, true, metadata));
+    const compiled = Promise.withResolvers<Program>();
+    const { runner } = runnerOver(worker, {}, () => compiled.promise);
 
     await vi.waitUntil(() => worker.requests.length > 0);
-    const request = worker.requests[0];
-    expect(request?.op === "init" ? request.program : undefined).toEqual({
+    expect(worker.requests).toEqual([expect.objectContaining({ op: "init", compiling: true })]);
+    expect(worker.requests[0]).not.toHaveProperty("program");
+
+    compiled.resolve(new Program(module, true, metadata));
+    await vi.waitUntil(() => worker.requests.length > 1);
+    const handed = worker.requests[1];
+    expect(handed?.op === "program" ? handed.program : undefined).toEqual({
       metadata,
       module,
       streamed: true,
@@ -123,17 +133,58 @@ describe("worker runner death surfacing", () => {
     runner.terminate();
   });
 
-  test("an owner page whose compile failed leaves the worker to compile", async () => {
+  test("an owner page whose compile failed tells its worker to compile", async () => {
     const worker = fakeWorker();
     const { runner } = runnerOver(worker, {}, async () => {
       throw new Error("the artifact did not compile");
     });
 
-    await vi.waitUntil(() => worker.requests.length > 0);
-    const request = worker.requests[0];
-    expect(request?.op).toBe("init");
-    expect(request).not.toHaveProperty("program");
+    await vi.waitUntil(() => worker.requests.length > 1);
+    expect(worker.requests.map((request) => request.op)).toEqual(["init", "program"]);
+    expect(worker.requests[1]).not.toHaveProperty("program");
     runner.terminate();
+  });
+
+  test("a client starts its worker and compiles the artifact once it is constructed", async () => {
+    const worker = fakeWorker();
+    const source = vi.fn(() => worker);
+    const compile = vi.fn(async () => {
+      throw new Error("the artifact did not compile");
+    });
+    const runner = new WorkerRunner(
+      { bundle },
+      undefined,
+      { navigator: { locks: granted() } },
+      source,
+      compile,
+    );
+
+    expect(source).toHaveBeenCalledTimes(1);
+    expect(compile).toHaveBeenCalledTimes(1);
+    expect(worker.requests).toEqual([]);
+    const opened = runner.open(undefined);
+    opened.catch(() => undefined);
+    await vi.waitUntil(() => worker.requests.length > 0);
+    expect(worker.requests[0]?.op).toBe("init");
+    expect(source).toHaveBeenCalledTimes(1);
+    expect(compile).toHaveBeenCalledTimes(1);
+    runner.terminate();
+  });
+
+  test("a client closed before it opened ends the worker it started", async () => {
+    const worker = fakeWorker();
+    const runner = new WorkerRunner(
+      { bundle },
+      undefined,
+      { navigator: { locks: granted() } },
+      () => worker,
+      null,
+    );
+
+    await runner.close();
+
+    expect(worker.terminated).toBe(true);
+    expect(worker.requests).toEqual([]);
   });
 
   test("uses one local runner address without forwarding it to remote startup", async () => {

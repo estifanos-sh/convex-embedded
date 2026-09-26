@@ -40,6 +40,14 @@ export interface WorkerStorage {
   wasm?: WasmSource;
   /** The artifact's module, when the worker started compiling it before this runtime loaded. */
   program?: Promise<Program>;
+  /** The store's files, when the worker started acquiring them before this runtime loaded. */
+  cell?: WorkerCell;
+}
+
+/** A store's OPFS root and the acquisition of its files, `undefined` for a store in memory. */
+export interface WorkerCell {
+  readonly opfs: Opfs;
+  readonly acquired: Promise<void> | undefined;
 }
 
 export interface WorkerOptions extends WorkerStorage, WorkerBundle {}
@@ -48,6 +56,7 @@ export interface WorkerOptions extends WorkerStorage, WorkerBundle {}
 export interface WorkerPreload {
   readonly embedded: Promise<typeof import("virtual:convex-embedded")>;
   readonly program: Promise<Program>;
+  readonly cell: WorkerCell;
 }
 
 /** The page side of the worker: where spans, connection frames, and settlements go. */
@@ -123,6 +132,7 @@ export class Worker {
           span: (span) => post({ op: "span", span }),
         },
         program: preload.program,
+        cell: preload.cell,
         storagePath: request.storagePath,
         temporaryStoragePath: `:memory:${request.storagePath}`,
         remote: request.remote !== undefined,
@@ -222,17 +232,18 @@ export class Worker {
         attributes: { kind: "slow-open", waited_ms: getTimerTime() - openStartedAt },
       });
     }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
-    const opfs = new Opfs(phase);
+    const opfs = options.cell?.opfs ?? new Opfs();
+    opfs.debug = phase;
     let store: Store<WasmStore> | undefined;
     let artifact: WasmArtifact | undefined;
     try {
       let storagePath = options.storagePath;
-      const program = await (options.program ?? Program.open(options.wasm, phase));
-      const { metadata } = program;
+      const program = options.program ?? Program.open(options.wasm, phase);
       if (!storagePath.startsWith(":memory:")) {
         phase("worker:opfs:cell:start");
         try {
-          await opfs.database(storagePath, metadata.files);
+          await (options.cell?.acquired ??
+            program.then(({ metadata }) => opfs.database(storagePath, metadata.files)));
         } catch (error) {
           if (options.temporaryStoragePath === undefined || storageFault(error) !== "unavailable") {
             throw error;
@@ -245,7 +256,7 @@ export class Worker {
       const wasm = await WasmArtifact.open(options.wasm, {
         debug: phase,
         opfs,
-        program,
+        program: await program,
       });
       artifact = wasm;
       phase("worker:store:open:start");
@@ -265,8 +276,8 @@ export class Worker {
         throw new Error("Candidate setup graph identity does not match the worker runtime.");
       }
       const runner = await new Setup<LocalRunner>(opened, {
-        runner: async ({ schema: runnerSchema, mode, remote }) => {
-          const candidateRunner = new LocalRunner(bundle.modules, opened, runnerSchema, {
+        runner: async ({ schema: runnerSchema, mode, remote }) =>
+          new LocalRunner(bundle.modules, opened, runnerSchema, {
             deferNotify: (run: () => void) => {
               setTimeout(run, 0);
             },
@@ -276,10 +287,7 @@ export class Worker {
             mode,
             remote,
             trace,
-          });
-          await candidateRunner.local.ready;
-          return candidateRunner;
-        },
+          }),
         progress: () => progress({ name: "store-setup" }),
         remote: options.remote === true,
         schema: bundle.storeSchema,

@@ -154,6 +154,10 @@ export class WorkerRunner implements EmbeddedRunner {
   private readonly settlements = new Signal(false);
   private readonly watches = new Map<number, Watch>();
   private readonly listeners = new Map<BrowserEvent, () => void>();
+  /** The worker started at construction, until the first generation takes it. */
+  private started: EmbeddedWorker | undefined;
+  /** The artifact compiled from construction on; `undefined` once a compile failed. */
+  private readonly compiled: Promise<Program | undefined> | undefined;
   /**
    * An offline hint is damped: browsers report `offline` while a connection still works, so the
    * hint holds until the device reports online, a probe sees it online, or a release timer ends.
@@ -178,10 +182,16 @@ export class WorkerRunner implements EmbeddedRunner {
         type: "module",
       });
     },
-    // The owner page compiles the artifact while its worker's script loads, off the worker's
-    // thread, and hands the module over in the init; `null` leaves the worker to compile it.
-    private readonly compile: (() => Promise<Program>) | null = () => Program.open(),
+    // The page compiles the artifact while its worker's script loads, off the worker's thread,
+    // and an owner hands the module over after its init; `null` leaves the worker to compile it.
+    compile: (() => Promise<Program>) | null = () => Program.open(),
   ) {
+    // Both start with the client, so an open finds its worker loaded and its module compiled;
+    // neither touches origin storage. A worker that cannot start is reported by `open`.
+    try {
+      this.started = source();
+    } catch {}
+    this.compiled = compile?.().catch(() => undefined);
     this.requestTimeoutMs = init.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.initTimeoutMs = init.initTimeoutMs ?? init.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     const suspend = () => this.suspend();
@@ -439,6 +449,8 @@ export class WorkerRunner implements EmbeddedRunner {
     this.undamp();
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
+    this.started?.terminate?.();
+    this.started = undefined;
     const link = this.link;
     if (!link) return;
     let graceful = false;
@@ -468,7 +480,8 @@ export class WorkerRunner implements EmbeddedRunner {
   private spawn(): Link {
     const { runtime: identity, setup } = this;
     if (identity === undefined) throw new Error("ConvexEmbeddedClient has not been opened.");
-    const worker = this.source();
+    const worker = this.started ?? this.source();
+    this.started = undefined;
     const runnerId = randomId("runner");
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
@@ -502,10 +515,7 @@ export class WorkerRunner implements EmbeddedRunner {
     const { init, auth } = this;
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
-      const program =
-        storageOwner && this.compile !== null
-          ? await this.compile().catch(() => undefined)
-          : undefined;
+      const compiling = storageOwner ? this.compiled : undefined;
       const answered = this.request(
         link,
         {
@@ -524,19 +534,12 @@ export class WorkerRunner implements EmbeddedRunner {
           setup,
           storagePath: browserStoragePath(identity.storageId),
           storageOwner,
-          ...(program === undefined
-            ? {}
-            : {
-                program: {
-                  metadata: program.metadata,
-                  module: program.module,
-                  streamed: program.streamed,
-                },
-              }),
+          ...(compiling === undefined ? {} : { compiling: true }),
         },
         { timeoutMs: this.initTimeoutMs },
       );
       link.posted.resolve();
+      if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
       const localConfigured = await answered;
       this.local.configured = localConfigured === true;
       if (this.observed) this.observe(link);
@@ -601,6 +604,25 @@ export class WorkerRunner implements EmbeddedRunner {
         link.claim.reject(error);
         this.fail(link, asError(error));
       });
+  }
+
+  /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
+  private hand(link: Link, program: Program | undefined): void {
+    if (link.ended) return;
+    link.worker.postMessage({
+      id: this.nextId++,
+      op: "program",
+      runnerId: link.runnerId,
+      ...(program === undefined
+        ? {}
+        : {
+            program: {
+              metadata: program.metadata,
+              module: program.module,
+              streamed: program.streamed,
+            },
+          }),
+    });
   }
 
   /** Tells the worker once that this page now owns storage. */

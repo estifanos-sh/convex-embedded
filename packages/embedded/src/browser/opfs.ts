@@ -70,7 +70,8 @@ export class Opfs {
   private deadline: number | undefined;
 
   constructor(
-    private readonly debug?: OpfsDebug,
+    /** Where a degraded acquisition is reported; the runtime that takes this root sets it. */
+    public debug?: OpfsDebug,
     private readonly root: OpfsRoot = navigatorRoot,
   ) {}
 

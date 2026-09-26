@@ -4,11 +4,13 @@ import { BundleIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
   type InitRequest,
+  type ProgramImage,
   type RuntimeIdentity,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
 import type { Worker } from "../runtime";
+import { Opfs } from "../opfs";
 import { Program } from "../program";
 import { Leader, type RunnerState } from "./leader";
 import { Peer } from "./peer";
@@ -41,6 +43,7 @@ export interface Channels {
 export type OpenRuntime = (
   request: InitRequest,
   post: (response: WorkerResponse) => void,
+  program: Promise<ProgramImage | undefined>,
 ) => Promise<Worker>;
 
 type State =
@@ -77,6 +80,8 @@ export class Coordinator {
   private readonly desired = new Map<number, WatchOpen>();
   private readonly ready = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
+  /** The module the owner page compiled, once its `program` frame arrives. */
+  private readonly program = Promise.withResolvers<ProgramImage | undefined>();
   /** Settles once this worker holds its own lock, which its followers watch for its death. */
   private leased: Promise<void> | undefined;
   private highest: Term | undefined;
@@ -180,6 +185,8 @@ export class Coordinator {
         return;
       case "init":
         return this.refuse(request.id, "Convex embedded worker is already initialized.");
+      case "program":
+        return this.program.resolve(request.program);
     }
     if (this.closing)
       return this.refuse(request.id, "ConvexEmbeddedClient has already been closed.");
@@ -441,7 +448,7 @@ export class Coordinator {
     // for the lock its followers watch.
     const [lease, opened] = await Promise.allSettled([
       this.leased,
-      this.runtime(this.init, (response) => this.post(response)),
+      this.runtime(this.init, (response) => this.post(response), this.program.promise),
     ]);
     if (lease.status === "rejected") {
       if (opened.status === "fulfilled") await opened.value.close().catch(() => undefined);
@@ -455,6 +462,9 @@ export class Coordinator {
       if (fence === undefined) {
         throw new Error("Browser storage returned a non-canonical durable leader fence.");
       }
+      // The local modules finish loading behind the fence's durable write; the page is answered
+      // only once they have, so a module that fails to load still fails the open.
+      await runtime.runner.local.ready;
       const term: Term = { fence, leaderId: this.workerId };
       const adopted = this.adopt(term);
       if (adopted === "stale" || adopted === "conflict") {
@@ -601,22 +611,36 @@ export class Coordinator {
   }
 }
 
+/**
+ * The storage runtime over the bundled application. Everything it needs starts at once: the
+ * runtime and application chunks, the module (the page's, or one compiled here), and the store's
+ * files, whose names the artifact's sidecar lists.
+ */
 async function openBundledRuntime(
   request: InitRequest,
   post: (response: WorkerResponse) => void,
+  handed: Promise<ProgramImage | undefined>,
 ): Promise<Worker> {
-  const handed = request.program;
   const program =
-    handed === undefined
-      ? Program.open()
-      : Promise.resolve(new Program(handed.module, handed.streamed, handed.metadata));
+    request.compiling === true
+      ? handed.then((image) =>
+          image === undefined
+            ? Program.open()
+            : new Program(image.module, image.streamed, image.metadata),
+        )
+      : Program.open();
   program.catch(() => undefined);
+  const opfs = new Opfs();
+  const acquired = request.storagePath.startsWith(":memory:")
+    ? undefined
+    : Program.metadata().then(({ files }) => opfs.database(request.storagePath, files));
+  acquired?.catch(() => undefined);
   // Convex refuses to run functions on a page unless this flag is set on its window.
   Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
   const embedded = import("virtual:convex-embedded");
   embedded.catch(() => undefined);
   const { Worker } = await import("../runtime");
-  return Worker.init(request, post, { embedded, program });
+  return Worker.init(request, post, { embedded, program, cell: { opfs, acquired } });
 }
 
 function requiredLockManager(): LockManagerLike {

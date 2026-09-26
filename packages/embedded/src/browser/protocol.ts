@@ -69,9 +69,12 @@ export interface InitRequest {
   setup?: { graphHash: string; reference: string };
   storagePath: string;
   storageOwner?: boolean;
-  /** The artifact's module the owner page compiled while its worker started. */
-  program?: Pick<Program, "metadata" | "module" | "streamed">;
+  /** The owner page compiles the artifact's module and posts it in a `program` frame after this. */
+  compiling?: boolean;
 }
+
+/** The artifact's module an owner page compiled, handed over once it is ready. */
+export type ProgramImage = Pick<Program, "metadata" | "module" | "streamed">;
 
 /**
  * What the page sends the worker. A port method crosses as one `call` under its own path; the
@@ -102,6 +105,8 @@ export type WorkerRequest =
       token?: string | null;
     }
   | { id: number; op: "owner"; runnerId: string }
+  /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
+  | { id: number; op: "program"; program?: ProgramImage; runnerId: string }
   | { id: number; op: "close"; runnerId: string };
 
 export type WorkerResponse =

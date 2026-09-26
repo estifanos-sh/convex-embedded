@@ -324,7 +324,7 @@ describe("browser runtime startup", () => {
     }
   });
 
-  test("rejects a setup from another graph before creating a worker", async () => {
+  test("rejects a setup from another graph before starting a worker generation", async () => {
     const local = defineLocal(defineEmbeddedSchema({}));
     const stale = local.internalAction({
       args: {},
@@ -343,9 +343,11 @@ describe("browser runtime startup", () => {
       },
     });
     const client = new BrowserClient({}, bundle, undefined);
+    // The client starts its worker when constructed; a refused setup starts no generation on it.
+    expect(workers).toBe(1);
     try {
       await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
-      expect(workers).toBe(0);
+      expect(workers).toBe(1);
     } finally {
       await client.close();
       if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
@@ -353,7 +355,7 @@ describe("browser runtime startup", () => {
     }
   });
 
-  test("rejects an unknown same-graph setup reference before creating a worker", async () => {
+  test("rejects an unknown same-graph setup reference before starting a worker generation", async () => {
     const local = defineLocal(defineEmbeddedSchema({}));
     const missing = local.internalAction({
       args: {},
@@ -372,9 +374,11 @@ describe("browser runtime startup", () => {
       },
     });
     const client = new BrowserClient({}, bundle, { "local/registered": async () => ({}) });
+    // The client starts its worker when constructed; a refused setup starts no generation on it.
+    expect(workers).toBe(1);
     try {
       await expect(client.open(missing)).rejects.toThrow("not registered");
-      expect(workers).toBe(0);
+      expect(workers).toBe(1);
     } finally {
       await client.close();
       if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
