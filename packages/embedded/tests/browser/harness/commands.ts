@@ -491,17 +491,23 @@ export const browserCommands = {
     const expected = new Set<string>();
     for (const page of pages) observePageFailures(page, failures);
     try {
-      await Promise.all(
-        pages.map((page) =>
-          installEmbeddedPage(page, pageUrl, browserUrl, channel, {
-            clearStorageId: true,
-          }),
+      await within(
+        Promise.all(
+          pages.map((page) =>
+            installEmbeddedPage(page, pageUrl, browserUrl, channel, {
+              clearStorageId: true,
+            }),
+          ),
         ),
+        "three pages to install",
       );
-      await Promise.all(
-        pages.map((page, index) => sendPageMessage(page, `initial-${index}`, expected)),
+      await within(
+        Promise.all(
+          pages.map((page, index) => sendPageMessage(page, `initial-${index}`, expected)),
+        ),
+        "each page's first write",
       );
-      await waitForPageBodies(pages, expected);
+      await within(waitForPageBodies(pages, expected), "every page to see the first writes");
 
       void pages[0]
         .evaluate(async () => {
@@ -509,24 +515,33 @@ export const browserCommands = {
           await state.writeDocument("closing-page");
         })
         .catch(() => undefined);
-      await pages[0].close();
+      await within(pages[0].close(), "the first page to close");
       closed.add(pages[0]);
 
       const active = [pages[1], pages[2]];
       for (let index = 0; index < 12; index += 1) {
-        await sendPageMessage(active[index % active.length], `stress-${index}`, expected);
+        await within(
+          sendPageMessage(active[index % active.length], `stress-${index}`, expected),
+          `stress write ${index}`,
+        );
         if (index === 5) {
-          await active[1].reload();
-          await installEmbeddedPage(active[1], pageUrl, browserUrl, channel);
+          await within(active[1].reload(), "the reloaded page to navigate");
+          await within(
+            installEmbeddedPage(active[1], pageUrl, browserUrl, channel),
+            "the reloaded page to install",
+          );
         }
-        await waitForPageBodies(active, expected);
+        await within(waitForPageBodies(active, expected), `stress bodies ${index}`);
       }
 
       const fresh = await context.context.newPage();
       pages.push(fresh);
       observePageFailures(fresh, failures);
-      await installEmbeddedPage(fresh, pageUrl, browserUrl, channel);
-      await waitForPageBodies([fresh], expected);
+      await within(
+        installEmbeddedPage(fresh, pageUrl, browserUrl, channel),
+        "the fresh page to install",
+      );
+      await within(waitForPageBodies([fresh], expected), "the fresh page to catch up");
       await assertNoPageFailures(
         pages.filter((page) => !closed.has(page)),
         failures,
@@ -550,31 +565,55 @@ export const browserCommands = {
     for (const page of pages) observePageFailures(page, failures);
     const expected = new Set<string>();
     try {
-      await installEmbeddedPage(pageA, pageUrl, browserUrl, channel, {
-        initialQuery: false,
-      });
-      await installEmbeddedPage(pageB, pageUrl, browserUrl, channel, {
-        initialQuery: false,
-      });
-      await sendPageMessage(pageA, "watch-only-seed", expected);
-      await waitForPageBodies([pageA, pageB], expected);
+      await within(
+        installEmbeddedPage(pageA, pageUrl, browserUrl, channel, {
+          initialQuery: false,
+        }),
+        "watch-only step 1: installEmbeddedPage",
+      );
+      await within(
+        installEmbeddedPage(pageB, pageUrl, browserUrl, channel, {
+          initialQuery: false,
+        }),
+        "watch-only step 2: installEmbeddedPage",
+      );
+      await within(
+        sendPageMessage(pageA, "watch-only-seed", expected),
+        "watch-only step 3: sendPageMessage",
+      );
+      await within(
+        waitForPageBodies([pageA, pageB], expected),
+        "watch-only step 4: waitForPageBodies",
+      );
 
-      await installEmbeddedPage(pageC, pageUrl, browserUrl, channel, {
-        initialQuery: false,
-      });
-      await waitForPageBodies([pageC], expected);
+      await within(
+        installEmbeddedPage(pageC, pageUrl, browserUrl, channel, {
+          initialQuery: false,
+        }),
+        "watch-only step 5: installEmbeddedPage",
+      );
+      await within(waitForPageBodies([pageC], expected), "watch-only step 6: waitForPageBodies");
 
-      await pageC.reload();
-      await installEmbeddedPage(pageC, pageUrl, browserUrl, channel, {
-        initialQuery: false,
-      });
-      await waitForPageBodies([pageC], expected);
+      await within(pageC.reload(), "watch-only step 7: pageC.reload");
+      await within(
+        installEmbeddedPage(pageC, pageUrl, browserUrl, channel, {
+          initialQuery: false,
+        }),
+        "watch-only step 8: installEmbeddedPage",
+      );
+      await within(waitForPageBodies([pageC], expected), "watch-only step 9: waitForPageBodies");
 
-      await pageA.reload();
-      await installEmbeddedPage(pageA, pageUrl, browserUrl, channel, {
-        initialQuery: false,
-      });
-      await waitForPageBodies([pageA, pageB, pageC], expected);
+      await within(pageA.reload(), "watch-only step 10: pageA.reload");
+      await within(
+        installEmbeddedPage(pageA, pageUrl, browserUrl, channel, {
+          initialQuery: false,
+        }),
+        "watch-only step 11: installEmbeddedPage",
+      );
+      await within(
+        waitForPageBodies([pageA, pageB, pageC], expected),
+        "watch-only step 12: waitForPageBodies",
+      );
       await assertNoPageFailures(pages, failures);
     } finally {
       await Promise.all(pages.map((page) => page.close().catch(() => undefined)));

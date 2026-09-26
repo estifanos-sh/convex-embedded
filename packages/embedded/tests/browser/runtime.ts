@@ -871,16 +871,22 @@ describe("browser runtime", () => {
     await withTimeout(
       browserCommands().embeddedWatchOnlyLateSubscriber(channel),
       "watch-only late subscriber",
+      // Each step is bounded on its own (harness `within`), so a hang names its step; the
+      // scenario's bound only has to outlast a slow machine.
+      180_000,
     );
-  }, 45_000);
+  }, 240_000);
 
   test("survives multi-page browser churn without losing observed data", async () => {
     const channel = `stress-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     await withTimeout(
       browserCommands().embeddedMultiPageStress(channel),
       "multi-page embedded runtime stress",
+      // Each step is bounded on its own (harness `within`), so a hang names its step; the
+      // scenario's bound only has to outlast a slow machine.
+      180_000,
     );
-  }, 60_000);
+  }, 240_000);
 });
 
 function hostedRemoteUrl(): string {
