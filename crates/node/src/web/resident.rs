@@ -159,11 +159,15 @@ impl binding::Remote for Web {
         std::future::ready(self.start(options))
     }
 
+    /// The client stays reachable while it closes: closing waits on the deployment's answer to
+    /// what it pushed, whose frames reach the actor only through the ingress `resident` finds.
     fn remote_close(&self) -> impl Future<Output = Result<(), Failure>> + Send {
-        let remote = self.take();
+        let remote = self.resident().ok();
         async move {
             if let Some(remote) = remote {
-                remote.close().await?;
+                let closed = remote.close().await;
+                self.take();
+                closed?;
             }
             Ok(())
         }

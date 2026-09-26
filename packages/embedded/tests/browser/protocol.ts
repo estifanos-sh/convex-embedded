@@ -32,6 +32,7 @@ hosted(
     expect(result.onlineHintMs).toBeLessThan(2_000);
     expect(result.conflictStartingMs).toBeLessThan(2_000);
     expect(result.conflictConnectedMs).toBeGreaterThanOrEqual(result.conflictStartingMs);
+    expect(result.conflictConnectedMs).toBeLessThan(5_000);
     expect(result.conflictAuthorityMs).toBeGreaterThanOrEqual(result.conflictConnectedMs);
     expect(result.conflictIdleMs).toBeGreaterThanOrEqual(result.conflictAuthorityMs);
     expect(result.offlineStatuses).toContain("offline");
