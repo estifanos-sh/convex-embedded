@@ -2,6 +2,7 @@ from enum import StrEnum
 import json
 from pathlib import Path
 import re
+import shutil
 from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
@@ -252,7 +253,15 @@ class Bench(Command):
         with Dist.open(workspace).write(self.shell, "vp pack") as writing:
             writing.run(workspace.vp, "pack", cwd=workspace.package)
         build = Build(workspace, self.shell, self.output)
-        build.wasm(names=names)
+        artifact = build.wasm(names=names)
+        if names:
+            # The names build lands outside `dist`, so a traced run would otherwise profile
+            # whatever module `dist` last held, without its names.
+            with Dist.open(workspace).write(self.shell, "the names wasm"):
+                served = workspace.package / "dist/wasm"
+                served.mkdir(parents=True, exist_ok=True)
+                for name in ("index.wasm", "memory.json"):
+                    shutil.copyfile(artifact.parent / name, served / name)
         if "lsm-engine" in flags.get("EMBEDDED_LINEAR_SUBJECTS", self.LINEAR_SUBJECTS):
             build.lsm()
         for variable in ("EMBEDDED_LINEAR_OUT", "EMBEDDED_LINEAR_TRACE"):
