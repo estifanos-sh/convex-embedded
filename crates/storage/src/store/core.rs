@@ -370,6 +370,7 @@ impl Txn<'_> {
         }
         *self.store().replica_id.lock() = None;
         self.store().reset_commit_seq_cache(0);
+        self.store().remote_state_cache.lock().clear();
         self.driver.clear_statements();
         Ok(())
     }
@@ -521,7 +522,7 @@ impl Txn<'_> {
     /// Drop what a rolled-back transaction primed: the subscription state cache, and the fields
     /// it cached at versions that never became durable.
     pub(super) fn rolled_back(&self) {
-        self.remote_subscription_state_cache_clear();
+        self.store().remote_state_cache.lock().clear();
         let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
         let mut cache = self.store().hydrated_field_cache.lock();
         for key in staged {

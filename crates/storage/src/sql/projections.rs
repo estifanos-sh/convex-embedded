@@ -64,8 +64,9 @@ pub(crate) const WRITE_MEMBERSHIP: &str = "\
 REPLACE INTO \"__embedded_memberships\" (\"identity_key\", \"subscription\", \"table_name\", \
 \"server_document_id\", \"range_lower\", \"range_upper\", \"range_order\") VALUES (?, ?, ?, \
 ?, ?, ?, ?)";
-pub(crate) const DELETE_SUBSCRIPTION_MEMBERSHIP: &str =
-    "DELETE FROM \"__embedded_memberships\" WHERE \"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const DELETE_MEMBERSHIP: &str = "\
+DELETE FROM \"__embedded_memberships\" WHERE \"identity_key\" = ? AND \"subscription\" = ? AND \
+\"table_name\" = ? AND \"server_document_id\" = ?";
 pub(crate) const MEMBERSHIP_HAS_ROW: &str = "\
 SELECT 1 FROM \"__embedded_memberships\" INDEXED BY ix__embedded_memberships__row WHERE \
 \"identity_key\" = ? AND \"table_name\" = ? AND \"server_document_id\" = ?";

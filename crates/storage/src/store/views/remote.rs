@@ -111,7 +111,7 @@ impl Subscription<'_> {
                     committed: Vec::new(),
                     reroots: Vec::new(),
                 };
-                let projection_deleted = txn.membership_snapshot_write(
+                let (projection_deleted, _) = txn.membership_snapshot_write(
                     subscription,
                     &[],
                     &ResultDisclosure::default(),

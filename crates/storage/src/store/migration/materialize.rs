@@ -643,6 +643,7 @@ impl Txn<'_> {
             ],
         )?;
         self.remote_subscription_state_cache_invalidate(json_str(value, "subscription")?);
+        self.membership_cache_clear();
         Ok(())
     }
 

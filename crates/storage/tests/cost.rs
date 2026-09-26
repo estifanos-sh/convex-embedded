@@ -7,8 +7,12 @@ mod support;
 mod batch;
 #[path = "cost/bounds.rs"]
 mod bounds;
+#[path = "cost/membership.rs"]
+mod membership;
 #[path = "cost/memory.rs"]
 mod memory;
+#[path = "cost/open.rs"]
+mod open;
 #[path = "cost/paged.rs"]
 mod paged;
 #[path = "cost/pull.rs"]

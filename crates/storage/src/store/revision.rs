@@ -196,7 +196,11 @@ impl Txn<'_> {
         };
         self.driver
             .execute(sql::projections::DELETE_PROJECTION_ROW, params())?;
-        self.remote_subscription_state_cache_clear();
+        // A page detaches a row's server id on every write in case a document is keyed by it;
+        // only a head that was there changes a subscription digest.
+        if self.driver.changes() > 0 {
+            self.remote_subscription_state_cache_clear();
+        }
         Ok(())
     }
 

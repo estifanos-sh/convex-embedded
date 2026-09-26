@@ -132,6 +132,7 @@ impl Identity<'_> {
                     txn.driver
                         .execute(sql, vec![text_value(txn.identity_key)])?;
                 }
+                txn.membership_cache_clear();
                 txn.origin_payload_orphan_delete()?;
                 txn.commit_seq_high_delete()?;
                 txn.write_replica_for_identity(&identity_key, replica_id)?;

@@ -1287,3 +1287,75 @@ fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
     assert_eq!(rows(&store)[0]["_id"], proposed);
     assert_eq!(authored_lineage(&store, proposed).unwrap(), [0x1c; 32]);
 }
+
+/// A page is diffed against the membership the store keeps resident. One refused after its
+/// membership was written (a member it discloses nothing for) rolls that membership back with
+/// the rest of the page, so the next page still writes the member entering, and a later page
+/// still deletes the member leaving; the durable membership matches after a reopen.
+#[test]
+fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
+    const OTHER: &str = "j575pnjjhzf95ze91djp5v26b188xrec";
+    let path = storage::testkit::Scratch::path("membership_refused_diff.db");
+    let store = reopen(&path);
+    let subscription = "issues:list:{}";
+    let listed = |store: &EmbeddedStore| {
+        store
+            .remote()
+            .member()
+            .list(subscription)
+            .unwrap()
+            .into_iter()
+            .map(|member| member.server_document_id)
+            .collect::<Vec<_>>()
+    };
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            subscription,
+            vec![member(SERVER_ID)],
+            vec![projection(SERVER_ID, "first", 1.0, 1)],
+            "list:1",
+            1,
+        ))
+        .unwrap();
+    let refused = store.remote().page().write(&snapshot(
+        subscription,
+        vec![member(SERVER_ID), member(OTHER)],
+        Vec::new(),
+        "list:2",
+        2,
+    ));
+    assert!(
+        matches!(refused, Err(StorageError::Desync { .. })),
+        "a member the page discloses nothing for is refused: {refused:?}"
+    );
+    assert_eq!(listed(&store), vec![SERVER_ID.to_owned()]);
+
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            subscription,
+            vec![member(SERVER_ID), member(OTHER)],
+            vec![projection(OTHER, "second", 1.0, 3)],
+            "list:3",
+            3,
+        ))
+        .unwrap();
+    assert_eq!(listed(&store), vec![SERVER_ID.to_owned(), OTHER.to_owned()]);
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            subscription,
+            vec![member(OTHER)],
+            Vec::new(),
+            "list:4",
+            4,
+        ))
+        .unwrap();
+    assert_eq!(listed(&store), vec![OTHER.to_owned()]);
+    drop(store);
+    assert_eq!(listed(&reopen(&path)), vec![OTHER.to_owned()]);
+}

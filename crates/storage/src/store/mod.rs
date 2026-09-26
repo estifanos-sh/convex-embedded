@@ -220,6 +220,16 @@ impl SubscriptionStateDigest {
     }
 }
 
+/// What the store keeps resident of one subscription, by generation, identity and subscription:
+/// its state digest, and its membership as committed, so a page diffs its members against it and
+/// writes what changed without reading the whole membership back. A change to a projection head
+/// drops the digest and keeps the membership; a rolled-back transaction drops both.
+#[derive(Default)]
+struct SubscriptionState {
+    digest: Option<SubscriptionStateDigest>,
+    members: Option<Arc<FxHashSet<RemoteMember>>>,
+}
+
 /// The server-confirmed state a visible local edit was made on.
 struct LocalEditBase {
     root_id: Option<String>,
@@ -244,7 +254,7 @@ pub struct EmbeddedStore {
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, MutationCall>>,
-    remote_state_cache: Guarded<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
+    remote_state_cache: Guarded<FxHashMap<(i64, String, String), SubscriptionState>>,
     hydrated_field_cache: Guarded<crate::field::HydratedFieldCache<MergeField>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in

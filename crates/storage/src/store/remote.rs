@@ -8,9 +8,11 @@ use super::{
     Ident, LocalEditBase, MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping,
     RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
-    RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    RowHead, Sha256, StorageError, SubscriptionState, SubscriptionStateDigest, TableDef, Txn,
+    Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use std::sync::Arc;
+
 use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
 use base64::Engine as _;
@@ -1350,6 +1352,9 @@ impl Txn<'_> {
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
+    /// Writes a subscription's membership as `members`, deleting and writing only the members
+    /// that left or entered, against the committed membership the store keeps resident. Answers
+    /// the members that entered, and deletes the projections of rows no result keeps.
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
@@ -1357,59 +1362,49 @@ impl Txn<'_> {
         disclosure: &ResultDisclosure<'_>,
         now_ms: i64,
         projection: &mut AuthoritativeApplyResult,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<(usize, Vec<RemoteMember>), StorageError> {
         let ResultDisclosure {
             retained,
             released,
             replacing_result_key,
         } = disclosure;
-        let mut previous = FxHashSet::default();
-        self.driver.run_rows(
-            sql::projections::READ_MEMBERSHIP,
-            vec![text_value(self.identity_key), text_value(subscription)],
-            |row| {
-                previous.insert(RemoteMember {
-                    table: row.text(0)?,
-                    server_document_id: row.text(1)?,
-                });
-                Ok(())
-            },
-        )?;
-
         let current = members.iter().cloned().collect::<FxHashSet<_>>();
         if current.len() != members.len() {
             return Err(StorageError::Unsatisfiable(
                 "remote pull membership contains a duplicate row".to_owned(),
             ));
         }
-        let mut current = current.into_iter().collect::<Vec<_>>();
-        current.sort_by(|left, right| {
-            (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
-        });
-        for member in &current {
+        let previous = self.membership_read(subscription)?;
+        let mut entered = current
+            .iter()
+            .filter(|member| !previous.contains(*member))
+            .cloned()
+            .collect::<Vec<_>>();
+        entered.sort();
+        for member in &entered {
             self.store().def(&member.table)?;
         }
-        if previous.len() == current.len()
-            && previous.iter().all(|member| {
-                current
-                    .binary_search_by(|candidate| {
-                        (&candidate.table, &candidate.server_document_id)
-                            .cmp(&(&member.table, &member.server_document_id))
-                    })
-                    .is_ok()
-            })
-            && released.is_empty()
-        {
-            return Ok(0);
+        let mut exited = previous
+            .iter()
+            .filter(|member| !current.contains(*member))
+            .cloned()
+            .collect::<Vec<_>>();
+        exited.sort();
+        if entered.is_empty() && exited.is_empty() && released.is_empty() {
+            return Ok((0, entered));
         }
 
-        self.remote_subscription_state_cache_invalidate(subscription);
-
-        self.driver.execute(
-            sql::projections::DELETE_SUBSCRIPTION_MEMBERSHIP,
-            vec![text_value(self.identity_key), text_value(subscription)],
-        )?;
-        for member in &previous {
+        self.remote_subscription_state_digest_move(subscription, &entered, &exited)?;
+        for member in &exited {
+            self.driver.execute(
+                sql::projections::DELETE_MEMBERSHIP,
+                vec![
+                    text_value(self.identity_key),
+                    text_value(subscription),
+                    text_value(&member.table),
+                    text_value(&member.server_document_id),
+                ],
+            )?;
             self.origin_delete(
                 OriginKind::RemoteMembership,
                 &origin_key(&[
@@ -1419,7 +1414,7 @@ impl Txn<'_> {
                 ]),
             )?;
         }
-        for chunk in current.chunks(256) {
+        for chunk in entered.chunks(256) {
             let mut params = Vec::with_capacity(chunk.len() * 4);
             for member in chunk {
                 params.extend([
@@ -1432,14 +1427,14 @@ impl Txn<'_> {
             self.driver
                 .execute(&sql::projections::write_memberships(chunk.len()), params)?;
         }
-        self.origin_remote_memberships_write(subscription, &current)?;
+        self.origin_remote_memberships_write(subscription, &entered)?;
+        let current = Arc::new(current);
+        self.subscription_state_write(self.membership_cache_key(subscription), &mut |state| {
+            state.members = Some(Arc::clone(&current));
+        });
 
         let mut projection_deleted = 0;
-        let current = current.into_iter().collect::<FxHashSet<_>>();
-        let mut exited = previous
-            .difference(&current)
-            .cloned()
-            .collect::<FxHashSet<_>>();
+        let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
         exited.extend(released.iter().cloned());
         let result_edges = if exited.is_empty() {
             FxHashSet::default()
@@ -1457,7 +1452,67 @@ impl Txn<'_> {
                 projection_deleted += 1;
             }
         }
-        Ok(projection_deleted)
+        Ok((projection_deleted, entered))
+    }
+
+    fn membership_cache_key(&self, subscription: &str) -> (i64, String, String) {
+        (
+            self.driver.generation(),
+            self.identity_key.read(),
+            subscription.to_owned(),
+        )
+    }
+
+    /// A subscription's committed membership: resident once read, read whole the first time.
+    fn membership_read(
+        &self,
+        subscription: &str,
+    ) -> Result<Arc<FxHashSet<RemoteMember>>, StorageError> {
+        let key = self.membership_cache_key(subscription);
+        if let Some(members) = self
+            .store()
+            .remote_state_cache
+            .lock()
+            .get(&key)
+            .and_then(|state| state.members.as_ref())
+        {
+            return Ok(Arc::clone(members));
+        }
+        let mut members = FxHashSet::default();
+        self.driver.run_rows(
+            sql::projections::READ_MEMBERSHIP,
+            vec![text_value(self.identity_key), text_value(subscription)],
+            |row| {
+                members.insert(RemoteMember {
+                    table: row.text(0)?,
+                    server_document_id: row.text(1)?,
+                });
+                Ok(())
+            },
+        )?;
+        let members = Arc::new(members);
+        self.subscription_state_write(key, &mut |state| state.members = Some(Arc::clone(&members)));
+        Ok(members)
+    }
+
+    fn subscription_state_write(
+        &self,
+        key: (i64, String, String),
+        write: &mut dyn FnMut(&mut SubscriptionState),
+    ) {
+        let mut cache = self.store().remote_state_cache.lock();
+        if let Some(state) = cache.get_mut(&key) {
+            write(state);
+        } else {
+            let mut state = SubscriptionState::default();
+            write(&mut state);
+            cache.insert(key, state);
+        }
+    }
+
+    /// Forgets every resident membership, after a write that changed memberships wholesale.
+    pub(super) fn membership_cache_clear(&self) {
+        self.store().remote_state_cache.lock().clear();
     }
 
     pub(super) fn membership_row_has_edge(
@@ -1492,7 +1547,7 @@ impl Txn<'_> {
             .remote_state_cache
             .lock()
             .get(&cache_key)
-            .copied()
+            .and_then(|state| state.digest)
         {
             return Ok(cached.finish());
         }
@@ -1512,25 +1567,71 @@ impl Txn<'_> {
             members,
             &format!("remote subscription {subscription}"),
         )?;
-        self.store()
+        self.subscription_state_write(cache_key, &mut |state| state.digest = Some(digest));
+        Ok(digest.finish())
+    }
+
+    /// Moves a resident subscription digest by the members that entered and left, each by its
+    /// projection head, before the membership changes: the digest is an xor, so a member leaves
+    /// it as it entered. A member with no single head leaves the digest to be derived again.
+    fn remote_subscription_state_digest_move(
+        &self,
+        subscription: &str,
+        entered: &[RemoteMember],
+        exited: &[RemoteMember],
+    ) -> Result<(), StorageError> {
+        let key = (
+            self.driver.generation(),
+            self.identity_key.read(),
+            subscription.to_owned(),
+        );
+        let Some(mut digest) = self
+            .store()
             .remote_state_cache
             .lock()
-            .insert(cache_key, digest);
-        Ok(digest.finish())
+            .get_mut(&key)
+            .and_then(|state| state.digest.take())
+        else {
+            return Ok(());
+        };
+        let owner = format!("remote subscription {subscription}");
+        let mut moved = SubscriptionStateDigest::default();
+        for member in entered.iter().chain(exited) {
+            let held = self.remote_table_projection_digest_write(
+                &member.table,
+                std::slice::from_ref(member),
+                &owner,
+                &mut moved,
+            );
+            if matches!(held, Err(StorageError::IncompatibleStore(_))) {
+                return Ok(());
+            }
+            held?;
+        }
+        for (target, source) in digest.xor.iter_mut().zip(moved.xor) {
+            *target ^= source;
+        }
+        digest.count = (digest.count + entered.len() as u64).saturating_sub(exited.len() as u64);
+        self.subscription_state_write(key, &mut |state| state.digest = Some(digest));
+        Ok(())
     }
 
     pub(super) fn remote_subscription_state_cache_invalidate(&self, subscription: &str) {
         let generation = self.driver.generation();
         let identity = self.identity_key.read();
-        self.store().remote_state_cache.lock().remove(&(
+        if let Some(state) = self.store().remote_state_cache.lock().get_mut(&(
             generation,
             identity,
             subscription.to_owned(),
-        ));
+        )) {
+            state.digest = None;
+        }
     }
 
     pub(super) fn remote_subscription_state_cache_clear(&self) {
-        self.store().remote_state_cache.lock().clear();
+        for state in self.store().remote_state_cache.lock().values_mut() {
+            state.digest = None;
+        }
     }
 
     pub(super) fn remote_result_projection_hash(
@@ -1788,14 +1889,14 @@ impl Txn<'_> {
                 ..ResultDisclosure::default()
             },
         };
-        let projection_deleted = self.membership_snapshot_write(
+        let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
             &pull.members,
             &disclosure,
             pull.received_time,
             &mut projection,
         )?;
-        self.remote_page_disclosure_verify(pull)?;
+        self.remote_page_disclosure_verify(pull, &entered)?;
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
         for blob in &pull.blobs {
@@ -1838,15 +1939,17 @@ impl Txn<'_> {
         })
     }
 
-    // Every disclosed row must have a live mapping, a projection head, and either a document or
-    // a pending local edit. One prepared point seek per check, not an `IN` list per page: see
-    // `remote_table_projection_digest_write`.
+    // Every row the page discloses anew must have a live mapping, a projection head, and either a
+    // document or a pending local edit: the members that entered and the rows the page carries. A
+    // member that stayed was checked when it entered, and a row a membership names keeps its
+    // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
+    // list per page: see `remote_table_projection_digest_write`.
     pub(super) fn remote_page_disclosure_verify(
         &self,
         pull: &RemotePageWrite,
+        entered: &[RemoteMember],
     ) -> Result<(), StorageError> {
-        let disclosed = pull
-            .members
+        let disclosed = entered
             .iter()
             .map(|member| (&member.table, &member.server_document_id))
             .chain(
@@ -2118,7 +2221,10 @@ impl Txn<'_> {
             let next_hash = remote_member_projection_hash(state);
             let mut cache = self.store().remote_state_cache.lock();
             for subscription in subscriptions {
-                if let Some(digest) = cache.get_mut(&(generation, identity.clone(), subscription)) {
+                if let Some(digest) = cache
+                    .get_mut(&(generation, identity.clone(), subscription))
+                    .and_then(|state| state.digest.as_mut())
+                {
                     if let Some(previous_hash) = previous_hash.as_ref() {
                         digest.write(previous_hash);
                     }
