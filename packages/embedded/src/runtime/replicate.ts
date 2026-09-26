@@ -90,6 +90,9 @@ export class Replication {
   tick(tick: RemoteTick): void {
     if (this.state === "stopped") return;
     describe(this.runner.trace, tick, () => this.settle(tick));
+    // A transport that just reconnected has proven the deployment reachable, so a backoff earned
+    // while it was unreachable no longer applies.
+    if (tick.reconnected) this.wake(true);
   }
 
   /** Stops the loop; resolves once the turn in flight, if any, has settled. */

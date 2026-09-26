@@ -917,6 +917,36 @@ describe("the remote replication loop", () => {
     }
   });
 
+  test("a transport that reconnects ends the pull backoff and pulls at once", async () => {
+    vi.useFakeTimers();
+    let pulls = 0;
+    const remote = new FakeRemote({
+      pull: async () => {
+        pulls += 1;
+        if (pulls === 1) throw new Error("websocket is not connected");
+        return tick({ pullAttempted: 0 });
+      },
+      scope: { write: async () => undefined },
+    });
+    const control = new Replication(
+      remote,
+      loopRunner(),
+      async () => undefined,
+      () => undefined,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(1);
+
+      control.tick(tick({ connected: true, pullAttempted: 0, reconnected: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(2);
+    } finally {
+      control.stop();
+      vi.useRealTimers();
+    }
+  });
+
   test("a failed local-progress turn retains the upload claim for an immediate retry", async () => {
     const pulls: boolean[] = [];
     const remote = new FakeRemote({

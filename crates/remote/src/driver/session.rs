@@ -94,6 +94,9 @@ pub struct Session {
     /// duplicate, but a disconnected actor that re-armed on every command would leave one host
     /// timer behind per command in a storm.
     pub reconnect_wake_armed: bool,
+    /// When a foreground wait may next retry a lost connection: a refused connect is retried at
+    /// the idle actor's reconnect pace, never once per receive.
+    reconnect_at: u64,
     pub last_close_reason: String,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
@@ -126,6 +129,7 @@ impl Session {
             connected: false,
             connection_count: 0,
             reconnect_wake_armed: false,
+            reconnect_at: 0,
             last_close_reason: "InitialConnect".to_owned(),
             results_ts: None,
             mutation_ts: HashMap::new(),
@@ -346,10 +350,19 @@ impl Session {
         deadline: u64,
         operation: &'static str,
     ) -> RemoteResult<RemoteTick> {
+        let now = self.clock.monotonic_ms();
         let remaining = deadline
-            .checked_sub(self.clock.monotonic_ms())
+            .checked_sub(now)
             .filter(|remaining| *remaining > 0)
             .ok_or(RemoteError::Timeout(operation))?;
+        if !self.connected && now >= self.reconnect_at {
+            let mut tick = RemoteTick::default();
+            let reason = self.last_close_reason.clone();
+            self.reconnect_into(&mut tick, reason).await?;
+            if tick.reconnected {
+                return Ok(tick);
+            }
+        }
         let timeout = self
             .config
             .timing
@@ -435,6 +448,10 @@ impl Session {
         self.connected = false;
         self.connection_count = self.connection_count.saturating_add(1);
         self.last_close_reason = reason;
+        self.reconnect_at = self
+            .clock
+            .monotonic_ms()
+            .saturating_add(u64::try_from(super::RECONNECT_RETRY_DELAY.as_millis()).unwrap_or(0));
         if let Err(error) = self.connect_transport().await {
             if error.is_transient() {
                 return Ok(false);

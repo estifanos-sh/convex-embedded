@@ -64,6 +64,8 @@ mod manifest;
 mod merge;
 #[path = "driver/push.rs"]
 mod push;
+#[path = "driver/reconnect.rs"]
+mod reconnect;
 #[path = "driver/replay.rs"]
 mod replay;
 #[path = "driver/result.rs"]
