@@ -102,28 +102,28 @@ export class Opfs {
   async open(path: string): Promise<SyncAccessHandle> {
     const opened = this.byPath.get(path);
     if (opened !== undefined) return opened.sync;
-    const root = await this.root();
-    const file = await root.getFileHandle(path, { create: true });
-    if (typeof file.createSyncAccessHandle !== "function") {
-      throw new Error(
-        "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
-      );
-    }
-    this.deadline ??= getTimerTime() + ACCESS_HANDLE_RETRY_BUDGET_MS;
-    const sync = await this.acquire(file, this.deadline);
-    this.nextHandle += 1;
-    this.byPath.set(path, { handle: this.nextHandle, sync });
-    this.byHandle.set(this.nextHandle, sync);
-    return sync;
+    return this.hold(path, await this.sync(path));
   }
 
-  /** Opens every file the artifact's store keeps beside `path`, or holds none of them. */
+  /**
+   * Opens every file the artifact's store keeps beside `path`, or holds none of them. The files
+   * are acquired at once and numbered in `suffixes` order once every one is held.
+   */
   async database(path: string, suffixes: readonly string[]): Promise<void> {
-    try {
-      for (const suffix of suffixes) await this.open(`${path}${suffix}`);
-    } catch (error) {
+    const paths = suffixes.map((suffix) => `${path}${suffix}`).filter((at) => !this.byPath.has(at));
+    const acquired = await Promise.allSettled(
+      paths.map(async (at) => ({ path: at, sync: await this.sync(at) })),
+    );
+    const failure = acquired.find((result) => result.status === "rejected");
+    if (failure !== undefined) {
+      for (const result of acquired) {
+        if (result.status === "fulfilled") closeQuietly(result.value.sync);
+      }
       this.close();
-      throw error;
+      throw failure.reason;
+    }
+    for (const result of acquired) {
+      if (result.status === "fulfilled") this.hold(result.value.path, result.value.sync);
     }
   }
 
@@ -132,11 +132,7 @@ export class Opfs {
   }
 
   close(): void {
-    for (const sync of this.byHandle.values()) {
-      try {
-        sync.close();
-      } catch {}
-    }
+    for (const sync of this.byHandle.values()) closeQuietly(sync);
     this.byPath.clear();
     this.byHandle.clear();
     this.deadline = undefined;
@@ -184,6 +180,25 @@ export class Opfs {
       opfs_remove_file: () => -1,
       opfs_size: () => -1,
     };
+  }
+
+  private async sync(path: string): Promise<SyncAccessHandle> {
+    const root = await this.root();
+    const file = await root.getFileHandle(path, { create: true });
+    if (typeof file.createSyncAccessHandle !== "function") {
+      throw new Error(
+        "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
+      );
+    }
+    this.deadline ??= getTimerTime() + ACCESS_HANDLE_RETRY_BUDGET_MS;
+    return await this.acquire(file, this.deadline);
+  }
+
+  private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
+    this.nextHandle += 1;
+    this.byPath.set(path, { handle: this.nextHandle, sync });
+    this.byHandle.set(this.nextHandle, sync);
+    return sync;
   }
 
   private release(handle: number): number {
@@ -281,6 +296,12 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
     if (RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
     return file.createSyncAccessHandle();
   }
+}
+
+function closeQuietly(sync: SyncAccessHandle): void {
+  try {
+    sync.close();
+  } catch {}
 }
 
 function guarded<A extends number[]>(call: (...args: A) => number): (...args: A) => number {

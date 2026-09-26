@@ -78,6 +78,44 @@ describe("OPFS ownership", () => {
     expect(opfs.file("documents.db")).toBeUndefined();
   });
 
+  test("acquires a store's files at once and numbers them in set order", async () => {
+    const suffixes = ["", "-1", "-2", "-3"];
+    const waiting: (() => void)[] = [];
+    let inFlight = 0;
+    let widest = 0;
+    const opfs = new Opfs(undefined, async () => ({
+      getFileHandle: async () => ({
+        createSyncAccessHandle: async () => {
+          inFlight += 1;
+          widest = Math.max(widest, inFlight);
+          await new Promise<void>((resolve) => waiting.push(resolve));
+          inFlight -= 1;
+          return accessHandle().handle;
+        },
+      }),
+    }));
+
+    const opened = opfs.database("documents.db", suffixes);
+    while (inFlight > 0 || widest === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const release of waiting.splice(0).reverse()) release();
+    }
+    await opened;
+
+    expect(widest).toBe(suffixes.length);
+    const encoder = new TextEncoder();
+    const handles = suffixes.map((suffix) => {
+      const bytes = encoder.encode(`documents.db${suffix}`);
+      const get = opfs.imports({ buffer: bytes.buffer }).opfs_get_file as (
+        ptr: number,
+        len: number,
+      ) => number;
+      return get(0, bytes.length);
+    });
+    expect(handles).toEqual([1, 2, 3, 4]);
+    opfs.close();
+  });
+
   test("deletes browser files without opening sync access handles on the page", async () => {
     const removed: string[] = [];
     const opfs = new Opfs(undefined, async () => ({
