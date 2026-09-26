@@ -1242,16 +1242,14 @@ mod tests {
                 .unwrap_or_default()
         );
         let log = || -> u64 {
-            std::fs::read_dir(path.parent().expect("scratch directory"))
-                .map(|entries| {
-                    entries
-                        .filter_map(Result::ok)
-                        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&name))
-                        .filter_map(|entry| entry.metadata().ok())
-                        .map(|meta| meta.len())
-                        .sum()
-                })
-                .unwrap_or(0)
+            std::fs::read_dir(path.parent().expect("scratch directory")).map_or(0, |entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(&name))
+                    .filter_map(|entry| entry.metadata().ok())
+                    .map(|meta| meta.len())
+                    .sum()
+            })
         };
         let before = log();
         assert!(before > 0, "the commits should have grown the WAL");
