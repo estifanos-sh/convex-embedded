@@ -714,6 +714,40 @@ describe("connection invariants", () => {
     }
   });
 
+  /**
+   * A `local/` function runs on the device or nowhere: the runtime routes every such name to its
+   * device registry. Asking the runner where it runs would be one more round trip to a worker
+   * before the first call of each, so the client does not.
+   */
+  test("a local query or mutation runs without asking the runner where it runs", async () => {
+    let routes = 0;
+    const runner = new FakeRunner({
+      local: { configured: true },
+      identity: { read: async () => undefined, write: async () => undefined },
+      route: async () => {
+        routes += 1;
+        return { execution: "local", placement: "local" };
+      },
+      query: async () => "rows",
+      mutation: async () => "saved",
+      trace: new FakeTrace({ subscribe: () => () => undefined }),
+    });
+    const client = prebuiltClient(runner);
+    try {
+      const list = makeFunctionReference<"query">("local/issues:list");
+      const save = makeFunctionReference<"mutation">("local/issues:save");
+      await expect(client.query(list, {})).resolves.toBe("rows");
+      await expect(client.mutation(save, {})).resolves.toBe("saved");
+      expect(routes).toBe(0);
+      await expect(client.query(makeFunctionReference<"query">("issues:list"), {})).resolves.toBe(
+        "rows",
+      );
+      expect(routes).toBe(1);
+    } finally {
+      await client.close();
+    }
+  });
+
   test("an upload is one client.upload span carrying its size and storage id", async () => {
     let uploads = 0;
     const runner = new FakeRunner({

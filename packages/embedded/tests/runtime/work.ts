@@ -8,7 +8,7 @@ import * as validate from "../../src/runtime/validate";
 import { Value } from "../../src/runtime/value";
 import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
 import type { NativeStore } from "../../src/storage/native";
-import type { Store } from "../../src/storage/store";
+import { Store } from "../../src/storage/store";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 
@@ -139,16 +139,24 @@ afterEach(async () => {
   for (const store of opened.splice(0)) await store.close();
 });
 
-async function runner(): Promise<{ runner: LocalRunner; calls: Calls }> {
-  const store = await openNativeStore(nativeModule().Store, temporaryPath("work"));
+/** A runner whose store calls are counted, and beneath them the binding calls that cross into the artifact. */
+async function runner(): Promise<{
+  runner: LocalRunner;
+  store: Store;
+  calls: Calls;
+  crossings: Calls;
+}> {
+  const native = await openNativeStore(nativeModule().Store, temporaryPath("work"));
+  opened.push(native);
+  const crossings = new Calls();
+  const store = new Store(crossings.wrap(native.binding));
   await store.setup(schema.runtime);
-  opened.push(store);
   const calls = new Calls();
   const counted = new LocalRunner({}, calls.wrap(store), schema.runtime, {
     localModules: { "local/issues": () => Promise.resolve(issues) },
   });
   await counted.local.ready;
-  return { runner: counted, calls };
+  return { runner: counted, store, calls, crossings };
 }
 
 /** What the page sends with a local mutation: its crossing id and, from an older page, a push call. */
@@ -219,16 +227,19 @@ describe("the work a local mutation does", () => {
 });
 
 /**
- * A query's reads cross into the store once each: a get is one document read and an index read
- * one page read, with no version, manifest or device-field read for a table that has none of
- * them, and its result is checked without walking the rows the store handed it.
+ * A query's reads reach the store once each: a get is one document read and an index read one
+ * page read, with no version, manifest or device-field read for a table that has none of them.
+ * The reads a handler issues together cross into the artifact as one batch, and its result is
+ * checked without walking the rows the store handed it.
  */
 describe("the work a local query does", () => {
-  test("a detail read makes one store call per row or page it reads, and walks no row", async () => {
-    const { runner: counted, calls } = await runner();
+  test("a detail read crosses into the artifact once per round of reads, and walks no row", async () => {
+    const { runner: counted, store, calls, crossings } = await runner();
     const inserted = await counted.mutation(issues.insert, { rows: rows(10) }, crossing(0));
     const ids = Array.isArray(inserted) ? inserted : [];
+    store.clearReadCacheForBench();
     calls.counts.clear();
+    crossings.counts.clear();
     const walked = vi.spyOn(String.prototype, "isWellFormed");
     let result: unknown;
     try {
@@ -240,6 +251,8 @@ describe("the work a local query does", () => {
     // The scheduler's lease belongs to the insert before the query, not to the read.
     const reads = [...calls.counts].filter(([path]) => !path.startsWith("schedule."));
     expect(Object.fromEntries(reads)).toEqual({ "doc.read": 4, "doc.page.read": 1 });
+    const crossed = [...crossings.counts].filter(([path]) => !path.startsWith("schedule."));
+    expect(Object.fromEntries(crossed)).toEqual({ "doc.batch.read": 2 });
     const rowStrings = walked.mock.contexts.filter((text) => /^issue \d+$/.test(String(text)));
     expect(rowStrings).toEqual([]);
   });

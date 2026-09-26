@@ -132,6 +132,7 @@ export class Writer {
    * so the prefix stays canonical.
    */
   str(value: string): void {
+    if (value.length < 0x80 && this.ascii(value)) return;
     const most = value.length * 3;
     const width = Writer.width(most);
     // The prefix is written after the text; reserving what its varint reserves keeps that write
@@ -143,6 +144,25 @@ export class Writer {
     if (needed < width) this.buffer.copyWithin(this.at + needed, start, start + written);
     this.varint(written);
     this.at += written;
+  }
+
+  /**
+   * Short ASCII text written byte for byte behind its one-byte length, as most names and ids are:
+   * a call into the encoder costs more than the copy. Anything else is left for `str`.
+   */
+  private ascii(value: string): boolean {
+    const length = value.length;
+    this.reserve(length + 1);
+    const buffer = this.buffer;
+    const start = this.at + 1;
+    for (let index = 0; index < length; index++) {
+      const code = value.charCodeAt(index);
+      if (code >= 0x80) return false;
+      buffer[start + index] = code;
+    }
+    buffer[this.at] = length;
+    this.at = start + length;
+    return true;
   }
 
   private static width(value: number): number {

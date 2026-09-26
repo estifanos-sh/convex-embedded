@@ -2,7 +2,7 @@ import { Value, type Frozen } from "../runtime/value";
 import type { Change } from "../runtime/change";
 import { fieldValue } from "../schema/field";
 import { PageIndex } from "./pages";
-import type { CountSpec, DocPage, ReadSpec, StoreSchema, StoredDoc } from "./types";
+import type { ColValue, CountSpec, DocPage, ReadSpec, StoreSchema, StoredDoc } from "./types";
 import { Window } from "./window";
 
 type ReadCacheKind = "count" | "doc" | "page";
@@ -34,12 +34,6 @@ interface CacheSlot {
   key: string;
   kind: ReadCacheKind;
   table: string;
-}
-
-function cacheKey(value: unknown): string {
-  return JSON.stringify(value, (_key, child) =>
-    typeof child === "bigint" ? { $integer: child.toString() } : child,
-  );
 }
 
 /** What a store keeps beside its entries to find them by more than their key. */
@@ -132,11 +126,14 @@ export class ReadCache {
   }
 
   pageSlot(spec: ReadSpec): CacheSlot {
-    return this.slot("page", spec.table, cacheKey(spec));
+    let key = ReadCache.scan(spec) + (spec.order === "asc" ? "a" : "d");
+    key += ReadCache.value(spec.pageSize) + ReadCache.value(spec.cursor);
+    key += ReadCache.values(spec.resumeAfterKey) + ReadCache.values(spec.merge);
+    return this.slot("page", spec.table, key);
   }
 
   countSlot(spec: CountSpec): CacheSlot {
-    return this.slot("count", spec.table, cacheKey(spec));
+    return this.slot("count", spec.table, ReadCache.scan(spec));
   }
 
   readDoc(slot: CacheSlot): CacheLookup<StoredDoc | undefined> {
@@ -229,6 +226,47 @@ export class ReadCache {
       spec.pageSize !== undefined && page.docs.length >= spec.pageSize && page.cursor !== null,
       page.docs.at(-1),
     );
+  }
+
+  /**
+   * The table, index and bounds of a read as a key. Every part is tagged and self-delimiting, so
+   * two reads share a key only when each part is the same.
+   */
+  private static scan(spec: CountSpec): string {
+    let key = ReadCache.value(spec.table) + ReadCache.value(spec.index);
+    if (spec.bounds === undefined) return `${key}u`;
+    key += `b${spec.bounds.length};`;
+    for (const bound of spec.bounds) {
+      if (bound.kind === "eq") key += `=${ReadCache.value(bound.value)}`;
+      else {
+        key += `<${ReadCache.value(bound.lower)}${ReadCache.value(bound.lowerInclusive)}`;
+        key += `>${ReadCache.value(bound.upper)}${ReadCache.value(bound.upperInclusive)}`;
+      }
+    }
+    return key;
+  }
+
+  private static values(values: readonly ColValue[] | undefined): string {
+    if (values === undefined) return "u";
+    let key = `l${values.length};`;
+    for (const value of values) key += ReadCache.value(value);
+    return key;
+  }
+
+  private static value(value: ColValue): string {
+    switch (typeof value) {
+      case "string":
+        return `s${value.length};${value}`;
+      case "number":
+        return Object.is(value, -0) ? "n-0;" : `n${value};`;
+      case "bigint":
+        return `i${value};`;
+      case "boolean":
+        return value ? "t" : "f";
+      case "undefined":
+        return "u";
+    }
+    return value === null ? "z" : "p";
   }
 
   private slot(kind: ReadCacheKind, table: string, key: string): CacheSlot {

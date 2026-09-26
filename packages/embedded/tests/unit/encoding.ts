@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { commitTsPlaceholder } from "../../src/runtime/value";
 import { Reader } from "../../src/storage/reader";
@@ -101,4 +101,42 @@ test("nesting past the depth limit is refused on both sides", () => {
   let deep: unknown = null;
   for (let level = 0; level <= Tag.MAX_DEPTH; level++) deep = [deep];
   expect(() => encode(deep)).toThrow("depth limit");
+});
+
+/**
+ * Every call carries names and ids: short ASCII text is written without a call into the encoder,
+ * byte for byte what the encoder writes, and text that is not ASCII or not short still is.
+ */
+test("short ASCII text is written without the encoder, as the encoder would write it", () => {
+  const encodeInto = vi.spyOn(TextEncoder.prototype, "encodeInto");
+  try {
+    const out = new Writer(1);
+    for (const text of [
+      "",
+      "issues",
+      "issueLabels|0123456789abcdef0123456789abcdef",
+      "x".repeat(127),
+    ])
+      out.str(text);
+    expect(encodeInto).not.toHaveBeenCalled();
+    const bytes = out.finish();
+    const input = new Reader(bytes);
+    expect([input.str(), input.str(), input.str(), input.str()]).toEqual([
+      "",
+      "issues",
+      "issueLabels|0123456789abcdef0123456789abcdef",
+      "x".repeat(127),
+    ]);
+    input.finish();
+    for (const text of ["x".repeat(128), "caf\u00e9", "a\u{10000}b", "\u007f"]) {
+      const written = new Writer(1);
+      written.str(text);
+      const expected = new TextEncoder().encode(text);
+      const read = new Reader(written.finish());
+      expect(read.bytes()).toEqual(expected);
+      read.finish();
+    }
+  } finally {
+    encodeInto.mockRestore();
+  }
 });

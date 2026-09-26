@@ -38,6 +38,8 @@ export class WasmInstance {
   private handler: ((request: Uint8Array) => Promise<Uint8Array>) | undefined;
   private readonly waiting = new Map<number, (reply: Uint8Array) => void>();
   private scheduled = false;
+  /** A view of linear memory, replaced once the memory grows past it. */
+  private heap = new Uint8Array(0);
   /** Bytes copied across the boundary, both ways: the work counter its cost gate reads. */
   copied = 0;
 
@@ -85,7 +87,7 @@ export class WasmInstance {
   /** A block in linear memory holding `bytes`, handed to the call that takes it. */
   put(bytes: Uint8Array): number {
     const block = this.exports.binding_alloc(bytes.length);
-    new Uint8Array(this.memory.buffer, block, bytes.length).set(bytes);
+    this.view(block + bytes.length).set(bytes, block);
     this.copied += bytes.length;
     return block;
   }
@@ -93,11 +95,25 @@ export class WasmInstance {
   /** The reply block at `block`, copied out and released; `undefined` for none. */
   take(block: number): Uint8Array | undefined {
     if (block === 0) return undefined;
-    const length = new DataView(this.memory.buffer).getUint32(block, true);
-    const reply = new Uint8Array(this.memory.buffer, block + 4, length).slice();
+    let heap = this.view(block + 4);
+    const length =
+      (heap[block] | (heap[block + 1] << 8) | (heap[block + 2] << 16) | (heap[block + 3] << 24)) >>>
+      0;
+    heap = this.view(block + 4 + length);
+    const reply = heap.slice(block + 4, block + 4 + length);
     this.copied += length;
     this.exports.binding_release(block);
     return reply;
+  }
+
+  /**
+   * Linear memory through `end`. Reading `memory.buffer` costs a call into the engine each time,
+   * so the view is kept until the memory grows past it: a shared memory's old buffer stays valid
+   * at its old length, and an unshared one's detaches to length 0.
+   */
+  private view(end: number): Uint8Array {
+    if (end > this.heap.length) this.heap = new Uint8Array(this.memory.buffer);
+    return this.heap;
   }
 
   /** The reply a call left at `block`, awaited through the host queue when it is pending. */

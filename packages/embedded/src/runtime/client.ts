@@ -11,6 +11,7 @@ import type {
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
+import { LOCAL_FUNCTION_PREFIX } from "./registry";
 import { LocalRunner, type Runner, type RunnerRoute } from "./runner";
 import {
   LOCAL_UNCONFIGURED_ERROR,
@@ -201,6 +202,7 @@ interface ClientState {
 type FunctionKind = "query" | "mutation" | "action";
 type LocalFunction = PublicLocalQuery | PublicLocalMutation | LocalSetupAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
+const DEVICE_ROUTE: LocalRoute = Object.freeze({ execution: "local", placement: "local" });
 type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
 
 /**
@@ -1063,6 +1065,8 @@ export class EmbeddedClient {
     args: Record<string, unknown>,
     kind: FunctionKind,
   ): Promise<Exclude<RunnerRoute, { execution: "blocked" }>> {
+    // The runtime routes every `local/` name to the device registry, which runs it or refuses it.
+    if (kind !== "action" && name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
     const key = `${kind}:${name}`;
     const cached = this.localRoutes.get(key);
     if (cached) return cached;

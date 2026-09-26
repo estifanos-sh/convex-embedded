@@ -1,4 +1,3 @@
-import { base64 } from "../lib/base64";
 import { extractColEntries } from "../runtime/doc";
 import { encodeColKey } from "./keys";
 import { pendingColumn } from "./types";
@@ -71,7 +70,7 @@ export class Window {
     private readonly lastDoc: StoredDoc | undefined,
   ) {
     const [first] = bounds;
-    this.point = first?.kind === "eq" ? base64(encoded(first.value)) : undefined;
+    this.point = first?.kind === "eq" ? Window.text(encoded(first.value)) : undefined;
   }
 
   /** The window of a page read by `index` within `bounds`, or `undefined` when none can be proven. */
@@ -116,7 +115,14 @@ export class Window {
   /** The encoded first column of `doc`, comparable with `point`; `undefined` when unknown. */
   head(doc: StoredDoc): string | undefined {
     const first = this.key(doc, 1)?.[0];
-    return first === undefined ? undefined : base64(first);
+    return first === undefined ? undefined : Window.text(first);
+  }
+
+  /** Encoded bytes as a string of one code unit each: a map key, never shown or decoded. */
+  private static text(bytes: Uint8Array): string {
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return text;
   }
 
   /** Whether `doc`, a row the page does not hold, provably cannot appear in it. */

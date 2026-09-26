@@ -2174,11 +2174,15 @@ describe("native storage details", () => {
       order: "asc" as const,
     };
     const racing = store.doc.page.read(spec);
+    // Reads cross into the binding batched, once the turn that issued them ends.
+    await Promise.resolve();
     await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
     releasePage!(rowPage([{ _id: "a", _creationTime: 1, status: "open", title: "stale" }]));
     expect((await racing).docs[0]?.title).toBe("stale");
 
     const settled = store.doc.page.read(spec);
+    // Reads cross into the binding batched, once the turn that issued them ends.
+    await Promise.resolve();
     releasePage!(rowPage([{ _id: "a", _creationTime: 1, status: "open", title: "fresh" }]));
     expect(pageReads).toBe(2);
     expect((await settled).docs[0]?.title).toBe("fresh");
@@ -2451,6 +2455,8 @@ describe("native storage details", () => {
     const first = await store.doc.page.read(retained);
 
     const inflight = store.doc.page.read(racing);
+    // Reads cross into the binding batched, once the turn that issued them ends.
+    await Promise.resolve();
     await store.commit({
       deletes: [],
       docWrites: [ranked("r9", 9, 9)],
@@ -2462,6 +2468,8 @@ describe("native storage details", () => {
     // The retained page survived the commit; the answer that raced it did not become an entry.
     expect(await store.doc.page.read(retained)).toBe(first);
     const settled = store.doc.page.read(racing);
+    // Reads cross into the binding batched, once the turn that issued them ends.
+    await Promise.resolve();
     release(freshPage);
     expect((await settled).docs[0]?.label).toBe("fresh");
     expect(pageReads).toBe(3);

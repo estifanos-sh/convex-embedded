@@ -1,6 +1,7 @@
 import { Change } from "../runtime/change";
 import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
+import { Batch } from "./batch";
 import type { StorageBackend, StoreBinding } from "./binding";
 import { ReadCache, type ReadCacheStats } from "./cache";
 import type {
@@ -21,6 +22,7 @@ import { pendingColumn } from "./types";
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StorageBackend {
   private readonly readCache = new ReadCache();
+  private readonly batch: Batch;
   private remoteStoreChanged: (() => void) | undefined;
   readonly capabilities = { hasExactBounds: true };
 
@@ -29,6 +31,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   readonly remote: StoreBinding["remote"];
 
   constructor(readonly binding: B) {
+    this.batch = new Batch(binding.doc);
     this.identity = {
       read: () => binding.identity.read(),
       write: async (identityKey) => {
@@ -44,7 +47,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
         const slot = this.readCache.docSlot(table, id);
         const cached = this.readCache.readDoc(slot);
         if (cached.found) return cached.value;
-        return this.readCache.writeDoc(slot, await binding.doc.read(table, id));
+        return this.readCache.writeDoc(slot, await this.batch.doc(table, id));
       },
       batch: binding.doc.batch,
       version: binding.doc.version,
@@ -53,7 +56,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
           const slot = this.readCache.pageSlot(spec);
           const cached = this.readCache.readPage(slot);
           if (cached) return cached;
-          return this.readCache.writePage(slot, await binding.doc.page.read(spec), spec);
+          return this.readCache.writePage(slot, await this.batch.page(spec), spec);
         },
       },
       count: {
