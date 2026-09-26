@@ -145,11 +145,25 @@ fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
 
         assert!(driver.subscriptions.writes.active.is_none());
         assert!(
-            driver.subscriptions.active[0].last_failed_result.is_none(),
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .last_failed_result
+                .is_none(),
             "an uncertain commit is recovery-required, never a permanently refused page"
         );
         assert!(
-            driver.subscriptions.active[0].last_result.is_none(),
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .last_result
+                .is_none(),
             "an uncertain commit is not an acknowledged applied page"
         );
         assert!(

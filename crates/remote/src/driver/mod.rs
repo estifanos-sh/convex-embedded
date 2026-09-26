@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future as _,
     task::Poll,
     time::Duration,
@@ -300,17 +300,11 @@ impl RemoteDriver {
             }
         }
         if self.scope_written {
-            let desired = self
-                .subscriptions
-                .scope
-                .subscriptions
-                .iter()
-                .map(remote_subscription_key)
-                .collect::<RemoteResult<BTreeSet<_>>>()?;
+            let desired = &self.subscriptions.scope;
             self.subscriptions.scope_pending_removals.extend(
                 self.recovery_pending
                     .iter()
-                    .filter(|key| !desired.contains(*key))
+                    .filter(|key| !desired.contains_key(*key))
                     .cloned(),
             );
         }
@@ -582,19 +576,23 @@ impl RemoteDriver {
             .read(|store| Ok(store.remote().pending().read()?))?;
         let mut scope = BTreeSet::new();
         let mut refused = 0;
-        for subscription in &self.subscriptions.scope.subscriptions {
-            let key = remote_subscription_key(subscription)?;
-            let active = self.subscriptions.active(&key);
+        for key in self.subscriptions.scope.keys() {
+            let active = self.subscriptions.active(key);
             if active.is_some_and(|active| active.last_failed_result.is_some()) {
                 refused += 1;
             } else if active.is_none_or(|active| active.last_result.is_none()) {
-                scope.insert(key);
+                scope.insert(key.as_str());
             }
         }
-        scope.extend(self.subscriptions.scope_pending_removals.iter().cloned());
-        scope.extend(self.subscriptions.writes.pending.keys().cloned());
+        scope.extend(
+            self.subscriptions
+                .scope_pending_removals
+                .iter()
+                .map(String::as_str),
+        );
+        scope.extend(self.subscriptions.writes.pending.keys().map(String::as_str));
         if let Some(active) = &self.subscriptions.writes.active {
-            scope.insert(active.subscription.clone());
+            scope.insert(active.subscription.as_str());
         }
         Ok(RemotePending {
             inflight: self.pushes.inflight.len(),
@@ -648,58 +646,54 @@ impl RemoteDriver {
     }
 
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
-        let mut keyed = scope
-            .subscriptions
-            .into_iter()
-            .filter(|subscription| !subscription.pull_fn.is_empty())
-            .map(|subscription| Ok((remote_subscription_key(&subscription)?, subscription)))
-            .collect::<RemoteResult<Vec<_>>>()?;
-        keyed.sort_by(|left, right| left.0.cmp(&right.0));
-        keyed.dedup_by(|left, right| left.0 == right.0);
-        let (keys, subscriptions): (Vec<String>, Vec<_>) = keyed.into_iter().unzip();
-        let scope = RemoteScope { subscriptions };
-        let desired = keys.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        let mut desired = BTreeMap::new();
+        for subscription in scope.subscriptions {
+            if subscription.pull_fn.is_empty() {
+                continue;
+            }
+            desired
+                .entry(remote_subscription_key(&subscription)?)
+                .or_insert(subscription);
+        }
         self.scope_written = true;
         let persisted = self
             .session
             .store
             .read(|store| Ok(store.remote().subscription().list()?))?;
         let persisted_matches = persisted.len() == desired.len()
-            && persisted.iter().all(|key| desired.contains(key.as_str()));
+            && persisted.iter().all(|key| desired.contains_key(key));
         let active = &self.subscriptions.active;
-        let active_matches = active.len() == desired.len()
-            && active
-                .iter()
-                .all(|subscription| desired.contains(subscription.key.as_str()));
-        if self.subscriptions.scope == scope
+        let active_matches =
+            active.len() == desired.len() && active.keys().all(|key| desired.contains_key(key));
+        if self.subscriptions.scope == desired
             && persisted_matches
             && active_matches
             && self
                 .recovery_pending
                 .iter()
-                .all(|key| desired.contains(key.as_str()))
+                .all(|key| desired.contains_key(key))
         {
             return Ok(());
         }
 
         let mut removed = persisted
             .into_iter()
-            .filter(|key| !desired.contains(key.as_str()))
+            .filter(|key| !desired.contains_key(key))
             .collect::<BTreeSet<_>>();
         removed.extend(
             active
-                .iter()
-                .filter(|subscription| !desired.contains(subscription.key.as_str()))
-                .map(|subscription| subscription.key.clone()),
+                .keys()
+                .filter(|key| !desired.contains_key(*key))
+                .cloned(),
         );
         removed.extend(
             self.recovery_pending
                 .iter()
-                .filter(|key| !desired.contains(key.as_str()))
+                .filter(|key| !desired.contains_key(*key))
                 .cloned(),
         );
         self.subscriptions.scope_pending_removals.extend(removed);
-        self.subscriptions.scope = scope;
+        self.subscriptions.scope = desired;
         Ok(())
     }
 

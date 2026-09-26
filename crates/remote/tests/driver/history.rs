@@ -42,15 +42,11 @@ fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         driver
             .subscriptions
             .scope
-            .subscriptions
-            .push(descriptor.clone());
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        });
+            .extend(keyed(vec![descriptor.clone()]));
+        activate(
+            &mut driver.subscriptions.active,
+            live(key.clone(), subscriber_id),
+        );
 
         let tick = driver
             .enqueue_result(FunctionResult::Value(result_a), &key)
@@ -58,7 +54,14 @@ fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
             .unwrap();
         assert_eq!(tick.pull_diagnostics, 0);
         assert!(
-            driver.subscriptions.active[0].last_failed_result.is_none(),
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .last_failed_result
+                .is_none(),
             "a stale retained prefix is a restart signal, not a quarantined manifest"
         );
         let staged = driver
@@ -120,16 +123,11 @@ fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() {
             remote::protocol::pull_function().unwrap().into_udf_path(),
             remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
         );
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        });
+        driver.subscriptions.scope = keyed(vec![subscription]);
+        activate(
+            &mut driver.subscriptions.active,
+            live(key.clone(), subscriber_id),
+        );
 
         let result = FunctionResult::Value(manifest);
 
@@ -146,7 +144,14 @@ fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() {
             "a failed manifest stages no projection and retains prior accepted state",
         );
         assert_eq!(
-            driver.subscriptions.active[0].last_failed_result.as_ref(),
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .last_failed_result
+                .as_ref(),
             Some(&result),
             "the unsatisfiable manifest is quarantined against re-delivery",
         );
@@ -218,16 +223,11 @@ fn a_throwing_subscription_is_held_until_it_returns_a_value() {
             remote::protocol::pull_function().unwrap().into_udf_path(),
             remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
         );
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        });
+        driver.subscriptions.scope = keyed(vec![subscription]);
+        activate(
+            &mut driver.subscriptions.active,
+            live(key.clone(), subscriber_id),
+        );
         let thrown = |request: &str| {
             FunctionResult::ErrorMessage(format!(
                 "[Request ID: {request}] Server Error\nUncaught Error: Document not found."
@@ -353,15 +353,11 @@ fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
         driver
             .subscriptions
             .scope
-            .subscriptions
-            .push(descriptor.clone());
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        });
+            .extend(keyed(vec![descriptor.clone()]));
+        activate(
+            &mut driver.subscriptions.active,
+            live(key.clone(), subscriber_id),
+        );
 
         let tick = driver
             .enqueue_result(

@@ -147,7 +147,12 @@ fn a_plain_only_pull_writes_no_results_row() {
             "a plain-only pull assembles no entry"
         );
 
-        let key = driver.subscriptions.scope.subscriptions[0]
+        let key = driver
+            .subscriptions
+            .scope
+            .values()
+            .next()
+            .unwrap()
             .result_cache_key
             .clone();
         driver.db().remote().page().write(&pull).unwrap();
@@ -174,16 +179,17 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             remote::protocol::pull_function().unwrap().into_udf_path(),
             remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
         );
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        });
+        driver.subscriptions.scope = keyed(vec![subscription]);
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: None,
+                last_failed_result: None,
+                key: key.clone(),
+                subscriber_id,
+                cursor: None,
+            },
+        );
 
         let initial_result = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
@@ -201,12 +207,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             .read("documents", "srv1")
             .unwrap()
             .expect("the first pull materializes the disclosed row");
-        if let Some(active) = driver
-            .subscriptions
-            .active
-            .iter_mut()
-            .find(|active| active.key == key)
-        {
+        if let Some(active) = driver.subscriptions.active.get_mut(&key) {
             active.last_result = Some(FunctionResult::Value(initial_result));
         }
 
@@ -261,9 +262,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
             remote::protocol::pull_function().unwrap().into_udf_path(),
             remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
         );
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
+        driver.subscriptions.scope = keyed(vec![subscription]);
 
         let disclosed = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
@@ -275,13 +274,16 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
         // The device applied this page, then its store was emptied underneath the live driver — a
         // devtools reset, browser storage clearing, OPFS eviction. Convex delivers only transitions,
         // so the driver is never woken to notice its acceptance now describes data nothing holds.
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: Some(FunctionResult::Value(disclosed)),
-            last_failed_result: None,
-            key,
-            subscriber_id,
-            cursor: None,
-        });
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: Some(FunctionResult::Value(disclosed)),
+                last_failed_result: None,
+                key,
+                subscriber_id,
+                cursor: None,
+            },
+        );
 
         let repull = Value::try_from(serde_json::json!({
         "members": [],
@@ -390,7 +392,7 @@ fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state() {
             driver
                 .subscriptions
                 .active
-                .iter()
+                .values()
                 .all(|active| active.last_result.is_none()),
             "recovery drops the in-memory acceptance the reprocess must not consult",
         );
@@ -523,9 +525,7 @@ fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton()
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
         };
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
+        driver.subscriptions.scope = keyed(vec![subscription]);
 
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "srv1" }],
@@ -583,16 +583,17 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
             remote::protocol::pull_function().unwrap().into_udf_path(),
             remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
         );
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![subscription],
-        };
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: Some(FunctionResult::Value(point_get_page("srv1", false))),
-            last_failed_result: None,
-            key,
-            subscriber_id,
-            cursor: None,
-        });
+        driver.subscriptions.scope = keyed(vec![subscription]);
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: Some(FunctionResult::Value(point_get_page("srv1", false))),
+                last_failed_result: None,
+                key,
+                subscriber_id,
+                cursor: None,
+            },
+        );
 
         let pull = assemble_result_pull(&mut driver, point_get_page("srv1", true));
         assert_eq!(pull.members.len(), 1, "the page discloses the point member");

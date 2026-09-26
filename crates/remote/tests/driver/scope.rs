@@ -27,16 +27,17 @@ fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
             remote::protocol::pull_function().unwrap().into_udf_path(),
             old_args,
         );
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: old_key,
-            subscriber_id: old_id,
-            cursor: None,
-        });
-        driver.subscriptions.scope = RemoteScope {
-            subscriptions: vec![old],
-        };
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: None,
+                last_failed_result: None,
+                key: old_key,
+                subscriber_id: old_id,
+                cursor: None,
+            },
+        );
+        driver.subscriptions.scope = keyed(vec![old]);
         driver.session.flush_outbound().await.unwrap();
         trace
             .lock()
@@ -107,10 +108,25 @@ fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sent
             .clear();
-        let retained = driver.subscriptions.active[0].subscriber_id;
+        let retained = driver
+            .subscriptions
+            .active
+            .values()
+            .next()
+            .unwrap()
+            .subscriber_id;
         driver.pushes.replay = driver.pushes.replay.wait_for_remote_write();
         driver.session.flush_outbound().await.unwrap();
-        assert_eq!(driver.subscriptions.active[0].subscriber_id, retained);
+        assert_eq!(
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .subscriber_id,
+            retained
+        );
         assert!(trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -130,13 +146,16 @@ fn reconnect_resends_each_query_and_mutation_once() {
         driver.session.connected = true;
         let path = "issues:read".parse().unwrap();
         let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: "issues".to_owned(),
-            subscriber_id,
-            cursor: None,
-        });
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: None,
+                last_failed_result: None,
+                key: "issues".to_owned(),
+                subscriber_id,
+                cursor: None,
+            },
+        );
         let path = "issues:write".parse().unwrap();
         let _mutation = driver.base().mutation(path, BTreeMap::new());
         driver.session.flush_outbound().await.unwrap();
@@ -157,7 +176,16 @@ fn reconnect_resends_each_query_and_mutation_once() {
         let trace = trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(driver.subscriptions.active[0].subscriber_id, subscriber_id);
+        assert_eq!(
+            driver
+                .subscriptions
+                .active
+                .values()
+                .next()
+                .unwrap()
+                .subscriber_id,
+            subscriber_id
+        );
         assert_eq!(trace.connects, 1);
         assert_eq!(
             trace
@@ -217,13 +245,16 @@ fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         driver.session.connected = true;
         let path = "issues:read".parse().unwrap();
         let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
-        driver.subscriptions.active.push(PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: "issues".to_owned(),
-            subscriber_id,
-            cursor: None,
-        });
+        activate(
+            &mut driver.subscriptions.active,
+            PullSubscription {
+                last_result: None,
+                last_failed_result: None,
+                key: "issues".to_owned(),
+                subscriber_id,
+                cursor: None,
+            },
+        );
         let path = "issues:write".parse().unwrap();
         let _mutation = driver.base().mutation(path, BTreeMap::new());
         driver.session.flush_outbound().await.unwrap();
@@ -400,8 +431,8 @@ fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
             driver
                 .subscriptions
                 .active
-                .iter()
-                .map(|active| active.key.clone())
+                .keys()
+                .cloned()
                 .collect::<Vec<_>>(),
             vec![neighbour_key],
             "only the subscription whose boundary vanished is left unsubscribed",

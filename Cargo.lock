@@ -1403,6 +1403,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "storage",
+ "testkit",
  "thiserror 2.0.18",
  "uuid",
 ]

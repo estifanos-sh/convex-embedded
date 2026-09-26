@@ -42,6 +42,9 @@ use remote::{
 
 use remote::sync::{ConvexError, FunctionResult, Value};
 
+#[global_allocator]
+static HEAP: testkit::Heap = testkit::Heap::new();
+
 #[path = "support/task.rs"]
 mod task;
 
@@ -65,6 +68,8 @@ mod push;
 mod replay;
 #[path = "driver/result.rs"]
 mod result;
+#[path = "driver/scale.rs"]
+mod scale;
 #[path = "driver/scope.rs"]
 mod scope;
 #[path = "driver/store.rs"]
@@ -1169,14 +1174,12 @@ fn result_driver(name: &str) -> TraceDriver {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = test_driver(test_store(name), transport);
-    driver.subscriptions.scope = RemoteScope {
-        subscriptions: vec![RemoteSubscription {
-            pull_fn: "stats:list".to_owned(),
-            pull_args: serde_json::json!({ "owner": "a" }),
-            result_cache_key: "ts-authoritative-stats-key".to_owned(),
-            cursor: None,
-        }],
-    };
+    driver.subscriptions.scope = keyed(vec![RemoteSubscription {
+        pull_fn: "stats:list".to_owned(),
+        pull_args: serde_json::json!({ "owner": "a" }),
+        result_cache_key: "ts-authoritative-stats-key".to_owned(),
+        cursor: None,
+    }]);
     driver
 }
 
@@ -1193,7 +1196,7 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
     let key = remote::driver::testkit::remote_subscription_key(
-        &driver.subscriptions.scope.subscriptions[0],
+        driver.subscriptions.scope.values().next().unwrap(),
     )
     .unwrap();
     let page = remote::pull::PullPage::decode(value.clone()).unwrap();
@@ -1250,16 +1253,17 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
         remote::protocol::pull_function().unwrap().into_udf_path(),
         remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.subscriptions.scope = RemoteScope {
-        subscriptions: vec![subscription],
-    };
-    driver.subscriptions.active.push(PullSubscription {
-        last_result: None,
-        last_failed_result: None,
-        key: key.clone(),
-        subscriber_id,
-        cursor: None,
-    });
+    driver.subscriptions.scope = keyed(vec![subscription]);
+    activate(
+        &mut driver.subscriptions.active,
+        PullSubscription {
+            last_result: None,
+            last_failed_result: None,
+            key: key.clone(),
+            subscriber_id,
+            cursor: None,
+        },
+    );
     (driver, key)
 }
 
@@ -1320,17 +1324,43 @@ fn pull_lane_driver(
         remote::protocol::pull_function().unwrap().into_udf_path(),
         remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.subscriptions.scope = RemoteScope {
-        subscriptions: vec![subscription],
-    };
-    driver.subscriptions.active.push(PullSubscription {
+    driver.subscriptions.scope = keyed(vec![subscription]);
+    activate(
+        &mut driver.subscriptions.active,
+        PullSubscription {
+            last_result: None,
+            last_failed_result: None,
+            key: key.clone(),
+            subscriber_id,
+            cursor: None,
+        },
+    );
+    (driver, key)
+}
+
+/// The pull lane's scope, keyed as a scope write keys it.
+fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubscription> {
+    subscriptions
+        .into_iter()
+        .map(|subscription| {
+            let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
+            (key, subscription)
+        })
+        .collect()
+}
+
+fn live(key: String, subscriber_id: remote::sync::SubscriberId) -> PullSubscription {
+    PullSubscription {
         last_result: None,
         last_failed_result: None,
-        key: key.clone(),
+        key,
         subscriber_id,
         cursor: None,
-    });
-    (driver, key)
+    }
+}
+
+fn activate(active: &mut BTreeMap<String, PullSubscription>, subscription: PullSubscription) {
+    active.insert(subscription.key.clone(), subscription);
 }
 
 fn empty_pull_page() -> Value {

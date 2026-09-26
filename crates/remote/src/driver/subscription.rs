@@ -8,9 +8,8 @@ use storage::{AuthoritativeRow, EmbeddedStore, WIRE_ENDPOINT_PULL};
 use super::{
     dispatch::PushLane,
     history::{History, PreparedMerge},
-    remote_subscription_key,
     session::{function_result_error, Session},
-    RemoteScope, RemoteSubscription, WriteAdmission,
+    RemoteSubscription, WriteAdmission,
 };
 use crate::{
     codec,
@@ -102,9 +101,11 @@ impl WriteQueue {
 
 #[derive(Default)]
 pub struct PullLane {
-    pub scope: RemoteScope,
+    /// The published scope, keyed once by each entry's subscription key when it is written, so no
+    /// lookup re-encodes an entry.
+    pub scope: BTreeMap<String, RemoteSubscription>,
     pub scope_pending_removals: BTreeSet<String>,
-    pub active: Vec<PullSubscription>,
+    pub active: BTreeMap<String, PullSubscription>,
     /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
     /// row the deployment has already evicted, so re-scanning it every tick is 1024 `embedded:pull`
     /// queries that can never converge. Held until the key leaves the scope, which is the only event
@@ -179,13 +180,15 @@ impl PullLane {
     ) -> RemoteResult<(Vec<(String, SubscriberId)>, RemoteTick)> {
         let mut added = Vec::new();
         let mut tick = RemoteTick::default();
-        for subscription in self.scope.subscriptions.clone() {
-            let key = remote_subscription_key(&subscription)?;
-            if self.active.iter().any(|active| active.key == key)
-                || self.cursor_boundary_missing.contains(&key)
-            {
-                continue;
-            }
+        let missing = self
+            .scope
+            .iter()
+            .filter(|(key, _)| {
+                !self.active.contains_key(*key) && !self.cursor_boundary_missing.contains(*key)
+            })
+            .map(|(key, subscription)| (key.clone(), subscription.clone()))
+            .collect::<Vec<_>>();
+        for (key, subscription) in missing {
             let (resolution, resolved) = self
                 .resolve_cursor(session, pushes, &subscription, &key)
                 .await?;
@@ -207,13 +210,16 @@ impl PullLane {
                 }
             }
             added.push((key.clone(), subscriber_id));
-            self.active.push(PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key,
-                subscriber_id,
-                cursor,
-            });
+            self.active.insert(
+                key.clone(),
+                PullSubscription {
+                    last_result: None,
+                    last_failed_result: None,
+                    key,
+                    subscriber_id,
+                    cursor,
+                },
+            );
         }
         Ok((added, tick))
     }
@@ -240,27 +246,17 @@ impl PullLane {
     }
 
     pub fn remove_retired(&mut self, session: &mut Session) -> RemoteResult<()> {
-        let desired = self
-            .scope
-            .subscriptions
-            .iter()
-            .map(remote_subscription_key)
-            .collect::<RemoteResult<BTreeSet<_>>>()?;
+        let scope = &self.scope;
         self.scope_pending_removals
-            .retain(|key| !desired.contains(key));
+            .retain(|key| !scope.contains_key(key));
         self.cursor_boundary_missing
-            .retain(|key| desired.contains(key));
+            .retain(|key| scope.contains_key(key));
         for key in std::mem::take(&mut self.scope_pending_removals) {
             if self.writes.is_active(&key) {
                 self.scope_pending_removals.insert(key);
                 continue;
             }
-            if let Some(index) = self
-                .active
-                .iter()
-                .position(|subscription| subscription.key == key)
-            {
-                let active = self.active.remove(index);
+            if let Some(active) = self.active.remove(&key) {
                 session.base.unsubscribe(active.subscriber_id);
             }
             self.writes.remove(&key);
@@ -351,14 +347,14 @@ impl PullLane {
         pending_keys: &BTreeSet<String>,
     ) -> Vec<(String, FunctionResult)> {
         self.active
-            .iter()
+            .values()
             .filter(|subscription| !pending_keys.contains(&subscription.key))
             .filter_map(|subscription| {
                 session
                     .base
                     .latest_results()
                     .get(&subscription.subscriber_id)
-                    .filter(|result| self.observed_result(&subscription.key) != Some(*result))
+                    .filter(|result| self.observed(subscription) != Some(*result))
                     .cloned()
                     .map(|result| (subscription.key.clone(), result))
             })
@@ -368,18 +364,18 @@ impl PullLane {
     /// True while some hosted result has not yet been planned into a page write.
     #[must_use]
     pub fn has_unobserved_result(&self, session: &Session) -> bool {
-        self.active.iter().any(|subscription| {
+        self.active.values().any(|subscription| {
             session
                 .base
                 .latest_results()
                 .get(&subscription.subscriber_id)
-                .is_some_and(|result| self.observed_result(&subscription.key) != Some(result))
+                .is_some_and(|result| self.observed(subscription) != Some(result))
         })
     }
 
     pub fn clear(&mut self, session: &mut Session) {
         self.history.retire_window(session);
-        for subscription in self.active.drain(..) {
+        for subscription in std::mem::take(&mut self.active).into_values() {
             session.base.unsubscribe(subscription.subscriber_id);
         }
     }
@@ -462,19 +458,16 @@ impl PullLane {
 
     #[must_use]
     pub fn active(&self, key: &str) -> Option<&PullSubscription> {
-        self.active.iter().find(|active| active.key == key)
+        self.active.get(key)
     }
 
     fn active_mut(&mut self, key: &str) -> Option<&mut PullSubscription> {
-        self.active.iter_mut().find(|active| active.key == key)
+        self.active.get_mut(key)
     }
 
     /// The scope entry a subscription key was published from.
     fn descriptor(&self, key: &str) -> Option<&RemoteSubscription> {
-        self.scope
-            .subscriptions
-            .iter()
-            .find(|candidate| remote_subscription_key(candidate).is_ok_and(|found| found == key))
+        self.scope.get(key)
     }
 
     /// The newest hosted result the sync session holds for a subscription.
@@ -487,6 +480,19 @@ impl PullLane {
     /// The result this lane last planned for a subscription: queued, being written, or committed.
     #[must_use]
     pub fn observed_result(&self, subscription: &str) -> Option<&FunctionResult> {
+        self.planned(subscription).or_else(|| {
+            self.active(subscription)
+                .and_then(|active| active.last_result.as_ref())
+        })
+    }
+
+    fn observed<'a>(&'a self, subscription: &'a PullSubscription) -> Option<&'a FunctionResult> {
+        self.planned(&subscription.key)
+            .or(subscription.last_result.as_ref())
+    }
+
+    /// The result queued or being written for a subscription.
+    fn planned(&self, subscription: &str) -> Option<&FunctionResult> {
         self.writes
             .pending
             .get(subscription)
@@ -497,10 +503,6 @@ impl PullLane {
                     .as_ref()
                     .filter(|active| active.subscription == subscription)
                     .and_then(|active| active.result.as_ref())
-            })
-            .or_else(|| {
-                self.active(subscription)
-                    .and_then(|active| active.last_result.as_ref())
             })
     }
 
