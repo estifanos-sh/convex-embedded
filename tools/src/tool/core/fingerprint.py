@@ -16,7 +16,8 @@ class Fingerprint:
     root: Path
     files: tuple[str, ...]
     # Generated contract IDs rotate whenever a declaration anywhere changes, and the contract step
-    # checks them; masked, a TypeScript-only change leaves every Rust step's key alone.
+    # checks them; masked, a TypeScript-only change leaves every Rust test step's key alone. An
+    # artifact compiles the ID in, so its key reads them unmasked.
     MASKED: ClassVar[dict[str, re.Pattern[bytes]]] = {
         "crates/storage/src/contract.rs": re.compile(rb"sha256:[0-9a-f]+"),
     }
@@ -26,7 +27,7 @@ class Fingerprint:
         listed = shell.at(root).read("jj", "file", "list", "--no-pager")
         return cls(root, tuple(sorted(line for line in listed.splitlines() if line)))
 
-    def of(self, *prefixes: str) -> str:
+    def of(self, *prefixes: str, masked: bool = True) -> str:
         """Hash every tracked file whose path starts with one of `prefixes` (all files if none)."""
         digest = hashlib.sha256()
         for path in self.files:
@@ -36,7 +37,7 @@ class Fingerprint:
             digest.update(b"\0")
             file = self.root / path
             content = file.read_bytes() if file.is_file() else b""
-            mask = self.MASKED.get(path)
+            mask = self.MASKED.get(path) if masked else None
             digest.update(content if mask is None else mask.sub(b"sha256:", content))
             digest.update(b"\0")
         return digest.hexdigest()

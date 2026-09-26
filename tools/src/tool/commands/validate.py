@@ -36,6 +36,8 @@ class Validate(Command):
         "contract",
         "fmt",
         "check",
+        "shape",
+        "py",
         "dead",
         "clippy",
         "native",
@@ -60,7 +62,10 @@ class Validate(Command):
     # What each step needs to have passed first; everything else runs at once.
     NEEDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "generate": ("install",),
-        **dict.fromkeys(("contract", "fmt", "check", "dead", "clippy"), ("generate",)),
+        **dict.fromkeys(
+            ("contract", "fmt", "check", "shape", "py", "dead", "clippy"),
+            ("generate",),
+        ),
         **dict.fromkeys(("native", "wasm", "wasm-testkit", "deploy", "rust"), ("generate",)),
         "size": ("wasm",),
         **dict.fromkeys(LANES, ("native",)),
@@ -87,10 +92,12 @@ class Validate(Command):
             (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
         ),
         **dict.fromkeys(
-            ("contract", "fmt", "check", "dead", "size", *LANES, *BROWSER, "smoke"),
+            ("contract", "fmt", "check", "shape", "py", "dead", "size", *LANES, *BROWSER, "smoke"),
             (),
         ),
     }
+    # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
+    ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
     CHANGED = ("contract", "check", "affected", "mutants")
     summary = (
@@ -173,7 +180,8 @@ class Validate(Command):
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""
         if step not in self.INPUTS:
             return None
-        return Fingerprint.open(self.shell, self.workspace.root).of(*self.INPUTS[step])
+        fingerprint = Fingerprint.open(self.shell, self.workspace.root)
+        return fingerprint.of(*self.INPUTS[step], masked=step not in self.ARTIFACTS)
 
     def full(self) -> dict[str, Body]:
         workspace = self.workspace
@@ -183,6 +191,8 @@ class Validate(Command):
             "contract": lambda shell: Check(workspace, shell, self.output).contract(),
             "fmt": lambda shell: Check(workspace, shell, self.output).fmt(),
             "check": lambda shell: Check(workspace, shell, self.output).vp(),
+            "shape": lambda shell: Check(workspace, shell, self.output).shape(),
+            "py": lambda shell: Check(workspace, shell, self.output).py(),
             "dead": lambda shell: Check(workspace, shell, self.output).dead(),
             "clippy": lambda shell: Check(workspace, shell, self.output).clippy(),
             "native": lambda shell: Validate(workspace, shell, self.output).native(),

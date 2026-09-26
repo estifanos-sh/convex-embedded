@@ -122,6 +122,17 @@ def test_a_rotated_contract_id_leaves_the_rust_key_alone(tmp_path: Path) -> None
     assert key() != before
 
 
+def test_a_rotated_contract_id_changes_an_artifact_key(tmp_path: Path) -> None:
+    contract = tmp_path / "crates/storage/src/contract.rs"
+    contract.parent.mkdir(parents=True)
+    fingerprint = Fingerprint(tmp_path, ("crates/storage/src/contract.rs",))
+
+    contract.write_text('pub const STORE: &str = "sha256:aaaa";')
+    before = fingerprint.of("crates/", masked=False)
+    contract.write_text('pub const STORE: &str = "sha256:bbbb";')
+    assert fingerprint.of("crates/", masked=False) != before
+
+
 def test_a_refresh_runs_every_step_and_still_records_it(tmp_path: Path) -> None:
     runs: list[int] = []
 

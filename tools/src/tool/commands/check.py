@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, override
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.dist import Dist
 from tool.core.error import ToolError
 from tool.core.layout import Layout
 
@@ -84,7 +85,10 @@ class Check(Command):
         self.vp()
 
     def vp(self) -> None:
-        self.shell.run(self.workspace.vp, "check")
+        # The type check resolves the package's own entrypoints through dist/, so it reads it under
+        # the same shared lock a test lane holds while a build rewrites it.
+        with Dist.open(self.workspace).read(self.shell, "vp check") as reading:
+            reading.run(self.workspace.vp, "check")
 
     def py(self) -> None:
         self.python()

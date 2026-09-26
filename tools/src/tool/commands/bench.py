@@ -105,8 +105,10 @@ class Bench(Command):
         ("--batch", "linear: rows per load transaction (default 500)"),
         (
             "--subjects",
-            "linear: embedded (its production build), embedded-dev (served by the dev server), "
-            "indexeddb, opfs-floor, lsm-engine (default all)",
+            (
+                "linear: embedded (its production build), embedded-dev (served by the dev server), "
+                "indexeddb, opfs-floor, lsm-engine (default all)"
+            ),
         ),
         ("--browsers", "linear: chromium, webkit, firefox (default chromium,webkit)"),
         ("--trace", "linear: a directory for one Chromium trace per workload"),

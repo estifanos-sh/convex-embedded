@@ -62,3 +62,4 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 .venv
 __pycache__/
 .ruff_cache/
+.fallow/
