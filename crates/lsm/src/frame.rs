@@ -2,6 +2,9 @@
 //! the sequence and the payload. A payload is its operations, each `[kind u8][key length varint]
 //! [key]` and, for a write, `[value length varint][value]`.
 
+use std::sync::Arc;
+
+use crate::segment::Block;
 use crate::Error;
 
 pub(crate) const HEADER: usize = 16;
@@ -105,8 +108,34 @@ fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok((field, &bytes[end..]))
 }
 
+/// One entry a scan reads where the engine keeps it, without copying it: borrowed from a
+/// memtable, its value read from the log, or a slot of a decoded segment block.
+pub(crate) enum Item<'a> {
+    Borrowed(&'a [u8], Option<&'a [u8]>),
+    Logged(&'a [u8], Option<Vec<u8>>),
+    Block(Arc<Block>, usize),
+}
+
+impl Item<'_> {
+    pub(crate) fn key(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(key, _) | Self::Logged(key, _) => key,
+            Self::Block(block, at) => block.key(*at),
+        }
+    }
+
+    /// The value, or `None` for a deletion.
+    pub(crate) fn value(&self) -> Option<&[u8]> {
+        match self {
+            Self::Borrowed(_, value) => *value,
+            Self::Logged(_, value) => value.as_deref(),
+            Self::Block(block, at) => block.value(*at),
+        }
+    }
+}
+
 /// Entries in key order, from one place the engine keeps them.
-pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Entry, Error>> + 'a>;
+pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Item<'a>, Error>> + 'a>;
 
 pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
     let size = ops

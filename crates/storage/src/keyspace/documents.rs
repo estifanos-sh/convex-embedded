@@ -560,10 +560,10 @@ impl Documents<'_, '_> {
 
     fn fetch(&mut self, prefix: &Key, id: &str) -> Result<Option<Doc>, StorageError> {
         let key = self.row_key(prefix, id);
+        let mut doc = None;
         self.keys
-            .read(key.as_bytes())?
-            .map(|bytes| Doc::decode(&bytes))
-            .transpose()
+            .read_with(key.as_bytes(), &mut |value| doc = Some(Doc::decode(value)))?;
+        doc.transpose()
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
@@ -736,30 +736,44 @@ impl Documents<'_, '_> {
         } else {
             lsm::Order::Asc
         };
-        let entries = self
-            .keys
-            .scan(as_slice(&lower), as_slice(&upper), order, scan.limit)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            let hit = hit(
-                &key,
-                &value,
-                base.as_bytes().len(),
-                self.table,
-                &columns,
-                scan.path,
-            )?;
-            let doc = match (bodies, scan.path) {
-                (false, _) => None,
-                (true, Path::Ids) => Some(Doc::decode(&value)?),
-                (true, _) => Some(self.fetch(&prefix, &hit.id)?.ok_or_else(|| {
+        let skip = base.as_bytes().len();
+        let (table, path) = (self.table, scan.path);
+        let mut out = Vec::new();
+        let mut failed = None;
+        self.keys.visit(
+            as_slice(&lower),
+            as_slice(&upper),
+            order,
+            scan.limit,
+            &mut |key, value| {
+                if failed.is_some() {
+                    return;
+                }
+                let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
+                    let doc = match (bodies, path) {
+                        (true, Path::Ids) => Some(Doc::decode(value)?),
+                        _ => None,
+                    };
+                    Ok((hit, doc))
+                });
+                match found {
+                    Ok(found) => out.push(found),
+                    Err(error) => failed = Some(error),
+                }
+            },
+        )?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if bodies && path != Path::Ids {
+            for (hit, doc) in &mut out {
+                *doc = Some(self.fetch(&prefix, &hit.id)?.ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
                         "an index entry names a missing document {}",
                         hit.id
                     ))
-                })?),
-            };
-            out.push((hit, doc));
+                })?);
+            }
         }
         Ok(out)
     }

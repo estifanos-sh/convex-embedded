@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::cache::Cache;
 use crate::filter::{self, Filter};
-use crate::frame::{length, take, varint, Entry, Source};
+use crate::frame::{length, take, varint, Entry, Item, Source};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 
@@ -28,23 +28,22 @@ const CACHED: usize = 2;
 const FOOTER: usize = 20;
 const MAGIC: u32 = 0x4c53_4d32;
 
-/// A key a segment holds: its value, or its deletion.
-pub(crate) enum Hit {
-    Value(Vec<u8>),
-    Deleted,
-}
-
 pub(crate) struct Segment {
     pub(crate) id: u64,
     file: Arc<dyn File>,
-    index: Vec<Place>,
-    /// Keys deleted in this segment and anything older; its own entries are newer than them.
-    pub(crate) ranges: Ranges,
-    /// Which keys the segment may hold, so a read of one it cannot skips its blocks.
-    filter: Filter,
+    table: Table,
     cache: Arc<Cache>,
     /// Bytes the file holds.
     pub(crate) size: u64,
+}
+
+/// A segment's table: its block index, range deletions and filter.
+struct Table {
+    index: Vec<Place>,
+    /// Keys deleted in this segment and anything older; its own entries are newer than them.
+    ranges: Ranges,
+    /// Which keys the segment may hold, so a read of one it cannot skips its blocks.
+    filter: Filter,
 }
 
 /// A segment being written, one entry at a time, so a merge can write it across many calls. Its
@@ -234,9 +233,11 @@ impl Builder {
             id: self.id,
             size: self.file.size()?,
             file: self.file,
-            index: self.index,
-            ranges: tail.ranges,
-            filter: tail.filter,
+            table: Table {
+                index: self.index,
+                ranges: tail.ranges,
+                filter: tail.filter,
+            },
             cache: Arc::clone(cache),
         })
     }
@@ -334,14 +335,28 @@ impl Block {
         self.bytes.len() + self.keys.len() + self.slots.len() * std::mem::size_of::<Slot>()
     }
 
-    fn key(&self, at: usize) -> &[u8] {
+    pub(crate) fn key(&self, at: usize) -> &[u8] {
         let (start, size) = self.slots[at].key;
         &self.keys[start as usize..(start + size) as usize]
     }
 
-    fn value(&self, at: usize) -> Option<&[u8]> {
+    pub(crate) fn value(&self, at: usize) -> Option<&[u8]> {
         let (start, size) = self.slots[at].value?;
         Some(&self.bytes[start as usize..(start + size) as usize])
+    }
+
+    /// The first slot whose key `before` rejects; `before` holds for a prefix of the slots.
+    fn partition(&self, before: &dyn Fn(&[u8]) -> bool) -> usize {
+        let (mut low, mut high) = (0, self.slots.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if before(self.key(middle)) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
     }
 
     fn find(&self, key: &[u8]) -> Option<usize> {
@@ -356,6 +371,16 @@ impl Block {
             }
         }
         None
+    }
+}
+
+impl Table {
+    /// The block whose range holds `key`, if any does.
+    fn containing(&self, key: &[u8]) -> Option<usize> {
+        let after = self
+            .index
+            .partition_point(|place| place.first.as_slice() <= key);
+        after.checked_sub(1)
     }
 }
 
@@ -482,50 +507,57 @@ impl Segment {
             id,
             size,
             file,
-            index,
-            ranges,
-            filter: Filter::decode(bits),
+            table: Table {
+                index,
+                ranges,
+                filter: Filter::decode(bits),
+            },
             cache: Arc::clone(cache),
         })
     }
 
+    /// Keys deleted in this segment and anything older; its own entries are newer than them.
+    pub(crate) fn ranges(&self) -> &Ranges {
+        &self.table.ranges
+    }
+
     /// The bytes the segment's block index and filter hold in memory.
     pub(crate) fn index_bytes(&self) -> usize {
-        self.index
+        let table = &self.table;
+        table
+            .index
             .iter()
             .map(|place| place.first.len() + std::mem::size_of::<Place>())
             .sum::<usize>()
-            + self.filter.bytes()
+            + table.filter.bytes()
     }
 
-    /// What the segment holds for `key`, if anything.
-    pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Hit>, Error> {
-        if !self.filter.may_hold(filter::hash(key)) {
-            return Ok(None);
+    /// Hands what the segment holds for `key` to `visit`, borrowed from its block: the value,
+    /// or `None` for its deletion. Answers whether the segment holds the key.
+    pub(crate) fn read(
+        &self,
+        key: &[u8],
+        visit: &mut dyn FnMut(Option<&[u8]>),
+    ) -> Result<bool, Error> {
+        let table = &self.table;
+        if !table.filter.may_hold(filter::hash(key)) {
+            return Ok(false);
         }
-        let Some(block) = self.containing(key) else {
-            return Ok(None);
+        let Some(block) = table.containing(key) else {
+            return Ok(false);
         };
-        let block = self.block(block)?;
-        Ok(block.find(key).map(|at| match block.value(at) {
-            Some(value) => Hit::Value(value.to_vec()),
-            None => Hit::Deleted,
+        let block = self.block(table, block)?;
+        Ok(block.find(key).is_some_and(|at| {
+            visit(block.value(at));
+            true
         }))
     }
 
-    /// The block whose range holds `key`, if any does.
-    fn containing(&self, key: &[u8]) -> Option<usize> {
-        let after = self
-            .index
-            .partition_point(|place| place.first.as_slice() <= key);
-        after.checked_sub(1)
-    }
-
-    fn block(&self, number: usize) -> Result<Arc<Block>, Error> {
+    fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {
         if let Some(block) = self.cache.read(self.id, number) {
             return Ok(block);
         }
-        let place = &self.index[number];
+        let place = &table.index[number];
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
         let block = Arc::new(Block::decode(bytes)?);
@@ -540,33 +572,24 @@ impl Segment {
         upper: Bound<&'a [u8]>,
         descending: bool,
     ) -> Source<'a> {
-        let inside = move |key: &[u8]| {
-            (match lower {
-                Bound::Included(bound) => key >= bound,
-                Bound::Excluded(bound) => key > bound,
-                Bound::Unbounded => true,
-            }) && (match upper {
-                Bound::Included(bound) => key <= bound,
-                Bound::Excluded(bound) => key < bound,
-                Bound::Unbounded => true,
-            })
-        };
+        let table = &self.table;
         let first = match lower {
-            Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
+            Bound::Included(key) | Bound::Excluded(key) => table.containing(key).unwrap_or(0),
             Bound::Unbounded => 0,
         };
         let last = match upper {
-            Bound::Included(key) | Bound::Excluded(key) => self.containing(key),
-            Bound::Unbounded => self.index.len().checked_sub(1),
+            Bound::Included(key) | Bound::Excluded(key) => table.containing(key),
+            Bound::Unbounded => table.index.len().checked_sub(1),
         };
         let Some(last) = last else {
             return Box::new(std::iter::empty());
         };
-        if self.index.is_empty() || first > last {
+        if table.index.is_empty() || first > last {
             return Box::new(std::iter::empty());
         }
         let blocks = Blocks {
             segment: self,
+            index: &table.index,
             low: first,
             high: last,
             descending,
@@ -579,14 +602,23 @@ impl Segment {
             match block {
                 Err(error) => Box::new(std::iter::once(Err(error))),
                 Ok(block) => {
-                    let mut entries: Vec<Entry> = (0..block.len())
-                        .filter(|&at| inside(block.key(at)))
-                        .map(|at| (block.key(at).to_vec(), block.value(at).map(<[u8]>::to_vec)))
-                        .collect();
+                    let start = match lower {
+                        Bound::Included(key) => block.partition(&|held| held < key),
+                        Bound::Excluded(key) => block.partition(&|held| held <= key),
+                        Bound::Unbounded => 0,
+                    };
+                    let end = match upper {
+                        Bound::Included(key) => block.partition(&|held| held <= key),
+                        Bound::Excluded(key) => block.partition(&|held| held < key),
+                        Bound::Unbounded => block.len(),
+                    };
+                    let slots = start..end.max(start);
+                    let item = move |at| Ok(Item::Block(Arc::clone(&block), at));
                     if descending {
-                        entries.reverse();
+                        Box::new(slots.rev().map(item))
+                    } else {
+                        Box::new(slots.map(item))
                     }
-                    Box::new(entries.into_iter().map(Ok))
                 }
             }
         }))
@@ -598,6 +630,7 @@ impl Segment {
 /// caches what it reads cold.
 struct Blocks<'a> {
     segment: &'a Segment,
+    index: &'a [Place],
     /// The blocks still to yield, `low..=high`.
     low: usize,
     high: usize,
@@ -618,16 +651,16 @@ impl Blocks<'_> {
         }
         if !self.buffered.contains(&number) {
             let (first, last) = self.run(number);
-            let start = segment.index[first].at;
-            let end = segment.index[last].at + u64::from(segment.index[last].size);
+            let start = self.index[first].at;
+            let end = self.index[last].at + u64::from(self.index[last].size);
             self.buffer
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
             segment.file.read(start, &mut self.buffer)?;
             self.buffered = first..last + 1;
             self.window = (self.window * 2).min(READAHEAD_MAX);
         }
-        let base = segment.index[self.buffered.start].at;
-        let place = &segment.index[number];
+        let base = self.index[self.buffered.start].at;
+        let place = &self.index[number];
         let from = usize::try_from(place.at - base).unwrap_or(0);
         let bytes = self
             .buffer
@@ -644,7 +677,7 @@ impl Blocks<'_> {
     /// The blocks one read takes to reach `number`, in the scan's direction: consecutive blocks
     /// within the window, `number` among them.
     fn run(&self, number: usize) -> (usize, usize) {
-        let index = &self.segment.index;
+        let index = self.index;
         let mut bytes = index[number].size as usize;
         let (mut first, mut last) = (number, number);
         if self.descending {

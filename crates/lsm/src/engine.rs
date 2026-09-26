@@ -3,11 +3,11 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
-use crate::frame::{Entry, Held, Op, Place, Source};
+use crate::frame::{Held, Item, Op, Place, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
-use crate::segment::{Builder, Hit, Segment};
+use crate::segment::{Builder, Segment};
 use crate::{Error, Io};
 
 /// Bytes of merge output a commit writes for each byte it appends, at least: tiering rewrites each
@@ -250,24 +250,54 @@ impl Engine {
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut out = None;
+        self.read_with(key, &mut |value| out = Some(value.to_vec()))?;
+        Ok(out)
+    }
+
+    /// Hands the live value of `key` to `visit`, borrowed from where the engine keeps it;
+    /// answers whether there was one.
+    pub(crate) fn read_with(
+        &self,
+        key: &[u8],
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, Error> {
         let state = self.state()?;
-        if let Some(place) = state.memtable.read(key) {
-            return place.map(|place| state.log.read(&place)).transpose();
-        }
-        if let Some(frozen) = &state.frozen {
-            if let Some(place) = frozen.memtable.read(key) {
-                return place.map(|place| frozen.log.read(&place)).transpose();
-            }
-        }
-        for segment in &state.segments {
-            match segment.read(key)? {
-                Some(Hit::Value(value)) => return Ok(Some(value)),
-                Some(Hit::Deleted) => return Ok(None),
-                None if segment.ranges.covers(key) => return Ok(None),
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map(|frozen| (&frozen.memtable, &frozen.log));
+        for (layer, log) in std::iter::once((&state.memtable, &state.log)).chain(frozen) {
+            match layer.points.get(key) {
+                Some(None) => return Ok(false),
+                Some(Some(Held::Value(value))) => {
+                    visit(value);
+                    return Ok(true);
+                }
+                Some(Some(held)) => {
+                    visit(&log.read(held)?);
+                    return Ok(true);
+                }
+                None if layer.ranges.covers(key) => return Ok(false),
                 None => {}
             }
         }
-        Ok(None)
+        let mut live = false;
+        for segment in &state.segments {
+            let held = segment.read(key, &mut |value| {
+                if let Some(value) = value {
+                    visit(value);
+                    live = true;
+                }
+            })?;
+            if held {
+                return Ok(live);
+            }
+            if segment.ranges().covers(key) {
+                return Ok(false);
+            }
+        }
+        Ok(false)
     }
 
     /// Up to `limit` live entries within the bounds, in `order`.
@@ -290,6 +320,24 @@ impl Engine {
         order: Order,
         limit: usize,
     ) -> Result<Vec<Row>, Error> {
+        let mut out = Vec::new();
+        self.visit_over(overlay, lower, upper, order, limit, &mut |key, value| {
+            out.push((key.to_vec(), value.to_vec()));
+        })?;
+        Ok(out)
+    }
+
+    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, each borrowed
+    /// from where the engine keeps it, so a caller copies only what it keeps.
+    pub(crate) fn visit_over(
+        &self,
+        overlay: &Layer,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+        visit: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), Error> {
         let state = self.state()?;
         let descending = order == Order::Desc;
         let mut sources = vec![
@@ -309,18 +357,20 @@ impl Engine {
         }
         for segment in &state.segments {
             sources.push(segment.range(lower, upper, descending));
-            ranges.push(&segment.ranges);
+            ranges.push(segment.ranges());
         }
-        let mut out = Vec::new();
-        for entry in Merge::new(sources, ranges, descending) {
-            if out.len() >= limit {
+        let mut visited = 0;
+        for item in Merge::new(sources, ranges, descending) {
+            if visited >= limit {
                 break;
             }
-            if let (key, Some(value)) = entry? {
-                out.push((key, value));
+            let item = item?;
+            if let Some(value) = item.value() {
+                visit(item.key(), value);
+                visited += 1;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The memtable's entries within the bounds, each value read from the log.
@@ -333,11 +383,10 @@ impl Engine {
     ) -> Source<'a> {
         let range = entries
             .range::<[u8], _>((lower, upper))
-            .map(move |(key, place)| {
-                Ok((
-                    key.clone(),
-                    place.as_ref().map(|place| log.read(place)).transpose()?,
-                ))
+            .map(move |(key, held)| match held {
+                None => Ok(Item::Borrowed(key, None)),
+                Some(Held::Value(value)) => Ok(Item::Borrowed(key, Some(value))),
+                Some(held) => Ok(Item::Logged(key, Some(log.read(held)?))),
             });
         if descending {
             Box::new(range.rev())
@@ -354,7 +403,7 @@ impl Engine {
     ) -> Source<'a> {
         let range = entries
             .range::<[u8], _>((lower, upper))
-            .map(|(key, value)| Ok((key.clone(), value.clone())));
+            .map(|(key, value)| Ok(Item::Borrowed(key, value.as_deref())));
         if descending {
             Box::new(range.rev())
         } else {
@@ -528,7 +577,7 @@ impl Engine {
         let mut ranges = Ranges::default();
         if !oldest {
             for segment in members {
-                ranges.extend(&segment.ranges);
+                ranges.extend(segment.ranges());
             }
         }
         let inputs = members.iter().map(|segment| segment.id).collect();
@@ -572,7 +621,7 @@ impl Engine {
                 .iter()
                 .map(|segment| segment.range(lower, Bound::Unbounded, false))
                 .collect();
-            let shadows = members.iter().map(|segment| &segment.ranges).collect();
+            let shadows = members.iter().map(|segment| segment.ranges()).collect();
             let mut merged = Merge::new(sources, shadows, false);
             loop {
                 let Some(entry) = merged.next() else {
@@ -582,10 +631,11 @@ impl Engine {
                     job.exhausted = true;
                     break true;
                 };
-                let (key, value) = entry?;
+                let entry = entry?;
+                let (key, value) = (entry.key(), entry.value());
                 // An entry past the budget is left for the next slice, which resumes after the
                 // last key written; a slice always writes one, so a large entry still advances.
-                let cost = key.len() + value.as_ref().map_or(0, Vec::len) + 9;
+                let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
                 if written > 0 && written.saturating_add(cost) > budget {
                     if job.after.is_none() {
                         job.after.clone_from(&resume);
@@ -593,11 +643,11 @@ impl Engine {
                     break false;
                 }
                 if !(job.oldest && value.is_none()) {
-                    job.builder.push(&key, value.as_deref())?;
+                    job.builder.push(key, value)?;
                 }
                 written += cost;
                 job.read += cost as u64;
-                job.after = Some(key);
+                job.after = Some(key.to_vec());
             }
         };
         if !finished {
@@ -1016,6 +1066,20 @@ impl Transaction {
         }
     }
 
+    /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
+    /// a cached block; answers whether there was one.
+    pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
+        match self.overlay.points.get(key) {
+            Some(Some(value)) => {
+                visit(value);
+                Ok(true)
+            }
+            Some(None) => Ok(false),
+            None if self.overlay.ranges.covers(key) => Ok(false),
+            None => self.engine.read_with(key, visit),
+        }
+    }
+
     pub fn scan(
         &self,
         lower: Bound<&[u8]>,
@@ -1025,6 +1089,20 @@ impl Transaction {
     ) -> Result<Vec<Row>, Error> {
         self.engine
             .scan_over(&self.overlay, lower, upper, order, limit)
+    }
+
+    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, borrowed from
+    /// the transaction, the memtable or a cached block: the caller copies what it keeps.
+    pub fn visit(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+        visit: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), Error> {
+        self.engine
+            .visit_over(&self.overlay, lower, upper, order, limit, visit)
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
@@ -1057,7 +1135,11 @@ impl Transaction {
 /// Sorted sources merged into one, the earliest source winning a key several hold, and a key
 /// an earlier source's range deletes left out.
 struct Merge<'a> {
-    sources: Vec<std::iter::Peekable<Source<'a>>>,
+    sources: Vec<Source<'a>>,
+    /// Each source's next entry, once read: `None` before the first read and past the last.
+    heads: Vec<Option<Item<'a>>>,
+    /// Whether each source's head was read, so an exhausted source is not read again.
+    started: Vec<bool>,
     /// Each source's range deletions, which hide what later sources hold.
     shadows: Vec<&'a Ranges>,
     descending: bool,
@@ -1065,50 +1147,69 @@ struct Merge<'a> {
 
 impl<'a> Merge<'a> {
     fn new(sources: Vec<Source<'a>>, shadows: Vec<&'a Ranges>, descending: bool) -> Self {
+        let count = sources.len();
         Self {
-            sources: sources.into_iter().map(Iterator::peekable).collect(),
+            sources,
+            heads: (0..count).map(|_| None).collect(),
+            started: vec![false; count],
             shadows,
             descending,
         }
     }
+
+    /// Reads the next entry of source `index` into its head.
+    fn advance(&mut self, index: usize) -> Result<(), Error> {
+        self.started[index] = true;
+        self.heads[index] = self.sources[index].next().transpose()?;
+        Ok(())
+    }
 }
 
-impl Iterator for Merge<'_> {
-    type Item = Result<Entry, Error>;
+impl<'a> Iterator for Merge<'a> {
+    type Item = Result<Item<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let mut best: Option<(usize, Vec<u8>)> = None;
-            for (index, source) in self.sources.iter_mut().enumerate() {
-                match source.peek() {
-                    None => {}
-                    Some(Err(_)) => return source.next(),
-                    Some(Ok((key, _))) => {
-                        let better = best.as_ref().is_none_or(|(_, current)| {
-                            if self.descending {
-                                key > current
-                            } else {
-                                key < current
-                            }
-                        });
-                        if better {
-                            best = Some((index, key.clone()));
-                        }
+            for index in 0..self.sources.len() {
+                if !self.started[index] {
+                    if let Err(error) = self.advance(index) {
+                        return Some(Err(error));
                     }
                 }
             }
-            let (winner, key) = best?;
-            let entry = self.sources[winner].next();
-            for source in &mut self.sources[winner + 1..] {
-                while matches!(source.peek(), Some(Ok((other, _))) if *other == key) {
-                    source.next();
+            let mut best: Option<usize> = None;
+            for (index, head) in self.heads.iter().enumerate() {
+                let Some(item) = head else { continue };
+                let better = best.is_none_or(|current| {
+                    let held = self.heads[current].as_ref().map_or(&[][..], Item::key);
+                    if self.descending {
+                        item.key() > held
+                    } else {
+                        item.key() < held
+                    }
+                });
+                if better {
+                    best = Some(index);
+                }
+            }
+            let winner = best?;
+            let item = self.heads[winner].take()?;
+            self.started[winner] = false;
+            for index in winner + 1..self.sources.len() {
+                while self.heads[index]
+                    .as_ref()
+                    .is_some_and(|other| other.key() == item.key())
+                {
+                    if let Err(error) = self.advance(index) {
+                        return Some(Err(error));
+                    }
                 }
             }
             if !self.shadows[..winner]
                 .iter()
-                .any(|ranges| ranges.covers(&key))
+                .any(|ranges| ranges.covers(item.key()))
             {
-                return entry;
+                return Some(Ok(item));
             }
         }
     }

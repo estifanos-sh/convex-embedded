@@ -170,4 +170,10 @@ fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
         large_blocks <= small_blocks + small_blocks / 4,
         "hydrate allocations per row grow with the table: 1k={small_blocks} 10k={large_blocks}"
     );
+    // A scan and a row read hand the engine's bytes over borrowed, and the row is copied once,
+    // into the document it becomes.
+    assert!(
+        large_blocks <= 14,
+        "hydrating a row took {large_blocks} allocations"
+    );
 }

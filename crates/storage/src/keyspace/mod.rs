@@ -52,6 +52,17 @@ impl<'t> Keys<'t> {
         self.txn.read(key).map_err(engine)
     }
 
+    /// Hands the value `key` holds to `visit`, borrowed from where the engine keeps it; answers
+    /// whether it holds one.
+    pub(crate) fn read_with(
+        &mut self,
+        key: &[u8],
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, StorageError> {
+        self.work += 1;
+        self.txn.read_with(key, visit).map_err(engine)
+    }
+
     pub(crate) fn write(&mut self, key: Vec<u8>, value: Vec<u8>) {
         self.work += 1;
         self.txn.write(key, value);
@@ -65,6 +76,27 @@ impl<'t> Keys<'t> {
     pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
         self.work += 1;
         self.txn.delete_range(lower, upper);
+    }
+
+    /// Hands up to `limit` entries within the bounds to `visit`, borrowed from where the engine
+    /// keeps them.
+    pub(crate) fn visit(
+        &mut self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: lsm::Order,
+        limit: usize,
+        visit: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), StorageError> {
+        let mut visited = 0u64;
+        self.txn
+            .visit(lower, upper, order, limit, &mut |key, value| {
+                visited += 1;
+                visit(key, value);
+            })
+            .map_err(engine)?;
+        self.work += visited + 1;
+        Ok(())
     }
 
     pub(crate) fn scan(
