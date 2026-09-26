@@ -150,6 +150,8 @@ fn an_inline_field_past_its_key_bound_reads_typed_and_one_at_it_reads_whole() {
             .doc()
             .read("notes", "n1")
             .expect("a field at its bound reads")
+            .expect("row")
+            .document()
             .expect("row"),
     );
     assert_eq!(
@@ -180,6 +182,8 @@ fn a_paged_field_past_every_inline_bound_reads_its_handle_and_bounded_pages() {
             .doc()
             .read_fields("notes", "n1", Some(&["paged".to_owned()]))
             .expect("a paged field is never projected")
+            .expect("row")
+            .document()
             .expect("row"),
     );
     assert_eq!(row["paged"]["kind"], "docField");

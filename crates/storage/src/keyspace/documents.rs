@@ -782,15 +782,33 @@ impl Documents<'_, '_> {
     }
 
     /// Reads the document each hit names in one batched read, its keys in ascending order so
-    /// neighbouring rows share their engine seeks.
+    /// neighbouring rows share their engine seeks. The keys share one buffer, so a row costs no
+    /// allocation of its own here.
     fn bodies(&mut self, prefix: &Key, out: &mut [(Hit, Option<Doc>)]) -> Result<(), StorageError> {
-        let keys: Vec<Key> = out
+        let mut key = prefix.clone().tag(ROWS);
+        let width = key.as_bytes().len();
+        let mut bytes = Vec::with_capacity(out.len() * (width + 20));
+        let mut ends = Vec::with_capacity(out.len());
+        for (hit, _) in out.iter() {
+            key = id_field(key, self.table, hit.id());
+            bytes.extend_from_slice(key.as_bytes());
+            ends.push(bytes.len());
+            key.truncate(width);
+        }
+        let keys: Vec<&[u8]> = ends
             .iter()
-            .map(|(hit, _)| self.row_key(prefix, hit.id()))
+            .scan(0, |start, &end| {
+                let key = &bytes[*start..end];
+                *start = end;
+                Some(key)
+            })
             .collect();
         let mut order: Vec<usize> = (0..keys.len()).collect();
-        order.sort_unstable_by(|left, right| keys[*left].as_bytes().cmp(keys[*right].as_bytes()));
-        let sorted: Vec<&[u8]> = order.iter().map(|at| keys[*at].as_bytes()).collect();
+        // A creation-order scan of ids minted in order already reads its rows in key order.
+        if !keys.windows(2).all(|pair| pair[0] <= pair[1]) {
+            order.sort_unstable_by(|left, right| keys[*left].cmp(keys[*right]));
+        }
+        let sorted: Vec<&[u8]> = order.iter().map(|at| keys[*at]).collect();
         let mut failed = None;
         self.keys
             .read_many(&sorted, &mut |at, value| match Doc::decode(value) {

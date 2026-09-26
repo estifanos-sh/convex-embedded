@@ -34,6 +34,12 @@ export interface Frozen {
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
 export class Value {
   static readonly view = Symbol("value.view");
+  /**
+   * Marks a frozen, binary-free document the store's row decoder built from bytes the artifact
+   * checked when it stored them; its value is how many levels its deepest object sits below it.
+   * A check shares such a document without walking it again, bounding only its depth.
+   */
+  static readonly stored = Symbol("value.stored");
 
   static encode(value: unknown): string {
     return JSON.stringify(Value.json(value));
@@ -314,6 +320,16 @@ class Walk {
     }
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
+    // An observed view reads through to the document it wraps, marker and all, but is not it.
+    const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
+    if (typeof stored === "number") {
+      if (depth + stored > MAX_NESTING_DEPTH) {
+        throw new Error(
+          `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
+        );
+      }
+      return value;
+    }
     const frozen = Object.isFrozen(value);
     if (!frozen) this.aliasable = false;
     const shared = frozen && !view;

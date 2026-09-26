@@ -59,9 +59,17 @@ fn the_storage_worker_folds_the_log_after_idle_and_keeps_committed_rows() {
                 id: "issues|000".to_owned(),
                 merge: None,
             },
-            &mut |input| input.option(&mut Value::read),
+            &mut |input| input.option(&mut binding::Row::decode),
         )
-        .expect("doc.read");
+        .expect("doc.read")
+        .map(|row| {
+            storage::Row {
+                shape: row.shape,
+                row: row.row,
+            }
+            .document()
+            .expect("a stored row")
+        });
     let Some(Value::Object(fields)) = read else {
         panic!("a committed row must survive the idle checkpoint, read {read:?}");
     };

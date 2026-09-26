@@ -225,9 +225,68 @@ fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
         "a page frames each row in more than its two lengths: 1k={small_bytes} 10k={large_bytes}"
     );
     // The scan keeps each row's key columns, its id among them, and its stored bytes until the
-    // page is written; the engine's own reads take the rest.
+    // page is written; the row keys it reads by share one buffer.
     assert!(
-        large_blocks <= 6,
+        large_blocks <= 3,
         "hydrating a row took {large_blocks} allocations"
+    );
+}
+
+/// Point reads of `reads` ids spread over the table: heap blocks per read, the values the reads
+/// materialized, and the bytes a read's row carries beyond its id, creation time and stored
+/// fields.
+fn points(store: &EmbeddedStore, rows: u32, reads: u32) -> (u64, u64, usize) {
+    let ids: Vec<String> = (0..reads)
+        .map(|at| scattered(at * (rows / reads)))
+        .collect();
+    let materialized = value::testkit::materialized();
+    let (usage, found) = crate::HEAP.measure(|| {
+        ids.iter()
+            .map(|id| store.doc().read("issues", id).expect("read").expect("row"))
+            .collect::<Vec<_>>()
+    });
+    let materialized = value::testkit::materialized() - materialized;
+    let mut overhead = 0;
+    for found in found {
+        let page = storage::Page {
+            rows: found.row,
+            ..storage::Page::default()
+        };
+        for row in page.rows() {
+            let (id, _, data) = row.expect("row");
+            overhead += page.rows.len() - (id.len() + 8 + data.len());
+        }
+    }
+    (
+        usage.blocks / u64::from(reads),
+        materialized,
+        overhead / reads as usize,
+    )
+}
+
+/// Law: a point read hands its document over as the row its table stores, as a page does: it
+/// materializes no value, frames the row in its two lengths, and allocates the same per read
+/// whatever the table's size.
+#[test]
+fn a_point_read_answers_the_stored_row() {
+    let (small_blocks, small_values, small_bytes) = points(&seeded(1_000), 1_000, 100);
+    let (large_blocks, large_values, large_bytes) = points(&seeded(10_000), 10_000, 100);
+    println!(
+        "cost matrix: point read blocks 1k={small_blocks} 10k={large_blocks}, values \
+         1k={small_values} 10k={large_values}, framing bytes 1k={small_bytes} 10k={large_bytes}"
+    );
+    assert_eq!(
+        (small_values, large_values),
+        (0, 0),
+        "a point read materialized values"
+    );
+    assert!(
+        small_bytes <= 2 && large_bytes <= 2,
+        "a point read frames its row in more than its two lengths: 1k={small_bytes} \
+         10k={large_bytes}"
+    );
+    assert!(
+        large_blocks <= small_blocks + small_blocks / 4,
+        "point read allocations grow with the table: 1k={small_blocks} 10k={large_blocks}"
     );
 }

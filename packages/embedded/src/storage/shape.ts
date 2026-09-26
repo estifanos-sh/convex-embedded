@@ -116,6 +116,11 @@ export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined
   return value === undefined || value === null ? undefined : storedDoc(value);
 }
 
+/** A point read's document, decoded from the row its table stores; `undefined` for none. */
+export function decodeRow(row: Call.Row | null | undefined): StoredDoc | undefined {
+  return row === undefined || row === null ? undefined : Rows.decode(row.shape, row.row).docs[0];
+}
+
 export function decodeDocFields(value: ConvexValue): Record<string, unknown> {
   return fieldsOf(value, "persisted device fields");
 }
@@ -534,7 +539,7 @@ export function decodeDocAnswers(answers: readonly Call.DocReadAnswer[]): DocAns
   return answers.map((answer): DocAnswer => {
     switch (answer.kind) {
       case "doc":
-        return { kind: "doc", doc: decodeDoc(answer.doc) };
+        return { kind: "doc", doc: decodeRow(answer.doc) };
       case "page":
         return { kind: "page", page: decodePage(answer.page) };
       case "version":

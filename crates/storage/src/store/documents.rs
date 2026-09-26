@@ -374,7 +374,14 @@ impl Txn<'_> {
         };
         let kept = &hits[..hits.len().min(page_size)];
         let data = &runtime.layout.data;
-        let mut rows = value::Writer::new();
+        // A row frames its id and its stored bytes in a length each, beside its creation time.
+        let mut rows = value::Writer::with_capacity(
+            kept.iter()
+                .map(|(hit, doc)| {
+                    hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()) + 24
+                })
+                .sum(),
+        );
         let replicated = table.placement == TablePlacement::Replicated;
         let ids = match projection {
             Projection::Docs => {
@@ -435,14 +442,12 @@ impl Txn<'_> {
             super::dirty::Reader::Caller,
         )?;
         for ((hit, _), row) in kept.iter().zip(rendered) {
-            let value::Value::Object(mut fields) = crate::json::parse(&row)? else {
-                return Err(StorageError::Unsatisfiable(
-                    "a materialized row is not an object".to_owned(),
-                ));
-            };
-            fields.remove("_id");
-            fields.remove("_creationTime");
-            Data::row(rows, hit.id(), hit.creation_time, &data.encode(&fields));
+            Data::row(
+                rows,
+                hit.id(),
+                hit.creation_time,
+                &rendered_data(data, &row)?,
+            );
         }
         Ok(())
     }
@@ -578,14 +583,14 @@ impl Txn<'_> {
         .map(Some)
     }
 
-    /// The document, materialising only the merge `fields` the caller discloses (`None` keeps
-    /// every declared one).
-    pub(super) fn doc_value(
+    /// The document as the row its table stores, materialising only the merge `fields` the
+    /// caller discloses (`None` keeps every declared one).
+    pub(super) fn doc_row(
         &self,
         table: &str,
         id: &str,
         fields: Option<&[String]>,
-    ) -> Result<Option<value::Value>, StorageError> {
+    ) -> Result<Option<crate::Row>, StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
         let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
@@ -593,17 +598,28 @@ impl Txn<'_> {
         };
         let data = &table.layout.data;
         let selected = page_merge_fields(&table.def, fields);
+        let mut row = value::Writer::new();
         if selected.is_empty() {
-            return data.document(id, doc.creation_time, &doc.data).map(Some);
+            Data::row(&mut row, id, doc.creation_time, &doc.data);
+        } else {
+            let stored = data.json(id, doc.creation_time, &doc.data)?;
+            let rendered = self.materialize_merge_row_fields(
+                &table.def,
+                &selected,
+                (id, &stored),
+                super::dirty::Reader::Caller,
+            )?;
+            Data::row(
+                &mut row,
+                id,
+                doc.creation_time,
+                &rendered_data(data, &rendered)?,
+            );
         }
-        let row = data.json(id, doc.creation_time, &doc.data)?;
-        let row = self.materialize_merge_row_fields(
-            &table.def,
-            &selected,
-            (id, &row),
-            super::dirty::Reader::Caller,
-        )?;
-        crate::json::parse(&row).map(Some)
+        Ok(Some(crate::Row {
+            shape: data.names().to_vec(),
+            row: row.finish(),
+        }))
     }
 
     pub(super) fn local_fields_read(
@@ -1277,4 +1293,17 @@ impl Txn<'_> {
         }
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
+}
+
+/// A materialized row's Convex JSON as its table stores its fields, without its id and creation
+/// time.
+fn rendered_data(data: &Data, row: &str) -> Result<Vec<u8>, StorageError> {
+    let value::Value::Object(mut fields) = crate::json::parse(row)? else {
+        return Err(StorageError::Unsatisfiable(
+            "a materialized row is not an object".to_owned(),
+        ));
+    };
+    fields.remove("_id");
+    fields.remove("_creationTime");
+    Ok(data.encode(&fields))
 }

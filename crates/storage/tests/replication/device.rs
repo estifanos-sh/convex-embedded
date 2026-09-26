@@ -73,7 +73,7 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         .doc()
         .read("issues", "i1")
         .unwrap()
-        .map(|doc| storage::testkit::text(&doc))
+        .map(|doc| storage::testkit::text(&doc.document().unwrap()))
         .unwrap()
         .find("expanded")
         .is_none());

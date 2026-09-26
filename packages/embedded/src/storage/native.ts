@@ -17,6 +17,7 @@ import {
   decodeDoc,
   decodeDocAnswers,
   decodeDocFields,
+  decodeRow,
   decodeExecution,
   decodeJson,
   decodeJsonValue,
@@ -186,7 +187,7 @@ export class NativeStore implements StoreBinding {
       fail: async (mutationId, error) => mutation.fail(mutationId, error),
     };
     this.doc = {
-      read: async (table, id, merge) => decodeDoc(await doc.read(table, id, merge)),
+      read: async (table, id, merge) => decodeRow(await doc.read(table, id, merge)),
       batch: {
         read: async (requests) =>
           decodeDocAnswers(await doc.readBatch(requests.map(encodeDocRead))),

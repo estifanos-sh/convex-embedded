@@ -33,6 +33,7 @@ import type {
   CommitResult,
   DocCommit,
   Page,
+  Row,
   DocReadRequest,
   DocReadAnswer,
   ColumnDef,
@@ -610,6 +611,12 @@ export function drawPage(tc: TestCase): Page {
   if ($localFields !== undefined) result.localFields = $localFields;
   return result;
 }
+export function drawRow(tc: TestCase): Row {
+  const $shape = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $row = Uint8Array.from(tc.draw(BYTES));
+  const result: Row = { shape: $shape, row: $row };
+  return result;
+}
 export function drawDocReadRequest(tc: TestCase): DocReadRequest {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 2 }))) {
     case 0: {
@@ -646,7 +653,7 @@ export function drawDocReadRequest(tc: TestCase): DocReadRequest {
 export function drawDocReadAnswer(tc: TestCase): DocReadAnswer {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 3 }))) {
     case 0: {
-      const $doc = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
+      const $doc = tc.draw(gs.booleans()) ? drawRow(tc) : undefined;
       const result: Extract<DocReadAnswer, { kind: "doc" }> = { kind: "doc" };
       if ($doc !== undefined) result.doc = $doc;
       return result;
@@ -1269,6 +1276,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   CommitResult: drawCommitResult,
   DocCommit: drawDocCommit,
   Page: drawPage,
+  Row: drawRow,
   DocReadRequest: drawDocReadRequest,
   DocReadAnswer: drawDocReadAnswer,
   ColumnDef: drawColumnDef,

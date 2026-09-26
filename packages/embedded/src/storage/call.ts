@@ -209,12 +209,16 @@ export interface Page {
   versions: Record<string, number>;
   localFields?: Record<string, ConvexValue>;
 }
+export interface Row {
+  shape: string[];
+  row: Uint8Array;
+}
 export type DocReadRequest =
   | { kind: "doc"; table: string; id: string; merge?: string[] }
   | { kind: "page"; spec: ReadSpec }
   | { kind: "version"; table: string; id: string };
 export type DocReadAnswer =
-  | { kind: "doc"; doc?: ConvexValue }
+  | { kind: "doc"; doc?: Row }
   | { kind: "page"; page: Page }
   | { kind: "version"; version?: number }
   | { kind: "error"; error: string };
@@ -1532,6 +1536,19 @@ function readPage(input: Reader): Page {
   if ($localFields !== undefined) result.localFields = $localFields;
   return result;
 }
+function writeRow(out: Writer, value: Row): void {
+  out.count(value.shape.length);
+  for (const v0 of value.shape) {
+    out.str(v0);
+  }
+  out.bytes(value.row);
+}
+function readRow(input: Reader): Row {
+  const $shape = input.list(() => input.str());
+  const $row = input.bytes();
+  const result: Row = { shape: $shape, row: $row };
+  return result;
+}
 function writeDocReadRequest(out: Writer, value: DocReadRequest): void {
   switch (value.kind) {
     case "doc":
@@ -1593,10 +1610,10 @@ function writeDocReadAnswer(out: Writer, value: DocReadAnswer): void {
   switch (value.kind) {
     case "doc":
       out.u32(0);
-      if (value.doc === undefined) out.byte(0);
+      if (value.doc === undefined || value.doc === null) out.byte(0);
       else {
         out.byte(1);
-        out.value(value.doc);
+        writeRow(out, value.doc);
       }
       return;
     case "page":
@@ -1620,7 +1637,7 @@ function writeDocReadAnswer(out: Writer, value: DocReadAnswer): void {
 function readDocReadAnswer(input: Reader): DocReadAnswer {
   switch (input.tag(4)) {
     case 0: {
-      const $doc = input.bool() ? input.value() : undefined;
+      const $doc = input.bool() ? readRow(input) : undefined;
       const result: Extract<DocReadAnswer, { kind: "doc" }> = { kind: "doc" };
       if ($doc !== undefined) result.doc = $doc;
       return result;
@@ -3324,7 +3341,7 @@ class MutationCalls implements NativeMutation {
 }
 
 export interface NativeDoc {
-  read(table: string, id: string, merge?: readonly string[]): Promise<ConvexValue | undefined>;
+  read(table: string, id: string, merge?: readonly string[]): Promise<Row | null>;
   localFieldsRead(table: string, id: string): Promise<ConvexValue>;
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
@@ -3336,15 +3353,11 @@ export interface NativeDoc {
 
 class DocCalls implements NativeDoc {
   constructor(private readonly transport: Transport) {}
-  async read(
-    table: string,
-    id: string,
-    merge?: readonly string[],
-  ): Promise<ConvexValue | undefined> {
+  async read(table: string, id: string, merge?: readonly string[]): Promise<Row | null> {
     const out = new Writer();
     requestDocRead(out, table, id, merge);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.value() : undefined,
+      input.bool() ? readRow(input) : null,
     );
   }
   async localFieldsRead(table: string, id: string): Promise<ConvexValue> {
@@ -3999,6 +4012,7 @@ export interface Types {
   CommitResult: CommitResult;
   DocCommit: DocCommit;
   Page: Page;
+  Row: Row;
   DocReadRequest: DocReadRequest;
   DocReadAnswer: DocReadAnswer;
   ColumnDef: ColumnDef;
@@ -4162,6 +4176,7 @@ const CODECS: Codecs = {
   CommitResult: [writeCommitResult, readCommitResult],
   DocCommit: [writeDocCommit, readDocCommit],
   Page: [writePage, readPage],
+  Row: [writeRow, readRow],
   DocReadRequest: [writeDocReadRequest, readDocReadRequest],
   DocReadAnswer: [writeDocReadAnswer, readDocReadAnswer],
   ColumnDef: [writeColumnDef, readColumnDef],

@@ -216,6 +216,7 @@ export const BINDING_DECLARATION = {
         localFields: "value{}?",
       },
     },
+    Row: { fields: { shape: "str[]", row: "bytes" } },
     DocReadRequest: {
       tag: "kind",
       variants: {
@@ -227,7 +228,7 @@ export const BINDING_DECLARATION = {
     DocReadAnswer: {
       tag: "kind",
       variants: {
-        doc: { doc: "value?" },
+        doc: { doc: "Row?" },
         page: { page: "Page" },
         version: { version: "i64?" },
         error: { error: "str" },
@@ -489,7 +490,7 @@ export const BINDING_DECLARATION = {
     "mutation.cacheRead": { args: { call: "MutationCall" }, returns: "MutationRecord" },
     "mutation.cacheWrite": { args: { call: "MutationCall" }, returns: "MutationRecord" },
     "mutation.fail": { args: { mutationId: "str", error: "str" } },
-    "doc.read": { args: { table: "str", id: "str", merge: "str[]?" }, returns: "value?" },
+    "doc.read": { args: { table: "str", id: "str", merge: "str[]?" }, returns: "Row?" },
     "doc.localFieldsRead": { args: { table: "str", id: "str" }, returns: "value" },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },

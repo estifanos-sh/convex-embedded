@@ -3,7 +3,7 @@ import type { DocPage, StoredDoc } from "./types";
 import type { Window } from "./window";
 
 interface Held {
-  ids: readonly string[];
+  docs: readonly StoredDoc[];
   table: string;
   window: Window | undefined;
 }
@@ -20,15 +20,22 @@ interface Points {
  */
 export class PageIndex {
   private readonly entries = new Map<string, Held>();
-  private readonly held = new Map<string, Set<string>>();
+  /** The pages holding each row, by table then id: one key alone, or the set of several. */
+  private readonly held = new Map<string, Map<string, string | Set<string>>>();
   private readonly open = new Map<string, Map<string, Window | undefined>>();
   private readonly points = new Map<string, Map<string, Points>>();
 
   add(key: string, entry: CachedValue<DocPage>): void {
     const { table, window } = entry;
-    const ids = entry.value.docs.map((doc) => doc._id);
-    this.entries.set(key, { ids, table, window });
-    for (const id of ids) grow(this.held, `${table}\0${id}`, () => new Set<string>()).add(key);
+    const { docs } = entry.value;
+    this.entries.set(key, { docs, table, window });
+    const rows = grow(this.held, table, () => new Map<string, string | Set<string>>());
+    for (const { _id: id } of docs) {
+      const keys = rows.get(id);
+      if (keys === undefined) rows.set(id, key);
+      else if (typeof keys !== "string") keys.add(key);
+      else if (keys !== key) rows.set(id, new Set([keys, key]));
+    }
     const point = window?.point;
     if (window === undefined || point === undefined) {
       grow(this.open, table, () => new Map<string, Window | undefined>()).set(key, window);
@@ -46,8 +53,17 @@ export class PageIndex {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key);
-    const { ids, table, window } = entry;
-    for (const id of ids) shrink(this.held, `${table}\0${id}`, (keys) => keys.delete(key));
+    const { docs, table, window } = entry;
+    const rows = this.held.get(table);
+    for (const { _id: id } of docs) {
+      const keys = rows?.get(id);
+      if (keys === key) rows?.delete(id);
+      else if (typeof keys === "object") {
+        keys.delete(key);
+        if (keys.size === 0) rows?.delete(id);
+      }
+    }
+    if (rows?.size === 0) this.held.delete(table);
     const point = window?.point;
     if (window === undefined || point === undefined) {
       shrink(this.open, table, (pages) => pages.delete(key));
@@ -71,7 +87,9 @@ export class PageIndex {
 
   /** Adds to `into` every page a write of `id` in `table`, with after image `doc`, can change. */
   reach(table: string, id: string, doc: StoredDoc | undefined, into: Set<string>): void {
-    for (const key of this.held.get(`${table}\0${id}`) ?? []) into.add(key);
+    const keys = this.held.get(table)?.get(id);
+    if (typeof keys === "string") into.add(keys);
+    else for (const key of keys ?? []) into.add(key);
     if (doc === undefined) return;
     for (const [key, window] of this.open.get(table) ?? []) {
       if (window === undefined || !window.misses(doc)) into.add(key);

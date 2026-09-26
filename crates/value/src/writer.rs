@@ -13,6 +13,13 @@ impl Writer {
     }
 
     #[must_use]
+    pub fn with_capacity(bytes: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(bytes),
+        }
+    }
+
+    #[must_use]
     pub fn finish(self) -> Vec<u8> {
         self.bytes
     }

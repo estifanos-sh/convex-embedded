@@ -54,7 +54,8 @@ function outside(bound: Bound, value: Uint8Array): boolean {
  * row outside the scan's bounds, or past the last row of a page that filled and closed.
  */
 export class Window {
-  readonly last: Uint8Array[] | undefined;
+  /** The key of the page's last row, derived when a write first asks whether it can follow it. */
+  private lastKey: Uint8Array[] | undefined | null = null;
   /**
    * The encoded value of a leading equality bound: a row whose first index column encodes to
    * anything else is outside the window, so pages are reached by it without testing each.
@@ -67,9 +68,8 @@ export class Window {
     readonly bounds: readonly Bound[],
     readonly order: "asc" | "desc",
     readonly closed: boolean,
-    last: StoredDoc | undefined,
+    private readonly lastDoc: StoredDoc | undefined,
   ) {
-    this.last = last === undefined ? undefined : this.key(last);
     const [first] = bounds;
     this.point = first?.kind === "eq" ? base64(encoded(first.value)) : undefined;
   }
@@ -127,9 +127,18 @@ export class Window {
       const value = key[index];
       if (value !== undefined && outside(bound, value)) return true;
     }
-    if (!this.closed || !this.last) return false;
-    const against = compareKeys(key, this.last);
+    if (!this.closed) return false;
+    const last = this.last;
+    if (!last) return false;
+    const against = compareKeys(key, last);
     return this.order === "asc" ? against > 0 : against < 0;
+  }
+
+  private get last(): Uint8Array[] | undefined {
+    if (this.lastKey === null) {
+      this.lastKey = this.lastDoc === undefined ? undefined : this.key(this.lastDoc);
+    }
+    return this.lastKey;
   }
 
   private key(doc: StoredDoc, length = this.columns.length): Uint8Array[] | undefined {

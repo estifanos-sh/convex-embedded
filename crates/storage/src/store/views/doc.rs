@@ -3,7 +3,7 @@ use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
     StorageError, Txn, WriteBatch,
 };
-use crate::{DocAnswer, DocRead, Value};
+use crate::{DocAnswer, DocRead, Row};
 
 scoped! {
     Doc,
@@ -35,8 +35,8 @@ impl Doc<'_> {
         })
     }
 
-    pub fn read(&self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
-        self.store.read(|txn| txn.doc_value(table, id, None))
+    pub fn read(&self, table: &str, id: &str) -> Result<Option<Row>, StorageError> {
+        self.store.read(|txn| txn.doc_row(table, id, None))
     }
 
     /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
@@ -46,8 +46,8 @@ impl Doc<'_> {
         table: &str,
         id: &str,
         fields: Option<&[String]>,
-    ) -> Result<Option<Value>, StorageError> {
-        self.store.read(|txn| txn.doc_value(table, id, fields))
+    ) -> Result<Option<Row>, StorageError> {
+        self.store.read(|txn| txn.doc_row(table, id, fields))
     }
 
     /// Answers every read in order from one snapshot; each read fails on its own.
@@ -61,7 +61,7 @@ impl Doc<'_> {
                     .iter()
                     .map(|read| match read {
                         DocRead::Doc { table, id, fields } => txn
-                            .doc_value(table, id, fields.as_deref())
+                            .doc_row(table, id, fields.as_deref())
                             .map(DocAnswer::Doc),
                         DocRead::Page(spec) => {
                             txn.read_page(spec, Projection::Docs).map(DocAnswer::Page)

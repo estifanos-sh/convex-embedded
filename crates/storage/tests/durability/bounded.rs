@@ -65,5 +65,8 @@ fn a_due_log_folds_in_steps_of_at_most_their_budget() {
         .read("vals", &format!("row-{}", round % 8))
         .unwrap()
         .unwrap();
-    assert_eq!(storage::json::encode(&latest)["v"], round);
+    assert_eq!(
+        storage::json::encode(&latest.document().unwrap())["v"],
+        round
+    );
 }

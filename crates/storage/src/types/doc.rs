@@ -1,4 +1,4 @@
-use crate::row::Row;
+use crate::row;
 use rustc_hash::FxHashSet;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
@@ -336,7 +336,7 @@ pub enum DocRead {
 /// What one read of a document batch answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocAnswer {
-    Doc(Option<value::Value>),
+    Doc(Option<Row>),
     Page(Page),
     Version(Option<i64>),
 }
@@ -372,34 +372,62 @@ fn unframed(refusal: value::Refusal) -> StorageError {
 impl Page {
     /// Each document's id, creation time and stored fields, borrowed from the page.
     pub fn rows(&self) -> impl Iterator<Item = Result<(&str, f64, &[u8]), StorageError>> {
-        let mut input = value::Reader::new(&self.rows);
-        let mut failed = false;
-        std::iter::from_fn(move || {
-            if failed || input.at() == self.rows.len() {
-                return None;
-            }
-            let row = (|| Ok((input.text()?, input.f64()?, input.slice()?)))().map_err(unframed);
-            failed = row.is_err();
-            Some(row)
-        })
+        framed(&self.rows)
     }
 
     /// Each document as the value a reader is handed: its fields beside `_id` and `_creationTime`.
     pub fn documents(&self) -> Result<Vec<value::Value>, StorageError> {
-        let shape = value::Shape::new(self.shape.iter().cloned());
-        self.rows()
-            .map(|row| {
-                let (id, creation_time, data) = row?;
-                let mut fields = shape.decode(data).map_err(unframed)?;
-                fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
-                fields.insert(
-                    "_creationTime".to_owned(),
-                    value::Value::Float64(creation_time),
-                );
-                Ok(value::Value::Object(fields))
-            })
-            .collect()
+        documents(&self.shape, &self.rows)
     }
+}
+
+/// One document as the row its table stores, framed as one of [`Page::rows`]: its id, its
+/// creation time, then its fields as its table's [`value::Shape`] of `shape` writes them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Row {
+    pub shape: Vec<String>,
+    pub row: Vec<u8>,
+}
+
+impl Row {
+    /// The document as the value a reader is handed: its fields beside `_id` and `_creationTime`.
+    pub fn document(&self) -> Result<value::Value, StorageError> {
+        documents(&self.shape, &self.row)?.pop().ok_or_else(|| {
+            unframed(value::Refusal {
+                at: 0,
+                expected: "a document row",
+            })
+        })
+    }
+}
+
+fn framed(rows: &[u8]) -> impl Iterator<Item = Result<(&str, f64, &[u8]), StorageError>> {
+    let mut input = value::Reader::new(rows);
+    let mut failed = false;
+    std::iter::from_fn(move || {
+        if failed || input.at() == rows.len() {
+            return None;
+        }
+        let row = (|| Ok((input.text()?, input.f64()?, input.slice()?)))().map_err(unframed);
+        failed = row.is_err();
+        Some(row)
+    })
+}
+
+fn documents(shape: &[String], rows: &[u8]) -> Result<Vec<value::Value>, StorageError> {
+    let shape = value::Shape::new(shape.iter().cloned());
+    framed(rows)
+        .map(|row| {
+            let (id, creation_time, data) = row?;
+            let mut fields = shape.decode(data).map_err(unframed)?;
+            fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
+            fields.insert(
+                "_creationTime".to_owned(),
+                value::Value::Float64(creation_time),
+            );
+            Ok(value::Value::Object(fields))
+        })
+        .collect()
 }
 
 /// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.
@@ -929,7 +957,7 @@ pub struct IdMapping {
 }
 
 impl IdMapping {
-    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+    pub(crate) fn decode(row: row::Row<'_>) -> Result<Self, StorageError> {
         let state_text = row.text(3)?;
         let convex_id = row.optional_text(2)?;
         let mapping =

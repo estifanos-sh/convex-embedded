@@ -66,9 +66,17 @@ fn a_store_round_trips_a_row_and_its_device_field_then_closes() {
                 id: "issues|local".to_owned(),
                 merge: None,
             },
-            &mut |input| input.option(&mut Value::read),
+            &mut |input| input.option(&mut binding::Row::decode),
         )
-        .expect("doc.read");
+        .expect("doc.read")
+        .map(|row| {
+            storage::Row {
+                shape: row.shape,
+                row: row.row,
+            }
+            .document()
+            .expect("a stored row")
+        });
     let Some(Value::Object(fields)) = read else {
         panic!("the committed row reads back as an object, not {read:?}");
     };

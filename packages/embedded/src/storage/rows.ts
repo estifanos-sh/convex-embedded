@@ -43,6 +43,8 @@ export class Rows {
       }
       const doc: Record<string, unknown> = {};
       let size = 48;
+      let nested = 0;
+      let shareable = true;
       for (const step of plan) {
         if (step === PLACE_ID) {
           doc[ID] = id;
@@ -55,7 +57,10 @@ export class Rows {
           const value = input.field();
           Value.put(doc, name, value);
           const held = Rows.held(value);
-          if (held === undefined) binary = true;
+          if (held === undefined) shareable = false;
+          else if (typeof value === "object" && value !== null) {
+            nested = Math.max(nested, Rows.depth(value));
+          }
           size += 24 + name.length * 2 + (held ?? 0);
         }
       }
@@ -70,7 +75,10 @@ export class Rows {
           const value = input.field();
           Value.put(doc, name, value);
           const held = Rows.held(value);
-          if (held === undefined) binary = true;
+          if (held === undefined) shareable = false;
+          else if (typeof value === "object" && value !== null) {
+            nested = Math.max(nested, Rows.depth(value));
+          }
           size += 24 + name.length * 2 + (held ?? 0);
         }
       }
@@ -79,6 +87,8 @@ export class Rows {
         [ID]: id,
         [CREATION_TIME]: creationTime,
       });
+      if (shareable) Object.defineProperty(stored, Value.stored, { value: nested });
+      else binary = true;
       docs.push(Object.freeze(stored));
       cost += 8 + size;
     }
@@ -116,6 +126,17 @@ export class Rows {
     if (value === null || value === commitTsPlaceholder) return 16;
     const frozen = Value.freeze(value);
     return frozen.shareable ? frozen.bytes : undefined;
+  }
+
+  /** How many levels below a document its field's deepest object sits. */
+  private static depth(value: object): number {
+    let deepest = 0;
+    for (const entry of Object.values(value)) {
+      if (typeof entry === "object" && entry !== null && !(entry instanceof ArrayBuffer)) {
+        deepest = Math.max(deepest, Rows.depth(entry));
+      }
+    }
+    return deepest + 1;
   }
 
   /** The document with its fields in ascending name order, as a row with extra fields needs. */

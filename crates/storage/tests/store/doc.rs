@@ -1534,7 +1534,11 @@ fn a_row_reads_back_as_written_under_its_shape() {
     expected.insert("_id".to_owned(), Value::String("shaped|1".to_owned()));
     expected.insert("_creationTime".to_owned(), Value::Float64(creation_time));
     assert_eq!(
-        store.doc().read("shaped", "shaped|1").unwrap(),
+        store
+            .doc()
+            .read("shaped", "shaped|1")
+            .unwrap()
+            .map(|row| row.document().unwrap()),
         Some(Value::Object(expected))
     );
 }

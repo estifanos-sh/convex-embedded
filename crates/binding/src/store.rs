@@ -10,7 +10,7 @@ use crate::{
     DocCommit, DocReadAnswer, DocReadRequest, Execution, Failure, FieldRef, FileMetadata,
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, Manifest, Materialization, MergeOp,
     MergeRestore, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Scalar, ScheduledJob,
+    OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
     Schema, Token, VisibilityGroup, WalWrite, WriteBatch,
 };
 use storage::json;
@@ -1037,8 +1037,11 @@ impl Handler for EmbeddedStore {
         table: String,
         id: String,
         merge: Option<Vec<String>>,
-    ) -> Result<Option<Value>, Failure> {
-        Ok(self.doc().read_fields(&table, &id, merge.as_deref())?)
+    ) -> Result<Option<Row>, Failure> {
+        Ok(self
+            .doc()
+            .read_fields(&table, &id, merge.as_deref())?
+            .map(Row::from))
     }
 
     fn doc_local_fields_read(&self, table: String, id: String) -> Result<Value, Failure> {
@@ -1088,7 +1091,9 @@ impl Handler for EmbeddedStore {
             .map(|refusal| match refusal {
                 Some(Failure(error)) => DocReadAnswer::Error { error },
                 None => match answers.next() {
-                    Some(Ok(storage::DocAnswer::Doc(doc))) => DocReadAnswer::Doc { doc },
+                    Some(Ok(storage::DocAnswer::Doc(doc))) => DocReadAnswer::Doc {
+                        doc: doc.map(Row::from),
+                    },
                     Some(Ok(storage::DocAnswer::Page(page))) => match page.try_into() {
                         Ok(page) => DocReadAnswer::Page { page },
                         Err(Failure(error)) => DocReadAnswer::Error { error },
@@ -1440,6 +1445,15 @@ impl Handler for EmbeddedStore {
 
     fn fence_write(&self) -> Result<String, Failure> {
         Ok(self.fence().write()?)
+    }
+}
+
+impl From<storage::Row> for Row {
+    fn from(row: storage::Row) -> Self {
+        Self {
+            shape: row.shape,
+            row: row.row,
+        }
     }
 }
 

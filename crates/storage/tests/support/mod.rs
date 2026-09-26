@@ -177,7 +177,7 @@ pub(crate) fn read_doc(store: &EmbeddedStore, table: &str, id: &str) -> Option<s
         .doc()
         .read(table, id)
         .unwrap()
-        .map(|doc| storage::json::encode(&doc))
+        .map(|doc| storage::json::encode(&doc.document().unwrap()))
 }
 
 /// Commit a batch with default (local) options.

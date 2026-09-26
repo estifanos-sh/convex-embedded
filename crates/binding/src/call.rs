@@ -1701,6 +1701,38 @@ impl Page {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub shape: Vec<String>,
+    pub row: Vec<u8>,
+}
+
+impl Row {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.shape, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.bytes(&self.row);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            shape: input.list(&mut |input| input.str())?,
+            row: input.bytes()?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            shape: (0..tc.draw(count()))
+                .map(|_| tc.draw(gs::text().max_size(12)))
+                .collect(),
+            row: tc.draw(gs::binary().max_size(12)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum DocReadRequest {
     Doc {
         table: String,
@@ -1783,7 +1815,7 @@ impl DocReadRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocReadAnswer {
-    Doc { doc: Option<Value> },
+    Doc { doc: Option<Row> },
     Page { page: Page },
     Version { version: Option<i64> },
     Error { error: String },
@@ -1795,7 +1827,7 @@ impl DocReadAnswer {
             Self::Doc { doc } => {
                 out.u64(0);
                 out.option(doc.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
+                    v0.encode(out);
                 });
             }
             Self::Page { page } => {
@@ -1818,7 +1850,7 @@ impl DocReadAnswer {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(4)? {
             0 => Self::Doc {
-                doc: input.option(&mut |input| Value::read(input))?,
+                doc: input.option(&mut |input| Row::decode(input))?,
             },
             1 => Self::Page {
                 page: Page::decode(input)?,
@@ -1836,7 +1868,7 @@ impl DocReadAnswer {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         match tc.draw(gs::integers::<u64>().max_value(3)) {
             0 => Self::Doc {
-                doc: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
+                doc: tc.draw(gs::booleans()).then(|| Row::draw(tc)),
             },
             1 => Self::Page {
                 page: Page::draw(tc),
@@ -3898,7 +3930,7 @@ pub trait Handler {
         table: String,
         id: String,
         merge: Option<Vec<String>>,
-    ) -> Result<Option<Value>, Failure>;
+    ) -> Result<Option<Row>, Failure>;
     fn doc_local_fields_read(&self, table: String, id: String) -> Result<Value, Failure>;
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure>;
     fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure>;
@@ -4376,7 +4408,7 @@ fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
             let mut reply = Reply::ok();
             let out = &mut reply;
             out.option(value.as_ref(), &mut |out, v1| {
-                Value::write(v1, out);
+                v1.encode(out);
             });
             reply.finish()
         }
@@ -6523,6 +6555,7 @@ macro_rules! types {
             CommitResult,
             DocCommit,
             Page,
+            Row,
             DocReadRequest,
             DocReadAnswer,
             ColumnDef,

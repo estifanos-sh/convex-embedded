@@ -53,6 +53,8 @@ fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
             .doc()
             .read("issues", "row-1")
             .expect(context)
+            .expect(context)
+            .document()
             .expect(context),
     )["body"]
         .clone()
@@ -660,7 +662,9 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
         .doc()
         .read("issues", &local_id)
         .expect("read seeded row")
-        .expect("seeded row is present");
+        .expect("seeded row is present")
+        .document()
+        .unwrap();
     let value = storage::json::encode(&row);
     let row = storage::testkit::text(&row);
     assert_eq!(

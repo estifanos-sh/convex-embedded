@@ -265,7 +265,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const stored = await this.base(def, localId, field);
     tracker?.authority?.readPoint(stored !== undefined, localId);
     const available =
-      witness === "none"
+      witness === "none" || !def.mergeFields?.length
         ? []
         : await this.witnesses(def, stored, field === undefined ? undefined : [field]);
     const observed = typeof witness === "object" ? available : [];

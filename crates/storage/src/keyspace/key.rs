@@ -68,6 +68,11 @@ impl Key {
         &self.0
     }
 
+    /// Drops every field after the first `len` bytes, keeping the buffer for the next key.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.0
     }

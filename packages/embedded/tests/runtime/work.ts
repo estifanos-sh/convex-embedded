@@ -43,6 +43,20 @@ const issues = {
       return ids;
     },
   }),
+  detail: local.query({
+    args: { id: v.id("issues"), related: v.array(v.id("issues")) },
+    handler: async (ctx, { id, related }) => {
+      const [row, peers] = await Promise.all([
+        ctx.db.get(id),
+        ctx.db
+          .query("issues")
+          .withIndex("by_priority", (q) => q.eq("priority", 0))
+          .collect(),
+      ]);
+      const others = await Promise.all(related.map((other) => ctx.db.get(other)));
+      return { row, peers, others };
+    },
+  }),
   prioritize: local.mutation({
     args: { id: v.id("issues"), priority: v.number() },
     handler: async (ctx, { id, priority }) => {
@@ -201,5 +215,32 @@ describe("the work a local mutation does", () => {
     expect(vi.mocked(hash.hashDocument).mock.calls.length).toBe(0);
     expect(calls.counts.get("doc.version.read") ?? 0).toBe(0);
     expect(calls.counts.get("doc.read")).toBe(1);
+  });
+});
+
+/**
+ * A query's reads cross into the store once each: a get is one document read and an index read
+ * one page read, with no version, manifest or device-field read for a table that has none of
+ * them, and its result is checked without walking the rows the store handed it.
+ */
+describe("the work a local query does", () => {
+  test("a detail read makes one store call per row or page it reads, and walks no row", async () => {
+    const { runner: counted, calls } = await runner();
+    const inserted = await counted.mutation(issues.insert, { rows: rows(10) }, crossing(0));
+    const ids = Array.isArray(inserted) ? inserted : [];
+    calls.counts.clear();
+    const walked = vi.spyOn(String.prototype, "isWellFormed");
+    let result: unknown;
+    try {
+      result = await counted.query(issues.detail, { id: ids[0], related: ids.slice(1, 4) });
+    } finally {
+      walked.mockRestore();
+    }
+    expect(Value.plain(result)?.peers).toHaveLength(2);
+    // The scheduler's lease belongs to the insert before the query, not to the read.
+    const reads = [...calls.counts].filter(([path]) => !path.startsWith("schedule."));
+    expect(Object.fromEntries(reads)).toEqual({ "doc.read": 4, "doc.page.read": 1 });
+    const rowStrings = walked.mock.contexts.filter((text) => /^issue \d+$/.test(String(text)));
+    expect(rowStrings).toEqual([]);
   });
 });

@@ -47,8 +47,8 @@ pub use types::{
     RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRowTarget,
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RowChange, RowChangeOp, RowHead,
-    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    RemoteSettlementWriteResult, ResultEntry, RetainedRevision, Row, RowChange, RowChangeOp,
+    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
+    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };
 pub use value::Value;

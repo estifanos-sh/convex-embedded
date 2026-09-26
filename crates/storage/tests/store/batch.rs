@@ -222,8 +222,15 @@ fn batched_page_sidecars_match_every_per_row_read() {
         })
         .unwrap();
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value =
-            storage::json::encode(&store.doc().read("notes", id).unwrap().unwrap());
+        let per_row: Value = storage::json::encode(
+            &store
+                .doc()
+                .read("notes", id)
+                .unwrap()
+                .unwrap()
+                .document()
+                .unwrap(),
+        );
         assert_eq!(doc, &per_row, "materialized document for {id}");
 
         assert_eq!(
@@ -296,8 +303,15 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         "ids arrive in stable ascending order"
     );
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value =
-            storage::json::encode(&store.doc().read("notes", id).unwrap().unwrap());
+        let per_row: Value = storage::json::encode(
+            &store
+                .doc()
+                .read("notes", id)
+                .unwrap()
+                .unwrap()
+                .document()
+                .unwrap(),
+        );
         assert_eq!(doc, &per_row, "materialized document for {id}");
     }
 }

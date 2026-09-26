@@ -1,8 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { Value } from "../../src/runtime/value";
 import { Rows } from "../../src/storage/rows";
-import { decodePage } from "../../src/storage/shape";
+import { decodePage, decodeRow } from "../../src/storage/shape";
 import { rowPage } from "../testkit/rows";
 
 /** A page's rows decode once into the documents a read hands out; nothing walks them again. */
@@ -77,4 +77,36 @@ test("a row that is not its shape's canonical encoding is refused", () => {
   expect(() => Rows.decode(shape, unused)).toThrow("presence bitmap");
   const short = rows.slice(0, rows.length - 1);
   expect(() => Rows.decode(shape, short)).toThrow();
+});
+
+test("a point read's row decodes to the same frozen document a page holds", () => {
+  const [doc] = issues(1);
+  const { shape, rows } = rowPage([doc!]);
+  const read = decodeRow({ shape, row: rows });
+  expect(read).toEqual(doc);
+  expect(Object.isFrozen(read)).toBe(true);
+  expect(decodeRow(null)).toBeUndefined();
+  expect(() => Value.check({ doc: read })).not.toThrow();
+});
+
+test("a function result check walks no field of a decoded row, and still bounds its depth", () => {
+  const page = decodePage(rowPage(issues(50)));
+  const walked = vi.spyOn(String.prototype, "isWellFormed");
+  try {
+    Value.check({ page: page.docs, isDone: true });
+    expect(walked).not.toHaveBeenCalled();
+  } finally {
+    walked.mockRestore();
+  }
+  // Each document holds an array of an object, two levels below it.
+  let nested: unknown = page.docs[0];
+  for (let level = 0; level < 14; level++) nested = [nested];
+  expect(() => Value.check(nested)).not.toThrow();
+  expect(() => Value.check([nested])).toThrow("nests deeper");
+});
+
+test("a copy of a decoded row is checked as any other value", () => {
+  const [doc] = decodePage(rowPage(issues(1))).docs;
+  expect(() => Value.check({ ...doc, title: "\ud800" })).toThrow("unpaired surrogate");
+  expect(() => Value.check({ ...doc, $bad: 1 })).toThrow("reserved");
 });
