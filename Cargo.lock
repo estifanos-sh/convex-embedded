@@ -897,7 +897,6 @@ dependencies = [
 name = "lsm"
 version = "0.0.0"
 dependencies = [
- "crc32c",
  "proptest",
  "thiserror 2.0.18",
 ]

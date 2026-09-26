@@ -1,4 +1,4 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][crc32c u32][entries]` with an
+//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][entries]` with an
 //! entry `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per block; the value
@@ -6,7 +6,7 @@
 //! an index of every block's first key and place, followed by the segment's range deletions
 //! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each, and a Bloom filter
 //! over every key it holds `[length u32][bits]`; then a footer
-//! `[index offset u64][index length u32][index crc32c u32][magic u32]`.
+//! `[index offset u64][index length u32][index checksum u32][magic u32]`.
 
 use std::ops::Bound;
 use std::sync::Arc;
@@ -146,7 +146,7 @@ impl Builder {
         self.out
             .extend_from_slice(&length(self.block.len()).to_le_bytes());
         self.out
-            .extend_from_slice(&crc32c::crc32c(&self.block).to_le_bytes());
+            .extend_from_slice(&crate::checksum::of(&self.block).to_le_bytes());
         self.out.extend_from_slice(&self.block);
         self.block.clear();
         if self.out.len() >= BLOCK * 4 {
@@ -196,7 +196,7 @@ impl Builder {
             bytes.extend_from_slice(&table);
             bytes.extend_from_slice(&self.at.to_le_bytes());
             bytes.extend_from_slice(&length(table.len()).to_le_bytes());
-            bytes.extend_from_slice(&crc32c::crc32c(&table).to_le_bytes());
+            bytes.extend_from_slice(&crate::checksum::of(&table).to_le_bytes());
             bytes.extend_from_slice(&MAGIC.to_le_bytes());
             self.tail = Some(Tail {
                 bytes,
@@ -281,10 +281,10 @@ impl Block {
             ))
         };
         let size = word(0)? as usize;
-        let crc = word(4)?;
+        let checksum = word(4)?;
         let end = 8usize.checked_add(size).ok_or_else(|| corrupt("size"))?;
         let body = bytes.get(..end).ok_or_else(|| corrupt("truncated"))?;
-        if crc32c::crc32c(&body[8..]) != crc {
+        if crate::checksum::of(&body[8..]) != checksum {
             return Err(corrupt("checksum"));
         }
         let mut slots = Vec::new();
@@ -472,7 +472,7 @@ impl Segment {
         let table_at = u64::from_le_bytes(footer[0..8].try_into().unwrap_or_default());
         let mut table = vec![0; usize::try_from(word(8)).map_err(|_| corrupt("index size"))?];
         file.read(table_at, &mut table)?;
-        if crc32c::crc32c(&table) != word(12) {
+        if crate::checksum::of(&table) != word(12) {
             return Err(corrupt("index checksum"));
         }
         let count = u32::from_le_bytes(

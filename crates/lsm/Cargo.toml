@@ -15,7 +15,6 @@ doctest = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-crc32c = "0.6"
 thiserror = { workspace = true }
 
 [dev-dependencies]

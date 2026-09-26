@@ -7,6 +7,7 @@
 //! the checksum-valid prefix of its log.
 
 mod cache;
+mod checksum;
 mod engine;
 mod error;
 mod filter;

@@ -73,17 +73,17 @@ impl Manifest {
             payload.extend_from_slice(&segment.to_le_bytes());
         }
         let mut out = Vec::with_capacity(8 + payload.len());
-        out.extend_from_slice(&crc32c::crc32c(&payload).to_le_bytes());
+        out.extend_from_slice(&crate::checksum::of(&payload).to_le_bytes());
         out.extend_from_slice(&crate::frame::length(payload.len()).to_le_bytes());
         out.extend_from_slice(&payload);
         out
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let crc = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+        let checksum = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
         let size = usize::try_from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?)).ok()?;
         let payload = bytes.get(8..8usize.checked_add(size)?)?;
-        if size < 44 || crc32c::crc32c(payload) != crc {
+        if size < 44 || crate::checksum::of(payload) != checksum {
             return None;
         }
         let word = |at: usize| -> Option<u64> {

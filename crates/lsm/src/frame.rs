@@ -1,4 +1,4 @@
-//! The log frame: `[payload length u32][crc32c u32][sequence u64][payload]`, the checksum covering
+//! The log frame: `[payload length u32][checksum u32][sequence u64][payload]`, the checksum covering
 //! the sequence and the payload. A payload is its operations, each `[kind u8][key length varint]
 //! [key]` and, for a write, `[value length varint][value]`.
 
@@ -165,8 +165,8 @@ pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
             out.extend_from_slice(second);
         }
     }
-    let crc = crc32c::crc32c(&out[8..]);
-    out[4..8].copy_from_slice(&crc.to_le_bytes());
+    let checksum = crate::checksum::of(&out[8..]);
+    out[4..8].copy_from_slice(&checksum.to_le_bytes());
     out
 }
 
@@ -175,10 +175,10 @@ pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
 pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Op>, usize)> {
     let header = bytes.get(..HEADER)?;
     let size = usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
-    let crc = u32::from_le_bytes(header[4..8].try_into().ok()?);
+    let checksum = u32::from_le_bytes(header[4..8].try_into().ok()?);
     let end = HEADER.checked_add(size)?;
     let frame = bytes.get(..end)?;
-    if crc32c::crc32c(&frame[8..]) != crc
+    if crate::checksum::of(&frame[8..]) != checksum
         || u64::from_le_bytes(header[8..16].try_into().ok()?) != sequence
     {
         return None;
