@@ -109,11 +109,8 @@ impl Count<'_> {
         self.store.read(|txn| {
             let runtime = txn.store().runtime(&spec.table)?;
             let bounds = spec.bounds.as_deref().unwrap_or(&[]);
-            let (mut scan, filter) =
+            let (scan, filter) =
                 crate::store::documents::doc_scan(&runtime, spec.index.as_deref(), bounds, false)?;
-            if scan.path == crate::keyspace::documents::Path::Rows && bounds.is_empty() {
-                scan.path = crate::keyspace::documents::Path::Ids;
-            }
             let hits = crate::store::documents::doc_scan_run(
                 txn,
                 &runtime,

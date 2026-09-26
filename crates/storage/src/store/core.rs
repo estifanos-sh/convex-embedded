@@ -579,10 +579,8 @@ impl Txn<'_> {
         } else {
             Vec::new()
         };
-        self.driver.keys(|keys| {
-            keys.documents_drop_except(generation, &kept);
-            Ok(())
-        })?;
+        self.driver
+            .keys(|keys| keys.documents_drop_except(generation, &kept))?;
         self.create_system_schema()?;
         let manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;

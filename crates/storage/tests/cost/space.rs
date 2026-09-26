@@ -314,9 +314,10 @@ fn a_linear_load_is_stored_within_its_json() {
         hundredths % 100
     );
     assert_eq!(origins, 0, "device rows were copied into the origin log");
-    // Binary values under their table's shape hold it at 1.13x.
+    // Binary values under their table's shape, rows keyed by id and names as ordinals hold it at
+    // 1.12x.
     assert!(
-        hundredths <= 120,
+        hundredths <= 112,
         "a Linear load of {ISSUES} issues took {stored} bytes for {app} bytes of JSON"
     );
 }
@@ -382,7 +383,7 @@ fn a_one_field_update_appends_about_its_row() {
     println!("UPDATE one field of a {row} byte row appended {frame} log bytes");
     // The design's bound: the row, its key, the frame header and the commit-sequence mark.
     assert!(
-        frame <= row + 70,
+        frame <= row + 64,
         "a one-field update of a {row} byte row appended {frame} log bytes"
     );
 }

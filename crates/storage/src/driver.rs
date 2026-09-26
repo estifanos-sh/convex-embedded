@@ -7,6 +7,7 @@ use turso_core::Value;
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
+use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys};
 use crate::kv::exec::Exec;
 use crate::kv::shape::Shape;
@@ -50,6 +51,7 @@ pub(crate) struct Driver {
 
 struct Open {
     txn: Option<lsm::Transaction>,
+    names: Names,
     catalog: FxHashMap<String, Arc<Shape>>,
     /// Each statement's SQL as the engine read it, by its text.
     statements: FxHashMap<String, Arc<Statement>>,
@@ -112,6 +114,7 @@ impl Driver {
             engine: Arc::new(engine),
             open: Guarded::new(Open {
                 txn: None,
+                names: Names::default(),
                 catalog: FxHashMap::default(),
                 statements: FxHashMap::default(),
             }),
@@ -193,7 +196,11 @@ impl Driver {
     }
 
     pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
-        self.open.lock().txn = None;
+        {
+            let mut open = self.open.lock();
+            open.txn = None;
+            open.names.rollback();
+        }
         self.live()?;
         if durable {
             self.engine.close().map_err(|error| self.failed(error))
@@ -266,6 +273,7 @@ impl Driver {
         let mut open = self.open.lock();
         let Open {
             txn,
+            names,
             catalog,
             statements,
         } = &mut *open;
@@ -297,9 +305,11 @@ impl Driver {
                 let staged = txn.take().ok_or_else(|| {
                     StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
                 })?;
-                staged
-                    .commit(self.durable())
-                    .map_err(|error| self.failed(error))?;
+                if let Err(error) = staged.commit(self.durable()) {
+                    names.rollback();
+                    return Err(self.failed(error));
+                }
+                names.commit();
                 return Ok(Vec::new());
             }
             Some(Statement::Rollback) => {
@@ -309,6 +319,7 @@ impl Driver {
                     ));
                 }
                 catalog.clear();
+                names.rollback();
                 return Ok(Vec::new());
             }
             _ => {}
@@ -369,20 +380,27 @@ impl Driver {
         self.live()?;
         let mut open = self.open.lock();
         let generation = self.generation();
-        if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, generation);
+        let Open { txn, names, .. } = &mut *open;
+        if let Some(txn) = txn {
+            let mut keys = Keys::new(txn, names, generation);
             let done = work(&mut keys);
             self.work.fetch_add(keys.work, Ordering::Relaxed);
             return done;
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, generation);
+        let mut keys = Keys::new(&mut alone, names, generation);
         let done = work(&mut keys);
         self.work.fetch_add(keys.work, Ordering::Relaxed);
-        done?;
-        alone
-            .commit(self.durable())
-            .map_err(|error| self.failed(error))
+        let committed = done.and_then(|()| {
+            alone
+                .commit(self.durable())
+                .map_err(|error| self.failed(error))
+        });
+        match committed {
+            Ok(()) => names.commit(),
+            Err(_) => names.rollback(),
+        }
+        committed
     }
 
     pub(crate) fn run_row<T, I>(

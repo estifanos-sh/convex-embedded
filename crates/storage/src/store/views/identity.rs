@@ -99,10 +99,11 @@ impl Identity<'_> {
             txn.atomic(|| {
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
-                    txn.documents(&table, |documents| {
-                        documents.clear();
-                        Ok(())
-                    })?;
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's receiver lifetimes are not general enough for a path"
+                    )]
+                    txn.documents(&table, |documents| documents.clear())?;
                 }
                 for sql in [
                     sql::bootstrap::CLEAR_ORIGIN,

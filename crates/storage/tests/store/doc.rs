@@ -1538,3 +1538,76 @@ fn a_row_reads_back_as_written_under_its_shape() {
         Some(Value::Object(expected))
     );
 }
+
+/// Law: a rolled-back write keeps no name it assigned. A table's first write whose commit fails
+/// and rolls back leaves its ordinal unassigned, so the next table to take one cannot share it,
+/// before or after a reopen.
+#[test]
+fn a_rolled_back_first_write_assigns_no_ordinal() {
+    let table = |name: &str| TableDef {
+        name: name.into(),
+        placement: TablePlacement::Replicated,
+        local_fields: vec![],
+        columns: vec![],
+        merge_fields: vec![],
+        document: None,
+        indexes: vec![],
+    };
+    let schema = StoreSchema {
+        hash: "7".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![table("a"), table("b")],
+    };
+    let row = |store: &EmbeddedStore, table: &str, id: &str| DocWrite {
+        table: table.into(),
+        id: id.into(),
+        data: storage::testkit::data("{}"),
+        cols: vec![],
+        creation_time: store.clock().read().unwrap(),
+    };
+    let path = storage::testkit::Scratch::path("rs_ordinal_rollback.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema).unwrap();
+    let failed = store.doc().commit(
+        WriteBatch {
+            data_only_ids: vec![RowKey {
+                table: "a".into(),
+                document_id: "absent".into(),
+            }],
+            ..doc_writes(vec![row(&store, "a", "first"), row(&store, "a", "absent")])
+        },
+        &CommitOptions::default(),
+    );
+    assert!(
+        failed.is_err(),
+        "a data-only update of an absent row fails after the row before it"
+    );
+    for (table, id) in [("b", "b1"), ("a", "a1")] {
+        store
+            .doc()
+            .commit(
+                doc_writes(vec![row(&store, table, id)]),
+                &CommitOptions::default(),
+            )
+            .unwrap();
+    }
+    let ids = |store: &EmbeddedStore, table: &str| {
+        doc_ids(
+            &store
+                .doc()
+                .page()
+                .read(&ReadSpec {
+                    table: table.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+        )
+    };
+    assert_eq!(ids(&store, "a"), vec!["a1"]);
+    assert_eq!(ids(&store, "b"), vec!["b1"]);
+    drop(store);
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema).unwrap();
+    assert_eq!(ids(&store, "a"), vec!["a1"]);
+    assert_eq!(ids(&store, "b"), vec!["b1"]);
+}

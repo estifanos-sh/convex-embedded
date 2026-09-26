@@ -1,11 +1,12 @@
 //! Order-preserving keys, as in `FoundationDB`'s tuple layer: a key is a run of fields, and two keys
 //! compare bytewise as their fields compare in turn. A byte string escapes `00` as `00 FF` and
-//! ends with `00`, so no field is a prefix of a longer one; an integer is big-endian with its sign
-//! bit flipped.
+//! ends with `00`, so no field is a prefix of a longer one; a small unsigned integer is one byte, or
+//! a length byte and its big-endian bytes.
 
 use crate::error::StorageError;
 
-const SIGN: u64 = 0x8000_0000_0000_0000;
+/// The first lead byte of a multi-byte [`Key::ordinal`].
+const ORDINAL: u8 = 0xF8;
 
 /// A key being built, field by field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,13 +16,6 @@ impl Key {
     /// A key in the keyspace named by `space`.
     pub(crate) fn new(space: u8) -> Self {
         Self(vec![space])
-    }
-
-    #[must_use]
-    pub(crate) fn int(mut self, value: i64) -> Self {
-        self.0
-            .extend_from_slice(&(u64::from_be_bytes(value.to_be_bytes()) ^ SIGN).to_be_bytes());
-        self
     }
 
     #[must_use]
@@ -45,6 +39,21 @@ impl Key {
     #[must_use]
     pub(crate) fn fixed(mut self, value: &[u8]) -> Self {
         self.0.extend_from_slice(value);
+        self
+    }
+
+    /// A small unsigned integer in order: one byte below `ORDINAL`, else a byte naming how many
+    /// big-endian bytes follow.
+    #[must_use]
+    pub(crate) fn ordinal(mut self, value: u64) -> Self {
+        if value < u64::from(ORDINAL) {
+            self.0.push(value.to_le_bytes()[0]);
+            return self;
+        }
+        let bytes = value.to_be_bytes();
+        let skip = bytes.iter().take_while(|&&byte| byte == 0).count();
+        self.0.push(ORDINAL + u8::try_from(7 - skip).unwrap_or(7));
+        self.0.extend_from_slice(&bytes[skip..]);
         self
     }
 
@@ -102,6 +111,18 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| corrupt("a fixed key field"))?;
         self.0 = &self.0[width..];
         Ok(field)
+    }
+
+    /// A field [`Key::ordinal`] wrote.
+    pub(crate) fn ordinal(&mut self) -> Result<u64, StorageError> {
+        let lead = self.tag()?;
+        if lead < ORDINAL {
+            return Ok(u64::from(lead));
+        }
+        let width = usize::from(lead - ORDINAL) + 1;
+        let mut bytes = [0u8; 8];
+        bytes[8 - width..].copy_from_slice(self.fixed(width)?);
+        Ok(u64::from_be_bytes(bytes))
     }
 
     pub(crate) fn tag(&mut self) -> Result<u8, StorageError> {

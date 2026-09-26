@@ -288,10 +288,8 @@ impl Txn<'_> {
         };
         self.atomic(|| {
             if source == generation && entered {
-                self.driver.keys(|keys| {
-                    keys.documents_unindex(generation, &table, &identity);
-                    Ok(())
-                })?;
+                self.driver
+                    .keys(|keys| keys.documents_unindex(generation, &table, &identity))?;
             }
             let previous_identity = self.identity_key.read();
             self.identity_key.write(identity.clone());
@@ -408,10 +406,7 @@ impl Txn<'_> {
         )?;
         // The partition's entries were dropped as materialization entered it, so the write,
         // which skips entries whose keys it leaves unchanged, may not have written them.
-        self.documents(&table, |documents| {
-            documents.index(&row.id, &entries);
-            Ok(())
-        })
+        self.documents(&table, |documents| documents.index(&row.id, &entries))
     }
 
     fn materialize_local_field(

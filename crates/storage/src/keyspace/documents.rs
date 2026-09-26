@@ -1,11 +1,13 @@
 //! A table's documents, per generation and identity, in three keyspaces under one prefix
-//! `[DOCUMENTS][generation][table][identity]`:
+//! `[DOCUMENTS][generation][table][identity]`, each a [`Key::ordinal`] (the table and identity by
+//! the ordinals [`super::names`] assigns them):
 //!
-//! - rows, clustered in creation order: `[ROWS][creation time][id]` → the document's data alone,
-//!   so reading a table in creation order is one sequential scan;
-//! - ids: `[IDS][id]` → the creation time, so a point read is two point reads;
-//! - index entries: `[INDEX][index][column…]` → empty, the columns being the index's physical
-//!   ones, which end with the creation time and id, so an entry names its row without a lookup.
+//! - rows, by id: `[ROWS][id]` → the creation time's `f64` bits and the document's data, so a
+//!   point read is one read;
+//! - the default order: `[ORDER][creation time][id]` → empty, so reading a table in creation
+//!   order is one scan of the entries and a read of each row;
+//! - index entries: `[INDEX][index][column…]` → empty, the index by its ordinal and the columns
+//!   being its physical ones, which end with the creation time and id, so an entry names its row.
 //!
 //! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
 //! (`<table>|<32 hex>`) is its sixteen bytes after a tag, and any other id its text after another
@@ -17,6 +19,7 @@
 use std::ops::Bound;
 
 use super::key::{Fields, Key};
+use super::names::Kind;
 use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
@@ -24,7 +27,7 @@ use crate::types::{ColValue, TableDef};
 
 const DOCUMENTS: u8 = 0x10;
 const ROWS: u8 = 0;
-const IDS: u8 = 1;
+const ORDER: u8 = 1;
 const INDEX: u8 = 2;
 
 const CREATION_TIME: &str = "creation_time_ms";
@@ -52,8 +55,8 @@ pub(crate) struct Index {
     pub(crate) columns: Vec<Source>,
 }
 
-/// How a table's documents are kept: the indexes that hold entries. `by_id` is the id keyspace
-/// and `by_creation_time` the rows' own order, so neither holds entries.
+/// How a table's documents are kept: the indexes that hold entries. `by_id` is the rows' own
+/// order and `by_creation_time` the default order, so neither holds entries.
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
@@ -75,9 +78,9 @@ pub(crate) struct Doc {
 /// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
-    /// The rows, in creation order: columns `(creation time, id)`.
+    /// The default order, in creation order: columns `(creation time, id)`.
     Rows,
-    /// The ids, in id order: columns `(id)`.
+    /// The rows, in id order: columns `(id)`.
     Ids,
     /// An index's entries, by its position in the layout.
     Index(usize),
@@ -291,16 +294,28 @@ fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColVa
 
 impl Doc {
     fn encode(&self) -> Vec<u8> {
-        self.data.clone()
+        let mut out = Vec::with_capacity(8 + self.data.len());
+        out.extend_from_slice(&self.creation_time.to_bits().to_be_bytes());
+        out.extend_from_slice(&self.data);
+        out
     }
 
-    fn decode(creation_time: f64, bytes: &[u8]) -> Self {
-        Self {
-            creation_time,
-            data: bytes.to_vec(),
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        Ok(Self {
+            creation_time: stored_time(bytes)?,
+            data: bytes[8..].to_vec(),
             cols: Vec::new(),
-        }
+        })
     }
+}
+
+/// The creation time a row's value starts with.
+fn stored_time(value: &[u8]) -> Result<f64, StorageError> {
+    value
+        .get(..8)
+        .and_then(|word| word.try_into().ok())
+        .map(|word| f64::from_bits(u64::from_be_bytes(word)))
+        .ok_or_else(|| decoded("a creation time"))
 }
 
 /// A document as a generation stores it, with the key that resumes a read past it.
@@ -315,38 +330,42 @@ pub(crate) struct Documents<'k, 't> {
     keys: &'k mut Keys<'t>,
     layout: &'k Layout,
     table: &'k str,
-    prefix: Key,
+    identity: &'k str,
+    /// The partition's prefix, once its names have ordinals.
+    prefix: Option<Key>,
+}
+
+/// The prefix of `generation`'s documents.
+fn generation_key(generation: i64) -> Key {
+    Key::new(DOCUMENTS).ordinal(generation.cast_unsigned())
 }
 
 impl<'t> Keys<'t> {
     pub(crate) fn documents<'k>(
         &'k mut self,
         table: &'k str,
-        identity: &str,
+        identity: &'k str,
         layout: &'k Layout,
     ) -> Documents<'k, 't> {
-        let prefix = Key::new(DOCUMENTS)
-            .int(self.generation)
-            .text(table)
-            .text(identity);
         Documents {
             keys: self,
             layout,
             table,
-            prefix,
+            identity,
+            prefix: None,
         }
     }
 
     /// Deletes every document of every table in `generation`.
     pub(crate) fn documents_drop_generation(&mut self, generation: i64) {
-        let prefix = Key::new(DOCUMENTS).int(generation);
+        let prefix = generation_key(generation);
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
     }
 
     /// Up to `limit` documents of `table` in `generation` past `after`, the key of a document an
     /// earlier page returned, all in one identity's partition, with that identity; `None` past
-    /// the last. Partitions go in order and each one's rows in creation order: its rows are one
-    /// range, and its id and index entries are skipped by one seek past the partition.
+    /// the last. Partitions go in order and each one's rows in id order: its rows are one range,
+    /// and its order and index entries are skipped by one seek past the partition.
     pub(crate) fn documents_rows(
         &mut self,
         generation: i64,
@@ -355,18 +374,19 @@ impl<'t> Keys<'t> {
         limit: usize,
     ) -> Result<Option<(String, Vec<Stored>)>, StorageError> {
         let table_name = table;
-        let table = Key::new(DOCUMENTS).int(generation).text(table);
-        let width = table.as_bytes().len();
-        let identity = |key: &[u8]| -> Result<String, StorageError> {
-            String::from_utf8(Fields::new(key, width).bytes()?).map_err(|_| decoded("a partition"))
+        let Some(ordinal) = self.name(Kind::Table, table)? else {
+            return Ok(None);
         };
+        let table = generation_key(generation).ordinal(ordinal);
+        let width = table.as_bytes().len();
+        let identity = |key: &[u8]| Fields::new(key, width).ordinal();
         let mut seek = table.as_bytes().to_vec();
         if let Some(after) = after {
             let held = identity(after)?;
-            let partition = table.clone().text(&held);
+            let partition = table.clone().ordinal(held);
             let found = self.stored_rows(&partition, table_name, Bound::Excluded(after), limit)?;
             if !found.is_empty() {
-                return Ok(Some((held, found)));
+                return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
             seek = partition.end();
         }
@@ -384,11 +404,11 @@ impl<'t> Keys<'t> {
                 return Ok(None);
             };
             let held = identity(&first)?;
-            let partition = table.clone().text(&held);
+            let partition = table.clone().ordinal(held);
             let start = partition.clone().tag(ROWS).into_bytes();
             let found = self.stored_rows(&partition, table_name, Bound::Included(&start), limit)?;
             if !found.is_empty() {
-                return Ok(Some((held, found)));
+                return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
             seek = partition.end();
         }
@@ -406,12 +426,10 @@ impl<'t> Keys<'t> {
         self.scan(lower, Bound::Excluded(&rows.end()), lsm::Order::Asc, limit)?
             .into_iter()
             .map(|(key, value)| {
-                let mut fields = Fields::new(&key, width);
-                let creation_time = read_time(&mut fields)?;
-                let id = read_id(&mut fields, table)?;
+                let id = read_id(&mut Fields::new(&key, width), table)?;
                 Ok(Stored {
                     id,
-                    doc: Doc::decode(creation_time, &value),
+                    doc: Doc::decode(&value)?,
                     key,
                 })
             })
@@ -419,12 +437,18 @@ impl<'t> Keys<'t> {
     }
 
     /// Deletes every document of `generation` except those of `kept` tables.
-    pub(crate) fn documents_drop_except(&mut self, generation: i64, kept: &[&str]) {
-        let prefix = Key::new(DOCUMENTS).int(generation);
-        let mut tables: Vec<Key> = kept
-            .iter()
-            .map(|table| prefix.clone().text(table))
-            .collect();
+    pub(crate) fn documents_drop_except(
+        &mut self,
+        generation: i64,
+        kept: &[&str],
+    ) -> Result<(), StorageError> {
+        let prefix = generation_key(generation);
+        let mut tables = Vec::with_capacity(kept.len());
+        for table in kept {
+            if let Some(ordinal) = self.name(Kind::Table, table)? {
+                tables.push(prefix.clone().ordinal(ordinal));
+            }
+        }
         tables.sort();
         let mut lower = prefix.as_bytes().to_vec();
         for table in tables {
@@ -432,16 +456,28 @@ impl<'t> Keys<'t> {
             lower = table.end();
         }
         self.delete_range(lower, prefix.end());
+        Ok(())
     }
 
     /// Deletes the index entries of one identity's partition of `table` in `generation`.
-    pub(crate) fn documents_unindex(&mut self, generation: i64, table: &str, identity: &str) {
-        let entries = Key::new(DOCUMENTS)
-            .int(generation)
-            .text(table)
-            .text(identity)
+    pub(crate) fn documents_unindex(
+        &mut self,
+        generation: i64,
+        table: &str,
+        identity: &str,
+    ) -> Result<(), StorageError> {
+        let (Some(table), Some(identity)) = (
+            self.name(Kind::Table, table)?,
+            self.name(Kind::Identity, identity)?,
+        ) else {
+            return Ok(());
+        };
+        let entries = generation_key(generation)
+            .ordinal(table)
+            .ordinal(identity)
             .tag(INDEX);
         self.delete_range(entries.as_bytes().to_vec(), entries.end());
+        Ok(())
     }
 
     /// Deletes every document in every generation.
@@ -452,21 +488,64 @@ impl<'t> Keys<'t> {
 }
 
 impl Documents<'_, '_> {
-    fn row_key(&self, creation_time: f64, id: &str) -> Key {
-        let key = self.prefix.clone().tag(ROWS).fixed(&time(creation_time));
+    /// The partition's prefix; `None` when it holds nothing and `create` is not set, else with
+    /// its names assigned ordinals.
+    fn partition(&mut self, create: bool) -> Result<Option<Key>, StorageError> {
+        if let Some(prefix) = &self.prefix {
+            return Ok(Some(prefix.clone()));
+        }
+        let (table, identity) = if create {
+            (
+                self.keys.name_create(Kind::Table, self.table)?,
+                self.keys.name_create(Kind::Identity, self.identity)?,
+            )
+        } else {
+            let (Some(table), Some(identity)) = (
+                self.keys.name(Kind::Table, self.table)?,
+                self.keys.name(Kind::Identity, self.identity)?,
+            ) else {
+                return Ok(None);
+            };
+            (table, identity)
+        };
+        let prefix = generation_key(self.keys.generation)
+            .ordinal(table)
+            .ordinal(identity);
+        self.prefix = Some(prefix.clone());
+        Ok(Some(prefix))
+    }
+
+    fn row_key(&self, prefix: &Key, id: &str) -> Key {
+        id_field(prefix.clone().tag(ROWS), self.table, id)
+    }
+
+    fn order_key(&self, prefix: &Key, creation_time: f64, id: &str) -> Key {
+        let key = prefix.clone().tag(ORDER).fixed(&time(creation_time));
         id_field(key, self.table, id)
     }
 
-    fn id_key(&self, id: &str) -> Key {
-        id_field(self.prefix.clone().tag(IDS), self.table, id)
+    fn index_name(&self, index: &Index) -> String {
+        format!("{}\0{}", self.table, index.name)
     }
 
-    fn index_prefix(&self, index: &Index) -> Key {
-        self.prefix.clone().tag(INDEX).text(&index.name)
+    /// The prefix of `index`'s entries; `None` when it has none and `create` is not set.
+    fn index_prefix(
+        &mut self,
+        prefix: &Key,
+        index: &Index,
+        create: bool,
+    ) -> Result<Option<Key>, StorageError> {
+        let name = self.index_name(index);
+        let ordinal = if create {
+            Some(self.keys.name_create(Kind::Index, &name)?)
+        } else {
+            self.keys.name(Kind::Index, &name)?
+        };
+        Ok(ordinal.map(|ordinal| prefix.clone().tag(INDEX).ordinal(ordinal)))
     }
 
-    fn index_key(&self, index: &Index, id: &str, doc: &Doc) -> Key {
-        let mut key = self.index_prefix(index);
+    fn index_key(&self, base: Key, index: &Index, id: &str, doc: &Doc) -> Key {
+        let mut key = base;
         for source in &index.columns {
             key = match source {
                 Source::CreationTime => key.fixed(&time(doc.creation_time)),
@@ -479,49 +558,43 @@ impl Documents<'_, '_> {
         key
     }
 
-    fn creation_time(&mut self, id: &str) -> Result<Option<f64>, StorageError> {
-        let key = self.id_key(id);
-        Ok(self.keys.read(key.as_bytes())?.and_then(|bytes| {
-            Some(f64::from_bits(u64::from_be_bytes(
-                bytes.get(..8)?.try_into().ok()?,
-            )))
-        }))
-    }
-
-    fn fetch(&mut self, creation_time: f64, id: &str) -> Result<Option<Doc>, StorageError> {
-        let key = self.row_key(creation_time, id);
-        Ok(self
-            .keys
+    fn fetch(&mut self, prefix: &Key, id: &str) -> Result<Option<Doc>, StorageError> {
+        let key = self.row_key(prefix, id);
+        self.keys
             .read(key.as_bytes())?
-            .map(|bytes| Doc::decode(creation_time, &bytes)))
+            .map(|bytes| Doc::decode(&bytes))
+            .transpose()
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
-        match self.creation_time(id)? {
-            Some(creation_time) => self.fetch(creation_time, id),
+        match self.partition(false)? {
+            Some(prefix) => self.fetch(&prefix, id),
             None => Ok(None),
         }
     }
 
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
-        Ok(self.creation_time(id)?.is_some())
+        Ok(self.read(id)?.is_some())
     }
 
-    /// Writes `doc` under `id`, replacing what the id held; of its index entries, only those whose
-    /// keys change are deleted and written.
+    /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
+    /// those whose keys change are deleted and written.
     pub(crate) fn write(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
-        let held = self.creation_time(id)?;
+        let prefix = self
+            .partition(true)?
+            .ok_or_else(|| decoded("a partition"))?;
+        let held = self.fetch(&prefix, id)?;
         let old = match held {
-            Some(creation_time) if !self.layout.indexes.is_empty() => self
-                .fetch(creation_time, id)?
-                .map(|old| self.with_cols(old))
-                .transpose()?,
-            _ => None,
+            Some(old) if !self.layout.indexes.is_empty() => Some(self.with_cols(old)?),
+            other => other,
         };
         for index in &self.layout.indexes {
-            let entry = self.index_key(index, id, doc);
+            let base = self
+                .index_prefix(&prefix, index, true)?
+                .ok_or_else(|| decoded("an index"))?;
+            let entry = self.index_key(base.clone(), index, id, doc);
             if let Some(old) = &old {
-                let stale = self.index_key(index, id, old);
+                let stale = self.index_key(base, index, id, old);
                 if stale == entry {
                     continue;
                 }
@@ -529,41 +602,38 @@ impl Documents<'_, '_> {
             }
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        match held {
-            Some(creation_time) if creation_time.to_bits() == doc.creation_time.to_bits() => {}
-            Some(creation_time) => {
-                let stale = self.row_key(creation_time, id);
+        match &old {
+            Some(old) if old.creation_time.to_bits() == doc.creation_time.to_bits() => {}
+            Some(old) => {
+                let stale = self.order_key(&prefix, old.creation_time, id);
                 self.keys.delete(stale.into_bytes());
-                self.write_id(id, doc.creation_time);
+                self.write_order(&prefix, id, doc.creation_time);
             }
-            None => self.write_id(id, doc.creation_time),
+            None => self.write_order(&prefix, id, doc.creation_time),
         }
-        let row = self.row_key(doc.creation_time, id);
+        let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.encode());
         Ok(())
     }
 
-    fn write_id(&mut self, id: &str, creation_time: f64) {
-        let key = self.id_key(id);
-        self.keys.write(
-            key.into_bytes(),
-            creation_time.to_bits().to_be_bytes().to_vec(),
-        );
+    fn write_order(&mut self, prefix: &Key, id: &str, creation_time: f64) {
+        let key = self.order_key(prefix, creation_time, id);
+        self.keys.write(key.into_bytes(), Vec::new());
     }
 
     /// Writes every index entry of `doc`, for a partition whose entries were dropped.
-    pub(crate) fn index(&mut self, id: &str, doc: &Doc) {
+    pub(crate) fn index(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
+        let prefix = self
+            .partition(true)?
+            .ok_or_else(|| decoded("a partition"))?;
         for index in &self.layout.indexes {
-            let entry = self.index_key(index, id, doc);
+            let base = self
+                .index_prefix(&prefix, index, true)?
+                .ok_or_else(|| decoded("an index"))?;
+            let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-    }
-
-    fn unindex(&mut self, id: &str, doc: &Doc) {
-        for index in &self.layout.indexes {
-            let entry = self.index_key(index, id, doc);
-            self.keys.delete(entry.into_bytes());
-        }
+        Ok(())
     }
 
     /// `doc` with the order keys its data holds, which its index entries were written under.
@@ -575,48 +645,66 @@ impl Documents<'_, '_> {
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
     pub(crate) fn update_data(&mut self, id: &str, data: Vec<u8>) -> Result<bool, StorageError> {
-        let Some(mut doc) = self.read(id)? else {
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(false);
+        };
+        let Some(mut doc) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
         doc.data = data;
-        let row = self.row_key(doc.creation_time, id);
+        let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.encode());
         Ok(true)
     }
 
-    /// Deletes the document `id` holds with its index entries; `false` when it holds none.
+    /// Deletes the document `id` holds with its index and order entries; `false` when it holds
+    /// none.
     pub(crate) fn delete(&mut self, id: &str) -> Result<bool, StorageError> {
-        let Some(doc) = self.read(id)? else {
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(false);
+        };
+        let Some(doc) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
         if !self.layout.indexes.is_empty() {
             let doc = self.with_cols(doc.clone())?;
-            self.unindex(id, &doc);
+            for index in &self.layout.indexes {
+                if let Some(base) = self.index_prefix(&prefix, index, false)? {
+                    let entry = self.index_key(base, index, id, &doc);
+                    self.keys.delete(entry.into_bytes());
+                }
+            }
         }
-        let row = self.row_key(doc.creation_time, id);
+        let order = self.order_key(&prefix, doc.creation_time, id);
+        self.keys.delete(order.into_bytes());
+        let row = self.row_key(&prefix, id);
         self.keys.delete(row.into_bytes());
-        let key = self.id_key(id);
-        self.keys.delete(key.into_bytes());
         Ok(true)
     }
 
     /// Deletes every document of the partition.
-    pub(crate) fn clear(&mut self) {
-        self.keys
-            .delete_range(self.prefix.as_bytes().to_vec(), self.prefix.end());
+    pub(crate) fn clear(&mut self) -> Result<(), StorageError> {
+        if let Some(prefix) = self.partition(false)? {
+            self.keys
+                .delete_range(prefix.as_bytes().to_vec(), prefix.end());
+        }
+        Ok(())
     }
 
     /// The latest creation time any document of the partition holds.
     pub(crate) fn watermark(&mut self) -> Result<Option<f64>, StorageError> {
-        let rows = self.prefix.clone().tag(ROWS);
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(None);
+        };
+        let order = prefix.tag(ORDER);
         let last = self.keys.scan(
-            Bound::Included(rows.as_bytes()),
-            Bound::Excluded(&rows.end()),
+            Bound::Included(order.as_bytes()),
+            Bound::Excluded(&order.end()),
             lsm::Order::Desc,
             1,
         )?;
         last.first()
-            .map(|(key, _)| read_time(&mut Fields::new(key, rows.as_bytes().len())))
+            .map(|(key, _)| read_time(&mut Fields::new(key, order.as_bytes().len())))
             .transpose()
     }
 
@@ -627,11 +715,20 @@ impl Documents<'_, '_> {
         scan: &Scan,
         bodies: bool,
     ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(Vec::new());
+        };
         let columns = self.layout.columns(def, scan.path);
         let base = match scan.path {
-            Path::Rows => self.prefix.clone().tag(ROWS),
-            Path::Ids => self.prefix.clone().tag(IDS),
-            Path::Index(at) => self.index_prefix(&self.layout.indexes[at]),
+            Path::Rows => prefix.clone().tag(ORDER),
+            Path::Ids => prefix.clone().tag(ROWS),
+            Path::Index(at) => {
+                let index = &self.layout.indexes[at];
+                match self.index_prefix(&prefix, index, false)? {
+                    Some(base) => base,
+                    None => return Ok(Vec::new()),
+                }
+            }
         };
         let (lower, upper) = range(&base, self.table, &columns, scan);
         let order = if scan.descending {
@@ -654,8 +751,8 @@ impl Documents<'_, '_> {
             )?;
             let doc = match (bodies, scan.path) {
                 (false, _) => None,
-                (true, Path::Rows) => Some(Doc::decode(hit.creation_time, &value)),
-                (true, _) => Some(self.fetch(hit.creation_time, &hit.id)?.ok_or_else(|| {
+                (true, Path::Ids) => Some(Doc::decode(&value)?),
+                (true, _) => Some(self.fetch(&prefix, &hit.id)?.ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
                         "an index entry names a missing document {}",
                         hit.id
@@ -668,8 +765,8 @@ impl Documents<'_, '_> {
     }
 }
 
-/// How many of a path's columns its keys hold: an id entry holds the id, and its value the
-/// creation time.
+/// How many of a path's columns its keys hold: a row holds the id, and its value the creation
+/// time.
 fn width(path: Path, columns: &[String]) -> usize {
     match path {
         Path::Ids => 1,
@@ -761,12 +858,7 @@ fn hit(
         return Err(decoded("a document id"));
     };
     let creation_time = match (path, named(CREATION_TIME)) {
-        (Path::Ids, _) => f64::from_bits(u64::from_be_bytes(
-            value
-                .get(..8)
-                .and_then(|word| word.try_into().ok())
-                .ok_or_else(|| decoded("a creation time"))?,
-        )),
+        (Path::Ids, _) => stored_time(value)?,
         (_, Some(ColValue::Real(creation_time))) => creation_time,
         _ => return Err(decoded("a creation time")),
     };

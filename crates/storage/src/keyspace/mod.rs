@@ -5,6 +5,7 @@
 pub(crate) mod documents;
 pub(crate) mod key;
 pub(crate) mod marks;
+pub(crate) mod names;
 
 use std::ops::Bound;
 
@@ -26,15 +27,21 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
 /// The store's keyspaces within one engine transaction, in its active generation.
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
+    names: &'t mut names::Names,
     pub(crate) generation: i64,
     /// Engine keys read and written: the work a cost gate counts.
     pub(crate) work: u64,
 }
 
 impl<'t> Keys<'t> {
-    pub(crate) fn new(txn: &'t mut lsm::Transaction, generation: i64) -> Self {
+    pub(crate) fn new(
+        txn: &'t mut lsm::Transaction,
+        names: &'t mut names::Names,
+        generation: i64,
+    ) -> Self {
         Self {
             txn,
+            names,
             generation,
             work: 0,
         }
