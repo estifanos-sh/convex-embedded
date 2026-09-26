@@ -1,7 +1,8 @@
 //! Opening a store and its first reads cost what they touch, not what the store holds: from 1x to
 //! 10x pulled rows, reopening, one point read and one first page stay flat in engine work, and a
-//! reopen allocates nothing that grows with the rows beyond the segment block indexes and filters
-//! the engine keeps resident (read once and parsed once, so at most twice their bytes).
+//! reopen allocates nothing that grows with the rows beyond the engine's own open, which is
+//! bounded by the segment block indexes and filters it keeps resident (read, parsed, and each key
+//! its own allocation).
 
 use storage::{
     AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Order, ReadSpec, RemoteMember,
@@ -93,6 +94,8 @@ fn page(first: usize) -> RemotePageWrite {
 struct Opened {
     open_steps: u64,
     open_bytes: u64,
+    /// Bytes the engine alone allocates to open the same files.
+    engine_bytes: u64,
     /// Bytes of the segment block indexes and filters the reopened engine keeps.
     indexes: u64,
     point_steps: u64,
@@ -118,6 +121,8 @@ fn reopened(rows: usize) -> Opened {
     store.wal().write().expect("checkpoint");
     drop(store);
 
+    let (engine, ()) =
+        HEAP.measure(|| storage::testkit::engine_open(&path).expect("engine open"));
     let (usage, store) = HEAP.measure(|| {
         let store = EmbeddedStore::open(&path, "", "").expect("reopen");
         store.setup(&schema()).expect("setup");
@@ -146,6 +151,7 @@ fn reopened(rows: usize) -> Opened {
     Opened {
         open_steps,
         open_bytes: usage.allocated,
+        engine_bytes: engine.allocated,
         indexes: store.memory().expect("memory").indexes as u64,
         point_steps,
         page_steps: store.work() - before,
@@ -158,13 +164,15 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
     let large = reopened(10_000);
     println!(
         "cost matrix: reopen work 1k={} 10k={}, bytes 1k={} 10k={} (resident indexes 1k={} \
-         10k={}); point read 1k={} 10k={}; first page 1k={} 10k={}",
+         10k={}, engine open 1k={} 10k={}); point read 1k={} 10k={}; first page 1k={} 10k={}",
         small.open_steps,
         large.open_steps,
         small.open_bytes,
         large.open_bytes,
         small.indexes,
         large.indexes,
+        small.engine_bytes,
+        large.engine_bytes,
         small.point_steps,
         large.point_steps,
         small.page_steps,
@@ -173,9 +181,9 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
     for (label, small, large) in [
         ("reopen work", small.open_steps, large.open_steps),
         (
-            "reopen bytes beyond the resident indexes",
-            small.open_bytes.saturating_sub(2 * small.indexes),
-            large.open_bytes.saturating_sub(2 * large.indexes),
+            "reopen bytes beyond the engine's own open",
+            small.open_bytes.saturating_sub(small.engine_bytes),
+            large.open_bytes.saturating_sub(large.engine_bytes),
         ),
         ("point read work", small.point_steps, large.point_steps),
         ("first page work", small.page_steps, large.page_steps),
@@ -183,6 +191,14 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
         assert!(
             large <= small * 2,
             "{label} grows with the store: 1k={small} 10k={large}"
+        );
+    }
+    for opened in [&small, &large] {
+        assert!(
+            opened.engine_bytes <= 3 * opened.indexes,
+            "the engine's open allocates {} bytes beyond its resident indexes' {}",
+            opened.engine_bytes,
+            opened.indexes
         );
     }
 }

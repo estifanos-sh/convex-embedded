@@ -1,11 +1,12 @@
+use crate::keyspace::bootstrap::Layout;
 use crate::sql::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, BOOTSTRAP,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY,
     CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_CURSOR_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_HASH_KEY,
-    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY, DELETE_BOOTSTRAP,
-    NEXT_GENERATION_KEY, ROLLBACK,
+    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY,
+    NEXT_GENERATION_KEY,
 };
 use crate::store::documents::TableRuntime;
 use crate::store::{
@@ -48,14 +49,13 @@ impl Txn<'_> {
     pub(crate) fn store_create(
         &self,
         schema: &StoreSchema,
-        existing_tables: &[String],
     ) -> Result<StoreSchema, StorageError> {
         let mut base_schema = schema.clone();
         base_schema.setup_hash.clear();
         let signature = base_schema.hash.clone();
         let manifest = serde_json::to_string(&base_schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.replace_store(&base_schema, &signature, &manifest, existing_tables)?;
+        self.replace_store(&base_schema, &signature, &manifest)?;
         self.activate_schema(&base_schema)?;
         Ok(base_schema)
     }
@@ -63,9 +63,9 @@ impl Txn<'_> {
     /// Bind the driver to the bootstrapped active generation and read what it holds.
     pub(crate) fn active_store(
         &self,
-        existing_tables: &[String],
+        layout: Layout,
     ) -> Result<ActiveStore, StorageError> {
-        if !existing_tables.iter().any(|table| table == BOOTSTRAP) {
+        if layout != Layout::Bootstrapped {
             return Err(StorageError::IncompatibleStore(
                 "the store has no current bootstrap layout; the store was preserved".to_owned(),
             ));
@@ -233,8 +233,7 @@ impl Txn<'_> {
                 CANDIDATE_MATERIALIZE_CURSOR_KEY,
                 CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
             ] {
-                self.driver
-                    .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
+                self.bootstrap_delete(key)?;
             }
             self.write_bootstrap(
                 NEXT_GENERATION_KEY,
@@ -249,7 +248,7 @@ impl Txn<'_> {
         match written {
             Ok(()) => self.commit_transaction()?,
             Err(error) => {
-                let rolled = self.driver.execute(ROLLBACK, Vec::new());
+                let rolled = self.driver.rollback();
                 return Err(error.with_rollback(rolled));
             }
         }
@@ -373,8 +372,7 @@ impl Txn<'_> {
             CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
             CANDIDATE_DELETE_STATE_KEY,
         ] {
-            self.driver
-                .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
+            self.bootstrap_delete(key)?;
         }
         Ok(())
     }
@@ -394,8 +392,7 @@ impl Txn<'_> {
             CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
             CANDIDATE_DELETE_STATE_KEY,
         ] {
-            self.driver
-                .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
+            self.bootstrap_delete(key)?;
         }
         Ok(())
     }

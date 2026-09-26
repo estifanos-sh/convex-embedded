@@ -1,3 +1,4 @@
+use crate::keyspace::bootstrap::Layout;
 use super::scoped;
 use crate::store::{
     commit_seq_key, sql, text_value, Clock, OriginKind, StorageError, IDENTITY_STATE_META,
@@ -40,11 +41,7 @@ impl Identity<'_> {
         self.store.read(|txn| {
             let state = serde_json::to_string(&(identity_key, identity_json))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            let has_origin = txn
-                .store()
-                .read_tables()?
-                .iter()
-                .any(|table| table == sql::bootstrap::ORIGIN);
+            let has_origin = txn.store().layout()? == Layout::Bootstrapped;
             let replica_id = txn.atomic(|| {
                 txn.write_meta_for_identity(
                     &txn.store().selector_key,
@@ -132,6 +129,10 @@ impl Identity<'_> {
                     txn.driver
                         .execute(sql, vec![text_value(txn.identity_key)])?;
                 }
+                txn.driver.keys(|keys| {
+                    keys.identity_clear(&identity_key);
+                    Ok(())
+                })?;
                 txn.membership_cache_clear();
                 txn.origin_payload_orphan_delete()?;
                 txn.commit_seq_high_delete()?;

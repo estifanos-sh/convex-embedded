@@ -285,6 +285,12 @@ pub fn open_on(
     EmbeddedStore::open_on(path, "", "", Some(io))
 }
 
+/// Opens the engine under the store at `path` alone and closes it again without durable work,
+/// so a cost gate can tell the engine's own open from the store's.
+pub fn engine_open(path: &str) -> Result<(), StorageError> {
+    crate::driver::Driver::open(path)?.close(false)
+}
+
 /// A semantic-corpus attempt through one device ingest path; see `field::corpus::attempt`.
 #[must_use]
 pub fn semantic_attempt(

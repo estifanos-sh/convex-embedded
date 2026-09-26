@@ -5,6 +5,8 @@
 
 use crate::error::StorageError;
 
+const SIGN: u64 = 0x8000_0000_0000_0000;
+
 /// The first lead byte of a multi-byte [`Key::ordinal`].
 const ORDINAL: u8 = 0xF8;
 
@@ -56,6 +58,20 @@ impl Key {
         self.0.push(ORDINAL + u8::try_from(7 - skip).unwrap_or(7));
         self.0.extend_from_slice(&bytes[skip..]);
         self
+    }
+
+    /// A signed integer in order: big-endian with its sign bit flipped.
+    #[must_use]
+    pub(crate) fn int(self, value: i64) -> Self {
+        self.fixed(&(value.cast_unsigned() ^ SIGN).to_be_bytes())
+    }
+
+    /// A real in order: its IEEE bits, flipped so they order as numbers.
+    #[must_use]
+    pub(crate) fn real(self, value: f64) -> Self {
+        let bits = value.to_bits();
+        let ordered = if bits & SIGN == 0 { bits ^ SIGN } else { !bits };
+        self.fixed(&ordered.to_be_bytes())
     }
 
     /// One tag byte, for a field whose values are few and fixed.
@@ -129,6 +145,37 @@ impl<'a> Fields<'a> {
         let mut bytes = [0u8; 8];
         bytes[8 - width..].copy_from_slice(self.fixed(width)?);
         Ok(u64::from_be_bytes(bytes))
+    }
+
+    /// A field [`Key::int`] wrote.
+    pub(crate) fn int(&mut self) -> Result<i64, StorageError> {
+        Ok((self.word()? ^ SIGN).cast_signed())
+    }
+
+    /// A field [`Key::real`] wrote.
+    pub(crate) fn real(&mut self) -> Result<f64, StorageError> {
+        let ordered = self.word()?;
+        Ok(f64::from_bits(if ordered & SIGN == 0 {
+            !ordered
+        } else {
+            ordered ^ SIGN
+        }))
+    }
+
+    fn word(&mut self) -> Result<u64, StorageError> {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(self.fixed(8)?);
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    /// A text field [`Key::text`] wrote.
+    pub(crate) fn text(&mut self) -> Result<String, StorageError> {
+        String::from_utf8(self.bytes()?).map_err(|_| corrupt("a text key field"))
+    }
+
+    /// Whether every field has been read.
+    pub(crate) fn done(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(crate) fn tag(&mut self) -> Result<u8, StorageError> {

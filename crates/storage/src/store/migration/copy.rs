@@ -139,12 +139,7 @@ impl Txn<'_> {
         if page.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"fields")?;
-                self.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(
-                        sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
-                    )],
-                )
+                self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -287,12 +282,7 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         self.atomic(|| {
             self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-            self.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(
-                    sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
-                )],
-            )
+            self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -564,12 +554,7 @@ impl Txn<'_> {
         let Some(last) = page.last() else {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"complete")?;
-                self.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(
-                        sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
-                    )],
-                )
+                self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: true,

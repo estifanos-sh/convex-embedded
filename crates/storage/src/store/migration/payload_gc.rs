@@ -187,12 +187,7 @@ impl Txn<'_> {
         if records.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"delete")?;
-                self.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(
-                        sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
-                    )],
-                )
+                self.bootstrap_delete(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -302,12 +297,7 @@ impl Txn<'_> {
         }
         self.atomic(|| {
             self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
-            self.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(
-                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
-                )],
-            )
+            self.bootstrap_delete(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
         })?;
         Ok(MigrationStep {
             done: false,

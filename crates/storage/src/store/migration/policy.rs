@@ -207,12 +207,7 @@ impl Txn<'_> {
                 sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                 phase.as_bytes(),
             )?;
-            self.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(
-                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
-                )],
-            )
+            self.bootstrap_delete(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)
         })
     }
 

@@ -1,10 +1,11 @@
+use crate::keyspace::bootstrap::Layout;
 use super::{scoped, subviews};
 use crate::sql::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, BOOTSTRAP,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY,
     CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
     CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY,
     CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, CLEAR_ORIGIN_PAYLOAD_REACHABLE,
-    DELETE_BOOTSTRAP, DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION,
+    DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION,
     PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
 use crate::sql::documents::drop_table;
@@ -303,6 +304,7 @@ impl DeletePhase<'_> {
             txn.atomic(|| {
                 txn.driver.keys(|keys| {
                     keys.documents_drop_generation(generation);
+                    keys.tables_drop(generation);
                     Ok(())
                 })
             })?;
@@ -341,8 +343,7 @@ impl DeletePhase<'_> {
                     PAYLOAD_CLEANUP_STATE_KEY,
                     PAYLOAD_CLEANUP_CURSOR_KEY,
                 ] {
-                    txn.driver
-                        .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
+                    txn.bootstrap_delete(key)?;
                 }
                 txn.driver
                     .execute(CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
@@ -517,9 +518,9 @@ impl Txn<'_> {
         &self,
         schema: &StoreSchema,
         target_json: &[u8],
-        existing_tables: &[String],
+        layout: Layout,
     ) -> Result<Option<MigrationCandidate>, StorageError> {
-        if !existing_tables.iter().any(|table| table == BOOTSTRAP)
+        if layout != Layout::Bootstrapped
             || self.bootstrap_read(ACTIVE_CONTRACT_KEY)?.as_deref() != Some(target_json)
         {
             return Ok(None);
@@ -549,9 +550,9 @@ impl Txn<'_> {
         let target = StoreContract::for_schema(schema);
         let target_json = serde_json::to_vec(&target)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let existing_tables = self.store().read_tables()?;
-        if existing_tables.is_empty() {
-            let base_schema = self.store_create(schema, &existing_tables)?;
+        let layout = self.store().layout()?;
+        if layout == Layout::Empty {
+            let base_schema = self.store_create(schema)?;
             if !schema.setup_hash.is_empty() {
                 return self.migration_prepare(schema);
             }
@@ -564,7 +565,7 @@ impl Txn<'_> {
             }
             .candidate(generation));
         }
-        if let Some(current) = self.migration_current(schema, &target_json, &existing_tables)? {
+        if let Some(current) = self.migration_current(schema, &target_json, layout)? {
             return Ok(current);
         }
         let ActiveStore {
@@ -572,7 +573,7 @@ impl Txn<'_> {
             generation: active_generation,
             schema: source_schema,
             deleted_generations,
-        } = self.active_store(&existing_tables)?;
+        } = self.active_store(layout)?;
         self.leader_fence_read()?;
         let active_setup_hash = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
         let target_setup_hash = EmbeddedStore::target_setup_hash(&active_setup_hash, schema);

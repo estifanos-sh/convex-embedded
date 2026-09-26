@@ -356,6 +356,45 @@ impl Driver {
         Ok(rows)
     }
 
+    pub(crate) fn begin(&self) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        if open.txn.is_some() {
+            return Err(StorageError::Unsatisfiable(
+                "cannot start a transaction within a transaction".into(),
+            ));
+        }
+        open.txn = Some(self.engine.transaction());
+        Ok(())
+    }
+
+    pub(crate) fn commit(&self) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        let staged = open.txn.take().ok_or_else(|| {
+            StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
+        })?;
+        if let Err(error) = staged.commit(self.durable()) {
+            open.names.rollback();
+            return Err(self.failed(error));
+        }
+        open.names.commit();
+        Ok(())
+    }
+
+    pub(crate) fn rollback(&self) -> Result<(), StorageError> {
+        self.live()?;
+        let mut open = self.open.lock();
+        if open.txn.take().is_none() {
+            return Err(StorageError::Unsatisfiable(
+                "cannot rollback - no transaction is active".into(),
+            ));
+        }
+        open.catalog.clear();
+        open.names.rollback();
+        Ok(())
+    }
+
     /// Runs `work` on the store's keyspaces in the open transaction, or in one committed when
     /// it succeeds. `work` must not reach the driver again.
     pub(crate) fn keys<T>(

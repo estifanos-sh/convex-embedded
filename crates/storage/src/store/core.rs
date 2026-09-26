@@ -7,7 +7,9 @@ use super::{
     TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
     NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
+use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;
+use crate::keyspace::table::Table;
 
 fn path_lock(path: &str) -> Arc<Guarded<()>> {
     let key = lock_key(path);
@@ -101,13 +103,7 @@ impl EmbeddedStore {
             closed: super::AtomicBool::new(false),
         };
         store.lock().validate_layout()?;
-        let meta_table =
-            sql::bootstrap::generation_identifier(sql::ledger::META, store.driver.generation());
-        if store
-            .read_tables()?
-            .iter()
-            .any(|table| table == &meta_table)
-        {
+        if store.layout()? == Layout::Bootstrapped {
             if let Some(state) =
                 store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {
@@ -151,25 +147,17 @@ impl EmbeddedStore {
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let txn = self.lock();
-        let existing_tables = txn.store().read_tables()?;
-        let has_bootstrap = existing_tables
-            .iter()
-            .any(|table| table == sql::bootstrap::BOOTSTRAP);
-        if has_bootstrap {
+        let layout = txn.store().layout()?;
+        if layout == Layout::Bootstrapped {
             txn.driver.generation_write(txn.active_generation()?);
         }
-        if existing_tables.is_empty() {
-            txn.replace_store(
-                schema,
-                &current_signature,
-                &schema_manifest,
-                &existing_tables,
-            )?;
+        if layout == Layout::Empty {
+            txn.replace_store(schema, &current_signature, &schema_manifest)?;
             txn.activate_schema(schema)?;
             txn.replica_id()?;
             return Ok(());
         }
-        if !has_bootstrap {
+        if layout != Layout::Bootstrapped {
             return Err(StorageError::IncompatibleStore(
                 "the store has no current bootstrap layout; the existing store was preserved"
                     .to_owned(),
@@ -197,6 +185,10 @@ impl EmbeddedStore {
         } else {
             schema.setup_hash.clone()
         }
+    }
+
+    pub(super) fn layout(&self) -> Result<Layout, StorageError> {
+        self.driver.keys(|keys| keys.layout())
     }
 
     pub(super) fn read_tables(&self) -> Result<Vec<String>, StorageError> {
@@ -264,14 +256,11 @@ impl Txn<'_> {
     /// Refuses a store whose bootstrap layout is missing, corrupt, or not the current one, and
     /// activates its generation on the driver otherwise.
     fn validate_layout(&self) -> Result<(), StorageError> {
-        let tables = self.store().read_tables()?;
-        let has_bootstrap = tables
-            .iter()
-            .any(|table| table == sql::bootstrap::BOOTSTRAP);
-        if tables.is_empty() {
+        let layout = self.store().layout()?;
+        if layout == Layout::Empty {
             return Ok(());
         }
-        if !has_bootstrap {
+        if layout != Layout::Bootstrapped {
             return Err(StorageError::IncompatibleStore(
                 "the store has no current bootstrap layout; the store was preserved".to_owned(),
             ));
@@ -327,21 +316,20 @@ impl Txn<'_> {
         schema: &StoreSchema,
         schema_signature: &str,
         schema_manifest: &str,
-        existing_tables: &[String],
     ) -> Result<(), StorageError> {
+        let existing_tables = self.store().read_tables()?;
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
-            for table in existing_tables {
+            for table in &existing_tables {
                 self.driver
                     .execute(&sql::documents::drop_table(table), Vec::new())?;
             }
             self.driver.keys(|keys| {
                 keys.documents_drop_all();
+                keys.tables_drop_all();
                 Ok(())
             })?;
-            self.driver
-                .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
             self.driver
                 .execute(sql::bootstrap::CREATE_ORIGIN, Vec::new())?;
             self.driver
@@ -378,10 +366,17 @@ impl Txn<'_> {
     }
 
     pub(super) fn write_bootstrap(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::bootstrap::WRITE_BOOTSTRAP,
-            vec![text_value(key), Value::Blob(value.to_vec())],
-        )
+        self.driver.keys(|keys| {
+            keys.bootstrap_write(key, value);
+            Ok(())
+        })
+    }
+
+    pub(super) fn bootstrap_delete(&self, key: &str) -> Result<(), StorageError> {
+        self.driver.keys(|keys| {
+            keys.bootstrap_delete(key);
+            Ok(())
+        })
     }
 
     pub(super) fn leader_fence_read(&self) -> Result<i64, StorageError> {
@@ -417,11 +412,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn bootstrap_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.run_row(
-            sql::bootstrap::READ_BOOTSTRAP,
-            vec![text_value(key)],
-            |row| Ok(row.blob(0)?.to_vec()),
-        )
+        self.driver.keys(|keys| keys.bootstrap_read(key))
     }
 
     pub(super) fn bootstrap_i64_read(&self, key: &str) -> Result<Option<i64>, StorageError> {
@@ -515,7 +506,7 @@ impl Txn<'_> {
     /// A failed WAL append may already have rolled the explicit transaction back inside the engine.
     pub(super) fn rollback(&self) -> Result<(), StorageError> {
         if self.driver.transaction_active() {
-            self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new())
+            self.driver.rollback()
         } else {
             Ok(())
         }
@@ -582,27 +573,27 @@ impl Txn<'_> {
         } else {
             Vec::new()
         };
-        self.driver
-            .keys(|keys| keys.documents_drop_except(generation, &kept))?;
+        self.driver.keys(|keys| {
+            keys.tables_drop_except(
+                generation,
+                &[
+                    Table::MergeManifest,
+                    Table::MergeEffects,
+                    Table::MergeCheckpoint,
+                    Table::Replicas,
+                ],
+            );
+            keys.documents_drop_except(generation, &kept)
+        })?;
         self.create_system_schema()?;
         let manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
         self.write_meta(SCHEMA_MANIFEST_KEY, &manifest)?;
         self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
-        self.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(
-                sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
-            )],
-        )?;
+        self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?;
         self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-        self.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(
-                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
-            )],
-        )
+        self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
@@ -782,8 +773,7 @@ impl Txn<'_> {
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
         *self.store().creation_time_pending.lock() = 0.0;
         *self.store().commit_seq_pending.lock() = 0;
-        self.driver
-            .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
+        self.driver.begin()
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
@@ -791,7 +781,7 @@ impl Txn<'_> {
         self.creation_time_floor_raise(creation_time)?;
         let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
-        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
+        self.driver.commit()?;
         self.store().hydrated_field_staged.lock().clear();
         self.store().merge_writer_staged.lock().clear();
         Ok(())

@@ -54,12 +54,7 @@ impl Txn<'_> {
         if page.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"devices")?;
-                self.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(
-                        sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
-                    )],
-                )
+                self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -265,12 +260,7 @@ impl Txn<'_> {
         else {
             self.atomic(|| {
                 self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
-                self.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(
-                        sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
-                    )],
-                )
+                self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: true,
