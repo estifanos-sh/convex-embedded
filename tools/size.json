@@ -6,7 +6,7 @@
     "merge": 446551,
     "imbl": 368080,
     "remote": 309777,
-    "core": 290488,
+    "core": 290393,
     "alloc": 279668,
     "serde_json": 172179,
     "binding": 167341,
