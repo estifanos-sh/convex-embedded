@@ -13,7 +13,7 @@ import type {
 } from "./pagefault";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
-import { browserStoragePath } from "../../src/browser/storage";
+import { browserStorageId, browserStoragePath } from "../../src/browser/storage";
 import { read as readTime } from "../testkit/time";
 import schema from "./convex/schema";
 import { first, keyed, nested } from "./local/clone";
@@ -376,7 +376,7 @@ describe("browser runtime", () => {
   test("devtools resets an incompatible local OPFS store and reopens it", async () => {
     useIsolatedBrowserStorage("devtools-reset-incompatible");
     const root = await navigator.storage.getDirectory();
-    const file = await root.getFileHandle(browserStoragePath(), { create: true });
+    const file = await root.getFileHandle(browserStoragePath(browserStorageId()), { create: true });
     const writable = await file.createWritable();
     // A SQL database's header: bytes the engine's file pool never wrote, so it refuses the store.
     await writable.write(new TextEncoder().encode("SQLite format 3\0"));

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 import { BundleIdentity } from "../../src/browser/identity";
-import type { EmbeddedWorker } from "../../src/browser/protocol";
+import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { WorkerRunner } from "../../src/browser/proxy";
 import { getTimerTime } from "../../src/lib/time";
 
@@ -102,6 +102,51 @@ test("a silent worker fails initialization generically before 30 seconds", async
   expect(message).toContain('request "init" timed out');
   expect(message).not.toMatch(/safari|webkit|ipad|iphone/i);
 }, 20_000);
+
+test("an open reads its storage id once, so a write during open cannot split scope from path", async () => {
+  const key = "convex-embedded.storageId";
+  const previous = localStorage.getItem(key);
+  const claimed = Promise.withResolvers<void>();
+  const posted: WorkerRequest[] = [];
+  const worker: EmbeddedWorker = {
+    addEventListener() {},
+    close() {},
+    postMessage(message) {
+      posted.push(message);
+    },
+    removeEventListener() {},
+    start() {},
+    terminate() {},
+  };
+  const runner = new WorkerRunner(
+    { bundle: new BundleIdentity("modules", "schema"), initTimeoutMs: 50 },
+    undefined,
+    {
+      navigator: {
+        locks: {
+          request: async (_name, _options, callback) => {
+            await claimed.promise;
+            return await callback({});
+          },
+        },
+      },
+    },
+    () => worker,
+  );
+  try {
+    localStorage.setItem(key, "first");
+    const opened = runner.open(undefined).catch(() => undefined);
+    localStorage.setItem(key, "second");
+    claimed.resolve();
+    await opened;
+  } finally {
+    if (previous === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, previous);
+  }
+  const init = posted.find((request) => request.op === "init");
+  expect(init?.op === "init" && init.identity?.storageId).toBe("first");
+  expect(init?.op === "init" && init.storagePath).toBe("convex-embedded-first.db");
+});
 
 function hostedRemoteUrl(): string {
   const url = __CONVEX_EMBEDDED_HOSTED_URL__?.trim();

@@ -10,6 +10,7 @@ import {
   REMOTE_STATE_DEADLINE_MS,
   waitForRemoteInvalidation,
   waitForRemoteStatus,
+  within,
 } from "../../testkit/browser/context.js";
 import { playwright, type PlaywrightCommandContext } from "../../testkit/browser/context.js";
 import { listRootDocuments } from "../../testkit/browser/functions.js";
@@ -306,24 +307,33 @@ export const browserCommands = {
     const remove = makeFunctionReference<"mutation">("documents:del");
     let remoteId: string | undefined;
     try {
-      await installHostedDevicePage(owner, pageUrl, browserUrl, {
-        device: "owner-handoff-owner",
-        queryLimit: 100,
-        remoteUrl,
-        runId,
-        storageId,
-      });
-      await installHostedDevicePage(follower, pageUrl, browserUrl, {
-        device: "owner-handoff-follower",
-        queryLimit: 100,
-        remoteUrl,
-        runId,
-        storageId,
-      });
+      await within(
+        installHostedDevicePage(owner, pageUrl, browserUrl, {
+          device: "owner-handoff-owner",
+          queryLimit: 100,
+          remoteUrl,
+          runId,
+          storageId,
+        }),
+        "the owner page to open",
+      );
+      await within(
+        installHostedDevicePage(follower, pageUrl, browserUrl, {
+          device: "owner-handoff-follower",
+          queryLimit: 100,
+          remoteUrl,
+          runId,
+          storageId,
+        }),
+        "the follower page to open",
+      );
 
-      await owner.evaluate(
-        async (title) => await globalThis.__embeddedHostedState.create(title),
-        initialTitle,
+      await within(
+        owner.evaluate(
+          async (title) => await globalThis.__embeddedHostedState.create(title),
+          initialTitle,
+        ),
+        "the owner's create mutation",
       );
       remoteId = await poll(async () => {
         const rows = await hosted.query(listRootDocuments, { prefix: initialTitle });
@@ -367,11 +377,17 @@ export const browserCommands = {
           }),
         "page-hidden owner to stop accepting storage requests",
       );
-      const followerLocalId = await follower.evaluate(async () => {
-        const state = globalThis.__embeddedHostedState;
-        return (await state.one())._id;
-      });
-      await writeHostedDraft(follower, followerLocalId, handoffTitle);
+      const followerLocalId = await within(
+        follower.evaluate(async () => {
+          const state = globalThis.__embeddedHostedState;
+          return (await state.one())._id;
+        }),
+        "the follower to read its row after the owner stopped",
+      );
+      await within(
+        writeHostedDraft(follower, followerLocalId, handoffTitle),
+        "the promoted follower's draft mutation",
+      );
 
       const followerPublished = await waitForHostedTitle(
         hosted,
@@ -381,13 +397,16 @@ export const browserCommands = {
       );
       await waitForRemoteStatus(follower, followerHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
 
-      await installHostedDevicePage(lateFollower, pageUrl, browserUrl, {
-        device: "owner-handoff-late-follower",
-        queryLimit: 100,
-        remoteUrl,
-        runId,
-        storageId,
-      });
+      await within(
+        installHostedDevicePage(lateFollower, pageUrl, browserUrl, {
+          device: "owner-handoff-late-follower",
+          queryLimit: 100,
+          remoteUrl,
+          runId,
+          storageId,
+        }),
+        "the late follower page to open",
+      );
       const lateTitle = await poll(
         async () =>
           await lateFollower.evaluate(async (title) => {
@@ -401,11 +420,17 @@ export const browserCommands = {
         () => globalThis.__embeddedHostedState.events.length,
       );
       await follower.close();
-      const lateFollowerLocalId = await lateFollower.evaluate(async () => {
-        const state = globalThis.__embeddedHostedState;
-        return (await state.one())._id;
-      });
-      await writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle);
+      const lateFollowerLocalId = await within(
+        lateFollower.evaluate(async () => {
+          const state = globalThis.__embeddedHostedState;
+          return (await state.one())._id;
+        }),
+        "the late follower to read its row after the follower closed",
+      );
+      await within(
+        writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle),
+        "the second promoted follower's draft mutation",
+      );
       const secondPublication = await waitForHostedTitle(
         hosted,
         remoteId,
@@ -413,10 +438,13 @@ export const browserCommands = {
         "second promoted follower mutation to reach Convex",
       );
       await waitForRemoteStatus(lateFollower, lateHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
-      const finalTitle = await lateFollower.evaluate(async () => {
-        const state = globalThis.__embeddedHostedState;
-        return (await state.one()).title;
-      });
+      const finalTitle = await within(
+        lateFollower.evaluate(async () => {
+          const state = globalThis.__embeddedHostedState;
+          return (await state.one()).title;
+        }),
+        "the late follower's final read",
+      );
       await assertNoPageFailures([lateFollower], failures);
       return {
         finalTitle,

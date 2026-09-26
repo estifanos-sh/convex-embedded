@@ -235,7 +235,7 @@ export class WorkerRunner implements EmbeddedRunner {
 
   /** Deletes the page's store; the next `open` starts fresh. */
   async reset(): Promise<void> {
-    await new Opfs().delete(browserStoragePath());
+    await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
   /**
@@ -509,7 +509,7 @@ export class WorkerRunner implements EmbeddedRunner {
               }
             : undefined,
           setup,
-          storagePath: browserStoragePath(),
+          storagePath: browserStoragePath(identity.storageId),
           storageOwner,
         },
         { timeoutMs: this.initTimeoutMs },

@@ -65,12 +65,41 @@ export async function poll<T>(
 ): Promise<T> {
   const deadline = getTimerTime() + 30_000;
   while (getTimerTime() < deadline) {
-    const value = await read();
+    // A read that never settles (a page call into a runtime that stopped answering) ends the
+    // wait at its deadline too, so the failure names this step rather than the test's timeout.
+    const value = await settled(read(), deadline - getTimerTime());
     if (value !== undefined && value !== false) return value as T;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const diagnostic = diagnose ? `\n${JSON.stringify(await diagnose(), null, 2)}` : "";
+  const diagnosis = diagnose ? await settled(diagnose(), 5_000) : undefined;
+  const diagnostic = diagnose
+    ? `\n${JSON.stringify(diagnosis ?? "diagnosis did not settle", null, 2)}`
+    : "";
   throw new Error(`Timed out waiting for ${label}.${diagnostic}`);
+}
+
+/** `step`'s value, or a failure naming `label` once `ms` pass without one. */
+export async function within<T>(step: Promise<T>, label: string, ms = 30_000): Promise<T> {
+  const value = await settled(
+    step.then((result) => ({ result })),
+    ms,
+  );
+  if (value === undefined) throw new Error(`Timed out waiting for ${label}.`);
+  return value.result;
+}
+
+async function settled<T>(value: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      value,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export async function waitForRemoteInvalidation(
