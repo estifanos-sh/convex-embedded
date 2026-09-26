@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { Origin } from "../testkit/browser/tabs";
+import type { Frame } from "../../src/browser/coordinator/protocol";
+
+import { Origin, type Agent } from "../testkit/browser/tabs";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -48,5 +50,30 @@ describe("browser tabs coordinate one store", () => {
     const read = b.read();
     expect(await origin.until(() => read.settled, 1_000)).toBe(true);
     expect(read.state).toBe("resolved");
+  });
+
+  test("a follower attaches to a leader whose answers take longer than a retry", async () => {
+    const origin = new Origin();
+    const a = origin.tab("a");
+    const b = origin.tab("b");
+    const first = a.open();
+    expect(await origin.until(() => first.settled, 2_000)).toBe(true);
+    // The leader answers each attach after 1.5 s, and every seek after the first after 3 s: each
+    // answer lands after the follower's retry and before the next announcement reaches it.
+    let leads = 0;
+    const frame = (from: Agent, _to: Agent, sent: Frame) => {
+      if (!from.name.startsWith("a/")) return 0;
+      if (sent.op === "attached") return 1_500;
+      if (sent.op === "lead") return (leads += 1) === 1 ? 0 : 3_000;
+      return 0;
+    };
+    origin.schedule = { death: () => 0, frame, message: () => 0 };
+    const opened = b.open();
+    // The first answer is on its way at once; nothing but discarding it keeps the follower out.
+    expect(await origin.until(() => opened.settled, 2_000)).toBe(true);
+    expect(opened.state).toBe("resolved");
+    const write = b.write("slow");
+    expect(await origin.until(() => write.settled, 4_000)).toBe(true);
+    expect(write.state).toBe("resolved");
   });
 });

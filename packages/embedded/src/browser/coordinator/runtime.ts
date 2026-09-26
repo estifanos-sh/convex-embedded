@@ -25,7 +25,7 @@ import {
 } from "./protocol";
 
 const HELLO_INTERVAL_MS = 100;
-const ATTACH_TIMEOUT_MS = 1_000;
+const ATTACH_RETRY_MS = 1_000;
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -294,7 +294,7 @@ export class Coordinator {
       case "attached":
         if (!this.accept(message.term) || this.state.kind !== "attaching") return;
         if (!sameTerm(message.term, this.state.term)) return;
-        clearTimeout(this.state.timer);
+        clearInterval(this.state.timer);
         this.state = { kind: "follower", leader: this.state.leader, term: message.term };
         this.replay();
         this.started(message.localConfigured);
@@ -331,11 +331,18 @@ export class Coordinator {
     this.stopSeeking();
     this.leave();
     const leader = this.peer(workerName(this.scope, term.leaderId));
-    const timer = setTimeout(() => {
-      if (this.state.kind !== "attaching" || !sameTerm(this.state.term, term)) return;
-      this.leave();
-      this.seek();
-    }, ATTACH_TIMEOUT_MS);
+    const attach: Message = {
+      identity: this.identity,
+      op: "attach",
+      remote: this.init.remote,
+      storagePath: this.init.storagePath,
+      term,
+      workerId: this.workerId,
+    };
+    // The attach is re-sent until the term's leader answers, and the term is left only when its
+    // leader's lock or a newer term says so: an answer slower than a retry is still the answer,
+    // and a follower that gave up on it would discard every late one and never attach.
+    const timer = setInterval(() => leader.send(attach), ATTACH_RETRY_MS);
     this.state = { kind: "attaching", leader, term, timer };
     this.watch(term.leaderId, () => {
       if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
@@ -343,14 +350,7 @@ export class Coordinator {
       this.leave();
       this.seek();
     });
-    leader.send({
-      identity: this.identity,
-      op: "attach",
-      remote: this.init.remote,
-      storagePath: this.init.storagePath,
-      term,
-      workerId: this.workerId,
-    });
+    leader.send(attach);
   }
 
   private attach(message: Extract<Message, { op: "attach" }>): void {
@@ -410,7 +410,7 @@ export class Coordinator {
 
   /** Back to seeking from an attach or a followed term. */
   private leave(): void {
-    if (this.state.kind === "attaching") clearTimeout(this.state.timer);
+    if (this.state.kind === "attaching") clearInterval(this.state.timer);
     if (this.state.kind === "attaching" || this.state.kind === "follower") {
       this.state.leader.close();
       this.state = { kind: "seeking" };
