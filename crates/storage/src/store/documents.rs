@@ -7,6 +7,7 @@ use super::{
     FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError,
     TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
+use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
 use crate::types::Bound;
 
@@ -257,7 +258,7 @@ pub(super) fn doc_scan_run(
             .scan(&runtime.def, &scan, bodies)
     })?;
     if let Some(bounds) = filter {
-        hits.retain(|(hit, _)| bounds.iter().all(|bound| id_admits(bound, &hit.id)));
+        hits.retain(|(hit, _)| bounds.iter().all(|bound| id_admits(bound, hit.id())));
         hits.truncate(limit);
     }
     Ok(hits)
@@ -373,58 +374,83 @@ impl Txn<'_> {
         };
         let kept = &hits[..hits.len().min(page_size)];
         let data = &runtime.layout.data;
-        let (docs, ids) = match projection {
+        let mut rows = value::Writer::new();
+        let replicated = table.placement == TablePlacement::Replicated;
+        let ids = match projection {
             Projection::Docs => {
-                let ids = kept
-                    .iter()
-                    .map(|(hit, _)| hit.id.clone())
-                    .collect::<Vec<_>>();
+                let ids = if replicated {
+                    kept.iter().map(|(hit, _)| hit.id()).collect()
+                } else {
+                    Vec::new()
+                };
                 let fields = page_merge_fields(table, spec.merge.as_deref());
-                let mut docs = Vec::with_capacity(kept.len());
                 if fields.is_empty() {
                     for (hit, doc) in kept {
                         let doc = doc.as_ref().ok_or_else(unread)?;
-                        docs.push(data.document(&hit.id, hit.creation_time, &doc.data)?);
+                        Data::row(&mut rows, hit.id(), hit.creation_time, &doc.data);
                     }
                 } else {
-                    let mut rows = Vec::with_capacity(kept.len());
-                    for (hit, doc) in kept {
-                        let doc = doc.as_ref().ok_or_else(unread)?;
-                        rows.push((
-                            hit.id.clone(),
-                            data.json(&hit.id, hit.creation_time, &doc.data)?,
-                        ));
-                    }
-                    for row in self.materialize_merge_rows_fields(
-                        table,
-                        &fields,
-                        &rows,
-                        super::dirty::Reader::Caller,
-                    )? {
-                        docs.push(crate::json::parse(&row)?);
-                    }
+                    self.merged_rows(table, &fields, kept, data, &mut rows)?;
                 }
-                (docs, ids)
+                ids
             }
-            Projection::Keys => (
-                kept.iter()
-                    .map(|(hit, _)| crate::data::Data::key(&hit.id, hit.creation_time))
-                    .collect(),
-                Vec::new(),
-            ),
+            Projection::Keys => {
+                let empty = data.encode(&crate::data::Fields::new());
+                for (hit, _) in kept {
+                    Data::row(&mut rows, hit.id(), hit.creation_time, &empty);
+                }
+                Vec::new()
+            }
         };
         Ok(Page {
-            docs,
+            shape: data.names().to_vec(),
+            rows: rows.finish(),
             cursor,
             versions: self.page_versions(&spec.table, &ids)?,
             local_fields: self.page_local_fields(&spec.table, &ids)?,
         })
     }
 
+    /// Writes each kept row with its merge fields rendered, as a page carries it.
+    fn merged_rows(
+        &self,
+        table: &TableDef,
+        fields: &[crate::types::MergeFieldDef],
+        kept: &[(Hit, Option<Doc>)],
+        data: &Data,
+        rows: &mut value::Writer,
+    ) -> Result<(), StorageError> {
+        let mut stored = Vec::with_capacity(kept.len());
+        for (hit, doc) in kept {
+            let doc = doc.as_ref().ok_or_else(unread)?;
+            stored.push((
+                hit.id().to_owned(),
+                data.json(hit.id(), hit.creation_time, &doc.data)?,
+            ));
+        }
+        let rendered = self.materialize_merge_rows_fields(
+            table,
+            fields,
+            &stored,
+            super::dirty::Reader::Caller,
+        )?;
+        for ((hit, _), row) in kept.iter().zip(rendered) {
+            let value::Value::Object(mut fields) = crate::json::parse(&row)? else {
+                return Err(StorageError::Unsatisfiable(
+                    "a materialized row is not an object".to_owned(),
+                ));
+            };
+            fields.remove("_id");
+            fields.remove("_creationTime");
+            Data::row(rows, hit.id(), hit.creation_time, &data.encode(&fields));
+        }
+        Ok(())
+    }
+
     pub(super) fn page_local_fields(
         &self,
         table: &str,
-        local_ids: &[String],
+        local_ids: &[&str],
     ) -> Result<
         std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
         StorageError,
@@ -439,7 +465,7 @@ impl Txn<'_> {
         }
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(text_value));
+            params.extend(chunk.iter().map(|id| text_value(*id)));
             self.driver.run_rows(
                 &sql::merge_state::read_page_local_fields(chunk.len()),
                 params,
@@ -464,7 +490,7 @@ impl Txn<'_> {
     pub(super) fn page_versions(
         &self,
         table: &str,
-        local_ids: &[String],
+        local_ids: &[&str],
     ) -> Result<std::collections::BTreeMap<String, i64>, StorageError> {
         let mut versions = std::collections::BTreeMap::new();
         Ident::decode(table)?;
@@ -473,7 +499,7 @@ impl Txn<'_> {
         }
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(text_value));
+            params.extend(chunk.iter().map(|id| text_value(*id)));
             self.driver.run_rows(
                 &sql::projections::read_page_versions(chunk.len()),
                 params,

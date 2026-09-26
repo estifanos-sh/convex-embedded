@@ -6,7 +6,7 @@ import { Tag } from "./tag";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
 /** Below this length an ASCII string is read without a call into the decoder. */
-const SHORT_TEXT = 32;
+const SHORT_TEXT = 12;
 
 /**
  * The decoder of the call protocol (`crates/binding`) over one message. It admits only the
@@ -29,12 +29,27 @@ export class Reader {
     return value;
   }
 
-  private refuse(expected: string): never {
+  refuse(expected: string): never {
     throw new Error(`binding message: expected ${expected} at byte ${this.at}`);
   }
 
   finish(): void {
     if (this.at !== this.message.length) this.refuse("the end of the message");
+  }
+
+  get done(): boolean {
+    return this.at === this.message.length;
+  }
+
+  /** The length of a nested part, read, and where it ends. */
+  part(): number {
+    const length = this.count();
+    return this.at + length;
+  }
+
+  /** Refuses unless the nested part ending at `end` was read to exactly there. */
+  reach(end: number): void {
+    if (this.at !== end) this.refuse("the end of a nested part");
   }
 
   byte(): number {
@@ -130,17 +145,21 @@ export class Reader {
 
   str(): string {
     const start = this.at;
-    const slice = this.bytes();
-    if (slice.length <= SHORT_TEXT) {
+    const length = this.count();
+    const message = this.message;
+    const from = this.at;
+    const end = from + length;
+    this.at = end;
+    if (length <= SHORT_TEXT) {
       let text = "";
-      let index = 0;
-      for (; index < slice.length && slice[index] < 0x80; index++) {
-        text += String.fromCharCode(slice[index]);
+      let index = from;
+      for (; index < end && message[index] < 0x80; index++) {
+        text += String.fromCharCode(message[index]);
       }
-      if (index === slice.length) return text;
+      if (index === end) return text;
     }
     try {
-      return decoder.decode(slice);
+      return decoder.decode(message.subarray(from, end));
     } catch {
       this.at = start;
       return this.refuse("UTF-8 text");
@@ -179,6 +198,11 @@ export class Reader {
   /** A Convex value in the one encoding `crates/value` writes; see `Value` there. */
   value(): ConvexValue {
     return this.nested(0);
+  }
+
+  /** A value one level inside a document, as a stored row holds its fields. */
+  field(): ConvexValue {
+    return this.nested(1);
   }
 
   private nested(depth: number): ConvexValue {

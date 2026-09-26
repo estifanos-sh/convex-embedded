@@ -26,7 +26,7 @@ const MAX_NESTING_DEPTH = 16;
 // Hermes has no isWellFormed; a string it cannot check is admitted.
 const HAS_IS_WELL_FORMED = typeof String.prototype.isWellFormed === "function";
 
-interface Frozen {
+export interface Frozen {
   bytes: number;
   shareable: boolean;
 }

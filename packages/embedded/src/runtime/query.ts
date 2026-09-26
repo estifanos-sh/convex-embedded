@@ -304,7 +304,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     // A plain index read is served from the store's frozen rows and shared as it is; staged rows
     // and a filtered result stay the handler's to change, and a guard hiding keys cannot freeze.
     if (query.activeOverlay() === undefined && !query.predicates.length && !query.hidden()) {
-      Value.freeze(docs);
+      Object.freeze(docs);
     }
     return typed<DM, T>(docs);
   }

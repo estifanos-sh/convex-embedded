@@ -145,12 +145,14 @@ fn a_device_page_reads_no_projection_versions() {
     }
 }
 
-/// Hydrating a table, page by page to its end, returning each document as its value: the engine
-/// work and the heap blocks it takes per row.
-fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64) {
+/// Hydrating a table, page by page to its end, handing each document over as its stored row: the
+/// engine work and heap blocks per row, the values the read materialized, and the bytes a page
+/// carries beyond each row's own id, creation time and stored fields.
+fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64, u64, usize) {
     let before = store.work();
-    let (usage, read) = crate::HEAP.measure(|| {
-        let mut read = 0;
+    let materialized = value::testkit::materialized();
+    let (usage, pages) = crate::HEAP.measure(|| {
+        let mut pages = Vec::new();
         let mut cursor = None;
         loop {
             let page = store
@@ -160,31 +162,50 @@ fn hydrate(store: &EmbeddedStore, rows: usize) -> (u64, u64) {
                     table: "issues".to_owned(),
                     order: Order::Asc,
                     page_size: Some(PAGE),
-                    cursor,
+                    cursor: cursor.take(),
                     ..ReadSpec::default()
                 })
                 .expect("page");
-            read += page.docs.len();
-            cursor = page.cursor;
+            cursor.clone_from(&page.cursor);
+            pages.push(page);
             if cursor.is_none() {
-                return read;
+                return pages;
             }
         }
     });
+    let materialized = value::testkit::materialized() - materialized;
+    let mut read = 0;
+    let mut overhead = 0;
+    for page in &pages {
+        let mut held = 0;
+        for row in page.rows() {
+            let (id, _, data) = row.expect("row");
+            held += id.len() + 8 + data.len();
+            read += 1;
+        }
+        overhead += page.rows.len() - held;
+    }
     assert_eq!(read, rows);
     let rows = rows as u64;
-    ((store.work() - before) / rows, usage.blocks / rows)
+    (
+        (store.work() - before) / rows,
+        usage.blocks / rows,
+        materialized,
+        overhead / read,
+    )
 }
 
 /// Law: hydrating a table costs each row the same whatever the table's size: the engine work and
-/// the allocations per row stay flat from 1k to 10k rows.
+/// the allocations per row stay flat from 1k to 10k rows. A row crosses as the bytes the store
+/// holds, so the read materializes no value and a page carries only the lengths beside them.
 #[test]
 fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
-    let (small_work, small_blocks) = hydrate(&seeded(1_000), 1_000);
-    let (large_work, large_blocks) = hydrate(&seeded(10_000), 10_000);
+    let (small_work, small_blocks, small_values, small_bytes) = hydrate(&seeded(1_000), 1_000);
+    let (large_work, large_blocks, large_values, large_bytes) = hydrate(&seeded(10_000), 10_000);
     println!(
         "cost matrix: hydrate per row work 1k={small_work} 10k={large_work}, \
-         blocks 1k={small_blocks} 10k={large_blocks}"
+         blocks 1k={small_blocks} 10k={large_blocks}, values 1k={small_values} \
+         10k={large_values}, framing bytes 1k={small_bytes} 10k={large_bytes}"
     );
     assert!(
         large_work <= small_work + 1,
@@ -194,10 +215,19 @@ fn hydrating_a_table_costs_each_row_the_same_at_any_size() {
         large_blocks <= small_blocks + small_blocks / 4,
         "hydrate allocations per row grow with the table: 1k={small_blocks} 10k={large_blocks}"
     );
-    // A scan and a row read hand the engine's bytes over borrowed, and the row is copied once,
-    // into the document it becomes.
+    assert_eq!(
+        (small_values, large_values),
+        (0, 0),
+        "a page read materialized values"
+    );
     assert!(
-        large_blocks <= 14,
+        small_bytes <= 2 && large_bytes <= 2,
+        "a page frames each row in more than its two lengths: 1k={small_bytes} 10k={large_bytes}"
+    );
+    // The scan keeps each row's key columns, its id among them, and its stored bytes until the
+    // page is written; the engine's own reads take the rest.
+    assert!(
+        large_blocks <= 6,
         "hydrating a row took {large_blocks} allocations"
     );
 }

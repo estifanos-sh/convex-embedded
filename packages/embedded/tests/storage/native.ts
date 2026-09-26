@@ -25,6 +25,7 @@ import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { Page } from "../../src/storage/call";
 import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
+import { rowPage } from "../testkit/rows";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
 import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merge/requirement";
@@ -2174,17 +2175,11 @@ describe("native storage details", () => {
     };
     const racing = store.doc.page.read(spec);
     await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
-    releasePage!({
-      versions: {},
-      docs: [{ _id: "a", _creationTime: 1, status: "open", title: "stale" }],
-    });
+    releasePage!(rowPage([{ _id: "a", _creationTime: 1, status: "open", title: "stale" }]));
     expect((await racing).docs[0]?.title).toBe("stale");
 
     const settled = store.doc.page.read(spec);
-    releasePage!({
-      versions: {},
-      docs: [{ _id: "a", _creationTime: 1, status: "open", title: "fresh" }],
-    });
+    releasePage!(rowPage([{ _id: "a", _creationTime: 1, status: "open", title: "fresh" }]));
     expect(pageReads).toBe(2);
     expect((await settled).docs[0]?.title).toBe("fresh");
 
@@ -2411,21 +2406,18 @@ describe("native storage details", () => {
   test("refuses to cache a page whose read raced a commit that retained another page", async () => {
     let releasePage: ((page: Page) => void) | undefined;
     let pageReads = 0;
-    const firstPage = {
+    const firstPage = rowPage([{ _id: "r1", _creationTime: 1, rank: 1, label: "r1" }], {
       versions: {},
-      docs: [{ _id: "r1", _creationTime: 1, rank: 1, label: "r1" }],
       cursor: "c",
-    };
-    const stalePage = {
+    });
+    const stalePage = rowPage([{ _id: "r2", _creationTime: 2, rank: 2, label: "stale" }], {
       versions: {},
-      docs: [{ _id: "r2", _creationTime: 2, rank: 2, label: "stale" }],
       cursor: "c",
-    };
-    const freshPage = {
+    });
+    const freshPage = rowPage([{ _id: "r2", _creationTime: 2, rank: 2, label: "fresh" }], {
       versions: {},
-      docs: [{ _id: "r2", _creationTime: 2, rank: 2, label: "fresh" }],
       cursor: "c",
-    };
+    });
     const release = (page: Page): void => {
       if (!releasePage) throw new Error("no page read is in flight");
       releasePage(page);

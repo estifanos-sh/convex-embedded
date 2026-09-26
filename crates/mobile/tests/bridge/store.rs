@@ -126,6 +126,10 @@ fn a_store_round_trips_a_row_and_its_device_field_then_closes() {
             &mut |input| binding::Page::decode(input),
         )
         .expect("doc.pageRead");
-    assert_eq!(page.docs.len(), 1);
+    let mut rows = binding::Reader::new(&page.rows);
+    assert_eq!(rows.text().expect("row id"), "issues|local");
+    rows.f64().expect("creation time");
+    rows.slice().expect("row");
+    rows.finish().expect("one row");
     store.close();
 }

@@ -203,7 +203,8 @@ export interface DocCommit {
   mutationIsFresh?: boolean;
 }
 export interface Page {
-  docs: ConvexValue[];
+  shape: string[];
+  rows: Uint8Array;
   cursor?: string;
   versions: Record<string, number>;
   localFields?: Record<string, ConvexValue>;
@@ -1501,10 +1502,11 @@ function readDocCommit(input: Reader): DocCommit {
   return result;
 }
 function writePage(out: Writer, value: Page): void {
-  out.count(value.docs.length);
-  for (const v0 of value.docs) {
-    out.value(v0);
+  out.count(value.shape.length);
+  for (const v0 of value.shape) {
+    out.str(v0);
   }
+  out.bytes(value.rows);
   if (value.cursor === undefined || value.cursor === null) out.byte(0);
   else {
     out.byte(1);
@@ -1522,11 +1524,12 @@ function writePage(out: Writer, value: Page): void {
   }
 }
 function readPage(input: Reader): Page {
-  const $docs = input.list(() => input.value());
+  const $shape = input.list(() => input.str());
+  const $rows = input.bytes();
   const $cursor = input.bool() ? input.str() : undefined;
   const $versions = input.map(() => input.i64());
   const $localFields = input.bool() ? input.map(() => input.value()) : undefined;
-  const result: Page = { docs: $docs, versions: $versions };
+  const result: Page = { shape: $shape, rows: $rows, versions: $versions };
   if ($cursor !== undefined) result.cursor = $cursor;
   if ($localFields !== undefined) result.localFields = $localFields;
   return result;

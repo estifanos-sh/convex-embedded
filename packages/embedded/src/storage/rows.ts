@@ -1,0 +1,127 @@
+import type { Value as ConvexValue } from "convex/values";
+
+import { commitTsPlaceholder, Value } from "../runtime/value";
+import { Reader } from "./reader";
+import type { StoredDoc } from "./types";
+
+const ID = "_id";
+const CREATION_TIME = "_creationTime";
+/** A plan step that places the id or the creation time instead of a shape's field. */
+const PLACE_ID = -1;
+const PLACE_CREATION_TIME = -2;
+
+/**
+ * A page's documents as the artifact hands them over: each one the row its table stores
+ * (`Page` in `crates/storage`, `Shape` in `crates/value`), decoded once into a frozen document
+ * whose fields sit in ascending name order beside `_id` and `_creationTime`.
+ *
+ * `cost` is what `Value.freeze` would estimate holding them costs, counted while they decode, so
+ * nothing walks them again; a page holding binary has none, since it cannot be shared.
+ */
+export class Rows {
+  private constructor(
+    readonly docs: StoredDoc[],
+    readonly cost: number | undefined,
+  ) {}
+
+  static decode(shape: readonly string[], bytes: Uint8Array): Rows {
+    const plan = Rows.plan(shape);
+    const width = (shape.length + 7) >> 3;
+    const bitmap = new Uint8Array(width);
+    const input = new Reader(bytes);
+    const docs: StoredDoc[] = [];
+    let cost = 0;
+    let binary = false;
+    while (!input.done) {
+      const id = input.str();
+      const creationTime = input.f64();
+      const end = input.part();
+      for (let at = 0; at < width; at++) bitmap[at] = input.byte();
+      const unused = width * 8 - shape.length;
+      if (width > 0 && bitmap[width - 1] >> (8 - unused) !== 0) {
+        input.refuse("a presence bitmap within the shape");
+      }
+      const doc: Record<string, unknown> = {};
+      let size = 48;
+      for (const step of plan) {
+        if (step === PLACE_ID) {
+          doc[ID] = id;
+          size += 54 + id.length * 2;
+        } else if (step === PLACE_CREATION_TIME) {
+          doc[CREATION_TIME] = creationTime;
+          size += 58;
+        } else if ((bitmap[step >> 3] & (1 << (step & 7))) !== 0) {
+          const name = shape[step];
+          const value = input.field();
+          Value.put(doc, name, value);
+          const held = Rows.held(value);
+          if (held === undefined) binary = true;
+          size += 24 + name.length * 2 + (held ?? 0);
+        }
+      }
+      const extra = input.count();
+      if (extra > 0) {
+        let last: string | undefined;
+        for (let index = 0; index < extra; index++) {
+          const name = input.str();
+          if (last !== undefined && last >= name) input.refuse("extra fields in ascending order");
+          if (shape.includes(name)) input.refuse("an extra field the shape does not hold");
+          last = name;
+          const value = input.field();
+          Value.put(doc, name, value);
+          const held = Rows.held(value);
+          if (held === undefined) binary = true;
+          size += 24 + name.length * 2 + (held ?? 0);
+        }
+      }
+      input.reach(end);
+      const stored: StoredDoc = Object.assign(extra > 0 ? Rows.ordered(doc) : doc, {
+        [ID]: id,
+        [CREATION_TIME]: creationTime,
+      });
+      docs.push(Object.freeze(stored));
+      cost += 8 + size;
+    }
+    Object.freeze(docs);
+    return new Rows(docs, binary ? undefined : cost);
+  }
+
+  /** The order a row's fields are placed in: the shape's, with the id and creation time among them. */
+  private static plan(shape: readonly string[]): number[] {
+    const plan: number[] = [];
+    const system: [string, number][] = [
+      [CREATION_TIME, PLACE_CREATION_TIME],
+      [ID, PLACE_ID],
+    ];
+    let next = 0;
+    for (let index = 0; index < shape.length; index++) {
+      while (next < system.length && system[next][0] < shape[index]) plan.push(system[next++][1]);
+      plan.push(index);
+    }
+    while (next < system.length) plan.push(system[next++][1]);
+    return plan;
+  }
+
+  /** What holding a field's value costs, freezing it; `undefined` for binary. */
+  private static held(value: ConvexValue): number | undefined {
+    switch (typeof value) {
+      case "string":
+        return 24 + value.length * 2;
+      case "number":
+      case "boolean":
+        return 8;
+      case "bigint":
+        return 16;
+    }
+    if (value === null || value === commitTsPlaceholder) return 16;
+    const frozen = Value.freeze(value);
+    return frozen.shareable ? frozen.bytes : undefined;
+  }
+
+  /** The document with its fields in ascending name order, as a row with extra fields needs. */
+  private static ordered(doc: Record<string, unknown>): Record<string, unknown> {
+    const ordered: Record<string, unknown> = {};
+    for (const name of Object.keys(doc).sort()) Value.put(ordered, name, doc[name]);
+    return ordered;
+  }
+}

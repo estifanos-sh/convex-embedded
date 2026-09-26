@@ -1460,7 +1460,8 @@ impl TryFrom<storage::Page> for Page {
             )
         };
         Ok(Self {
-            docs: page.docs,
+            shape: page.shape,
+            rows: page.rows,
             cursor: page.cursor,
             versions: page.versions,
             local_fields,

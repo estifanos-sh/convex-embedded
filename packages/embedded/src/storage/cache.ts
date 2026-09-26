@@ -1,4 +1,4 @@
-import { Value } from "../runtime/value";
+import { Value, type Frozen } from "../runtime/value";
 import type { Change } from "../runtime/change";
 import { fieldValue } from "../schema/field";
 import { PageIndex } from "./pages";
@@ -153,7 +153,8 @@ export class ReadCache {
   }
 
   writePage(slot: CacheSlot, value: DocPage, spec: ReadSpec): DocPage {
-    return this.write(this.page, slot, value, this.window(spec, value));
+    const frozen = value.cost === undefined ? undefined : { bytes: value.cost, shareable: true };
+    return this.write(this.page, slot, value, this.window(spec, value), frozen);
   }
 
   readCount(slot: CacheSlot): CacheLookup<number | null> {
@@ -249,8 +250,13 @@ export class ReadCache {
     return { found: true, value: entry.shareable ? entry.value : Value.clone(entry.value) };
   }
 
-  private write<T>(store: CacheStore<T>, slot: CacheSlot, value: T, window?: Window): T {
-    const frozen = Value.freeze(value);
+  private write<T>(
+    store: CacheStore<T>,
+    slot: CacheSlot,
+    value: T,
+    window?: Window,
+    frozen: Frozen = Value.freeze(value),
+  ): T {
     const entry: CachedValue<T> = {
       bytes: frozen.bytes,
       shareable: frozen.shareable,

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use value::{Shape, Value};
+use value::{Shape, Value, Writer};
 
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
@@ -55,6 +55,17 @@ impl Data {
         }
     }
 
+    pub(crate) fn names(&self) -> &[String] {
+        self.shape.names()
+    }
+
+    /// Appends a document to a page's rows as [`crate::Page::rows`] reads it.
+    pub(crate) fn row(out: &mut Writer, id: &str, creation_time: f64, bytes: &[u8]) {
+        out.str(id);
+        out.f64(creation_time);
+        out.bytes(bytes);
+    }
+
     pub(crate) fn encode(&self, fields: &Fields) -> Vec<u8> {
         self.shape.encode(fields)
     }
@@ -74,14 +85,6 @@ impl Data {
         fields.insert(ID.to_owned(), Value::String(id.to_owned()));
         fields.insert(CREATION_TIME.to_owned(), Value::Float64(creation_time));
         Ok(Value::Object(fields))
-    }
-
-    /// A document's key alone, as a key page answers it.
-    pub(crate) fn key(id: &str, creation_time: f64) -> Value {
-        Value::Object(Fields::from([
-            (ID.to_owned(), Value::String(id.to_owned())),
-            (CREATION_TIME.to_owned(), Value::Float64(creation_time)),
-        ]))
     }
 
     /// The document's Convex JSON text, for what keeps documents as JSON.

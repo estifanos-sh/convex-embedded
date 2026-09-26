@@ -142,7 +142,7 @@ fn reopened(rows: usize) -> Opened {
             ..ReadSpec::default()
         })
         .expect("first page");
-    assert_eq!(first.docs.len(), FIRST_PAGE);
+    assert_eq!(first.rows().count(), FIRST_PAGE);
     Opened {
         open_steps,
         open_bytes: usage.allocated,

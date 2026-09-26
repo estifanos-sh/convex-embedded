@@ -105,12 +105,22 @@ pub(crate) struct Scan {
     pub(crate) limit: usize,
 }
 
-/// One document a scan found: its id, creation time, and the path's column values.
+/// One document a scan found: its creation time, and the path's column values, which hold its id.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Hit {
-    pub(crate) id: String,
     pub(crate) creation_time: f64,
     pub(crate) columns: Vec<ColValue>,
+    /// The column holding the id, which [`hit`] only builds as text.
+    id_at: usize,
+}
+
+impl Hit {
+    pub(crate) fn id(&self) -> &str {
+        match &self.columns[self.id_at] {
+            ColValue::Text(id) => id,
+            _ => "",
+        }
+    }
 }
 
 impl Layout {
@@ -776,7 +786,7 @@ impl Documents<'_, '_> {
     fn bodies(&mut self, prefix: &Key, out: &mut [(Hit, Option<Doc>)]) -> Result<(), StorageError> {
         let keys: Vec<Key> = out
             .iter()
-            .map(|(hit, _)| self.row_key(prefix, &hit.id))
+            .map(|(hit, _)| self.row_key(prefix, hit.id()))
             .collect();
         let mut order: Vec<usize> = (0..keys.len()).collect();
         order.sort_unstable_by(|left, right| keys[*left].as_bytes().cmp(keys[*right].as_bytes()));
@@ -793,7 +803,7 @@ impl Documents<'_, '_> {
         match out.iter().find(|(_, doc)| doc.is_none()) {
             Some((hit, _)) => Err(StorageError::Unsatisfiable(format!(
                 "an index entry names a missing document {}",
-                hit.id
+                hit.id()
             ))),
             None => Ok(()),
         }
@@ -886,24 +896,23 @@ fn hit(
         columns
             .iter()
             .position(|held| held == name)
-            .and_then(|at| values.get(at))
-            .cloned()
+            .filter(|at| *at < values.len())
     };
-    let Some(ColValue::Text(id)) = named(ID) else {
+    let Some(id_at) = named(ID).filter(|at| matches!(values[*at], ColValue::Text(_))) else {
         return Err(decoded("a document id"));
     };
-    let creation_time = match (path, named(CREATION_TIME)) {
+    let creation_time = match (path, named(CREATION_TIME).map(|at| &values[at])) {
         (Path::Ids, _) => stored_time(value)?,
-        (_, Some(ColValue::Real(creation_time))) => creation_time,
+        (_, Some(ColValue::Real(creation_time))) => *creation_time,
         _ => return Err(decoded("a creation time")),
     };
     if path == Path::Ids {
         values.push(ColValue::Real(creation_time));
     }
     Ok(Hit {
-        id,
         creation_time,
         columns: values,
+        id_at,
     })
 }
 

@@ -258,6 +258,8 @@ export interface DocPage {
   cursor: string | null;
   versions?: Record<string, number>;
   deviceFields?: Record<string, Record<string, unknown>>;
+  /** What holding the page costs, when its decoder froze it; a page holding binary has none. */
+  cost?: number;
 }
 
 export interface DeleteResult {

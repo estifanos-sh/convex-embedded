@@ -341,12 +341,14 @@ pub enum DocAnswer {
     Version(Option<i64>),
 }
 
-/// One page of a scan: each document as the value a reader is handed (`_id`, `_creationTime`,
-/// then its fields); a key page's documents hold only their `_id` and `_creationTime`. `cursor`
-/// is `None` when the scan is exhausted.
+/// One page of a scan. Each document crosses as the row its table stores: `rows` holds, in scan
+/// order, its id, its creation time's eight little-endian bytes, then its fields as its table's
+/// [`value::Shape`] of `shape` writes them, length first. A key page's rows hold no fields.
+/// `cursor` is `None` when the scan is exhausted.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
-    pub docs: Vec<value::Value>,
+    pub shape: Vec<String>,
+    pub rows: Vec<u8>,
     pub cursor: Option<String>,
     /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
     /// outside compact app-row JSON and is empty for key pages.
@@ -355,6 +357,49 @@ pub struct Page {
     /// witnesses; a device-facing runtime may merge this sidecar after the replicated read.
     pub local_fields:
         std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+}
+
+#[cold]
+#[inline(never)]
+fn unframed(refusal: value::Refusal) -> StorageError {
+    StorageError::Decode {
+        expected: "a page row",
+        index: refusal.at,
+        got: refusal.expected.to_owned(),
+    }
+}
+
+impl Page {
+    /// Each document's id, creation time and stored fields, borrowed from the page.
+    pub fn rows(&self) -> impl Iterator<Item = Result<(&str, f64, &[u8]), StorageError>> {
+        let mut input = value::Reader::new(&self.rows);
+        let mut failed = false;
+        std::iter::from_fn(move || {
+            if failed || input.at() == self.rows.len() {
+                return None;
+            }
+            let row = (|| Ok((input.text()?, input.f64()?, input.slice()?)))().map_err(unframed);
+            failed = row.is_err();
+            Some(row)
+        })
+    }
+
+    /// Each document as the value a reader is handed: its fields beside `_id` and `_creationTime`.
+    pub fn documents(&self) -> Result<Vec<value::Value>, StorageError> {
+        let shape = value::Shape::new(self.shape.iter().cloned());
+        self.rows()
+            .map(|row| {
+                let (id, creation_time, data) = row?;
+                let mut fields = shape.decode(data).map_err(unframed)?;
+                fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
+                fields.insert(
+                    "_creationTime".to_owned(),
+                    value::Value::Float64(creation_time),
+                );
+                Ok(value::Value::Object(fields))
+            })
+            .collect()
+    }
 }
 
 /// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.

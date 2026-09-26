@@ -1,0 +1,80 @@
+import { expect, test } from "vitest";
+
+import { Value } from "../../src/runtime/value";
+import { Rows } from "../../src/storage/rows";
+import { decodePage } from "../../src/storage/shape";
+import { rowPage } from "../testkit/rows";
+
+/** A page's rows decode once into the documents a read hands out; nothing walks them again. */
+
+function issues(count: number): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, at) => ({
+    _id: `issues|${at.toString(16).padStart(32, "0")}`,
+    _creationTime: 1_000 + at,
+    Key: `LIN-${at}`,
+    description: "a description long enough to leave the short-text path ".repeat(3),
+    labels: at % 2 === 0 ? ["bug", { color: "red" }] : [],
+    priority: at % 4,
+    title: `issue ${at}`,
+    ...(at % 3 === 0 ? {} : { assignee: `user ${at % 7}` }),
+  }));
+}
+
+test("a row decodes to its document, fields in ascending name order beside its id", () => {
+  const docs = issues(12);
+  const page = decodePage(rowPage(docs));
+  expect(page.docs).toEqual(docs);
+  for (const doc of page.docs) {
+    expect(Object.keys(doc)).toEqual(Object.keys(doc).sort());
+    expect(Object.keys(doc)).toContain("_id");
+  }
+});
+
+test("a decoded page is frozen throughout, and costs what freezing a copy of it estimates", () => {
+  for (const count of [10, 100]) {
+    const docs = issues(count);
+    const page = decodePage(rowPage(docs, { versions: { a: 1 }, cursor: "c" }));
+    expect(Object.isFrozen(page) && Object.isFrozen(page.docs)).toBe(true);
+    for (const doc of page.docs) expect(Object.isFrozen(doc)).toBe(true);
+    expect(Object.isFrozen(page.docs[0]?.labels)).toBe(true);
+    const copy = { versions: { a: 1 }, cursor: "c", docs: Value.clone(docs) };
+    expect(page.cost).toBe(Value.freeze(copy).bytes);
+  }
+});
+
+test("a function returning decoded rows shares them rather than copying", () => {
+  const page = decodePage(rowPage(issues(8)));
+  const checked = Value.check({ page: page.docs });
+  expect(Array.isArray(checked) || checked === null || typeof checked !== "object").toBe(false);
+  const held = Value.plain(checked)?.page;
+  expect(Array.isArray(held) && held.every((doc, at) => doc === page.docs[at])).toBe(true);
+});
+
+test("a page holding binary has no cost, so the cache walks it", () => {
+  const page = decodePage(
+    rowPage([{ _id: "blobs|1", _creationTime: 1, data: new Uint8Array([1, 2]).buffer }]),
+  );
+  expect(page.cost).toBeUndefined();
+  expect(page.docs[0]?.data).toBeInstanceOf(ArrayBuffer);
+});
+
+test("a row holding none of its shape's fields decodes to its id and creation time", () => {
+  const page = decodePage(
+    rowPage([
+      { _id: "issues|1", _creationTime: 5 },
+      { _id: "issues|2", _creationTime: 6, title: "b" },
+    ]),
+  );
+  expect(page.docs[0]).toEqual({ _id: "issues|1", _creationTime: 5 });
+});
+
+test("a row that is not its shape's canonical encoding is refused", () => {
+  const { shape, rows } = rowPage([{ _id: "issues|1", _creationTime: 1, title: "a" }]);
+  const unused = rows.slice();
+  // The row's bitmap sits after the id, the creation time and the row's length.
+  const bitmap = 1 + "issues|1".length + 8 + 1;
+  unused[bitmap] |= 0x80;
+  expect(() => Rows.decode(shape, unused)).toThrow("presence bitmap");
+  const short = rows.slice(0, rows.length - 1);
+  expect(() => Rows.decode(shape, short)).toThrow();
+});

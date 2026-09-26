@@ -27,6 +27,7 @@ import type {
   WriteBatch as BindingWriteBatch,
 } from "../../src/storage/call";
 import { Codec } from "../../src/storage/call";
+import { decodePage } from "../../src/storage/shape";
 import { encodeSchema } from "../../src/storage/shape";
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
@@ -357,7 +358,7 @@ function cellBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(
       harness,
-      () => Codec.decode("Page", samples[sequence++ % samples.length]!).docs.length,
+      () => decodePage(Codec.decode("Page", samples[sequence++ % samples.length]!)).docs.length,
     );
   });
 
@@ -365,7 +366,7 @@ function cellBindingScenarios(): void {
     const { harness, samples } = await bindingPageSamples();
     let sequence = 0;
     return bindingCase(harness, () => {
-      const { docs } = Codec.decode("Page", samples[sequence++ % samples.length]!);
+      const { docs } = decodePage(Codec.decode("Page", samples[sequence++ % samples.length]!));
       Value.freeze({ cursor: null, docs });
       return docs.length;
     });
@@ -375,7 +376,7 @@ function cellBindingScenarios(): void {
     const { harness, samples } = await bindingPageSamples();
     let sequence = 0;
     return bindingCase(harness, () => {
-      const { docs } = Codec.decode("Page", samples[sequence++ % samples.length]!);
+      const { docs } = decodePage(Codec.decode("Page", samples[sequence++ % samples.length]!));
       return walkTouchingEveryNode({ cursor: null, docs });
     });
   });

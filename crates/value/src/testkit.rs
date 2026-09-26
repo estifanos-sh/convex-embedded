@@ -6,6 +6,12 @@ use hegel::generators as gs;
 
 use crate::{Shape, Value};
 
+/// How many values and rows this process has materialized so far.
+#[must_use]
+pub fn materialized() -> u64 {
+    crate::value::MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Value {
     /// A drawn value nesting at most `depth` levels, every kind reachable at each level.
     #[must_use]

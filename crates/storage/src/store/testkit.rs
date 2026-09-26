@@ -135,7 +135,11 @@ pub fn text(value: &crate::Value) -> String {
 
 #[must_use]
 pub fn parse_docs(page: &Page) -> Vec<serde_json::Value> {
-    page.docs.iter().map(crate::json::encode).collect()
+    page.documents()
+        .expect("page rows")
+        .iter()
+        .map(crate::json::encode)
+        .collect()
 }
 
 pub fn envelope_write(

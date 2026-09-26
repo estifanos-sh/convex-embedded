@@ -594,7 +594,8 @@ export function drawDocCommit(tc: TestCase): DocCommit {
   return result;
 }
 export function drawPage(tc: TestCase): Page {
-  const $docs = Array.from({ length: tc.draw(COUNT) }, () => drawValue(tc, 2));
+  const $shape = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $rows = Uint8Array.from(tc.draw(BYTES));
   const $cursor = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $versions = Object.fromEntries(
     Array.from({ length: tc.draw(COUNT) }, () => [tc.draw(TEXT), tc.draw(SAFE)]),
@@ -604,7 +605,7 @@ export function drawPage(tc: TestCase): Page {
         Array.from({ length: tc.draw(COUNT) }, () => [tc.draw(TEXT), drawValue(tc, 2)]),
       )
     : undefined;
-  const result: Page = { docs: $docs, versions: $versions };
+  const result: Page = { shape: $shape, rows: $rows, versions: $versions };
   if ($cursor !== undefined) result.cursor = $cursor;
   if ($localFields !== undefined) result.localFields = $localFields;
   return result;

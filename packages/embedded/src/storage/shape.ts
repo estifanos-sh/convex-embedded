@@ -32,6 +32,7 @@ import type {
   TableDef,
   WriteBatch,
 } from "./types";
+import { Rows } from "./rows";
 import { pendingColumn } from "./types";
 
 /*
@@ -127,10 +128,14 @@ export function encodeDocData(data: unknown): ConvexValue {
   return RuntimeValue.check(data);
 }
 
+/**
+ * A page as its rows decode: every document frozen, and the page with them, costed so the read
+ * cache holds it without walking it again.
+ */
 export function decodePage(page: Call.Page): DocPage {
+  const rows = Rows.decode(page.shape, page.rows);
   const local = page.localFields;
-  return {
-    docs: page.docs.map((doc) => storedDoc(doc)),
+  const sidecars = {
     cursor: page.cursor ?? null,
     versions: page.versions,
     ...(local === undefined
@@ -144,6 +149,12 @@ export function decodePage(page: Call.Page): DocPage {
           ),
         }),
   };
+  const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
+  return Object.freeze({
+    ...sidecars,
+    docs: rows.docs,
+    ...(rows.cost === undefined ? {} : { cost: held + rows.cost }),
+  });
 }
 
 export function encodeSpec(spec: ReadSpec): Call.ReadSpec {

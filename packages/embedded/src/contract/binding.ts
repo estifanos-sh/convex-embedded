@@ -208,7 +208,13 @@ export const BINDING_DECLARATION = {
       },
     },
     Page: {
-      fields: { docs: "value[]", cursor: "str?", versions: "i64{}", localFields: "value{}?" },
+      fields: {
+        shape: "str[]",
+        rows: "bytes",
+        cursor: "str?",
+        versions: "i64{}",
+        localFields: "value{}?",
+      },
     },
     DocReadRequest: {
       tag: "kind",

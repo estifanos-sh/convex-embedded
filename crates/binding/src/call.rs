@@ -1637,7 +1637,8 @@ impl DocCommit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
-    pub docs: Vec<Value>,
+    pub shape: Vec<String>,
+    pub rows: Vec<u8>,
     pub cursor: Option<String>,
     pub versions: BTreeMap<String, i64>,
     pub local_fields: Option<BTreeMap<String, Value>>,
@@ -1645,9 +1646,10 @@ pub struct Page {
 
 impl Page {
     pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.docs, &mut |out, v0| {
-            Value::write(v0, out);
+        out.list(&self.shape, &mut |out, v0| {
+            out.str(v0);
         });
+        out.bytes(&self.rows);
         out.option(self.cursor.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -1663,7 +1665,8 @@ impl Page {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            docs: input.list(&mut |input| Value::read(input))?,
+            shape: input.list(&mut |input| input.str())?,
+            rows: input.bytes()?,
             cursor: input.option(&mut |input| input.str())?,
             versions: input.map(&mut |input| input.i64())?,
             local_fields: input.option(&mut |input| input.map(&mut |input| Value::read(input)))?,
@@ -1673,7 +1676,10 @@ impl Page {
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
-            docs: (0..tc.draw(count())).map(|_| Value::draw(tc, 2)).collect(),
+            shape: (0..tc.draw(count()))
+                .map(|_| tc.draw(gs::text().max_size(12)))
+                .collect(),
+            rows: tc.draw(gs::binary().max_size(12)),
             cursor: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::text().max_size(12))),
