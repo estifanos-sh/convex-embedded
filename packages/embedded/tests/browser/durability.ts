@@ -103,11 +103,11 @@ const workloads = {
   loose: { durability: "fence", commits: 12, every: 1, shape: "loose" },
 } as const satisfies Record<string, Workload>;
 
-/** How an image was cut: a kill, a power cut, or a power cut that lost one file's writes only. */
+/** How an image was cut: a kill, a power cut, or a power cut that lost one pool file's writes only. */
 function family(image: ImageKey): string {
   if (image.lost.length === 0) return "kill";
   if (image.lost.length > 1) return "power cut";
-  return image.lost[0] === "" ? "power cut losing the database" : "power cut losing the WAL";
+  return `power cut losing pool file '${image.lost[0] ?? ""}'`;
 }
 
 function named(name: keyof typeof workloads): Workload {
@@ -185,7 +185,7 @@ describe("OPFS crash images", () => {
     { durability: "fence", mode: "submit" },
     { durability: "fence", mode: "completion" },
   ] as const)(
-    "a $durability commit whose WAL flush fails at $mode ends the store instance with a typed error, and its images reopen",
+    "a $durability commit whose log flush fails at $mode ends the store instance with a typed error, and its images reopen",
     async ({ durability, mode }) => {
       const storageId = id(`sync-${durability}-${mode}`);
       const workload: Workload = { ...named("fence"), durability };
@@ -207,7 +207,7 @@ describe("OPFS crash images", () => {
   );
 
   test.each(["submit", "completion"] as const)(
-    "a WAL fence that fails at %s reopens the runtime, keeps what was acknowledged, and settles the doubtful commit exactly once",
+    "a log fence that fails at %s reopens the runtime, keeps what was acknowledged, and settles the doubtful commit exactly once",
     async (mode) => {
       const storageId = id(`reopen-${mode}`);
       const result = await once<ReopenResult>({ op: "reopen", mode, storageId });

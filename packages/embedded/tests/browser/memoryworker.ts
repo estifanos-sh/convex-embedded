@@ -53,6 +53,8 @@ export interface CycleSample {
   liveBytes: number;
   /** Live heap bytes as `close` resolved, before any collection. */
   closedBytes: number;
+  /** The most heap bytes ever live at once, through this cycle. */
+  peakBytes: number;
 }
 
 export interface WatchSample {
@@ -142,8 +144,9 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
     const path = `convex-embedded-${request.storageId}.db`;
     const samples: CycleSample[] = [];
     let index = 0;
+    const { files } = await WasmArtifact.metadata(testkitWasm());
     for (let cycle = 0; cycle < request.cycles; cycle += 1) {
-      await opfs.database(path);
+      await opfs.database(path, files);
       const store = new Store(
         await WasmStore.open(
           artifact.module.Store,
@@ -167,10 +170,12 @@ async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
       }
       const closedBytes = heap.read().live;
       await collect();
+      const { live, peak } = heap.read();
       samples.push({
         linearBytes: memory.buffer.byteLength,
-        liveBytes: heap.read().live,
+        liveBytes: live,
         closedBytes,
+        peakBytes: peak,
       });
     }
     return samples;

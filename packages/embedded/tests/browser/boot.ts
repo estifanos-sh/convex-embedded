@@ -18,6 +18,9 @@ import { makeFunctionReference } from "convex/server";
 import type { Span } from "../../src/runtime/trace";
 import type { MutationRecord } from "../../src/storage/types";
 import { Value } from "../../src/runtime/value";
+import { Pool } from "./harness/pool";
+
+import { WasmArtifact } from "../../src/browser/artifact";
 import { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
 
@@ -89,7 +92,6 @@ interface QuotaResult {
 interface WriteFaultRequest {
   op: "writeFault";
   fault: "short" | "overreported";
-  path: "scalar" | "vectored";
   rows: number;
   storageId: string;
 }
@@ -204,7 +206,7 @@ async function withRegisteredDatabase<Result>(
 ): Promise<Result> {
   const path = storagePath(storageId);
   return await withOpfs(async (opfs) => {
-    await opfs.database(path);
+    await opfs.database(path, await storeFiles());
     const file = opfs.file(path);
     if (file === undefined) throw new Error(`${operation} database handle was not registered`);
     return await run(file);
@@ -223,8 +225,13 @@ async function withOpfs<Result>(run: (opfs: Opfs) => Promise<Result>): Promise<R
 async function hold(request: HoldRequest): Promise<{ held: true }> {
   const path = storagePath(request.storageId);
   heldOpfs = new Opfs();
-  await heldOpfs.database(path);
+  await heldOpfs.database(path, await storeFiles());
   return { held: true };
+}
+
+async function storeFiles(): Promise<readonly string[]> {
+  const { wasm } = await loadWorkerFixture();
+  return (await WasmArtifact.metadata(wasm)).files;
 }
 
 function storagePath(storageId: string): string {
@@ -270,7 +277,7 @@ async function temporary(request: TemporaryRequest): Promise<TemporaryResult> {
 }
 
 /**
- * Seeds rows, then refuses every OPFS write with a quota error across one WAL write: the write
+ * Seeds rows, then refuses every OPFS write with a quota error across one log fold: the fold
  * must fail rather than wedge, and the store must take rows again once the quota clears.
  */
 async function quota(request: QuotaRequest): Promise<QuotaResult> {
@@ -281,7 +288,7 @@ async function quota(request: QuotaRequest): Promise<QuotaResult> {
   let refusing = false;
   try {
     for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
-    for (const suffix of ["", "-wal", "-shm"]) {
+    for (const suffix of await storeFiles()) {
       const sync = state.opfs.file(`${path}${suffix}`);
       if (sync === undefined) throw new Error(`no open handle for ${path}${suffix}`);
       const write = sync.write.bind(sync);
@@ -318,16 +325,13 @@ async function writeFault(request: WriteFaultRequest): Promise<WriteFaultResult>
   for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
   await state.store.wal.write();
   const baseline = await readDocuments(state);
-  const wal = state.opfs.file(`${path}-wal`);
-  if (wal === undefined) throw new Error("fault target has no WAL handle");
-  const write = wal.write.bind(wal);
+  const slots = (await storeFiles()).flatMap((suffix) => state.opfs.file(`${path}${suffix}`) ?? []);
+  const log = Pool.current(slots)?.slot;
+  if (log === undefined) throw new Error("fault target has no commit log");
+  const write = log.write.bind(log);
   const writes: WriteFaultResult["writes"] = [];
-  wal.write = (buffer, options) => {
-    const selected =
-      request.path === "scalar"
-        ? options.at === 0 && buffer.length === 32
-        : options.at >= 32 && buffer.length > 32;
-    if (!selected || writes.length !== 0) return write(buffer, options);
+  log.write = (buffer, options) => {
+    if (writes.length !== 0) return write(buffer, options);
     const stored = write(
       request.fault === "short" ? buffer.subarray(0, Math.floor(buffer.length / 2)) : buffer,
       options,
@@ -357,7 +361,7 @@ async function writeFault(request: WriteFaultRequest): Promise<WriteFaultResult>
           }
         : { name: "unknown", message: String(failure) };
   }
-  // The caller terminates this worker so close cannot repair the failed WAL before recovery.
+  // The caller terminates this worker so close cannot repair the failed log before recovery.
   return { accepted, acknowledged, baseline, error, mutationId, writes };
 }
 

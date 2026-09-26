@@ -114,10 +114,20 @@ describe("testkit WASM heap", () => {
       later.map((sample) => sample.liveBytes - settled.liveBytes),
       "live heap growth over the last cycles",
     ).toEqual(later.map(() => 0));
+    // Linear memory never shrinks and holds the most the heap ever held at once. The store grows
+    // every cycle, and the engine holds its segments' block indexes while open, so that peak
+    // grows with it; a cycle may grow linear memory only as far as its peak grew, to the
+    // 64 KiB page, never by what a closed store left behind.
+    const PAGE = 65_536;
     expect(
-      later.map((sample) => sample.linearBytes - settled.linearBytes),
-      "linear memory growth over the last cycles",
-    ).toEqual(later.map(() => 0));
+      later
+        .map((sample) => ({
+          linear: sample.linearBytes - settled.linearBytes,
+          peak: sample.peakBytes - settled.peakBytes,
+        }))
+        .filter(({ linear, peak }) => linear > Math.ceil(Math.max(0, peak) / PAGE) * PAGE),
+      "linear memory growth past the heap's peak growth over the last cycles",
+    ).toEqual([]);
     expect(
       samples
         .map((sample) => sample.closedBytes - sample.liveBytes)

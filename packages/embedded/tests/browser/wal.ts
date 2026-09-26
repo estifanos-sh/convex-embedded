@@ -1,13 +1,16 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
- * Dedicated worker that exercises WAL truncation against OPFS. It runs inside
- * a Worker so OPFS sync access handles are available, opens the WASM store, writes enough rows to
- * grow the write-ahead log, reads the live `-wal` size through the store's own OPFS bridge before
- * and after `store.wal.write()`, then closes and reopens the same storage to confirm the
- * committed rows survived the truncation — with no live backend.
+ * Dedicated worker that exercises the log fold against OPFS. It runs inside a Worker so OPFS sync
+ * access handles are available, opens the WASM store, writes enough rows to grow the engine's
+ * commit log, reads the current log's size in the store's own file pool before and after
+ * `store.wal.write()`, then closes and reopens the same storage to confirm the committed rows
+ * survived the fold — with no live backend.
  */
 import { makeFunctionReference } from "convex/server";
 
+import { Pool } from "./harness/pool";
+
+import { WasmArtifact } from "../../src/browser/artifact";
 import type { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
 
@@ -16,8 +19,8 @@ const createDocument = makeFunctionReference<"mutation", Record<string, never>, 
 );
 
 interface WalResult {
-  walBefore: number;
-  walAfter: number;
+  logBefore: number;
+  logAfter: number;
   rowsBefore: number;
   rowsAfterReopen: number;
 }
@@ -37,17 +40,18 @@ async function run(storageId: string): Promise<WalResult> {
     storeSchema: storeSchema,
     wasm,
   });
-  let walBefore = 0;
-  let walAfter = 0;
+  let logBefore = 0;
+  let logAfter = 0;
   let rowsBefore = 0;
+  const { files } = await WasmArtifact.metadata(wasm);
   try {
     for (let index = 0; index < ROW_COUNT; index += 1) {
       await state.runner.mutation(createDocument, {});
     }
     rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
-    walBefore = walSize(state.opfs, storagePath);
+    logBefore = logSize(state.opfs, storagePath, files);
     await state.store.wal.write();
-    walAfter = walSize(state.opfs, storagePath);
+    logAfter = logSize(state.opfs, storagePath, files);
   } finally {
     await state.store.close().catch(() => undefined);
     state.opfs.close();
@@ -67,11 +71,12 @@ async function run(storageId: string): Promise<WalResult> {
     reopened.opfs.close();
   }
 
-  return { rowsAfterReopen, rowsBefore, walAfter, walBefore };
+  return { rowsAfterReopen, rowsBefore, logAfter, logBefore };
 }
 
-function walSize(opfs: Opfs, storagePath: string): number {
-  const file = opfs.file(`${storagePath}-wal`);
-  if (file === undefined) throw new Error("store did not cell an OPFS write-ahead log handle");
-  return file.getSize();
+function logSize(opfs: Opfs, storagePath: string, files: readonly string[]): number {
+  const slots = files.flatMap((suffix) => opfs.file(`${storagePath}${suffix}`) ?? []);
+  const log = Pool.current(slots);
+  if (log === undefined) throw new Error("the store's file pool holds no commit log");
+  return log.size;
 }

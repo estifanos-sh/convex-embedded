@@ -198,8 +198,8 @@ type AutoDrainMessage = { error: string; ok: false } | { ok: true; result: AutoD
 interface WalResult {
   rowsAfterReopen: number;
   rowsBefore: number;
-  walAfter: number;
-  walBefore: number;
+  logAfter: number;
+  logBefore: number;
 }
 
 type WalMessage = { error: string; ok: false } | { ok: true; result: WalResult };
@@ -379,7 +379,8 @@ describe("browser runtime", () => {
     const root = await navigator.storage.getDirectory();
     const file = await root.getFileHandle(browserStoragePath(), { create: true });
     const writable = await file.createWritable();
-    await writable.write(new Uint8Array([0]));
+    // A SQL database's header: bytes the engine's file pool never wrote, so it refuses the store.
+    await writable.write(new TextEncoder().encode("SQLite format 3\0"));
     await writable.close();
 
     const { ConvexEmbeddedClient } = await withTimeout(
@@ -583,16 +584,12 @@ describe("browser runtime", () => {
       expect(page, JSON.stringify(recovered.wire)).toBeGreaterThanOrEqual(0);
       const beforePage = recovered.wire.slice(0, page);
       const evidence = JSON.stringify({ faulted, wire: recovered.wire });
-      if (fault === "short") {
-        // The cut page never committed: the reopened driver fences replay until it repulls.
-        expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
-        expect(beforePage, evidence).toEqual([]);
-      } else {
-        // Every byte landed, so the page committed and its receipt resolves as applied: replay
-        // is not fenced behind a repull.
-        expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
-        expect(beforePage, evidence).toEqual(recovered.pushes.map((id) => `push:${id}`));
-      }
+      // Short or overreported, the write failed, so the engine cut the page's frame from its log
+      // and the page never committed: the reopened driver fences replay until it repulls. (A
+      // page that committed resolves as applied: remote's driver::write
+      // a_reopened_driver_accepts_the_exact_committed_page_receipt.)
+      expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
+      expect(beforePage, evidence).toEqual([]);
     },
     60_000,
   );
@@ -610,10 +607,12 @@ describe("browser runtime", () => {
     expect(ended).toEqual({ pullError: typed, runError: typed });
   }, 30_000);
 
-  // Periodic author stalls were a checkpoint of the whole WAL run as one store job the moment a
-  // commit left the log past its bound: every author call queued behind it waited for every
-  // frame to be written back. The gate is counted work on the `store.checkpoint` spans, never
-  // wall time: no step backfills more than its bound, and authors land between steps.
+  // An author call queued behind a checkpoint waits for one fold of the log. The engine folds a
+  // due log whole, so the bound is the log a fold takes, which never grows with the store: the
+  // engine's own fold bound (`Options::backlog`, 8 MiB, 4,096 frames of `FRAME` bytes), past
+  // which a commit folds the log itself. The gate is counted work on the `store.checkpoint`
+  // spans, never wall time, over two checkpoints of a growing store, with authors landing
+  // between them.
   test("bounds the checkpoint work an author call can wait behind", async () => {
     useIsolatedBrowserStorage("checkpoint-steps");
     const { ConvexEmbeddedClient } = await withTimeout(
@@ -637,7 +636,8 @@ describe("browser runtime", () => {
     try {
       const body = "x".repeat(32 * 1024);
       const latencies: number[] = [];
-      for (let index = 0; index < 600 && !order.includes("done"); index += 1) {
+      const checkpoints = () => order.filter((entry) => entry === "done").length;
+      for (let index = 0; index < 1_200 && checkpoints() < 2; index += 1) {
         const started = performance.now();
         await client.mutation(createDocument, {
           slug: `checkpoint-${index}`,
@@ -646,7 +646,7 @@ describe("browser runtime", () => {
         });
         latencies.push(Math.round(performance.now() - started));
       }
-      await waitForWithin(() => expect(order).toContain("done"), 30_000);
+      await waitForWithin(() => expect(checkpoints()).toBeGreaterThanOrEqual(2), 30_000);
       const sorted = [...latencies].sort((left, right) => left - right);
       console.info(
         "checkpoint steps",
@@ -659,24 +659,24 @@ describe("browser runtime", () => {
         }),
       );
       const backfilled = steps.reduce((sum, step) => sum + step.frames, 0);
-      expect(backfilled, "the checkpoint drained the log past its bound").toBeGreaterThanOrEqual(
-        2_048,
+      expect(backfilled, "the checkpoints drained the log past its bound").toBeGreaterThanOrEqual(
+        2 * 2_048,
       );
       expect(
         Math.max(...steps.map((step) => step.frames)),
-        "the most frames one checkpoint job backfilled",
-      ).toBeLessThanOrEqual(256);
-      const first = order.indexOf("step");
+        "the most frames one checkpoint job folded",
+      ).toBeLessThanOrEqual(4_096);
+      const first = order.indexOf("done");
       expect(
-        order.slice(first, order.indexOf("done")),
-        "author commits land between the steps of one checkpoint",
+        order.slice(first + 1, order.indexOf("done", first + 1)),
+        "author commits land between checkpoints",
       ).toContain("commit");
     } finally {
       stop();
     }
   }, 120_000);
 
-  test("truncates the OPFS write-ahead log on wal.write", async () => {
+  test("folds the OPFS commit log on wal.write", async () => {
     const storageId = `wal-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const worker = new Worker(new URL("./wal.ts", import.meta.url), { type: "module" });
     try {
@@ -690,8 +690,8 @@ describe("browser runtime", () => {
       );
       if (!message.ok) throw new Error(message.error);
       const result = message.result;
-      expect(result.walBefore).toBeGreaterThan(0);
-      expect(result.walAfter).toBeLessThan(result.walBefore);
+      expect(result.logBefore).toBeGreaterThan(0);
+      expect(result.logAfter).toBeLessThan(result.logBefore);
       expect(result.rowsBefore).toBe(200);
       expect(result.rowsAfterReopen).toBe(200);
     } finally {
@@ -950,23 +950,18 @@ async function bootStore(
 }
 
 describe("browser boot stress", () => {
-  test.each([
-    { fault: "short", path: "scalar" },
-    { fault: "overreported", path: "scalar" },
-    { fault: "short", path: "vectored" },
-    { fault: "overreported", path: "vectored" },
-  ] as const)(
-    "refuses a $fault OPFS $path write and recovers one atomic outcome",
-    async ({ fault, path }) => {
+  test.each(["short", "overreported"] as const)(
+    "refuses a %s OPFS log write and recovers one atomic outcome",
+    async (fault) => {
       const rows = 5;
-      const storageId = `write-fault-${path}-${fault}-${getTimerTime()}`;
+      const storageId = `write-fault-${fault}-${getTimerTime()}`;
       const worker = spawnBootWorker();
       let result: WriteFaultResult;
       try {
         result = await bootRequest(
           worker,
-          { op: "writeFault", fault, path, rows, storageId },
-          `OPFS ${path} ${fault} write`,
+          { op: "writeFault", fault, rows, storageId },
+          `OPFS log ${fault} write`,
         );
       } finally {
         worker.terminate();
@@ -1010,11 +1005,6 @@ describe("browser boot stress", () => {
       );
       await seedStore(storageId, 1);
       expect((await bootStore(storageId)).rows).toBe(rows + 2);
-      if (fault === "overreported" && path === "vectored") {
-        expect(result.error?.name, JSON.stringify(result.error)).toBe(
-          "ConvexEmbeddedMutationIndeterminateError",
-        );
-      }
     },
     60_000,
   );

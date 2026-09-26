@@ -3,14 +3,16 @@
  * the deployment's socket, speaking only the sync frames the driver needs: a `Transition` that
  * answers each added query with an empty pull page, and a `MutationResponse` plus covering
  * `Transition` that applies each push. The fault arms on the `Transition` carrying the pull's
- * `QueryUpdated`; the second vectored WAL write after it is the page commit (the first is the
- * page attempt), and it is either cut short (before COMMIT) or reported longer than the bytes
- * that all landed (after COMMIT). Every settlement is the protocol fixture's applied
+ * `QueryUpdated`; the second commit-log write after it is the page commit (the first is the
+ * page attempt), and it is either cut short or reported longer than the bytes that all landed;
+ * either way the engine cuts the frame from its log. Every settlement is the protocol fixture's applied
  * `MutationResponse`, filled with what the request it answers declares.
  */
 import { makeFunctionReference } from "convex/server";
 
+import { Pool } from "./harness/pool";
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
+import { WasmArtifact } from "../../src/browser/artifact";
 import { Worker } from "../../src/browser/runtime";
 import type { RemoteTransportHost } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
@@ -41,7 +43,7 @@ export interface FaultResult {
   pushes: string[];
   /** How the store's pull ended once its page commit faulted. */
   pullError: { name: string; message: string } | undefined;
-  /** The faulted page commit's WAL write: bytes asked for, stored, and reported. */
+  /** The faulted page commit's log write: bytes asked for, stored, and reported. */
   write: { requested: number; stored: number; reported: number } | undefined;
 }
 
@@ -94,23 +96,27 @@ async function fault(request: PageFaultRequest): Promise<FaultResult> {
   const loop = new Loopback(state);
   await start(state, loop);
   await drain(state, loop);
-  const wal = state.opfs.file(`${path}-wal`);
-  if (wal === undefined) throw new Error("fault target has no WAL handle");
-  const written = wal.write.bind(wal);
+  const fixture = await loadWorkerFixture();
+  const { files } = await WasmArtifact.metadata(fixture.wasm);
   let faulted: FaultResult["write"];
-  let vectored = 0;
-  wal.write = (buffer, options) => {
-    if (!loop.armed || options.at < 32 || buffer.length <= 32) return written(buffer, options);
-    vectored += 1;
-    if (vectored !== 2) return written(buffer, options);
-    const stored = written(
-      request.fault === "short" ? buffer.subarray(0, Math.floor(buffer.length / 2)) : buffer,
-      options,
-    );
-    const reported = request.fault === "short" ? stored : buffer.length + 1;
-    faulted = { requested: buffer.length, stored, reported };
-    return reported;
-  };
+  let logWrites = 0;
+  for (const suffix of files) {
+    const slot = state.opfs.file(`${path}${suffix}`);
+    if (slot === undefined) throw new Error(`no open handle for ${path}${suffix}`);
+    const written = slot.write.bind(slot);
+    slot.write = (buffer, options) => {
+      if (!loop.armed || !Pool.log(Pool.held(slot))) return written(buffer, options);
+      logWrites += 1;
+      if (logWrites !== 2) return written(buffer, options);
+      const stored = written(
+        request.fault === "short" ? buffer.subarray(0, Math.floor(buffer.length / 2)) : buffer,
+        options,
+      );
+      const reported = request.fault === "short" ? stored : buffer.length + 1;
+      faulted = { requested: buffer.length, stored, reported };
+      return reported;
+    };
+  }
   await state.store.remote?.scope.write(SCOPE);
   let pullError: FaultResult["pullError"];
   const deadline = getTimerTime() + 8_000;

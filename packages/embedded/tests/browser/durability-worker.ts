@@ -1,20 +1,25 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker for the OPFS crash-image sweep. It records every write, truncate, and flush the
- * WASM store issues through its OPFS sync access handles while it runs one named workload of
- * `durability.ts`, and from that log derives the image a crash would leave:
+ * WASM store issues through the sync access handles of its file pool (every file the artifact's
+ * metadata names) while it runs one named workload of `durability.ts`, and from that log derives
+ * the image a crash would leave:
  *
  * - a kill at operation `i` keeps every write and truncate before `i` (OPFS writes land when the
  *   call returns, so a dead worker leaves exactly those);
  * - a power cut at operation `i` keeps, per file, only its bytes as of its last flush before `i`;
  * - a reordered power cut keeps one file as the power cut does and the others as the kill does, as
- *   when the other files' later writes reached storage before its own.
+ *   when the other files' later writes reached storage before its own: the engine's log, manifest
+ *   and segments each sit in a pool file, so this is every order in which one of them lags.
  *
  * The page writes each distinct image to fresh storage and reopens it here in a fresh worker.
  * Both drive the store the product ships; nothing is replayed through a second engine.
  */
 import { makeFunctionReference } from "convex/server";
 
+import { Pool } from "./harness/pool";
+
+import { WasmArtifact } from "../../src/browser/artifact";
 import { Coordinator } from "../../src/browser/coordinator/runtime";
 import { BundleIdentity } from "../../src/browser/identity";
 import { Opfs } from "../../src/browser/opfs";
@@ -55,8 +60,8 @@ export interface Ack {
   fence: number;
 }
 
-/** A file of the store, by its suffix on the storage path. */
-export type Suffix = (typeof SUFFIXES)[number];
+/** A file of the store's pool, by its suffix on the storage path. */
+export type Suffix = string;
 
 export interface ImageKey {
   at: number;
@@ -101,7 +106,8 @@ export interface ReopenResult {
   terminal: boolean;
 }
 
-type Fault = { op: "write" | "flush"; suffix: string; mode: "submit" | "completion" };
+/** A failure injected into the next write or flush of the pool file holding the log, or of any. */
+type Fault = { op: "write" | "flush"; file: "log" | "any"; mode: "submit" | "completion" };
 
 type Request =
   | { op: "record"; workload: Workload; storageId: string }
@@ -137,10 +143,12 @@ type Operation =
   | { kind: "truncate"; file: string; size: number }
   | { kind: "flush"; file: string };
 
-const SUFFIXES = ["", "-wal", "-shm"] as const;
-/** A kill, a power cut, and the two reordered power cuts a checkpoint's flush order must survive. */
-const LOSSES: readonly (readonly Suffix[])[] = [[], SUFFIXES, [""], ["-wal"]];
 const NONE: Ack = { key: 0, fence: 0 };
+
+async function storeFiles(): Promise<readonly Suffix[]> {
+  const { wasm } = await loadWorkerFixture();
+  return (await WasmArtifact.metadata(wasm)).files;
+}
 
 /** Logs the mutating calls on the sync access handles of one storage path, in call order. */
 class Recorder {
@@ -151,7 +159,14 @@ class Recorder {
   faults = 0;
   private recording = true;
 
-  constructor(readonly path: string) {
+  /** A kill, a power cut, and a reordered power cut per file. */
+  readonly losses: readonly (readonly Suffix[])[];
+
+  constructor(
+    readonly path: string,
+    readonly suffixes: readonly Suffix[],
+  ) {
+    this.losses = [[], suffixes, ...suffixes.map((suffix) => [suffix])];
     const create = FileSystemFileHandle.prototype.createSyncAccessHandle;
     const wrap = (file: string, sync: SyncHandle) => {
       if (file.startsWith(path)) this.wrap(file, sync);
@@ -184,7 +199,7 @@ class Recorder {
     const truncate = sync.truncate.bind(sync);
     const flush = sync.flush.bind(sync);
     sync.write = (buffer, options) => {
-      const fault = this.take("write", file);
+      const fault = this.take("write", sync);
       if (fault === "submit") throw new DOMException("injected write failure", "UnknownError");
       const written = write(buffer, options);
       this.log({
@@ -201,7 +216,7 @@ class Recorder {
       this.log({ kind: "truncate", file, size });
     };
     sync.flush = () => {
-      const fault = this.take("flush", file);
+      const fault = this.take("flush", sync);
       if (fault === "submit") throw new DOMException("injected flush failure", "UnknownError");
       flush();
       this.log({ kind: "flush", file });
@@ -209,11 +224,10 @@ class Recorder {
     };
   }
 
-  private take(op: Fault["op"], file: string): Fault["mode"] | undefined {
+  private take(op: Fault["op"], sync: SyncHandle): Fault["mode"] | undefined {
     const fault = this.fault;
-    if (fault === undefined || fault.op !== op || file !== `${this.path}${fault.suffix}`) {
-      return undefined;
-    }
+    if (fault === undefined || fault.op !== op) return undefined;
+    if (fault.file === "log" && !Pool.log(Pool.held(sync))) return undefined;
     this.fault = undefined;
     this.faults += 1;
     return fault.mode;
@@ -239,8 +253,8 @@ class Recorder {
     const flushed = new Map<string, number>();
     for (let at = 0; at <= this.operations.length; at += 1) {
       const acked = this.acked(at);
-      for (const lost of LOSSES) {
-        const files = SUFFIXES.map((suffix) => {
+      for (const lost of this.losses) {
+        const files = this.suffixes.map((suffix) => {
           const file = `${this.path}${suffix}`;
           return (lost.includes(suffix) ? flushed : mutations).get(file) ?? 0;
         });
@@ -296,7 +310,7 @@ class Replay {
       }
     }
     return new Map(
-      SUFFIXES.map((suffix) => {
+      this.recorder.suffixes.map((suffix) => {
         const file = `${this.recorder.path}${suffix}`;
         const bytes = (lost.includes(suffix) ? this.durable : this.live).get(file);
         return [file, bytes ?? new Uint8Array()];
@@ -378,7 +392,7 @@ async function unfenced(state: Worker, key: number): Promise<void> {
 
 async function record(workload: Workload, storageId: string): Promise<Recording> {
   const path = storagePath(storageId);
-  recorder = new Recorder(path);
+  recorder = new Recorder(path, await storeFiles());
   const state = await open(storageId);
   const checkpoints = { cancelled: 0, completed: 0 };
   try {
@@ -387,9 +401,9 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
       else recorder.ack(await commit(state, key, workload.durability));
       if (key % workload.every !== 0) continue;
       if (workload.shape === "cancel") {
-        // The OPFS form of a cancelled `PRAGMA wal_checkpoint`: its first database write lands
-        // and then reports failure, so the statement unwinds mid-backfill and is run again.
-        recorder.fault = { op: "write", suffix: "", mode: "completion" };
+        // A cancelled checkpoint: the fold's first write lands and then reports failure, so the
+        // fold unwinds with its segment unpublished and is run again.
+        recorder.fault = { op: "write", file: "any", mode: "completion" };
         const cancelled = await state.store.wal.write().then(
           () => false,
           () => true,
@@ -428,7 +442,7 @@ async function materialize(
   const target = storagePath(storageId);
   const opfs = new Opfs();
   try {
-    for (const suffix of SUFFIXES) {
+    for (const suffix of from.suffixes) {
       const sync = await opfs.open(`${target}${suffix}`);
       const bytes = files.get(`${from.path}${suffix}`) ?? new Uint8Array();
       sync.truncate(0);
@@ -453,7 +467,7 @@ async function certify(
   recover: boolean,
 ): Promise<Verdict> {
   const path = storagePath(storageId);
-  const session = new Recorder(path);
+  const session = new Recorder(path, await storeFiles());
   const state = await open(storageId);
   let verdict: Verdict;
   try {
@@ -481,7 +495,7 @@ async function certify(
     const afterId = `${storageId}-after`;
     await materialize(
       session,
-      session.replay().image(session.operations.length, SUFFIXES),
+      session.replay().image(session.operations.length, session.suffixes),
       afterId,
     );
     verdict = { rows, fence: after.fence - 1, after: afterId, afterAck: after };
@@ -514,7 +528,7 @@ async function settle(call: () => unknown): Promise<string> {
 }
 
 /**
- * A durability commit whose WAL flush fails — before the flush reaches storage (`submit`) or
+ * A durability commit whose log flush fails — before the flush reaches storage (`submit`) or
  * after it did (`completion`) — ends the store instance: the pending commit and every later call
  * answer with the indeterminate-commit code, and none hangs or traps. The kill and power-cut images
  * taken then must hold everything acknowledged before it.
@@ -525,13 +539,13 @@ async function syncFault(
   storageId: string,
 ): Promise<SyncFaultResult> {
   const path = storagePath(storageId);
-  const session = new Recorder(path);
+  const session = new Recorder(path, await storeFiles());
   const state = await open(storageId);
   const first = await commit(state, 1, durability);
   session.ack(first);
-  session.fault = { op: "flush", suffix: "-wal", mode };
+  session.fault = { op: "flush", file: "log", mode };
   const pending = await settle(() => commit(state, 2, durability));
-  if (session.faults !== 1) throw new Error("the WAL flush fault never fired");
+  if (session.faults !== 1) throw new Error("the log flush fault never fired");
   const later = [
     await settle(() => state.runner.mutation(createDocument, fields(3))),
     await settle(() => state.runner.query(listDocuments, { limit: 64, prefix: "crash-" })),
@@ -542,7 +556,7 @@ async function syncFault(
   const at = session.operations.length;
   const images = { kill: `${storageId}-kill`, power: `${storageId}-power` };
   await materialize(session, replay.image(at, []), images.kill);
-  await materialize(session, replay.image(at, SUFFIXES), images.power);
+  await materialize(session, replay.image(at, session.suffixes), images.power);
   const closed = await settle(() => state.close());
   return {
     closed,
@@ -555,14 +569,14 @@ async function syncFault(
 }
 
 /**
- * The runtime's half of the law, through the coordinator the packaged worker runs: a failed WAL
+ * The runtime's half of the law, through the coordinator the packaged worker runs: a failed log
  * fence ends the leader's store instance, the leader's owner reopens the same path under a new
  * term, and a retry of the commit that was in doubt is decided by the reopened store's mutation
  * ledger — the document lands exactly once or not at all, and nothing acknowledged is lost.
  */
 async function reopen(mode: Fault["mode"], storageId: string): Promise<ReopenResult> {
   const path = storagePath(storageId);
-  const session = new Recorder(path);
+  const session = new Recorder(path, await storeFiles());
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const bundle = new BundleIdentity("modules", "schema");
   const responses: WorkerResponse[] = [];
@@ -617,9 +631,9 @@ async function reopen(mode: Fault["mode"], storageId: string): Promise<ReopenRes
     await call("merge.wal.fence.write", []);
     const acknowledged = await held();
     await mutate(2);
-    session.fault = { op: "flush", suffix: "-wal", mode };
+    session.fault = { op: "flush", file: "log", mode };
     const pending = await settle(() => call("merge.wal.fence.write", []));
-    if (session.faults !== 1) throw new Error("the WAL flush fault never fired");
+    if (session.faults !== 1) throw new Error("the log flush fault never fired");
     const next = await settle(() => held());
     const deadline = getTimerTime() + 20_000;
     while (opens.length < 2 || coordinator.state.kind !== "leader") {

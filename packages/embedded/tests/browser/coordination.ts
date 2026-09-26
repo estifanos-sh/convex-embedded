@@ -98,7 +98,7 @@ describe("browser coordination under fault", () => {
     }
   }, 30_000);
 
-  test("a quota error during a WAL write fails that write and the store keeps taking rows", async () => {
+  test("a quota error during a log fold fails that fold and the store keeps taking rows", async () => {
     const worker = new Worker(new URL("./boot.ts", import.meta.url), { type: "module" });
     try {
       const result = await runWorker<{
@@ -109,7 +109,7 @@ describe("browser coordination under fault", () => {
         worker,
         { op: "quota", rows: 40, storageId: channel("quota") },
         30_000,
-        "quota WAL write timed out",
+        "quota log fold timed out",
         "quota worker failed",
       );
       expect(result.refusedWrites).toBeGreaterThan(0);
