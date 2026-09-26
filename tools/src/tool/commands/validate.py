@@ -65,6 +65,8 @@ class Validate(Command):
         "size": ("wasm",),
         **dict.fromkeys(LANES, ("native",)),
         "remote": ("native", "deploy"),
+        # The surface lane checks the packaged WASM artifact too.
+        "surface": ("native", "wasm"),
         **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
     }

@@ -260,11 +260,12 @@ class Build(Command):
                 raise FailureError(what="WASM build", detail=f"produced no {built_module}")
             output.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(built_module, artifact)
-        self.optimize(artifact, names=names)
-        pages = Wasm(artifact.read_bytes()).memory()
-        (output / "memory.json").write_text(
-            json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
-        )
+            # Still under the `dist` lock: wasm-opt rewrites the module in place.
+            self.optimize(artifact, names=names)
+            pages = Wasm(artifact.read_bytes()).memory()
+            (output / "memory.json").write_text(
+                json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
+            )
         self.shell.say(f"Built WASM artifact: {artifact}")
         return artifact
 
