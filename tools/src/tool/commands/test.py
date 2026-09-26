@@ -78,9 +78,11 @@ class Test(Command):
             "--file",
             action="append",
             default=[],
-            help="a vitest lane: run only test files matching this filter (repeatable)",
+            help="a vitest or browser lane: run only test files matching this filter (repeatable)",
         )
-        parser.add_argument("--name", help="a vitest lane: run only tests whose name matches")
+        parser.add_argument(
+            "--name", help="a vitest or browser lane: run only tests whose name matches",
+        )
 
     @override
     def run(self, args: Namespace) -> Outcome | None:
@@ -98,6 +100,7 @@ class Test(Command):
             Budget.open(leased.env).jobserver.acquire(leased) as built,
         ):
             test = Test(self.workspace, built, self.output)
+            filters = (*args.file, *(("-t", args.name) if args.name else ()))
             match args.lane:
                 case None:
                     return test.default()
@@ -113,15 +116,14 @@ class Test(Command):
                     Expo(self.workspace, built).compile(args.platform)
                     return None
                 case lane if lane in self.SPECIAL:
-                    return test.special(lane)
+                    return test.special(lane, filters=filters)
                 case lane:
-                    filters = (*args.file, *(("-t", args.name) if args.name else ()))
                     return test.lane(lane, filters=filters)
 
-    def special(self, lane: Lane) -> Outcome | None:
+    def special(self, lane: Lane, *, filters: tuple[str, ...] = ()) -> Outcome | None:
         match lane:
             case Lane.BROWSER:
-                return self.browser()
+                return self.browser(filters=filters)
             case Lane.BUN:
                 return Bun(self.workspace, self.shell).run()
             case Lane.SMOKE:
@@ -153,10 +155,11 @@ class Test(Command):
             outcome += self.lane(name)
         return outcome
 
-    def browser(self, *, build: bool = True) -> Outcome:
+    def browser(self, *, build: bool = True, filters: tuple[str, ...] = ()) -> Outcome:
         """Run the Chromium and WebKit lanes, building the WASM artifacts unless `build` is off.
 
-        Hosted tests run only against a deployment on this contract.
+        Hosted tests run only against a deployment on this contract. With `filters`, each project
+        runs only the files and tests they match, and a project that matches none is passed over.
         """
         if build:
             builder = Build(self.workspace, self.shell, self.output)
@@ -164,10 +167,10 @@ class Test(Command):
             builder.wasm(testkit=True)
         outcome = Outcome()
         for name in self.BROWSER:
-            outcome += self.project(name)
+            outcome += self.project(name, filters=filters)
         return outcome
 
-    def project(self, name: str) -> Outcome:
+    def project(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
         """Run one browser project over the built WASM artifacts."""
         hosted = Hosted(self.workspace, self.shell)
         unhosted = hosted.unhosted()
@@ -175,8 +178,11 @@ class Test(Command):
             self.shell.say(f"Hosted browser tests are skipped: {unhosted}")
         self.pack()
         env: Env = {} if unhosted is None else {"CONVEX_EMBEDDED_HOSTED": "off"}
-        tally = Vitest(self.workspace, self.shell).run(name, env=env)
-        skips = unhosted is not None and name in self.HOSTED
+        narrowed = (*filters, "--passWithNoTests") if filters else ()
+        tally = Vitest(self.workspace, self.shell).run(name, *narrowed, env=env)
+        if filters and tally is not None and tally.executed == 0:
+            return Outcome(tally)
+        skips = bool(filters) or (unhosted is not None and name in self.HOSTED)
         outcome = Vitest.evidenced(name, tally, skips=skips)
         if skips and outcome.tally is not None:
             self.shell.say(
