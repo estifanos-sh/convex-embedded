@@ -34,10 +34,20 @@ export class SocketTransport implements RemoteTransportHost {
     return this.options.operationTimeoutMs ?? 30_000;
   }
 
-  async connect({ url }: { url: string }): Promise<void> {
+  async connect({
+    url,
+    convexClientHeader,
+  }: {
+    url: string;
+    convexClientHeader: string;
+  }): Promise<void> {
     this.drop(new Error("websocket connect superseded"));
     await this.tail;
-    const socket = new WebSocket(url);
+    // Node's (undici) and Bun's `WebSocket` read request headers from the second argument and
+    // React Native's from the third; the WHATWG signature the types declare takes neither.
+    const init = { headers: { "Convex-Client": convexClientHeader } };
+    const socket: unknown = Reflect.construct(WebSocket, [url, init, init]);
+    if (!(socket instanceof WebSocket)) throw new Error("the host WebSocket did not construct");
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {

@@ -139,7 +139,10 @@ test("closing a connecting transport waits for open before closing its socket", 
   const sockets = stubWebSocket();
   try {
     const transport = createTestTransport(new RecordingIngress());
-    const connection = transport.connect({ url: "ws://example.test" });
+    const connection = transport.connect({
+      url: "ws://example.test",
+      convexClientHeader: "convex-embedded-test",
+    });
     const rejected = expect(connection).rejects.toThrow("websocket closed during connect");
 
     await transport.close();
@@ -160,7 +163,7 @@ describe("remote transport over a real websocket", () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
 
       connection.send('{"type":"Ping","n":1}');
@@ -182,7 +185,7 @@ describe("remote transport over a real websocket", () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
       ingress.refuse();
 
@@ -202,7 +205,7 @@ describe("remote transport over a real websocket", () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
       ingress.refuse();
       connection.send('{"type":"Ping","n":1}');
@@ -210,7 +213,7 @@ describe("remote transport over a real websocket", () => {
 
       const restored = new RecordingIngress();
       const reconnected = createTestTransport(restored);
-      await reconnected.connect({ url: server.url });
+      await reconnected.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       (await server.connection(1)).send('{"type":"Ping","n":4}');
 
       await expect(restored.settled(1)).resolves.toEqual([
@@ -223,7 +226,7 @@ describe("remote transport over a real websocket", () => {
   test("puts what it sends on the wire", async () => {
     await withScriptedSocketServer(async (server) => {
       const transport = createTestTransport(new RecordingIngress());
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
 
       await transport.send({ message: '{"type":"Connect"}' });
@@ -237,7 +240,7 @@ describe("remote transport over a real websocket", () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
 
       connection.terminate(4_100, "deployment restarted");
@@ -257,13 +260,13 @@ describe("remote transport over a real websocket", () => {
     await withScriptedSocketServer(async (server) => {
       const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       (await server.connection(0)).terminate(4_100, "deployment restarted");
       await expect(ingress.settled(1)).resolves.toEqual([
         { kind: "closed", reason: "deployment restarted" },
       ]);
 
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const replacement = await server.connection(1);
       await transport.send({ message: '{"type":"Connect"}' });
       expect(await replacement.waitForReceived(1)).toEqual(['{"type":"Connect"}']);
@@ -387,7 +390,9 @@ describe("remote transport over a real websocket", () => {
     })();
 
     const transport = createTestTransport(new RecordingIngress());
-    await expect(transport.connect({ url: server })).rejects.toThrow();
+    await expect(
+      transport.connect({ url: server, convexClientHeader: "convex-embedded-test" }),
+    ).rejects.toThrow();
   });
 });
 
@@ -503,7 +508,10 @@ describe("remote tick activity", () => {
       const state = withRemote({}, { networkOnline: true });
 
       state.remote.network.write(false);
-      void state.remote.transport.connect({ url: "ws://example.test" });
+      void state.remote.transport.connect({
+        url: "ws://example.test",
+        convexClientHeader: "convex-embedded-test",
+      });
       const socket = first(sockets);
       socket.readyState = StubSocket.OPEN;
       socket.onopen?.(forged({}));
@@ -1081,7 +1089,10 @@ describe("the browser loop over the shared remote schedule", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
-      void state.remote.transport.connect({ url: "ws://example.test" });
+      void state.remote.transport.connect({
+        url: "ws://example.test",
+        convexClientHeader: "convex-embedded-test",
+      });
       first(sockets).readyState = StubSocket.OPEN;
       first(sockets).onopen?.(forged({}));
       state.remote.wake(true);
@@ -1571,7 +1582,10 @@ test("a stopped connection cannot break the socket the next incarnation opens", 
     expect(starts[0]).toMatchObject({ convexClientHeader: "convex-embedded-test" });
     expect(starts[0]).not.toHaveProperty("clientId");
     state.remote.network.write(false);
-    void state.remote.transport.connect({ url: "ws://example.test" });
+    void state.remote.transport.connect({
+      url: "ws://example.test",
+      convexClientHeader: "convex-embedded-test",
+    });
     first(sockets).readyState = StubSocket.OPEN;
     first(sockets).onopen?.(forged({}));
     await state.remote.close();

@@ -1429,7 +1429,7 @@ export const HOST: {
 } = {
   auth: (tc) => [tc.draw(gs.booleans())],
   notify: (tc) => [drawTick(tc)],
-  connect: (tc) => [tc.draw(TEXT)],
+  connect: (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   send: (tc) => [tc.draw(TEXT)],
   sleep: (tc) => [tc.draw(U32)],
   armWake: (tc) => [tc.draw(U32)],

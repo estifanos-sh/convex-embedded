@@ -95,6 +95,12 @@ impl ConvexClientHeader {
     }
 }
 
+impl AsRef<str> for ConvexClientHeader {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 impl Default for ConvexClientHeader {
     fn default() -> Self {
         Self("convex-embedded-rust".to_owned())

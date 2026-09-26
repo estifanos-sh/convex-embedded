@@ -529,7 +529,7 @@ describe("remote transport connect lifecycle", () => {
       await over(async (url) => {
         const ingress = new RecordingIngress();
         const transport = connectTransport(ingress);
-        const connecting = transport.connect({ url });
+        const connecting = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
         await transport.close();
         await expect(connecting).rejects.toThrow(/closed during connect/);
         await expect(ingress.settled(1)).resolves.toEqual([
@@ -541,8 +541,8 @@ describe("remote transport connect lifecycle", () => {
     test("a superseding connect settles the previous pending connect", async () => {
       await over(async (url) => {
         const transport = connectTransport(new RecordingIngress());
-        const first = transport.connect({ url });
-        const second = transport.connect({ url });
+        const first = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
+        const second = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
         await expect(first).rejects.toThrow(/superseded/);
         second.catch(() => undefined);
         await transport.close();

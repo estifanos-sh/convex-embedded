@@ -32,7 +32,7 @@ describe("SocketTransport", () => {
     await withScriptedSocketServer(async (server) => {
       const recorded = new RecordingIngress();
       const transport = new SocketTransport(new SlowIngress(recorded), {});
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
       await transport.send({ message: '{"type":"Connect"}' });
       await expect(connection.waitForReceived(1)).resolves.toEqual(['{"type":"Connect"}']);
@@ -50,12 +50,22 @@ describe("SocketTransport", () => {
     });
   });
 
+  test("opens its socket with the Convex-Client header", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const transport = new SocketTransport(new SlowIngress(new RecordingIngress()), {});
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
+      const connection = await server.connection(0);
+      expect(connection.headers["convex-client"]).toBe("convex-embedded-test");
+      await transport.close();
+    });
+  });
+
   test("closes the socket and reports the refusal when the client refuses a frame", async () => {
     await withScriptedSocketServer(async (server) => {
       const recorded = new RecordingIngress();
       recorded.refuse();
       const transport = new SocketTransport(new SlowIngress(recorded), {});
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const connection = await server.connection(0);
 
       connection.send('{"type":"Ping"}');
@@ -75,9 +85,9 @@ describe("SocketTransport", () => {
     await withScriptedSocketServer(async (server) => {
       const recorded = new RecordingIngress();
       const transport = new SocketTransport(new SlowIngress(recorded), {});
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       const first = await server.connection(0);
-      await transport.connect({ url: server.url });
+      await transport.connect({ url: server.url, convexClientHeader: "convex-embedded-test" });
       await first.closed();
       const second = await server.connection(1);
 
@@ -94,7 +104,12 @@ describe("SocketTransport", () => {
     const transport = new SocketTransport(new SlowIngress(new RecordingIngress()), {
       operationTimeoutMs: 1_000,
     });
-    await expect(transport.connect({ url: "ws://127.0.0.1:1/api/sync" })).rejects.toThrow();
+    await expect(
+      transport.connect({
+        url: "ws://127.0.0.1:1/api/sync",
+        convexClientHeader: "convex-embedded-test",
+      }),
+    ).rejects.toThrow();
   });
 
   test("an armed wake reaches the client once its delay has passed", async () => {

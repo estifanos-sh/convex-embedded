@@ -554,7 +554,7 @@ export const BINDING_DECLARATION = {
   host: {
     auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },
     notify: { mode: "post", args: { tick: "Tick" } },
-    connect: { args: { url: "str" } },
+    connect: { args: { url: "str", convexClientHeader: "str" } },
     send: { args: { message: "str" } },
     sleep: { args: { timeoutMs: "u32" } },
     armWake: { mode: "post", args: { delayMs: "u32" } },

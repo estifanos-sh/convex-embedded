@@ -91,7 +91,8 @@ fn a_connect_opens_the_hosts_socket_then_sends_connect_on_it() {
     assert_eq!(
         calls[0],
         HostCall::Connect {
-            url: "wss://example.convex.cloud/api/sync".to_owned()
+            url: "wss://example.convex.cloud/api/sync".to_owned(),
+            convex_client_header: "convex-embedded-rust".to_owned(),
         }
     );
     assert!(

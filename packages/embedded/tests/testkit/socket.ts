@@ -11,13 +11,15 @@
  *
  * @internal
  */
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 
 /** One accepted connection, from the server's side. */
 export interface ScriptedConnection {
+  /** The headers of the handshake request that opened this connection. */
+  readonly headers: IncomingMessage["headers"];
   /** Close frames this connection observed, in arrival order. */
   readonly closes: ReadonlyArray<{ code: number; reason: string }>;
   /** Text frames the client actually put on the wire, in order. */
@@ -60,8 +62,8 @@ async function startScriptedSocketServer(): Promise<ScriptedSocketServer> {
   const connections: ScriptedConnection[] = [];
   const pending: Array<() => void> = [];
 
-  sockets.on("connection", (socket: ServerSocket) => {
-    connections.push(trackConnection(socket));
+  sockets.on("connection", (socket: ServerSocket, request: IncomingMessage) => {
+    connections.push(trackConnection(socket, request));
     for (const wake of pending.splice(0)) wake();
   });
 
@@ -86,7 +88,7 @@ async function startScriptedSocketServer(): Promise<ScriptedSocketServer> {
   };
 }
 
-function trackConnection(socket: ServerSocket): ScriptedConnection {
+function trackConnection(socket: ServerSocket, request: IncomingMessage): ScriptedConnection {
   const closes: Array<{ code: number; reason: string }> = [];
   const received: string[] = [];
   const waiters: Array<() => void> = [];
@@ -105,6 +107,7 @@ function trackConnection(socket: ServerSocket): ScriptedConnection {
 
   return {
     closes,
+    headers: request.headers,
     received,
     closed: async () => {
       while (closes.length === 0) await new Promise<void>((woken) => waiters.push(woken));

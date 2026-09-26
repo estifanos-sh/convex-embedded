@@ -41,6 +41,7 @@ impl<P> Transport<P> {
 impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         let url = request.sync_url.clone();
+        let header = request.convex_client_header.clone();
         let connect = ClientMessage::Connect {
             session_id: request.session_id,
             connection_count: request.connection_count,
@@ -50,7 +51,10 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
         }
         .encode();
         async move {
-            self.host.connect(&url).await.map_err(transport)?;
+            self.host
+                .connect(&url, header.as_ref())
+                .await
+                .map_err(transport)?;
             self.signals.reset();
             self.host.send(&connect).await.map_err(transport)
         }

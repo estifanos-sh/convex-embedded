@@ -27,8 +27,8 @@ export class Host implements HostHandler {
     this.options?.notify?.(decodeTick(tick));
   }
 
-  connect(url: string): Promise<void> {
-    return this.transport().connect({ url });
+  connect(url: string, convexClientHeader: string): Promise<void> {
+    return this.transport().connect({ url, convexClientHeader });
   }
 
   send(message: string): Promise<void> {

@@ -423,6 +423,7 @@ export class WorkerRemote {
       this.drop(new Error("websocket closed during connect"));
       this.closed("client closed");
     },
+    // A browser `WebSocket` takes no request headers, so the Convex-Client header stays unsent.
     connect: ({ url }): Promise<void> => this.connect(url),
     monotonicMs: getTimerTime,
     nowMs: getTimerTime,

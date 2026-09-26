@@ -5282,8 +5282,13 @@ impl<P: HostPort> Host<P> {
         self.port.post(host_notify(tick));
     }
 
-    pub async fn connect(&self, url: &str) -> Result<(), Failure> {
-        read_connect(&self.port.call(host_connect(url)).await?)
+    pub async fn connect(&self, url: &str, convex_client_header: &str) -> Result<(), Failure> {
+        read_connect(
+            &self
+                .port
+                .call(host_connect(url, convex_client_header))
+                .await?,
+        )
     }
 
     pub async fn send(&self, message: &str) -> Result<(), Failure> {
@@ -5327,11 +5332,12 @@ fn host_notify(tick: &Tick) -> Vec<u8> {
     writer.finish()
 }
 
-fn host_connect(url: &str) -> Vec<u8> {
+fn host_connect(url: &str, convex_client_header: &str) -> Vec<u8> {
     let mut writer = Writer::new();
     let out = &mut writer;
     out.u64(2);
     out.str(url);
+    out.str(convex_client_header);
     writer.finish()
 }
 
@@ -6413,14 +6419,29 @@ mod calls {
     #[cfg(feature = "testkit")]
     #[derive(Clone, Debug, PartialEq)]
     pub enum HostCall {
-        Auth { force_refresh_token: bool },
-        Notify { tick: Tick },
-        Connect { url: String },
-        Send { message: String },
-        Sleep { timeout_ms: u32 },
-        ArmWake { delay_ms: u32 },
+        Auth {
+            force_refresh_token: bool,
+        },
+        Notify {
+            tick: Tick,
+        },
+        Connect {
+            url: String,
+            convex_client_header: String,
+        },
+        Send {
+            message: String,
+        },
+        Sleep {
+            timeout_ms: u32,
+        },
+        ArmWake {
+            delay_ms: u32,
+        },
         Close,
-        Upload { upload: Upload },
+        Upload {
+            upload: Upload,
+        },
     }
 
     #[cfg(feature = "testkit")]
@@ -6437,9 +6458,13 @@ mod calls {
                     out.u64(1);
                     tick.encode(out);
                 }
-                Self::Connect { url } => {
+                Self::Connect {
+                    url,
+                    convex_client_header,
+                } => {
                     out.u64(2);
                     out.str(url);
+                    out.str(convex_client_header);
                 }
                 Self::Send { message } => {
                     out.u64(3);
@@ -6472,7 +6497,10 @@ mod calls {
                 1 => Self::Notify {
                     tick: Tick::decode(input)?,
                 },
-                2 => Self::Connect { url: input.str()? },
+                2 => Self::Connect {
+                    url: input.str()?,
+                    convex_client_header: input.str()?,
+                },
                 3 => Self::Send {
                     message: input.str()?,
                 },
@@ -6501,6 +6529,7 @@ mod calls {
                 },
                 2 => Self::Connect {
                     url: tc.draw(gs::text().max_size(12)),
+                    convex_client_header: tc.draw(gs::text().max_size(12)),
                 },
                 3 => Self::Send {
                     message: tc.draw(gs::text().max_size(12)),

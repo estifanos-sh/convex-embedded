@@ -3145,9 +3145,10 @@ function hostNotify(out: Writer, tick: Tick): void {
   out.u32(1);
   writeTick(out, tick);
 }
-function hostConnect(out: Writer, url: string): void {
+function hostConnect(out: Writer, url: string, convexClientHeader: string): void {
   out.u32(2);
   out.str(url);
+  out.str(convexClientHeader);
 }
 function hostSend(out: Writer, message: string): void {
   out.u32(3);
@@ -3899,7 +3900,7 @@ export class CallBinding implements NativeBinding {
 export interface HostHandler {
   auth(forceRefreshToken: boolean): Promise<string | null>;
   notify(tick: Tick): void;
-  connect(url: string): Promise<void>;
+  connect(url: string, convexClientHeader: string): Promise<void>;
   send(message: string): Promise<void>;
   sleep(timeoutMs: number): Promise<void>;
   armWake(delayMs: number): void;
@@ -3943,8 +3944,9 @@ export class HostCalls {
       }
       case 2: {
         const $url = input.str();
+        const $convexClientHeader = input.str();
         input.finish();
-        await handler.connect($url);
+        await handler.connect($url, $convexClientHeader);
         return Writer.done();
       }
       case 3: {
@@ -4139,7 +4141,7 @@ export interface Operations {
 export interface HostOperations {
   auth: [forceRefreshToken: boolean];
   notify: [tick: Tick];
-  connect: [url: string];
+  connect: [url: string, convexClientHeader: string];
   send: [message: string];
   sleep: [timeoutMs: number];
   armWake: [delayMs: number];

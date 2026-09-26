@@ -660,7 +660,7 @@ export interface RemoteStartOptions {
 export interface RemoteTransportHost {
   armWake(args: { delayMs: number }): void;
   close(): Promise<void>;
-  connect(args: { url: string }): Promise<void>;
+  connect(args: { url: string; convexClientHeader: string }): Promise<void>;
   monotonicMs(): number;
   nowMs(): number;
   runStoreJob(): void;
