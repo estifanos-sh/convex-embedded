@@ -2,8 +2,9 @@ use crate::sql;
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json,
     origin_record_reencode, replica_id_decode, text_value, Deserialize, MigrationStep,
-    OriginCursor, OriginRecord, Serialize, StorageError, StoreSchema, Txn, Value,
+    OriginCursor, OriginKind, OriginRecord, Serialize, StorageError, StoreSchema, Txn, Value,
 };
+use crate::store::{origin_encode, origin_key};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +16,22 @@ struct CandidateMergeCursor {
     field: String,
     epoch: i64,
     effect_id: String,
+}
+
+/// Device fields a migration copies per step.
+const LOCAL_FIELD_PAGE: usize = 512;
+
+/// One device field as the source generation holds it; the last one copied is where the copy
+/// resumes.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalFieldCursor {
+    identity_key: String,
+    table: String,
+    id: String,
+    field: String,
+    #[serde(skip)]
+    value: String,
 }
 
 struct CandidateReplica {
@@ -100,16 +117,16 @@ impl Txn<'_> {
         source_generation: i64,
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
-        if self
+        match self
             .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
-            != Some(b"origins")
-            && self
-                .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
-                .as_deref()
-                != Some(b"complete")
         {
-            return self.candidate_merge_copy_step(source_generation, candidate_generation);
+            Some(b"origins" | b"complete") => {}
+            Some(b"fields") => {
+                return self
+                    .candidate_local_fields_copy_step(source_generation, candidate_generation)
+            }
+            _ => return self.candidate_merge_copy_step(source_generation, candidate_generation),
         }
         if self.candidate_origin_copy_complete()? {
             return Ok(MigrationStep {
@@ -121,7 +138,7 @@ impl Txn<'_> {
         let mut page = self.candidate_origin_copy_page_read(source_generation, cursor)?;
         if page.is_empty() {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"complete")?;
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"fields")?;
                 self.driver.execute(
                     sql::bootstrap::DELETE_BOOTSTRAP,
                     vec![text_value(
@@ -130,7 +147,7 @@ impl Txn<'_> {
                 )
             })?;
             return Ok(MigrationStep {
-                done: true,
+                done: false,
                 records: 0,
             });
         }
@@ -513,6 +530,108 @@ impl Txn<'_> {
                 page.push(CandidateReplica {
                     identity_key: row.text(0)?,
                     replica_id,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(page)
+    }
+
+    /// Copies one page of the source generation's device fields into the candidate's origin log,
+    /// where the target contract's checks and the queue policy judge them and materialization
+    /// reads them. A device field is kept once, in its generation's table, so this copy is made
+    /// only while a migration runs.
+    fn candidate_local_fields_copy_step(
+        &self,
+        source_generation: i64,
+        candidate_generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let cursor = self
+            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .map(|bytes| serde_json::from_slice::<LocalFieldCursor>(&bytes))
+            .transpose()
+            .map_err(|error| {
+                StorageError::IncompatibleStore(format!(
+                    "candidate device field copy cursor is corrupt: {error}"
+                ))
+            })?
+            .unwrap_or_default();
+        let bound = self.driver.generation();
+        self.driver.generation_write(source_generation);
+        let page = self.candidate_local_fields_read(&cursor);
+        self.driver.generation_write(bound);
+        let page = page?;
+        let Some(last) = page.last() else {
+            self.atomic(|| {
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"complete")?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+                    )],
+                )
+            })?;
+            return Ok(MigrationStep {
+                done: true,
+                records: 0,
+            });
+        };
+        let next = serde_json::to_vec(last)
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let records = page.len();
+        self.atomic(|| {
+            for field in &page {
+                let value: serde_json::Value = serde_json::from_str(&field.value)
+                    .map_err(|error| json_decode(&error.to_string()))?;
+                self.origin_write_for_generation_identity(
+                    candidate_generation,
+                    &field.identity_key,
+                    OriginKind::LocalField,
+                    &origin_key(&[
+                        field.table.as_bytes(),
+                        field.id.as_bytes(),
+                        field.field.as_bytes(),
+                    ]),
+                    &origin_encode(&serde_json::json!({
+                        "table": field.table,
+                        "id": field.id,
+                        "field": field.field,
+                        "value": value,
+                    }))?,
+                )?;
+            }
+            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records,
+        })
+    }
+
+    fn candidate_local_fields_read(
+        &self,
+        after: &LocalFieldCursor,
+    ) -> Result<Vec<LocalFieldCursor>, StorageError> {
+        let mut page = Vec::with_capacity(LOCAL_FIELD_PAGE);
+        self.driver.run_rows(
+            sql::merge_state::READ_LOCAL_FIELDS_AFTER,
+            vec![
+                text_value(&after.identity_key),
+                text_value(&after.identity_key),
+                text_value(&after.table),
+                text_value(&after.table),
+                text_value(&after.id),
+                text_value(&after.id),
+                text_value(&after.field),
+                Value::from_i64(sql::page_limit(LOCAL_FIELD_PAGE)?),
+            ],
+            |row| {
+                page.push(LocalFieldCursor {
+                    identity_key: row.text(0)?,
+                    table: row.text(1)?,
+                    id: row.text(2)?,
+                    field: row.text(3)?,
+                    value: row.text(4)?,
                 });
                 Ok(())
             },

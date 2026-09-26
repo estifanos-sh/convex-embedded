@@ -660,11 +660,18 @@ impl Txn<'_> {
     }
 
     fn write_local_fields(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+        if batch.local_field_writes.is_empty() && batch.local_field_deletes.is_empty() {
+            return Ok(());
+        }
         let logical_clock = if batch.local_field_writes.is_empty() {
             0.0
         } else {
             self.store().clock.lock().now(wall_ms()?)
         };
+        // A setup writes into a bound candidate, whose finalization rebuilds its device fields
+        // from its origin log: there, and only there, each write keeps its origin record.
+        let setup = self.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            != Some(self.driver.generation());
         for write in &batch.local_field_writes {
             let value_json =
                 serde_json::to_string(&write.value).map_err(|error| StorageError::Decode {
@@ -683,7 +690,9 @@ impl Txn<'_> {
                     Value::from_f64(logical_clock),
                 ],
             )?;
-            self.origin_local_field_write(&write.table, &write.id, &write.field, &write.value)?;
+            if setup {
+                self.origin_local_field_write(&write.table, &write.id, &write.field, &write.value)?;
+            }
         }
         for delete in &batch.local_field_deletes {
             self.driver.execute(
@@ -695,14 +704,16 @@ impl Txn<'_> {
                     text_value(&delete.field),
                 ],
             )?;
-            self.origin_delete(
-                OriginKind::LocalField,
-                &origin_key(&[
-                    delete.table.as_bytes(),
-                    delete.id.as_bytes(),
-                    delete.field.as_bytes(),
-                ]),
-            )?;
+            if setup {
+                self.origin_delete(
+                    OriginKind::LocalField,
+                    &origin_key(&[
+                        delete.table.as_bytes(),
+                        delete.id.as_bytes(),
+                        delete.field.as_bytes(),
+                    ]),
+                )?;
+            }
         }
         Ok(())
     }

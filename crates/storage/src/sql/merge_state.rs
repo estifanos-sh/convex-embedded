@@ -165,6 +165,12 @@ SELECT \"document_id\", \"field\", \"value_json\" FROM \"__embedded_local_fields
 \"identity_key\" = ? AND \"table_name\" = ? AND \"document_id\" IN ({values})"
     )
 }
+/// Every identity's device fields past a cursor, in key order: what a migration copies.
+pub(crate) const READ_LOCAL_FIELDS_AFTER: &str = "\
+SELECT identity_key, table_name, document_id, field, value_json FROM __embedded_local_fields \
+WHERE identity_key > ? OR (identity_key = ? AND (table_name > ? OR (table_name = ? AND \
+(document_id > ? OR (document_id = ? AND field > ?))))) ORDER BY identity_key, table_name, \
+document_id, field LIMIT ?";
 pub(crate) const WRITE_LOCAL_FIELD: &str = "\
 REPLACE INTO \"__embedded_local_fields\" (\"identity_key\", \"table_name\", \"document_id\", \
 \"field\", \"value_json\", \"logical_clock\") VALUES (?, ?, ?, ?, ?, ?)";
