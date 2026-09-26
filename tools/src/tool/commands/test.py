@@ -81,7 +81,8 @@ class Test(Command):
             help="a vitest or browser lane: run only test files matching this filter (repeatable)",
         )
         parser.add_argument(
-            "--name", help="a vitest or browser lane: run only tests whose name matches",
+            "--name",
+            help="a vitest or browser lane: run only tests whose name matches",
         )
 
     @override

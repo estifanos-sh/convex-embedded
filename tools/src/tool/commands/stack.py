@@ -132,9 +132,9 @@ class Stack(Command):
         stacked = self.stacked(nodes, revision, destination)
         if len(stacked) == len(nodes):
             self.shell.say(f"stack: {revision[:12]} is already on {destination[:12]}")
-            return destination
+            return self.change(stacked[revision])
         self.warn(revision, [node.commit for node in nodes if node.held])
-        placed = dict.fromkeys(stacked, destination)
+        placed = dict(stacked)
         free = {node.commit for node in nodes if not node.held}
         for node in nodes:
             if node.commit in stacked:
@@ -144,7 +144,7 @@ class Stack(Command):
             if node.held:
                 placed[node.commit] = self.duplicate(node.commit, onto)
             else:
-                if not free.issuperset(node.parents) or stacked.intersection(node.parents):
+                if not free.issuperset(node.parents) or set(stacked).intersection(node.parents):
                     self.shell.run("jj", "rebase", "--quiet", "-s", node.change, *onto)
                 placed[node.commit] = node.change
         top = self.change(placed[revision])
@@ -155,34 +155,57 @@ class Stack(Command):
             self.shell.say(f"stack: abandoned {len(spent)} commits the stack already holds")
         return top
 
-    def stacked(self, nodes: list[Node], revision: str, destination: str) -> set[str]:
-        """Return the leading commits of the move whose changes `destination` already holds.
+    def stacked(self, nodes: list[Node], revision: str, destination: str) -> dict[str, str]:
+        """Map the leading commits of the move to the copies of them an earlier stack made.
 
-        An earlier stack may have copied them there; a copy has its original's description and
-        patch, ignoring line numbers and context.
+        A copy has its original's description and patch, ignoring line numbers and context. It
+        sits either in `destination`'s ancestry, or above it when that stack stopped at a hand
+        conflict; each commit's copy must sit on its parent's copy.
         """
         listed = self.shell.read(
             "jj",
             "log",
             "-r",
-            f"(::({destination}) ~ ::({revision})) ~ root()",
+            f"((::({destination}) | ({destination})::) ~ ::({revision})) ~ root()",
             "--no-graph",
             "-T",
-            'commit_id ++ " " ++ json(description) ++ "\\n"',
+            'commit_id ++ " " ++ parents.map(|p| p.commit_id()).join(",") ++ " "'
+            ' ++ json(description) ++ "\\n"',
         )
-        described: dict[str, list[str]] = {}
+        described: dict[str, list[tuple[str, set[str]]]] = {}
         for line in listed.splitlines():
-            commit, text = line.split(" ", 1)
-            described.setdefault(json.loads(text), []).append(commit)
-        stacked: set[str] = set()
+            commit, parents, text = line.split(" ", 2)
+            described.setdefault(json.loads(text), []).append((commit, set(parents.split(","))))
+        above = set(
+            self.shell.read(
+                "jj",
+                "log",
+                "-r",
+                f"({destination}):: ~ ({destination})",
+                "--no-graph",
+                "-T",
+                'commit_id ++ "\\n"',
+            ).split(),
+        )
+        stacked: dict[str, str] = {}
         for node in nodes:
-            if not stacked.issuperset(set(node.parents) & {n.commit for n in nodes}):
+            inside = set(node.parents) & {n.commit for n in nodes}
+            if not set(stacked).issuperset(inside):
                 break
-            candidates = described.get(self.description(node.commit), [])
             patch = self.patch(node.commit)
-            if not any(self.patch(candidate) == patch for candidate in candidates):
+            wanted = {stacked[parent] for parent in inside}
+            match = next(
+                (
+                    commit
+                    for commit, parents in described.get(self.description(node.commit), [])
+                    if self.patch(commit) == patch
+                    and (commit not in above or wanted <= parents or not wanted)
+                ),
+                None,
+            )
+            if match is None:
                 break
-            stacked.add(node.commit)
+            stacked[node.commit] = match if match in above else destination
         return stacked
 
     def description(self, commit: str) -> str:

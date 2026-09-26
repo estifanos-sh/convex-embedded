@@ -224,3 +224,19 @@ def test_a_moved_top_is_named_by_its_change_so_a_later_rewrite_keeps_it_current(
     repo.jj("describe", "--quiet", "-r", base, "-m", "base, amended")
 
     assert repo.described(f"{target}..({top})") == ["base, amended", "lane"]
+
+
+def test_a_restack_onto_the_same_destination_reuses_the_copies_above_it(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    first = repo.commit("first", trunk)
+    second = repo.commit("second", first)
+    repo.workspace("lane", second)
+    target = repo.commit("target", trunk)
+    repo.jj("new", "--quiet", target)
+
+    repo.stack(second, onto=target)
+    copies = repo.field('description(glob:"second*")', "commit_id")
+    repo.stack(second, onto=target)
+
+    assert repo.field('description(glob:"second*")', "commit_id") == copies
+    assert repo.described(f'description(glob:"first*") & {target}::') == ["first"]
