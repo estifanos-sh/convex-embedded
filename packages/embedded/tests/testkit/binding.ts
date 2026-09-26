@@ -784,8 +784,6 @@ export function drawMigrationCandidate(tc: TestCase): MigrationCandidate {
   const $cleanupGeneration = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
   const $setupComplete = tc.draw(gs.booleans());
   const $sourceSchema = drawSchema(tc);
-  const $sourceContractHash = tc.draw(TEXT);
-  const $targetContractHash = tc.draw(TEXT);
   const $deletedGenerations = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(SAFE));
   const $required = tc.draw(gs.booleans());
   const $resumed = tc.draw(gs.booleans());
@@ -794,8 +792,6 @@ export function drawMigrationCandidate(tc: TestCase): MigrationCandidate {
     candidateGeneration: $candidateGeneration,
     setupComplete: $setupComplete,
     sourceSchema: $sourceSchema,
-    sourceContractHash: $sourceContractHash,
-    targetContractHash: $targetContractHash,
     deletedGenerations: $deletedGenerations,
     required: $required,
     resumed: $resumed,

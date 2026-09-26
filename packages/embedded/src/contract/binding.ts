@@ -266,8 +266,6 @@ export const BINDING_DECLARATION = {
         cleanupGeneration: "i64?",
         setupComplete: "bool",
         sourceSchema: "Schema",
-        sourceContractHash: "str",
-        targetContractHash: "str",
         deletedGenerations: "i64[]",
         required: "bool",
         resumed: "bool",

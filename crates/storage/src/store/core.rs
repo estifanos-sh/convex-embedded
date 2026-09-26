@@ -311,6 +311,8 @@ impl Txn<'_> {
     pub(super) fn stored_schema_manifest(&self) -> Result<Option<StoreSchema>, StorageError> {
         self.read_meta(SCHEMA_MANIFEST_KEY)?
             .map(|manifest| {
+                #[cfg(feature = "testkit")]
+                crate::types::MANIFEST_PARSES.with(|parses| parses.set(parses.get() + 1));
                 serde_json::from_str(&manifest).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "the stored schema manifest is corrupt: {error}; the existing store was preserved"

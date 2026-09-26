@@ -925,8 +925,6 @@ impl Handler for EmbeddedStore {
             cleanup_generation: candidate.cleanup_generation,
             setup_complete: candidate.setup_complete,
             source_schema: candidate.source_schema.into(),
-            source_contract_hash: candidate.source_contract_hash,
-            target_contract_hash: candidate.target_contract_hash,
             deleted_generations: candidate.deleted_generations,
             required: candidate.required,
             resumed: candidate.resumed,

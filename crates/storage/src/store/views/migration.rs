@@ -1,11 +1,11 @@
 use super::{scoped, subviews};
 use crate::sql::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
-    CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
-    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_STATE_KEY,
-    CANDIDATE_SOURCE_KEY, CLEAR_ORIGIN_PAYLOAD_REACHABLE, DELETE_BOOTSTRAP,
-    DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION, PAYLOAD_CLEANUP_CURSOR_KEY,
-    PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, BOOTSTRAP,
+    CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
+    CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY,
+    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, CLEAR_ORIGIN_PAYLOAD_REACHABLE,
+    DELETE_BOOTSTRAP, DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION,
+    PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
 use crate::sql::documents::drop_table;
 use crate::store::documents::TableRuntime;
@@ -510,11 +510,44 @@ impl Policy<'_> {
 }
 
 impl Txn<'_> {
+    /// The candidate for a store already active at `schema`, judged on the stored contract's
+    /// bytes, or `None` when anything differs and the full preparation must decide. The stored
+    /// schema manifest is not read: the contract names the schema by its hash.
+    fn migration_current(
+        &self,
+        schema: &StoreSchema,
+        target_json: &[u8],
+        existing_tables: &[String],
+    ) -> Result<Option<MigrationCandidate>, StorageError> {
+        if !existing_tables.iter().any(|table| table == BOOTSTRAP)
+            || self.bootstrap_read(ACTIVE_CONTRACT_KEY)?.as_deref() != Some(target_json)
+        {
+            return Ok(None);
+        }
+        let active_setup_hash = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
+        if EmbeddedStore::target_setup_hash(&active_setup_hash, schema) != active_setup_hash {
+            return Ok(None);
+        }
+        let generation = self.active_generation()?;
+        self.driver.generation_write(generation);
+        self.leader_fence_read()?;
+        let deleted_generations = self.deleted_generations_read()?;
+        self.activate_schema(schema)?;
+        self.replica_id()?;
+        Ok(Some(
+            MigrationSource {
+                active_generation: generation,
+                schema: schema.clone(),
+                deleted_generations,
+            }
+            .candidate(generation),
+        ))
+    }
+
     fn migration_prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         StoreSchema::decode(schema)?;
         let target = StoreContract::for_schema(schema);
-        let target_contract_hash = target
-            .hash()
+        let target_json = serde_json::to_vec(&target)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let existing_tables = self.store().read_tables()?;
         if existing_tables.is_empty() {
@@ -522,15 +555,17 @@ impl Txn<'_> {
             if !schema.setup_hash.is_empty() {
                 return self.migration_prepare(schema);
             }
+            self.replica_id()?;
             let generation = self.driver.generation();
             return Ok(MigrationSource {
                 active_generation: generation,
                 schema: base_schema,
-                contract_hash: target_contract_hash.clone(),
-                target_contract_hash,
                 deleted_generations: Vec::new(),
             }
             .candidate(generation));
+        }
+        if let Some(current) = self.migration_current(schema, &target_json, &existing_tables)? {
+            return Ok(current);
         }
         let ActiveStore {
             contract: active,
@@ -544,10 +579,6 @@ impl Txn<'_> {
         let source = MigrationSource {
             active_generation,
             schema: source_schema,
-            contract_hash: active
-                .hash()
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?,
-            target_contract_hash,
             deleted_generations,
         };
         if active.bootstrap_layout_hash != target.bootstrap_layout_hash {
@@ -558,6 +589,7 @@ impl Txn<'_> {
         }
         if active.has_same_candidate_identity(&target) && target_setup_hash == active_setup_hash {
             self.activate_schema(schema)?;
+            self.replica_id()?;
             return Ok(source.candidate(active_generation));
         }
         if target.generation_layout_hash != active.generation_layout_hash
@@ -568,8 +600,6 @@ impl Txn<'_> {
                     .to_owned(),
             ));
         }
-        let target_json = serde_json::to_vec(&target)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         if let Some(candidate_generation) =
             self.candidate_resume(schema, active_generation, &target_json, &target_setup_hash)?
         {

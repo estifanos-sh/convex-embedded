@@ -17,8 +17,6 @@ use crate::store::{
 pub(crate) struct MigrationSource {
     pub(crate) active_generation: i64,
     pub(crate) schema: StoreSchema,
-    pub(crate) contract_hash: String,
-    pub(crate) target_contract_hash: String,
     pub(crate) deleted_generations: Vec<i64>,
 }
 
@@ -31,8 +29,6 @@ impl MigrationSource {
             cleanup_generation: None,
             source_schema: self.schema,
             setup_complete: true,
-            source_contract_hash: self.contract_hash,
-            target_contract_hash: self.target_contract_hash,
             deleted_generations: self.deleted_generations,
             required: false,
             resumed: false,

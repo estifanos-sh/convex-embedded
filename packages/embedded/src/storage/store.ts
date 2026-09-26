@@ -107,6 +107,14 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
     this.clock = binding.clock;
     this.migration = {
       ...binding.migration,
+      // A preparation that needs no candidate has set the store up for `schema` itself.
+      prepare: async (schema) => {
+        const prepared = await binding.migration.prepare(schema);
+        if (!prepared.required && prepared.cleanupGeneration === undefined) {
+          this.readCache.adoptSchema(schema);
+        }
+        return prepared;
+      },
       bind: async (schema, generation) => {
         await binding.migration.bind(schema, generation);
         this.readCache.adoptSchema(schema);

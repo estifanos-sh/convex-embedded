@@ -36,7 +36,8 @@ export interface SetupOptions<R> {
 }
 
 /**
- * The store's setup to the target schema: either that schema is already active, or a candidate
+ * The store's setup to the target schema: either the preparation found that schema active and
+ * set the store up for it, or a candidate
  * generation is copied, checked, and cut over to it, and the generations it replaced are deleted
  * once the active runner is up. `bound` names a candidate the store may hold bound, which a
  * failure must release before the active generation is usable again.
@@ -54,7 +55,6 @@ export class Setup<R> {
     const { options, store } = this;
     const prepared = await this.guarded(() => this.prepare());
     if (prepared.required) await this.migrate(prepared);
-    else await this.guarded(() => store.setup(options.schema));
     const runner = await options.runner({
       mode: "active",
       remote: options.remote,

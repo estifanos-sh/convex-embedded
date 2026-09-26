@@ -1122,10 +1122,10 @@ describe("current embedded client device-only functions", () => {
     const setupRunning = new Promise<void>((resolve) => {
       setupStarted = resolve;
     });
-    const setup = store.setup.bind(store);
-    store.setup = async (storeSchema: StoreSchema) => {
+    const prepare = store.migration.prepare.bind(store.migration);
+    store.migration.prepare = async (storeSchema: StoreSchema) => {
       setupStarted();
-      await setup(storeSchema);
+      return await prepare(storeSchema);
     };
     const client = new EmbeddedClient({
       localModules: {

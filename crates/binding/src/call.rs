@@ -2262,8 +2262,6 @@ pub struct MigrationCandidate {
     pub cleanup_generation: Option<i64>,
     pub setup_complete: bool,
     pub source_schema: Schema,
-    pub source_contract_hash: String,
-    pub target_contract_hash: String,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
     pub resumed: bool,
@@ -2278,8 +2276,6 @@ impl MigrationCandidate {
         });
         out.bool(self.setup_complete);
         self.source_schema.encode(out);
-        out.str(&self.source_contract_hash);
-        out.str(&self.target_contract_hash);
         out.list(&self.deleted_generations, &mut |out, v0| {
             out.i64(*v0);
         });
@@ -2294,8 +2290,6 @@ impl MigrationCandidate {
             cleanup_generation: input.option(&mut |input| input.i64())?,
             setup_complete: input.bool()?,
             source_schema: Schema::decode(input)?,
-            source_contract_hash: input.str()?,
-            target_contract_hash: input.str()?,
             deleted_generations: input.list(&mut |input| input.i64())?,
             required: input.bool()?,
             resumed: input.bool()?,
@@ -2312,8 +2306,6 @@ impl MigrationCandidate {
                 .then(|| tc.draw(gs::integers::<i64>())),
             setup_complete: tc.draw(gs::booleans()),
             source_schema: Schema::draw(tc),
-            source_contract_hash: tc.draw(gs::text().max_size(12)),
-            target_contract_hash: tc.draw(gs::text().max_size(12)),
             deleted_generations: (0..tc.draw(count()))
                 .map(|_| tc.draw(gs::integers::<i64>()))
                 .collect(),

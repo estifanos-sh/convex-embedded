@@ -1008,3 +1008,36 @@ fn a_setup_s_device_rows_and_fields_survive_finalization() {
         ]
     );
 }
+
+/// Reopening a store its schema already describes is judged on the stored contract's bytes: the
+/// layout's manifests are digested once per process and the stored schema manifest is never
+/// parsed, however many times the store opens, and the store is set up by the preparation alone.
+#[test]
+fn reopening_a_store_at_its_schema_digests_no_layout_and_parses_no_manifest() {
+    use storage::testkit::{LAYOUT_DIGESTS, MANIFEST_PARSES};
+    let path = storage::testkit::Scratch::path("migration_reopen_current.db");
+    let path = path.to_str().unwrap();
+    let schema = schema('c');
+    let store = EmbeddedStore::open(path, "", "").unwrap();
+    assert!(!store.migration().prepare(&schema).unwrap().required);
+    store.close().unwrap();
+    let counted = || {
+        (
+            LAYOUT_DIGESTS.with(std::cell::Cell::get),
+            MANIFEST_PARSES.with(std::cell::Cell::get),
+        )
+    };
+    for _ in 0..3 {
+        let before = counted();
+        let store = EmbeddedStore::open(path, "", "").unwrap();
+        let prepared = store.migration().prepare(&schema).unwrap();
+        store.fence().write().unwrap();
+        assert!(!prepared.required);
+        assert_eq!(
+            counted(),
+            before,
+            "a reopen digested a layout or parsed the manifest"
+        );
+        store.close().unwrap();
+    }
+}

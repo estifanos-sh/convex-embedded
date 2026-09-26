@@ -1,4 +1,5 @@
 use crate::error::StorageError;
+use crate::guarded::Guarded;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -95,33 +96,52 @@ pub struct StoreContract {
     pub setup_hash: Option<String>,
 }
 
+/// The physical layout this build writes: a digest of each of its static manifests. Nothing a
+/// store holds changes them, so each process digests them once.
+struct Layout {
+    bootstrap: String,
+    generation: String,
+    origin_writer: String,
+}
+
+impl Layout {
+    // A `Guarded` rather than a `OnceLock`: the WASM build links the mutex already, and `Once`
+    // would add its own std machinery to the shipped artifact.
+    fn current() -> &'static Self {
+        static CURRENT: Guarded<Option<&'static Layout>> = Guarded::new(None);
+        let mut current = CURRENT.lock();
+        if let Some(layout) = *current {
+            return layout;
+        }
+        let layout: &'static Self = Box::leak(Box::new(Self {
+            bootstrap: manifest_hash(&crate::sql::bootstrap::bootstrap_layout_manifest()),
+            generation: manifest_hash(&crate::sql::bootstrap::generation_contract_manifest()),
+            origin_writer: manifest_hash(&origin_writer_manifest()),
+        }));
+        *current = Some(layout);
+        layout
+    }
+}
+
 impl StoreContract {
     #[must_use]
     pub(crate) fn for_schema(schema: &super::StoreSchema) -> Self {
+        let layout = Layout::current();
         Self {
             app_schema_hash: schema.hash.clone(),
-            bootstrap_layout_hash: manifest_hash(
-                &crate::sql::bootstrap::bootstrap_layout_manifest(),
-            ),
-            generation_layout_hash: manifest_hash(
-                &crate::sql::bootstrap::generation_contract_manifest(),
-            ),
-            origin_writer_hash: manifest_hash(&origin_writer_manifest()),
+            bootstrap_layout_hash: layout.bootstrap.clone(),
+            generation_layout_hash: layout.generation.clone(),
+            origin_writer_hash: layout.origin_writer.clone(),
             setup_hash: None,
         }
     }
 
-    pub(crate) fn hash(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_vec(self).map(|bytes| sha256_hex(&bytes))
-    }
-
     #[must_use]
     pub(crate) fn has_exact_current_layout(&self) -> bool {
-        self.bootstrap_layout_hash
-            == manifest_hash(&crate::sql::bootstrap::bootstrap_layout_manifest())
-            && self.generation_layout_hash
-                == manifest_hash(&crate::sql::bootstrap::generation_contract_manifest())
-            && self.origin_writer_hash == manifest_hash(&origin_writer_manifest())
+        let layout = Layout::current();
+        self.bootstrap_layout_hash == layout.bootstrap
+            && self.generation_layout_hash == layout.generation
+            && self.origin_writer_hash == layout.origin_writer
             && self.setup_hash.is_none()
     }
 
@@ -144,8 +164,6 @@ pub struct MigrationCandidate {
     /// A stale unpublished generation must be deleted before preparation can be retried.
     pub cleanup_generation: Option<i64>,
     pub setup_complete: bool,
-    pub source_contract_hash: String,
-    pub target_contract_hash: String,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
     pub resumed: bool,
@@ -220,12 +238,18 @@ fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
 }
 
 fn manifest_hash<T: Serialize>(value: &T) -> String {
+    #[cfg(feature = "testkit")]
+    LAYOUT_DIGESTS.with(|digests| digests.set(digests.get() + 1));
     let bytes = serde_json::to_vec(value).expect("static manifest is serializable");
-    sha256_hex(&bytes)
+    merge::bytes::hex(&Sha256::digest(bytes))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    merge::bytes::hex(&Sha256::digest(bytes))
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// Layout manifests digested, so a gate counts them rather than timing an open.
+    pub static LAYOUT_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Stored schema manifests parsed.
+    pub static MANIFEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

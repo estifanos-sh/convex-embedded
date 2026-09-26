@@ -261,8 +261,6 @@ export interface MigrationCandidate {
   cleanupGeneration?: number;
   setupComplete: boolean;
   sourceSchema: Schema;
-  sourceContractHash: string;
-  targetContractHash: string;
   deletedGenerations: number[];
   required: boolean;
   resumed: boolean;
@@ -1884,8 +1882,6 @@ function writeMigrationCandidate(out: Writer, value: MigrationCandidate): void {
   }
   out.bool(value.setupComplete);
   writeSchema(out, value.sourceSchema);
-  out.str(value.sourceContractHash);
-  out.str(value.targetContractHash);
   out.count(value.deletedGenerations.length);
   for (const v0 of value.deletedGenerations) {
     out.i64(v0);
@@ -1899,8 +1895,6 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
   const $cleanupGeneration = input.bool() ? input.i64() : undefined;
   const $setupComplete = input.bool();
   const $sourceSchema = readSchema(input);
-  const $sourceContractHash = input.str();
-  const $targetContractHash = input.str();
   const $deletedGenerations = input.list(() => input.i64());
   const $required = input.bool();
   const $resumed = input.bool();
@@ -1909,8 +1903,6 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
     candidateGeneration: $candidateGeneration,
     setupComplete: $setupComplete,
     sourceSchema: $sourceSchema,
-    sourceContractHash: $sourceContractHash,
-    targetContractHash: $targetContractHash,
     deletedGenerations: $deletedGenerations,
     required: $required,
     resumed: $resumed,
