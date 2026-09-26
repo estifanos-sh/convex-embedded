@@ -1,3 +1,5 @@
+import { createHook } from "node:async_hooks";
+
 import { v } from "convex/values";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -64,6 +66,23 @@ const issues = {
     },
   }),
 };
+
+/** Promises created while `run` is pending: every `async` call, `await` and `then` makes one. */
+async function promises<T>(run: () => Promise<T>): Promise<{ count: number; value: T }> {
+  let count = 0;
+  const hook = createHook({
+    init(_id, type) {
+      if (type === "PROMISE") count += 1;
+    },
+  });
+  hook.enable();
+  try {
+    const value = await run();
+    return { count, value };
+  } finally {
+    hook.disable();
+  }
+}
 
 /** Every call into the store, by receiver path, through any nesting of receivers. */
 class Calls {
@@ -241,12 +260,16 @@ describe("the work a local query does", () => {
     calls.counts.clear();
     crossings.counts.clear();
     const walked = vi.spyOn(String.prototype, "isWellFormed");
+    const walks = new Walks();
     let result: unknown;
     try {
       result = await counted.query(issues.detail, { id: ids[0], related: ids.slice(1, 4) });
     } finally {
       walked.mockRestore();
+      walks.restore();
     }
+    // The runner checks the arguments once as a Convex object; running the query checks no more.
+    expect(walks.counts.get("object")).toBe(1);
     expect(Value.plain(result)?.peers).toHaveLength(2);
     // The scheduler's lease belongs to the insert before the query, not to the read.
     const reads = [...calls.counts].filter(([path]) => !path.startsWith("schedule."));
@@ -255,5 +278,29 @@ describe("the work a local query does", () => {
     expect(Object.fromEntries(crossed)).toEqual({ "doc.batch.read": 2 });
     const rowStrings = walked.mock.contexts.filter((text) => /^issue \d+$/.test(String(text)));
     expect(rowStrings).toEqual([]);
+  });
+});
+
+/**
+ * A read's promises are the work its awaits schedule, each a microtask turn on the worker: a query
+ * makes a fixed number of them, a get a few more, and none repeat per row of a page. Before the
+ * index read's two nested generators became one and a get's cache, batch and reader layers
+ * chained instead of awaiting, a detail made 79 and each further get 9.8.
+ */
+describe("the promises a local query makes", () => {
+  test("a detail read makes a bounded number, and a bounded number per get", async () => {
+    const { runner: counted, store } = await runner();
+    const inserted = await counted.mutation(issues.insert, { rows: rows(20) }, crossing(0));
+    const ids = Array.isArray(inserted) ? inserted : [];
+    const made: number[] = [];
+    // The first run also resolves the module and its validators, which later runs reuse.
+    for (const related of [1, 1, 10]) {
+      store.clearReadCacheForBench();
+      const args = { id: ids[0], related: ids.slice(1, 1 + related) };
+      made.push((await promises(() => counted.query(issues.detail, args))).count);
+    }
+    const [, one = 0, ten = 0] = made;
+    expect(one).toBeLessThanOrEqual(57);
+    expect(ten - one).toBeLessThanOrEqual(9 * 5);
   });
 });

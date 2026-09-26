@@ -472,7 +472,38 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
       this.predicates.every((predicate) => predicate(doc));
 
-    for await (const page of this.pages(firstPage, after)) {
+    const { bounds, def } = this;
+    const resumeAfterKey = after?.map((value) => column(value, "index key"));
+    const pendingBound = boundsPending(bounds);
+    const hidden = this.hidden();
+    const merge =
+      this.disclosure === undefined
+        ? undefined
+        : disclosedFields(this.disclosure, def.name, this.mergeFields());
+    let cursor: string | undefined;
+    let pageSize = firstPage;
+    for (;;) {
+      const read = await this.store.doc.page.read({
+        table: def.name,
+        index: this.indexName,
+        bounds,
+        order: this.orderDir,
+        pageSize,
+        cursor,
+        resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
+        merge,
+      });
+      const witnessed = pendingBound
+        ? read.docs.filter((doc) => this.matchesBounds(doc))
+        : read.docs;
+      if (this.recordPage(read)) await this.recordRange(read, witnessed);
+      const local =
+        this.view === "device" && def.placement === "replicated" ? read.deviceFields : undefined;
+      let page = read.docs;
+      if (local !== undefined || hidden) {
+        page = read.docs.map((doc) => shown(def, doc, local?.[doc._id], this.disclosure));
+        if (!hidden) Value.freeze(page);
+      }
       const out: StoredDoc[] = [];
       for (const doc of page) {
         for (
@@ -498,6 +529,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
       }
       if (out.length) yield out;
+      if (read.cursor === null) break;
+      cursor = read.cursor;
+      pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
     }
 
     const out: StoredDoc[] = [];
@@ -508,48 +542,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
     }
     if (out.length) yield out;
-  }
-
-  private async *pages(
-    firstPage: number,
-    after: KeyTuple | undefined,
-  ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
-    const { bounds, def } = this;
-    const resumeAfterKey = after?.map((value) => column(value, "index key"));
-    const pendingBound = boundsPending(bounds);
-    const hidden = this.hidden();
-    let cursor: string | undefined;
-    let pageSize = firstPage;
-    while (true) {
-      const page = await this.store.doc.page.read({
-        table: def.name,
-        index: this.indexName,
-        bounds,
-        order: this.orderDir,
-        pageSize,
-        cursor,
-        resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
-        merge:
-          this.disclosure === undefined
-            ? undefined
-            : disclosedFields(this.disclosure, def.name, this.mergeFields()),
-      });
-      await this.recordPage(
-        page,
-        pendingBound ? page.docs.filter((doc) => this.matchesBounds(doc)) : page.docs,
-      );
-      const local =
-        this.view === "device" && def.placement === "replicated" ? page.deviceFields : undefined;
-      let docs = page.docs;
-      if (local !== undefined || hidden) {
-        docs = page.docs.map((doc) => shown(def, doc, local?.[doc._id], this.disclosure));
-        if (!hidden) Value.freeze(docs);
-      }
-      if (docs.length) yield docs;
-      if (page.cursor === null) return;
-      cursor = page.cursor;
-      pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
-    }
   }
 
   private mergeFields(): string[] {
@@ -640,9 +632,14 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     return range;
   }
 
-  private async recordPage(page: DocPage, witnessed: readonly StoredDoc[]): Promise<void> {
+  /** Records a page's reads with the tracker; whether a range read also needs recording. */
+  private recordPage(page: DocPage): boolean {
     for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
+    return this.tracker?.range !== undefined;
+  }
+
+  private async recordRange(page: DocPage, witnessed: readonly StoredDoc[]): Promise<void> {
     if (this.tracker?.range === undefined) return;
     const range = this.readRange();
     if (range === undefined) return;
@@ -846,7 +843,10 @@ export function typed<DM extends GenericDataModel, T extends TableNamesInDataMod
 export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
   docs: StoredDoc[],
 ): Doc<DM, T>[];
-export function typed(docs: StoredDoc | StoredDoc[]): unknown {
+export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  doc: Promise<StoredDoc | null>,
+): Promise<Doc<DM, T> | null>;
+export function typed(docs: StoredDoc | StoredDoc[] | Promise<StoredDoc | null>): unknown {
   return docs;
 }
 

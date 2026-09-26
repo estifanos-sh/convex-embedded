@@ -58,6 +58,8 @@ function shipped(): Plugin {
         resolve: { alias: aliases },
         worker: { format: "es" },
         build: {
+          // A traced run's profile names the package's functions, as the names WASM build does.
+          minify: process.env.EMBEDDED_LINEAR_TRACE === undefined,
           outDir: shippedDir,
           emptyOutDir: true,
           rollupOptions: {

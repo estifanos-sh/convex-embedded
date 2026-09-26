@@ -25,6 +25,7 @@ impl Key {
 
     #[must_use]
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
+        self.0.reserve(value.len() + 1);
         for &byte in value {
             self.0.push(byte);
             if byte == 0 {
@@ -135,24 +136,26 @@ impl<'a> Fields<'a> {
     }
 
     pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, StorageError> {
-        let mut out = Vec::new();
-        let mut at = 0;
+        let (mut end, mut escapes) = (0, 0);
         loop {
-            match self.0.get(at) {
+            match self.0.get(end) {
                 None => return Err(corrupt("a terminated key field")),
-                Some(0) if self.0.get(at + 1) == Some(&0xFF) => {
-                    out.push(0);
-                    at += 2;
+                Some(0) if self.0.get(end + 1) == Some(&0xFF) => {
+                    escapes += 1;
+                    end += 2;
                 }
-                Some(0) => {
-                    self.0 = &self.0[at + 1..];
-                    return Ok(out);
-                }
-                Some(&byte) => {
-                    out.push(byte);
-                    at += 1;
-                }
+                Some(0) => break,
+                Some(_) => end += 1,
             }
         }
+        let (field, rest) = self.0.split_at(end);
+        self.0 = &rest[1..];
+        let mut out = Vec::with_capacity(end - escapes);
+        let mut at = 0;
+        while at < field.len() {
+            out.push(field[at]);
+            at += if field[at] == 0 { 2 } else { 1 };
+        }
+        Ok(out)
     }
 }

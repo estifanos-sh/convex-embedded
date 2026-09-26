@@ -339,14 +339,16 @@ impl Txn<'_> {
                 "scan: page size {page_size} outside 1..={READ_CAP}"
             )));
         }
-        let shape = sql::documents::read_page_shape(spec);
         let cursor_values = match (&spec.cursor, &spec.resume_after_key) {
             (Some(_), Some(_)) => {
                 return Err(StorageError::InvalidCursor(
                     "cursor and resume_after_key are mutually exclusive".to_owned(),
                 ));
             }
-            (Some(cursor), None) => Some(sql::documents::decode_cursor(cursor, &shape)?),
+            (Some(cursor), None) => Some(sql::documents::decode_cursor(
+                cursor,
+                &sql::documents::read_page_shape(spec),
+            )?),
             (None, Some(key)) => Some(key.clone()),
             (None, None) => None,
         };
@@ -368,7 +370,10 @@ impl Txn<'_> {
         let more = hits.len() > page_size;
         let cursor = if more {
             let (last, _) = &hits[page_size - 1];
-            Some(sql::documents::encode_cursor(&shape, &last.columns))
+            Some(sql::documents::encode_cursor(
+                &sql::documents::read_page_shape(spec),
+                &last.columns,
+            ))
         } else {
             None
         };

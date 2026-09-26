@@ -189,8 +189,7 @@ export class NativeStore implements StoreBinding {
     this.doc = {
       read: async (table, id, merge) => decodeRow(await doc.read(table, id, merge)),
       batch: {
-        read: async (requests) =>
-          decodeDocAnswers(await doc.readBatch(requests.map(encodeDocRead))),
+        read: (requests) => doc.readBatch(requests.map(encodeDocRead)).then(decodeDocAnswers),
       },
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },

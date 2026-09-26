@@ -15,6 +15,8 @@ export interface RunOptions {
 }
 
 interface QueryRun extends RunOptions {
+  /** The arguments were already checked as a Convex object, as the runner's entry checks them. */
+  argsChecked?: boolean;
   scope?: RuntimeScope;
   tracker?: ReadTracker;
   tx?: Transaction;
@@ -44,7 +46,10 @@ export class Queries {
         fn.placement === "local" ? "device" : "replicated",
         fn.mergeDisclosure,
       );
-    const checked = await fn.resolve(core.store, args, { query: true });
+    const checked = await fn.resolve(core.store, args, {
+      checked: options.argsChecked,
+      query: true,
+    });
     let storage: FileReader | undefined;
     const result = await fn.handler(
       {
@@ -54,6 +59,7 @@ export class Queries {
         runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
           this.run(childRef, childArgs, {
             ...options,
+            argsChecked: false,
             scope: resolved.scope,
             allowInternal: true,
             callerPlacement: fn.placement,

@@ -21,8 +21,9 @@ fn page(table: &str, issue: &str) -> DocRead {
     })
 }
 
-/// Blocks decoded per detail read of `DETAILS` drawn issues, on a store of `issues` reopened cold.
-fn decoded(issues: usize) -> f64 {
+/// Blocks decoded and heap blocks allocated per detail read of `DETAILS` drawn issues, on a store
+/// of `issues` reopened cold.
+fn decoded(issues: usize) -> (f64, f64) {
     let path = storage::testkit::Scratch::path(&format!("detail_{issues}.db"));
     let text = path.to_str().expect("utf-8");
     {
@@ -36,39 +37,53 @@ fn decoded(issues: usize) -> f64 {
     store.setup(&schema()).expect("setup");
     let mut random = Random(9);
     let before = store.decoded();
-    for _ in 0..DETAILS {
-        let issue = id(
-            "issues",
-            random.below(u32::try_from(issues).expect("issues")) as usize,
-        );
-        let reads = [
-            DocRead::Doc {
-                table: "issues".into(),
-                id: issue.clone(),
-                fields: None,
-            },
-            page("issueLabels", &issue),
-            page("comments", &issue),
-        ];
-        let answers = store.doc().read_batch(&reads).expect("detail");
-        assert!(answers.iter().all(Result::is_ok));
-    }
+    let (usage, ()) = crate::HEAP.measure(|| {
+        for _ in 0..DETAILS {
+            let issue = id(
+                "issues",
+                random.below(u32::try_from(issues).expect("issues")) as usize,
+            );
+            let reads = [
+                DocRead::Doc {
+                    table: "issues".into(),
+                    id: issue.clone(),
+                    fields: None,
+                },
+                page("issueLabels", &issue),
+                page("comments", &issue),
+            ];
+            let answers = store.doc().read_batch(&reads).expect("detail");
+            assert!(answers.iter().all(Result::is_ok));
+        }
+    });
     let blocks = store.decoded() - before;
-    #[expect(clippy::cast_precision_loss, reason = "a small count")]
-    let per = blocks as f64 / DETAILS as f64;
-    println!("DETAIL {issues} issues: {blocks} blocks decoded for {DETAILS} cold details ({per:.2} each)");
-    per
+    #[expect(clippy::cast_precision_loss, reason = "small counts")]
+    let (per, allocations) = (
+        blocks as f64 / DETAILS as f64,
+        usage.blocks as f64 / DETAILS as f64,
+    );
+    println!(
+        "DETAIL {issues} issues: {blocks} blocks decoded for {DETAILS} cold details ({per:.2} each), {allocations:.1} heap blocks each"
+    );
+    (per, allocations)
 }
 
 /// Law: a cold detail read decodes at most the issue's row block, one block of each index's
-/// entries, and the blocks its links' and comments' rows span, at ten times the store as at one.
+/// entries, and the blocks its links' and comments' rows span, at ten times the store as at one;
+/// and allocates a bounded number of heap blocks for it, whatever the store's size (230 at 10k
+/// issues before a key field was allocated once at its decoded length, a scan's column names were
+/// borrowed, and a page's cursor shape was built only when it has a cursor).
 #[test]
 fn a_cold_detail_decodes_only_the_blocks_its_keys_sit_in_at_any_size() {
     for issues in [1_000, 10_000] {
-        let per = decoded(issues);
+        let (per, allocations) = decoded(issues);
         assert!(
             per <= 4.0,
             "{issues} issues: a cold detail decoded {per:.2} blocks"
+        );
+        assert!(
+            allocations <= 180.0,
+            "{issues} issues: a cold detail allocated {allocations:.1} heap blocks"
         );
     }
 }

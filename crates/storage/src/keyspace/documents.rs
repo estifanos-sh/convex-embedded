@@ -197,20 +197,20 @@ impl Layout {
     }
 
     /// The columns a path orders by, each a physical column name.
-    pub(crate) fn columns(&self, def: &TableDef, path: Path) -> Vec<String> {
+    pub(crate) fn columns<'a>(&self, def: &'a TableDef, path: Path) -> Vec<&'a str> {
         match path {
-            Path::Rows => vec![CREATION_TIME.to_owned(), ID.to_owned()],
-            Path::Ids => vec![ID.to_owned(), CREATION_TIME.to_owned()],
+            Path::Rows => vec![CREATION_TIME, ID],
+            Path::Ids => vec![ID, CREATION_TIME],
             Path::Index(at) => self.indexes[at]
                 .columns
                 .iter()
                 .map(|source| match source {
-                    Source::CreationTime => CREATION_TIME.to_owned(),
-                    Source::Id => ID.to_owned(),
+                    Source::CreationTime => CREATION_TIME,
+                    Source::Id => ID,
                     Source::Column(at) => def
                         .columns
                         .get(*at)
-                        .map_or_else(String::new, |column| column.name.clone()),
+                        .map_or("", |column| column.name.as_str()),
                 })
                 .collect(),
         }
@@ -535,7 +535,11 @@ impl Documents<'_, '_> {
     }
 
     fn index_name(&self, index: &Index) -> String {
-        format!("{}\0{}", self.table, index.name)
+        let mut name = String::with_capacity(self.table.len() + 1 + index.name.len());
+        name.push_str(self.table);
+        name.push('\0');
+        name.push_str(&index.name);
+        name
     }
 
     /// The prefix of `index`'s entries; `None` when it has none and `create` is not set.
@@ -830,7 +834,7 @@ impl Documents<'_, '_> {
 
 /// How many of a path's columns its keys hold: a row holds the id, and its value the creation
 /// time.
-fn width(path: Path, columns: &[String]) -> usize {
+fn width(path: Path, columns: &[&str]) -> usize {
     match path {
         Path::Ids => 1,
         _ => columns.len(),
@@ -841,7 +845,7 @@ fn width(path: Path, columns: &[String]) -> usize {
 fn range(
     base: &Key,
     table: &str,
-    columns: &[String],
+    columns: &[&str],
     scan: &Scan,
 ) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     let at = |values: &[ColValue]| {
@@ -902,7 +906,7 @@ fn hit(
     value: &[u8],
     skip: usize,
     table: &str,
-    columns: &[String],
+    columns: &[&str],
     path: Path,
 ) -> Result<Hit, StorageError> {
     let mut fields = Fields::new(key, skip);
@@ -913,7 +917,7 @@ fn hit(
     let named = |name: &str| {
         columns
             .iter()
-            .position(|held| held == name)
+            .position(|held| *held == name)
             .filter(|at| *at < values.len())
     };
     let Some(id_at) = named(ID).filter(|at| matches!(values[*at], ColValue::Text(_))) else {

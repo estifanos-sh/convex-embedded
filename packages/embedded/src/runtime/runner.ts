@@ -314,7 +314,7 @@ export class LocalRunner implements Runner {
   }
 
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    return this.queries.run(ref, Value.object(args), options);
+    return this.queries.run(ref, Value.object(args), { ...options, argsChecked: true });
   }
 
   async mutation(

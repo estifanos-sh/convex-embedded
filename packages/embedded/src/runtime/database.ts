@@ -186,14 +186,13 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     );
   }
 
-  async get<T extends TableNamesInDataModel<DM>>(
+  get<T extends TableNamesInDataModel<DM>>(
     tableOrId: T | Id<T>,
     maybeId?: Id<T>,
   ): Promise<Doc<DM, T> | null> {
     const { table, id } = getArgs(tableOrId, maybeId);
     if (table === "_storage") return this.metadata(id);
-    const doc = await this.read(table, id);
-    return doc === null ? null : typed<DM, T>(doc);
+    return typed<DM, T>(this.read(table, id));
   }
 
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {

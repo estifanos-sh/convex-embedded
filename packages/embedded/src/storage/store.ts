@@ -40,23 +40,27 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
       },
     };
     this.doc = {
-      read: async (table, id, merge) => {
+      read: (table, id, merge) => {
         // A disclosed point read can return fewer merge fields than the cached row holds, so it
         // reads through instead of sharing the disclosure-agnostic document cache slot.
         if (merge !== undefined) return binding.doc.read(table, id, merge);
         const slot = this.readCache.docSlot(table, id);
         const cached = this.readCache.readDoc(slot);
-        if (cached.found) return cached.value;
-        return this.readCache.writeDoc(slot, await this.batch.doc(table, id));
+        if (cached.found) return Promise.resolve(cached.value);
+        return this.batch
+          .read({ kind: "doc", table, id })
+          .then((answer) => this.readCache.writeDoc(slot, Batch.doc(answer)));
       },
       batch: binding.doc.batch,
       version: binding.doc.version,
       page: {
-        read: async (spec) => {
+        read: (spec) => {
           const slot = this.readCache.pageSlot(spec);
           const cached = this.readCache.readPage(slot);
-          if (cached) return cached;
-          return this.readCache.writePage(slot, await this.batch.page(spec), spec);
+          if (cached) return Promise.resolve(cached);
+          return this.batch
+            .read({ kind: "page", spec })
+            .then((answer) => this.readCache.writePage(slot, Batch.page(answer), spec));
         },
       },
       count: {

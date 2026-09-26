@@ -1,4 +1,4 @@
-import type { DocAnswer, DocPage, DocRead, DocSurface, ReadSpec, StoredDoc } from "./types";
+import type { DocAnswer, DocPage, DocRead, DocSurface, StoredDoc } from "./types";
 
 interface Queued {
   read: DocRead;
@@ -17,24 +17,25 @@ export class Batch {
 
   constructor(private readonly surface: DocSurface) {}
 
-  async doc(table: string, id: string): Promise<StoredDoc | undefined> {
-    const answer = await this.read({ kind: "doc", table, id });
-    if (answer.kind === "doc") return answer.doc;
-    throw Batch.mismatch(answer);
-  }
-
-  async page(spec: ReadSpec): Promise<DocPage> {
-    const answer = await this.read({ kind: "page", spec });
-    if (answer.kind === "page") return answer.page;
-    throw Batch.mismatch(answer);
-  }
-
-  private read(read: DocRead): Promise<DocAnswer> {
+  /** The read's answer; a failed read rejects alone. */
+  read(read: DocRead): Promise<DocAnswer> {
     if (this.surface.batch === undefined) return this.one(read);
     return new Promise((resolve, reject) => {
       if (this.queued.length === 0) queueMicrotask(() => this.flush());
       this.queued.push({ read, resolve, reject });
     });
+  }
+
+  /** The document a `doc` read answered. */
+  static doc(answer: DocAnswer): StoredDoc | undefined {
+    if (answer.kind === "doc") return answer.doc;
+    throw Batch.mismatch(answer);
+  }
+
+  /** The page a `page` read answered. */
+  static page(answer: DocAnswer): DocPage {
+    if (answer.kind === "page") return answer.page;
+    throw Batch.mismatch(answer);
   }
 
   private flush(): void {
