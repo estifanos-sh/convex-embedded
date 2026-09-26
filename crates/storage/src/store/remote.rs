@@ -1669,8 +1669,6 @@ impl Txn<'_> {
         Ok(digest)
     }
 
-    // One indexed seek per member: turso 0.7 answers an `IN` list on a composite index by
-    // seeking its prefix and filtering every row of the table against the list.
     pub(super) fn remote_table_projection_digest_write(
         &self,
         table: &str,

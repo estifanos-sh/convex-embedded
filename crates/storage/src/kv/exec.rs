@@ -1,8 +1,8 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
+use crate::cell::Value;
 use rustc_hash::FxHashMap;
-use turso_core::Value;
 
 use super::shape::{Filter, Index, Shape, ROWID_COLUMN};
 use super::sql::Statement;
@@ -330,7 +330,7 @@ impl<'t> Exec<'t> {
             .map_err(engine)?;
         let high = match last.first() {
             Some((key, _)) => match tuple::take(&key[prefix.len()..])?.0 {
-                Value::Numeric(turso_core::Numeric::Integer(high)) => high,
+                Value::Numeric(crate::cell::Numeric::Integer(high)) => high,
                 _ => 0,
             },
             None => 0,

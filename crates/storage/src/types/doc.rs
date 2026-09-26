@@ -201,15 +201,15 @@ fn null_value() -> ColValue {
     ColValue::Null
 }
 
-impl From<ColValue> for turso_core::Value {
+impl From<ColValue> for crate::cell::Value {
     fn from(v: ColValue) -> Self {
         match v {
-            ColValue::Undefined | ColValue::Null => turso_core::Value::Null,
-            ColValue::Text(s) => turso_core::Value::Text(turso_core::types::Text::new(s)),
-            ColValue::Real(n) => turso_core::Value::from_f64(n),
-            ColValue::Integer(n) => turso_core::Value::from_i64(n),
-            ColValue::PendingCommitTs => turso_core::Value::from_i64(i64::MAX),
-            ColValue::Bool(b) => turso_core::Value::from_i64(i64::from(b)),
+            ColValue::Undefined | ColValue::Null => crate::cell::Value::Null,
+            ColValue::Text(s) => crate::cell::Value::Text(s),
+            ColValue::Real(n) => crate::cell::Value::from_f64(n),
+            ColValue::Integer(n) => crate::cell::Value::from_i64(n),
+            ColValue::PendingCommitTs => crate::cell::Value::from_i64(i64::MAX),
+            ColValue::Bool(b) => crate::cell::Value::from_i64(i64::from(b)),
         }
     }
 }

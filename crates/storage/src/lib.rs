@@ -1,3 +1,4 @@
+mod cell;
 pub mod clock;
 mod contract;
 mod data;

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
+pub use crate::cell::Value as Cell;
 pub use crate::field::testkit as field;
 
 use super::{merge_hydrated_field_key, text_value, OriginKind, Value, REMOTE_PUSH_ENVELOPE_PREFIX};

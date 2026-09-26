@@ -3,11 +3,11 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
+use crate::cell::Value;
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use turso_core::Value;
 
 use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::Driver;

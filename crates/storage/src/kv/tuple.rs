@@ -5,7 +5,7 @@
 //! is its IEEE bits flipped so they order as numbers. Integers and floats keep separate tags, so a
 //! column holding both orders every integer before every float; no table mixes them.
 
-use turso_core::{Numeric, Value};
+use crate::cell::{Numeric, Value};
 
 use crate::error::StorageError;
 
@@ -25,7 +25,7 @@ pub(crate) fn push(out: &mut Vec<u8>, value: &Value) {
         }
         Value::Numeric(Numeric::Float(float)) => {
             out.push(FLOAT);
-            let bits = f64::from(*float).to_bits();
+            let bits = float.to_bits();
             let ordered = if bits & SIGN == 0 { bits ^ SIGN } else { !bits };
             out.extend_from_slice(&ordered.to_be_bytes());
         }

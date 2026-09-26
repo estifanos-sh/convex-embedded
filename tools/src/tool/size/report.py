@@ -52,16 +52,6 @@ class Sizes:
             wasm = ("--target", "wasm32-wasip1-threads")
             evidence = {
                 "duplicates": self.cargo("tree", "-p", "node", *wasm, "-d"),
-                "turso": self.cargo(
-                    "tree",
-                    "-p",
-                    "storage",
-                    *wasm,
-                    "-i",
-                    "turso_core",
-                    "-e",
-                    "features",
-                ),
             }
         browser = self.closure(package, ["dist/browser.mjs"], by_path)
         return {

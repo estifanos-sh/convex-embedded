@@ -13,7 +13,6 @@ doctest = false
 
 [dependencies]
 anyhow = { workspace = true }
-base64 = { workspace = true }
 binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
@@ -21,9 +20,6 @@ remote = { workspace = true }
 serde_json = { workspace = true }
 merge = { workspace = true, optional = true }
 storage = { workspace = true }
-# No artifact installs a tracing subscriber, so every event Turso emits is dead at runtime; the
-# level cap compiles them out of release builds. Nothing here calls `tracing`.
-tracing = { workspace = true, features = ["release_max_level_off"] }
 testkit = { workspace = true, optional = true }
 
 # Node and Bun load the addon through N-API; the browser calls the module's own exports.
@@ -51,6 +47,3 @@ hegeltest = { workspace = true }
 # The crate's own tests reach its converters through its testkit.
 node = { path = ".", features = ["testkit"] }
 storage = { workspace = true, features = ["testkit"] }
-
-[package.metadata.cargo-machete]
-ignored = ["tracing"]

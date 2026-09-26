@@ -1,7 +1,7 @@
 //! The plans written by hand for statements outside the SQL subset the engine reads. Each is
 //! composed of statements inside it.
 
-use turso_core::{Numeric, Value};
+use crate::cell::{Numeric, Value};
 
 use super::exec::Exec;
 use crate::error::StorageError;

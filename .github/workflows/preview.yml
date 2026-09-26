@@ -67,7 +67,6 @@ jobs:
               - 'tools/**'
               - 'uv.lock'
               - 'rust-toolchain.toml'
-              - 'vendor/**'
 
   verify:
     name: Verify

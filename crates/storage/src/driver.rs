@@ -2,8 +2,8 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
+use crate::cell::Value;
 use rustc_hash::FxHashMap;
-use turso_core::Value;
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;

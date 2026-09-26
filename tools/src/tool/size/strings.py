@@ -88,7 +88,6 @@ class Strings:
         index: dict[str, str] = {}
         window = self.WINDOW
         for name, directory in self.sources():
-            owner = "turso" if name.startswith("turso") else name
             for file in directory.rglob("*.rs"):
                 if any(part in file.as_posix() for part in self.SKIPPED):
                     continue
@@ -96,7 +95,7 @@ class Strings:
                     literal = self.unescape(match.group(1) or match.group(2) or "")
                     for part in self.PLACEHOLDER.split(literal):
                         for start in range(len(part) - window + 1):
-                            index.setdefault(part[start : start + window], owner)
+                            index.setdefault(part[start : start + window], name)
         return index
 
     @staticmethod

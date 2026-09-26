@@ -1,7 +1,7 @@
 use crate::sql;
 use std::collections::BTreeSet;
 
-use turso_core::Value;
+use crate::cell::Value;
 
 use super::{text_value, FieldAt, Txn};
 use crate::StorageError;

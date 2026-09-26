@@ -7,7 +7,7 @@
 //!
 //! so a table, an index, or any leading run of an index's columns is one contiguous key range.
 
-use turso_core::Value;
+use crate::cell::Value;
 
 use super::tuple;
 use crate::error::StorageError;
@@ -67,11 +67,11 @@ impl Affinity {
     /// float, and an integral float in an `INTEGER` column an integer.
     pub(crate) fn convert(self, value: Value) -> Value {
         match (self, &value) {
-            (Self::Real, Value::Numeric(turso_core::Numeric::Integer(int))) => {
+            (Self::Real, Value::Numeric(crate::cell::Numeric::Integer(int))) => {
                 Value::from_f64(crate::clock::float(*int))
             }
-            (Self::Integer, Value::Numeric(turso_core::Numeric::Float(float))) => {
-                let real = f64::from(*float);
+            (Self::Integer, Value::Numeric(crate::cell::Numeric::Float(float))) => {
+                let real = *float;
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "kept only when the float is exactly this integer"
@@ -337,7 +337,7 @@ impl Cells<'_> {
 
     fn number(&mut self) -> Result<usize, StorageError> {
         match self.0.next() {
-            Some(Value::Numeric(turso_core::Numeric::Integer(int))) => {
+            Some(Value::Numeric(crate::cell::Numeric::Integer(int))) => {
                 usize::try_from(*int).map_err(|_| Self::bad())
             }
             _ => Err(Self::bad()),

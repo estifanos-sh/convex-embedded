@@ -7,9 +7,8 @@ use crate::support;
 use storage::{CommitOptions, EmbeddedStore};
 use support::{doc_writes, issue, schema};
 
-/// A 512-byte `SQLite` header with a valid magic string but a zero page-size field (bytes 16..18).
-/// turso parses this as `invalid page size in database header: 0` — the exact failure seen in
-/// production after the turso 0.6 → 0.7 upgrade opened a 0.6-written OPFS store.
+/// A 512-byte `SQLite` header with a valid magic string but a zero page-size field (bytes 16..18):
+/// bytes the store cannot read as its own.
 fn write_unreadable_store(path: &Path) {
     let mut header = vec![0u8; 512];
     header[0..16].copy_from_slice(b"SQLite format 3\0");

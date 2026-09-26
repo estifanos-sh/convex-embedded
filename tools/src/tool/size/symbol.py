@@ -23,7 +23,6 @@ class Symbol:
     # The crates a family groups, by prefix; every other crate is its own family.
     FAMILIES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
         {
-            "turso_": "turso",
             "convex": "convex",
             "napi": "napi",
             "serde": "serde",

@@ -21,7 +21,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use turso_core::{Numeric, Value};
+use crate::cell::{Numeric, Value};
 
 use super::exec::{Direction, Edge, Exec};
 use super::parser::Parser;
@@ -606,7 +606,7 @@ pub(crate) fn compare(left: &Value, right: &Value) -> Ordering {
 fn real(value: &Numeric) -> f64 {
     match value {
         Numeric::Integer(int) => crate::clock::float(*int),
-        Numeric::Float(float) => f64::from(*float),
+        Numeric::Float(float) => *float,
     }
 }
 

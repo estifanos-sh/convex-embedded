@@ -79,7 +79,7 @@
     "react-native-web",
     "~convex"
   ],
-  "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**"],
+  "ignorePatterns": ["dist/**", "**/_generated/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/wasm/memory.json",

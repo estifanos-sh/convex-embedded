@@ -24,9 +24,6 @@ futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
-# No artifact installs a tracing subscriber, so every event Turso emits is dead at runtime; the
-# level cap compiles them out of release builds. Nothing here calls `tracing`.
-tracing = { workspace = true, features = ["release_max_level_off"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
@@ -36,6 +33,3 @@ mobile = { path = ".", features = ["testkit"] }
 binding = { workspace = true, features = ["testkit"] }
 serde_json = { workspace = true }
 storage = { workspace = true, features = ["testkit"] }
-
-[package.metadata.cargo-machete]
-ignored = ["tracing"]

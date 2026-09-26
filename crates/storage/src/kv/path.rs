@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use turso_core::Value;
+use crate::cell::Value;
 
 use super::exec::{Direction, Edge, Exec};
 use super::shape::Shape;

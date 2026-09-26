@@ -150,8 +150,8 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
 
 mod rows {
     use sha2::{Digest, Sha256};
+    use storage::testkit::Cell as Value;
     use storage::{EmbeddedStore, ReadSpec, StoreSchema};
-    use turso_core::Value;
 
     /// JSON payloads are compared by content, and the origin journal's payload hash is left out:
     /// `serde_json` keeps object key order only when some crate in the build turns that feature

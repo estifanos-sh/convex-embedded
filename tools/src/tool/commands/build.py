@@ -137,7 +137,7 @@ class Build(Command):
         features = features or self.workspace.value("CONVEX_EMBEDDED_NATIVE_FEATURES")
         # A testkit addon only runs tests, so it takes the test profile: its dependencies are the
         # ones nextest already built, where the shipped profile's single codegen unit rebuilds
-        # turso and convex from scratch for minutes.
+        # every dependency from scratch for minutes.
         profile = "dev" if features and "testkit" in features.split(",") else "release-native"
         target_dir = self.workspace.target_dir
         log = self.log("native")

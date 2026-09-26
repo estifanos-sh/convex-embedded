@@ -75,10 +75,7 @@ class Rust:
                 if name := re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.MULTILINE):
                     crates.add(name.group(1))
                     continue
-            # turso_core is excluded from the workspace, so nextest can name only its dependents.
-            if path.startswith("vendor/turso-core/"):
-                crates.add("storage")
-            elif path in self.WHOLE:
+            if path in self.WHOLE:
                 return "all()"
         return " | ".join(f"rdeps({crate})" for crate in sorted(crates)) or None
 

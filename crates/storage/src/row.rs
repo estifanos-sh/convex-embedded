@@ -1,4 +1,4 @@
-use turso_core::{Numeric, Value};
+use crate::cell::{Numeric, Value};
 
 use crate::error::StorageError;
 use crate::types::RevLifecycle;
@@ -52,7 +52,7 @@ impl<'a> Row<'a> {
 
     pub(crate) fn real(self, index: usize) -> Result<f64, StorageError> {
         match self.value(index) {
-            Value::Numeric(Numeric::Float(real)) => Ok(f64::from(*real)),
+            Value::Numeric(Numeric::Float(real)) => Ok(*real),
             Value::Numeric(Numeric::Integer(int)) => Ok(crate::clock::float(*int)),
             _ => Err(self.mismatch("real", index)),
         }

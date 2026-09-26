@@ -7,7 +7,6 @@ const ignorePatterns = [
   ".claude/**",
   "**/convex/_generated/**",
   "packages/embedded/src/component/_generated/**",
-  "vendor/**",
 ];
 
 export default defineConfig({

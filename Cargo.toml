@@ -13,7 +13,6 @@ members = [
   "crates/binding",
   "crates/value",
 ]
-exclude = ["vendor/turso-core"]
 
 [workspace.package]
 version = "0.0.0"
@@ -59,8 +58,6 @@ binding = { path = "crates/binding" }
 value = { path = "crates/value" }
 futures-channel = "0.3"
 futures-util = "0.3"
-getrandom02 = { version = "0.2", package = "getrandom" }
-getrandom03 = { version = "0.3", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }
 hegeltest = "0.47.0"
 imbl = "7"
@@ -84,8 +81,6 @@ sha2 = "0.10"
 storage = { path = "crates/storage" }
 testkit = { path = "crates/testkit" }
 thiserror = "2"
-tracing = { version = "0.1", default-features = false }
-turso_core = { version = "0.7", default-features = false }
 uuid = "1.6"
 visibility = "0.1"
 
@@ -101,7 +96,7 @@ strip = "symbols"
 opt-level = 3
 
 # The shipped native addon and mobile libraries: one LTO unit across every crate, so dead code
-# across crate boundaries goes and hot calls into turso and merge inline. `release` stays the
+# across crate boundaries goes and hot calls into lsm and merge inline. `release` stays the
 # profile the cost gates and benches build, where a fat link would cost minutes a run.
 [profile.release-native]
 inherits = "release"
@@ -125,9 +120,6 @@ inherits = "release-wasm"
 lto = false
 codegen-units = 16
 opt-level = 2
-
-[patch.crates-io]
-turso_core = { path = "vendor/turso-core" }
 
 # Tests run on the dev profile. The merge and storage suites are compute-bound property and
 # counted-cost tests, so optimized code runs them about 3x faster for less build time than it saves.

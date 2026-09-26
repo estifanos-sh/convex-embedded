@@ -74,7 +74,6 @@ class Validate(Command):
     # tool; every other cached step keys on the whole tree. install, generate and deploy always run.
     RUST: ClassVar[tuple[str, ...]] = (
         "crates/",
-        "vendor/",
         "tools/",
         "Cargo.toml",
         "Cargo.lock",

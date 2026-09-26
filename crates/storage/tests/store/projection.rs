@@ -240,14 +240,14 @@ fn corrupt_pages(store: &EmbeddedStore) -> Result<(), storage::StorageError> {
         "SELECT \"identity_key\", \"table_name\", \"document_id\", \"field\", \"digest\", \"bytes\" FROM \"__embedded_merge_projection_pages\"",
     )?;
     for mut page in pages {
-        let Some(turso_core::Value::Blob(bytes)) = page.pop() else {
+        let Some(storage::testkit::Cell::Blob(bytes)) = page.pop() else {
             continue;
         };
         let rewritten = bytes
             .into_iter()
             .map(|byte| if byte == b'q' { b'r' } else { byte })
             .collect();
-        page.insert(0, turso_core::Value::Blob(rewritten));
+        page.insert(0, storage::testkit::Cell::Blob(rewritten));
         store.sql_execute_with(
             "UPDATE \"__embedded_merge_projection_pages\" SET \"bytes\" = ? WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?",
             page,

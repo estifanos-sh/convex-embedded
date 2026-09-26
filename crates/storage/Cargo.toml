@@ -22,10 +22,6 @@ merge = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
-# `uuid` is required because `vendor/turso-core/incremental/dbsp.rs` builds its 128-bit operator id
-# on `uuid::Uuid` (v5) with no cfg. Measured cost in the browser artifact: 5,062 bytes. We own that
-# file, so this is removable; it needs a SHA-1 replacement for `Uuid::new_v5`.
-turso_core = { workspace = true, features = ["conn_raw_api", "fs", "uuid"] }
 thiserror = { workspace = true }
 value = { workspace = true }
 rustc-hash = { workspace = true }
@@ -33,11 +29,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser artifact targets wasm32-wasip1-threads, where getrandom uses the WASI `random_get`
-# backend and the `js` / `wasm_js` features are no-ops. Measured: deleting all three lines still
-# links, still imports exactly `random_get`, and changes the artifact by +731 bytes (noise).
-# They are retained only so a future wasm32-unknown-unknown build of this crate keeps a backend.
-getrandom02 = { workspace = true, features = ["js"] }
-getrandom03 = { workspace = true, features = ["wasm_js"] }
+# backend and the `wasm_js` feature is a no-op. It is retained only so a future
+# wasm32-unknown-unknown build of this crate keeps a backend.
 getrandom04 = { workspace = true, features = ["wasm_js"] }
 uuid = { workspace = true, features = ["rng-getrandom"] }
 
@@ -51,19 +44,6 @@ testkit = { workspace = true }
 value = { workspace = true, features = ["testkit"] }
 # The crate's own tests take their store paths from its testkit.
 storage = { path = ".", features = ["testkit"] }
-# Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown;
-# integrity_check certifies crash images.
-# Dev-dependency features are not unified into the shipped cdylib build (resolver = "2").
-turso_core = { workspace = true, features = [
-  "fs",
-  "json",
-  "uuid",
-  "alter",
-  "ddl-extras",
-  "sql-functions-full",
-  "test_helper",
-  "integrity-check",
-] }
 proptest = { workspace = true }
 insta = { workspace = true }
 
