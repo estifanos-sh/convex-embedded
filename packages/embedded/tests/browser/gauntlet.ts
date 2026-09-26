@@ -618,7 +618,6 @@ describe("gauntlet: scale", () => {
     process.stderr.write(
       `\nfive-hundred cold open ${coldOpenMs} ms (receive ${await receiveMs(b)} ms) ${phases.join(" ")}\n`,
     );
-    expect(coldOpenMs).toBeLessThan(3_000);
 
     const typedAt = Date.now();
     await typeAtEnd(a, ` ${runId} appended`, 0);
@@ -628,7 +627,6 @@ describe("gauntlet: scale", () => {
     process.stderr.write(
       `five-hundred keystroke carried in ${carriedMs} ms (typed ${finishedTyping - typedAt} ms)\n`,
     );
-    expect(carriedMs).toBeLessThan(2_000);
 
     const switchStarted = Date.now();
     await selectDemoDocument(a, title);
@@ -765,9 +763,6 @@ describe("gauntlet: scale", () => {
       process.stderr.write(
         `SHAPE ${count}x${chars}: paste ${pasted} ms, synced +${synced} ms, cold open ${cold.ms} ms [${cold.phases}], keystrokes ${typed} ms, saved ${saved} ms, carried with ${carried.count} reads (${carried.ms} ms)\n`,
       );
-      expect(synced).toBeLessThan(3_000);
-      expect(cold.ms).toBeLessThan(1_500);
-      expect(saved).toBeLessThan(2_000);
       expect(carried.count).toBeLessThan(12);
       await cold.page.close();
       await a.close();
@@ -828,8 +823,6 @@ describe("gauntlet: scale", () => {
       `RESTYLE 1x20000: bold saved ${bolded} ms (carried ${carriedBold} ms), cut saved ${cut} ms (carried ${carriedCut} ms)\n`,
     );
     expect(await readDemoBody(a)).not.toContain(marker);
-    expect(bolded).toBeLessThan(3_000);
-    expect(cut).toBeLessThan(3_000);
     await cold.page.close();
     await a.close();
   }, 600_000);

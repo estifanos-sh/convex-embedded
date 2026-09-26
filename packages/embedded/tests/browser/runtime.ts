@@ -6,6 +6,7 @@ import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import { Trace, type Span } from "../../src/runtime/trace";
 import type { BootResult, WriteFaultResult } from "./boot";
 import type {
+  ClosingResult,
   FaultResult,
   MalformedResult,
   PageFaultRequest,
@@ -607,6 +608,22 @@ describe("browser runtime", () => {
     expect(ended).toEqual({ pullError: typed, runError: typed });
   }, 30_000);
 
+  // A reset closes the resident actor while its socket is still delivering; the close waits for
+  // the deployment's answer to its progress report. Were the answer dropped for want of a
+  // resident, the reconnect would stall until the operation deadline; the worker makes that
+  // deadline unreachable, so the answer arriving is the only way the close ends.
+  test("routes the frames that answer a closing remote actor to that actor", async () => {
+    const storageId = `closing-actor-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    const closed = await pageFaultPhase<ClosingResult>({
+      fault: "short",
+      phase: "closing",
+      storageId,
+      writes: { before: 0, after: 0 },
+    });
+    expect(closed.wire.filter((event) => event === "progress")).toEqual(["progress"]);
+    expect(closed.held).toBeGreaterThan(0);
+  }, 30_000);
+
   // An author call queued behind a checkpoint waits for one step of it: the engine freezes the
   // due log and folds it, then merges what the fold calls for, in steps of at most
   // `WAL_WRITE_STEP_FRAMES` frames of work, while authors commit to the next log. The gate is
@@ -1107,8 +1124,10 @@ describe("browser boot stress", () => {
 
     const releaseAfterMs = 600;
     const releasedAt = getTimerTime() + releaseAfterMs;
+    let releaseAsked = false;
     const release = (async () => {
       await delay(releaseAfterMs);
+      releaseAsked = true;
       await bootRequest<{ released: true }>(holder, { op: "release" }, "boot release");
     })();
 
@@ -1121,6 +1140,7 @@ describe("browser boot stress", () => {
       bootError = error;
     }
     const reopenMs = getTimerTime() - startedAt;
+    const askedBeforeBoot = releaseAsked;
     await release;
     holder.terminate();
 
@@ -1132,8 +1152,8 @@ describe("browser boot stress", () => {
     });
     if (bootError) throw bootError;
     expect(reopened?.rows).toBe(100);
-    expect(reopenMs).toBeGreaterThanOrEqual(releaseAfterMs - 100);
-    // The boot reclaimed the handle once released; how long a loaded machine took is not asserted.
+    // The boot answers only once the holder was asked to let the handle go, however long it took.
+    expect(askedBeforeBoot).toBe(true);
     expect(reopened?.open?.events).toContainEqual(
       expect.objectContaining({
         name: "degraded",
@@ -1177,7 +1197,7 @@ describe("browser boot stress", () => {
     );
     await mark("boot slow-open notice", { slowOpen: slow ?? null, total: events.length });
     expect(slow).toBeDefined();
-    expect(slow?.attributes?.waited_ms).toBeGreaterThanOrEqual(0);
+    expect(slow?.attributes).toHaveProperty("waited_ms");
     expect(events.some((event) => event.name === "ready")).toBe(true);
     expect(booted.rows).toBe(600);
   }, 90_000);

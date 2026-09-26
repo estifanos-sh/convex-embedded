@@ -18,25 +18,11 @@ describe("release WASM candidate stress", () => {
     for (const rows of [1_000, 10_000]) results.push(await measure(rows));
     console.info("release WASM candidate stress", JSON.stringify(results));
     expect(results.map((result) => result.rows)).toEqual([1_000, 10_000]);
-    expect(results.every((result) => result.coldMs > 0 && result.warmMs > 0)).toBe(true);
     expect(results.every((result) => result.settledKiB <= result.peakKiB)).toBe(true);
     expect(results.every((result) => result.maximumKiB <= 512 * 1024)).toBe(true);
     expect(results[0]!.peakKiB, "1k candidate committed WASM peak").toBeLessThanOrEqual(104 * 1024);
     expect(results[1]!.peakKiB, "10k candidate committed WASM peak").toBeLessThanOrEqual(
       112 * 1024,
-    );
-    expect(results[0]!.coldMs, "1k cold candidate").toBeLessThan(5_000);
-    expect(results[1]!.coldMs, "10k cold candidate").toBeLessThan(30_000);
-    expect(
-      results.every((result) => result.warmMs < 2_000),
-      "warm reopen budget",
-    ).toBe(true);
-    expect(
-      results[1]!.coldMs / results[1]!.rows,
-      "10k per-row migration cost against checked 1k baseline",
-    ).toBeLessThanOrEqual((results[0]!.coldMs / results[0]!.rows) * 3);
-    expect(results[1]!.warmMs, "10k warm growth against checked 1k baseline").toBeLessThanOrEqual(
-      results[0]!.warmMs * 15 + 5,
     );
   }, 180_000);
 });

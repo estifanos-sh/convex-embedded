@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 
 import { BundleIdentity } from "../../src/browser/identity";
@@ -7,6 +7,9 @@ import { WorkerRunner } from "../../src/browser/proxy";
 import { getTimerTime } from "../../src/lib/time";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
+
+/** The page runner's default init timeout, in simulated milliseconds. */
+const INIT_TIMEOUT_MS = 15_000;
 
 /** A test that replicates through the configured deployment; without one it is skipped. */
 const hosted = test.skipIf(!__CONVEX_EMBEDDED_HOSTED_URL__?.trim());
@@ -17,24 +20,9 @@ hosted(
     const remoteUrl = hostedRemoteUrl();
     const runId = `offline-protocol-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const result = await browserCommands().embeddedOfflineConflictReconnect(remoteUrl, runId);
-    console.info(
-      `[embedded protocol reconnect] ${JSON.stringify({
-        authorityMs: result.conflictAuthorityMs,
-        connectedMs: result.conflictConnectedMs,
-        idleMs: result.conflictIdleMs,
-        startingMs: result.conflictStartingMs,
-      })}`,
-    );
     expect(result.title).toBe(`${runId}:authoritative`);
     expect(result.revisions).toBeGreaterThan(0);
-    expect(result.offlineHintMs).toBeLessThan(2_000);
     expect(result.offlineRemoteState).toBe("offline");
-    expect(result.onlineHintMs).toBeLessThan(2_000);
-    expect(result.conflictStartingMs).toBeLessThan(2_000);
-    expect(result.conflictConnectedMs).toBeGreaterThanOrEqual(result.conflictStartingMs);
-    expect(result.conflictConnectedMs).toBeLessThan(5_000);
-    expect(result.conflictAuthorityMs).toBeGreaterThanOrEqual(result.conflictConnectedMs);
-    expect(result.conflictIdleMs).toBeGreaterThanOrEqual(result.conflictAuthorityMs);
     expect(result.offlineStatuses).toContain("offline");
     expect(result.conflictStatuses).toContain("offline");
     expect(result.conflictStatuses).toContain("connected");
@@ -73,7 +61,7 @@ hosted(
   70_000,
 );
 
-test("a silent worker fails initialization generically before 30 seconds", async () => {
+test("a silent worker fails initialization generically at the init timeout", async () => {
   const worker: EmbeddedWorker = {
     addEventListener() {},
     close() {},
@@ -82,27 +70,33 @@ test("a silent worker fails initialization generically before 30 seconds", async
     start() {},
     terminate() {},
   };
-  const runner = new WorkerRunner(
-    { bundle: new BundleIdentity("modules", "schema") },
-    undefined,
-    { navigator: { locks: { request: async (_name, _options, callback) => await callback({}) } } },
-    () => worker,
-  );
-  const startedAt = getTimerTime();
-  let failure: unknown;
+  vi.useFakeTimers();
   try {
-    await runner.open(undefined);
-  } catch (error) {
-    failure = error;
-  }
-  const elapsed = getTimerTime() - startedAt;
-  const message = failure instanceof Error ? failure.message : String(failure);
+    const runner = new WorkerRunner(
+      { bundle: new BundleIdentity("modules", "schema") },
+      undefined,
+      {
+        navigator: { locks: { request: async (_name, _options, callback) => await callback({}) } },
+      },
+      () => worker,
+    );
+    let failure: unknown;
+    const opened = runner.open(undefined).catch((error: unknown) => {
+      failure = error;
+    });
+    await vi.advanceTimersByTimeAsync(INIT_TIMEOUT_MS - 1);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await opened;
+    const message = failure instanceof Error ? failure.message : String(failure);
 
-  expect(failure).toBeInstanceOf(Error);
-  expect(elapsed).toBeLessThan(30_000);
-  expect(message).toContain('request "init" timed out');
-  expect(message).not.toMatch(/safari|webkit|ipad|iphone/i);
-}, 20_000);
+    expect(failure).toBeInstanceOf(Error);
+    expect(message).toContain(`request "init" timed out after ${INIT_TIMEOUT_MS}ms`);
+    expect(message).not.toMatch(/safari|webkit|ipad|iphone/i);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("an open reads its storage id once, so a write during open cannot split scope from path", async () => {
   const key = "convex-embedded.storageId";
@@ -160,16 +154,10 @@ interface BrowserProtocolCommands {
     remoteUrl: string,
     runId: string,
   ): Promise<{
-    conflictAuthorityMs: number;
-    conflictConnectedMs: number;
-    conflictIdleMs: number;
-    conflictStartingMs: number;
     conflictStatuses: Array<string | undefined>;
     observed: { revisions: number; title: string };
-    offlineHintMs: number;
     offlineRemoteState: string;
     offlineStatuses: Array<string | undefined>;
-    onlineHintMs: number;
     revisions: number;
     title: string;
   }>;

@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 
 use binding::{StoreCall, Value};
 
@@ -49,13 +46,8 @@ fn the_storage_worker_folds_the_log_after_idle_and_keeps_committed_rows() {
     let before = log(&path);
     assert!(before > 0, "the commits should have grown the log");
 
-    // The worker folds on its own once idle; the deadline only bounds a hung worker.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // The worker folds on its own once idle; nextest's slow-timeout ends a hung worker.
     while log(&path) >= before {
-        assert!(
-            Instant::now() < deadline,
-            "the idle worker must fold the log ({before} bytes)"
-        );
         std::thread::yield_now();
         std::thread::park_timeout(Duration::from_millis(10));
     }

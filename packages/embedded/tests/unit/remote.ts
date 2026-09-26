@@ -1107,23 +1107,23 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    state.remote.loop();
-    const failedDeadline = getTimerTime() + 1_000;
-    while (
-      !spans.some((span) => span.name === "remote.tick" && span.error === "network unavailable")
-    ) {
-      if (getTimerTime() >= failedDeadline) throw new Error("first pull did not fail");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spans).toContainEqual(
+        expect.objectContaining({ name: "remote.tick", error: "network unavailable" }),
+      );
+      expect(pulls).toBe(1);
 
-    state.remote.network.write(true);
-    const reconnectDeadline = getTimerTime() + 250;
-    while (pulls < 2 && getTimerTime() < reconnectDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    state.remote.stop();
+      state.remote.network.write(true);
+      await vi.advanceTimersByTimeAsync(0);
+      state.remote.stop();
 
-    expect(pulls).toBe(2);
+      expect(pulls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("the remote scheduler makes no attempts while offline and resumes on the online wake", async () => {
@@ -1138,22 +1138,24 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    state.remote.wake(true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(20);
+      state.remote.wake(true);
+      await vi.advanceTimersByTimeAsync(20);
 
-    expect(pulls).toBe(0);
-    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
+      expect(pulls).toBe(0);
+      expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
-    state.remote.network.write(true);
-    const resumedDeadline = getTimerTime() + 250;
-    while (pulls === 0 && getTimerTime() < resumedDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      state.remote.network.write(true);
+      await vi.advanceTimersByTimeAsync(0);
+      state.remote.stop();
+
+      expect(pulls).toBe(1);
+    } finally {
+      vi.useRealTimers();
     }
-    state.remote.stop();
-
-    expect(pulls).toBe(1);
   });
 
   test("a turn that fails after an offline hint stays dormant and publicly offline", async () => {
@@ -1172,27 +1174,30 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    state.remote.loop();
-    while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    state.remote.network.write(false);
-    const offlineFrameIndex = frames.length - 1;
-    rejectPull?.(new Error("network unavailable"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(1);
+      state.remote.network.write(false);
+      const offlineFrameIndex = frames.length - 1;
+      rejectPull?.(new Error("network unavailable"));
+      await vi.advanceTimersByTimeAsync(20);
 
-    expect(pulls).toBe(1);
-    expect(frames.at(-1)).toEqual({ replication: { status: "offline" } });
-    expect(frames.slice(offlineFrameIndex)).not.toContainEqual({
-      replication: { status: "starting" },
-    });
+      expect(pulls).toBe(1);
+      expect(frames.at(-1)).toEqual({ replication: { status: "offline" } });
+      expect(frames.slice(offlineFrameIndex)).not.toContainEqual({
+        replication: { status: "starting" },
+      });
 
-    state.remote.network.write(true);
-    const resumedDeadline = getTimerTime() + 250;
-    while (pulls < 2 && getTimerTime() < resumedDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      state.remote.network.write(true);
+      await vi.advanceTimersByTimeAsync(0);
+      state.remote.stop();
+
+      expect(pulls).toBe(2);
+    } finally {
+      vi.useRealTimers();
     }
-    state.remote.stop();
-
-    expect(pulls).toBe(2);
   });
 
   // A recurring failure is the state the page shows, with its message: a loop that read every

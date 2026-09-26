@@ -1,5 +1,6 @@
 /**
- * Dedicated worker for the remote page commit fault. A scripted loopback transport stands in for
+ * Dedicated worker for the remote page commit fault, and for a close whose progress report is
+ * answered only once the close has begun. A scripted loopback transport stands in for
  * the deployment's socket, speaking only the sync frames the driver needs: a `Transition` that
  * answers each added query with an empty pull page, and a `MutationResponse` plus covering
  * `Transition` that applies each push. The fault arms on the `Transition` carrying the pull's
@@ -30,7 +31,7 @@ const listDocuments = makeFunctionReference<"query", { limit: number }, unknown[
 
 export interface PageFaultRequest {
   fault: "short" | "overreported";
-  phase: "fault" | "recover" | "malformed";
+  phase: "fault" | "recover" | "malformed" | "closing";
   storageId: string;
   /** Local writes queued before the faulting session, and before the recovering one. */
   writes: { before: number; after: number };
@@ -58,6 +59,14 @@ export interface PageRecoverResult {
   wire: string[];
 }
 
+/** A session closed while the deployment's answers to its close were held back. */
+export interface ClosingResult {
+  /** Wire events of the session, in order. */
+  wire: string[];
+  /** Frames the loopback held while the close was running, then delivered. */
+  held: number;
+}
+
 /** How a session whose settlement names the wrong mutation ended, on each surface. */
 export interface MalformedResult {
   pullError: string | undefined;
@@ -75,7 +84,9 @@ self.onmessage = (event: MessageEvent<PageFaultRequest>) => {
       ? fault(event.data)
       : phase === "recover"
         ? recover(event.data)
-        : malformed(event.data),
+        : phase === "malformed"
+          ? malformed(event.data)
+          : closing(event.data),
   );
 };
 
@@ -188,11 +199,11 @@ async function slugs(state: Worker): Promise<string[]> {
     .sort();
 }
 
-async function start(state: Worker, loop: Loopback): Promise<void> {
+async function start(state: Worker, loop: Loopback, operationTimeoutMs = 5_000): Promise<void> {
   const remote = state.store.remote;
   if (!remote) throw new Error("worker runtime has no remote support");
   await remote.start({
-    operationTimeoutMs: 5_000,
+    operationTimeoutMs,
     receiveTimeoutMs: 50,
     moduleGraphHash: "browser-pagefault",
     contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -204,6 +215,40 @@ async function start(state: Worker, loop: Loopback): Promise<void> {
     () => undefined,
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   );
+}
+
+/**
+ * A close waits for the deployment to take its progress report, and every answer reaches the
+ * actor through the store's transport ingress. The loopback holds its answers until the report
+ * is on the wire, so they arrive while the close runs: an ingress that stops routing to the actor
+ * once its close begins drops them. The operation timeout is set past any test's, so a dropped
+ * answer leaves the close waiting for good instead of until a deadline.
+ */
+async function closing(request: PageFaultRequest): Promise<ClosingResult> {
+  const state = await Worker.open({
+    ...(await loadWorkerFixture()),
+    remote: true,
+    storagePath: storagePath(request.storageId),
+  });
+  try {
+    await write(state, "closing-0");
+    const remote = state.store.remote;
+    if (!remote) throw new Error("worker runtime has no remote support");
+    const loop = new Loopback(state);
+    loop.holding = true;
+    await start(state, loop, 2_000_000_000);
+    await remote.pull(true);
+    const closed = remote.close();
+    while (!loop.wire.includes("progress")) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const held = loop.release();
+    await closed;
+    return { held, wire: loop.wire };
+  } finally {
+    await state.store.close().catch(() => undefined);
+    state.opfs.close();
+  }
 }
 
 /** A settlement naming another mutation must end the actor with its typed error, not a hang. */
@@ -251,6 +296,10 @@ class Loopback {
   run: Promise<string | undefined> | undefined;
   readonly pushes: string[] = [];
   readonly wire: string[] = [];
+  /** While set, the frames the deployment answers with wait until {@link release}. */
+  holding = false;
+  private readonly held: unknown[] = [];
+  private readonly deliver: (message: unknown) => void;
   private version = 0;
   private querySet = 0;
   private open = true;
@@ -260,13 +309,18 @@ class Loopback {
   constructor(state: Worker, settles?: string) {
     const ingress = state.store.binding.remoteIngress;
     if (!ingress) throw new Error("worker runtime has no remote transport ingress");
-    const deliver = (message: unknown) => {
+    this.deliver = (message: unknown) => {
+      if (this.holding) {
+        this.held.push(message);
+        return;
+      }
       setTimeout(() => {
         if (this.open && !ingress.frame(JSON.stringify(message))) {
           throw new Error("loopback ingress refused a frame");
         }
       }, 0);
     };
+    const deliver = this.deliver;
     this.transport = {
       armWake: ({ delayMs }) => {
         setTimeout(() => ingress.wake(), delayMs);
@@ -367,6 +421,14 @@ class Loopback {
 
   close(): void {
     this.open = false;
+  }
+
+  /** Delivers every held frame and stops holding; answers how many there were. */
+  release(): number {
+    this.holding = false;
+    const held = this.held.splice(0);
+    for (const message of held) this.deliver(message);
+    return held.length;
   }
 
   private advance(): number {

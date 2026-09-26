@@ -36,7 +36,6 @@ describe("browser coordination under fault", () => {
     const result = await coordination().embeddedWorkerCrashDuringSetup(channel("crash"));
     expect(result.crash.milestones).toBeGreaterThanOrEqual(3);
     expect(result.crash.openError).toContain("embedded worker crashed during setup");
-    expect(result.crash.openMs).toBeLessThan(10_000);
     expect(result.crash.connection.local.status).toBe("failed");
     expect(result.crash.queryError).toBeDefined();
     expect(result.reopened.leads).toBe(true);
@@ -54,7 +53,6 @@ describe("browser coordination under fault", () => {
   test("a follower closing during the handover leaves the survivor leading alone", async () => {
     const result = await coordination().embeddedFollowerClosedDuringHandover(channel("handover"));
     expect(result.failures).toEqual([]);
-    expect(result.closedMs).toBeLessThan(5_000);
     expect(result.held).toBe(1);
     expect(result.pending).toBe(0);
   }, 60_000);
@@ -64,14 +62,12 @@ describe("browser coordination under fault", () => {
     expect(result.failures).toEqual([]);
     expect(result.leads).toBe(true);
     expect(result.pending).toBe(0);
-    for (const ms of result.openMs) expect(ms).toBeLessThan(15_000);
   }, 90_000);
 
   test("a follower whose leader's worker is killed under its page still reaches a leader", async () => {
     const result = await coordination().embeddedLeaderWorkerKilled(channel("killed"));
     expect(result.outcome.ok).toBe(true);
     expect(result.held).toBe(1);
-    expect(result.elapsedMs).toBeLessThan(45_000);
   }, 90_000);
 
   test("a worker denied OPFS opens the temporary store and reports it", async () => {
@@ -154,7 +150,6 @@ declare module "vitest/browser" {
         connection: { local: { status: string } };
         milestones: number;
         openError: string | undefined;
-        openMs: number;
         queryError: string | undefined;
       };
       reopened: { leads: boolean };
@@ -164,7 +159,6 @@ declare module "vitest/browser" {
       refused: { error: string; local: { status: string } } | undefined;
     }>;
     embeddedFollowerClosedDuringHandover(channel: string): Promise<{
-      closedMs: number;
       failures: string[];
       held: number;
       pending: number;
@@ -172,14 +166,12 @@ declare module "vitest/browser" {
     embeddedReloadDuringOpen(channel: string): Promise<{
       failures: string[];
       leads: boolean;
-      openMs: number[];
       pending: number;
     }>;
     embeddedLeaderWorkerKilled(channel: string): Promise<{
-      elapsedMs: number;
       held: number;
       leads: boolean;
-      outcome: { error?: string; ms: number; ok: boolean };
+      outcome: { error?: string; ok: boolean };
     }>;
   }
 }

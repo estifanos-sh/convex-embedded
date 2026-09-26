@@ -56,10 +56,8 @@ export const browserCommands = {
       });
 
       const eventStart = await page.evaluate(() => globalThis.__embeddedHostedState.events.length);
-      const offlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, eventStart);
-      const offlineHintMs = getTimerTime() - offlineHintStartedAt;
       const localId = await page.evaluate(
         async (title) => await globalThis.__embeddedHostedState.create(title),
         initialTitle,
@@ -77,10 +75,8 @@ export const browserCommands = {
       const onlineEventStart = await page.evaluate(
         () => globalThis.__embeddedHostedState.events.length,
       );
-      const onlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, true);
       await waitForRemoteStatus(page, onlineEventStart, "starting");
-      const onlineHintMs = getTimerTime() - onlineHintStartedAt;
       try {
         remoteId = await poll(async () => {
           const rows = await hosted.query(listRootDocuments, { prefix: initialTitle });
@@ -182,12 +178,9 @@ export const browserCommands = {
       const reconnectEventStart = await page.evaluate(
         () => globalThis.__embeddedHostedState.events.length,
       );
-      const conflictReconnectStartedAt = getTimerTime();
       await writePageNetwork(page, true);
       await waitForRemoteStatus(page, reconnectEventStart, "starting");
-      const conflictStartingMs = getTimerTime() - conflictReconnectStartedAt;
       await waitForRemoteStatus(page, reconnectEventStart, "connected", REMOTE_STATE_DEADLINE_MS);
-      const conflictConnectedMs = getTimerTime() - conflictReconnectStartedAt;
       let converged: { revisions: number; title: string };
       try {
         converged = await poll(
@@ -234,9 +227,7 @@ export const browserCommands = {
           })}`,
         );
       }
-      const conflictAuthorityMs = getTimerTime() - conflictReconnectStartedAt;
       await waitForRemoteStatus(page, reconnectEventStart, "idle", REMOTE_STATE_DEADLINE_MS);
-      const conflictIdleMs = getTimerTime() - conflictReconnectStartedAt;
       const remoteRows = await hosted.query(listRootDocuments, { id: remoteId });
       if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
         throw new Error("Offline replay overwrote the authoritative hosted revision.");
@@ -259,16 +250,10 @@ export const browserCommands = {
       await assertNoPageFailures([page, observerPage], failures);
       return {
         ...converged,
-        conflictAuthorityMs,
-        conflictConnectedMs,
-        conflictIdleMs,
-        conflictStartingMs,
         conflictStatuses,
         observed,
-        offlineHintMs,
         offlineRemoteState,
         offlineStatuses,
-        onlineHintMs,
       };
     } finally {
       await writePageNetwork(page, true).catch(() => undefined);

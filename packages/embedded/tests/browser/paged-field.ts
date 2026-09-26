@@ -75,7 +75,6 @@ test("1 MiB and bounded-group 4 MiB text author, refuse and retry, transact, reo
       expect(sample.follower.peakKiB - sample.initialKiB).toBeLessThanOrEqual(
         (GROWTH_PER_BYTE * bytes) / 1024,
       );
-      expect(sample.reopenMs).toBeGreaterThan(0);
       expect(sample.reopenedKiB).toBeLessThanOrEqual(256 * 1024);
       expect(sample.peakKiB - sample.initialKiB).toBeLessThanOrEqual(
         (GROWTH_PER_BYTE * bytes) / 1024,

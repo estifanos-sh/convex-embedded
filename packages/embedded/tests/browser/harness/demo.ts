@@ -52,19 +52,6 @@ export interface DemoSettlement {
   outcome: "applied" | "conflict" | "rejected";
 }
 
-/**
- * The bound on one hosted push round trip the demo lane certifies. A push executes in well under
- * 200 ms on the deployment; the rest is network. Anything past this is the client pacing itself.
- */
-export const DEMO_PUSH_ROUND_TRIP_P90_MS = 2_000;
-
-/** The p90 of a sample set, or `undefined` for an empty one. */
-export function p90(samples: readonly number[]): number | undefined {
-  if (samples.length === 0) return undefined;
-  const sorted = [...samples].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
-}
-
 /** Everything one page load observed through public client channels. */
 export interface DemoProbe {
   /** Distinct client instances this page load opened; a second one is a duplicate runtime boot. */

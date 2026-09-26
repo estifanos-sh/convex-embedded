@@ -214,14 +214,12 @@ export const coordinationCommands = {
           };
           const { ConvexEmbeddedClient } = await import(browserUrl);
           const client = new ConvexEmbeddedClient();
-          const startedAt = performance.now();
           let openError: string | undefined;
           try {
             await client.open();
           } catch (error) {
             openError = String(error);
           }
-          const openMs = performance.now() - startedAt;
           let queryError: string | undefined;
           try {
             await client.query("documents:read", {});
@@ -230,7 +228,7 @@ export const coordinationCommands = {
           }
           const connection = client.connection.get();
           await client.close();
-          return { connection, milestones, openError, openMs, queryError };
+          return { connection, milestones, openError, queryError };
         },
         { browserUrl: scope.browserUrl, storageId: storageId(channel) },
       );
@@ -293,12 +291,10 @@ export const coordinationCommands = {
       const expected = new Set<string>();
       await write(leader, "before-handover", expected);
       await waitForPageBodies([leader, survivor, closing], expected);
-      const [, closed] = await Promise.all([
+      await Promise.all([
         leader.close(),
         closing.evaluate(async () => {
-          const startedAt = performance.now();
           await globalThis.__embeddedPageState.client.close();
-          return performance.now() - startedAt;
         }),
       ]);
       const report = await poll(async () => {
@@ -308,7 +304,6 @@ export const coordinationCommands = {
       await write(survivor, "after-handover", expected);
       await waitForPageBodies([survivor], expected);
       return {
-        closedMs: closed,
         failures: [...scope.failures, ...(await pageErrors([survivor]))],
         held: report.held.length,
         pending: report.pending,
@@ -328,7 +323,6 @@ export const coordinationCommands = {
       await write(page, "seeded", expected);
       await waitForPageBodies([page], expected);
       const reloads = 3;
-      const openMs: number[] = [];
       for (let round = 0; round < reloads; round += 1) {
         await page.reload();
         await page.evaluate(
@@ -341,16 +335,13 @@ export const coordinationCommands = {
           { browserUrl: scope.browserUrl, storageId: storageId(channel) },
         );
         await page.reload();
-        const startedAt = Date.now();
         await install(scope, page, channel);
-        openMs.push(Date.now() - startedAt);
         await waitForPageBodies([page], expected);
       }
       const report = await lockReport(page);
       return {
         failures: [...scope.failures, ...(await pageErrors([page]))],
         leads: report.held.includes(report.me),
-        openMs,
         pending: report.pending,
       };
     } finally {
@@ -382,19 +373,16 @@ export const coordinationCommands = {
       await waitForPageBodies([leader, follower], expected);
 
       await leader.evaluate(() => globalThis.__embeddedWorker?.terminate());
-      const startedAt = Date.now();
       const outcome = await follower.evaluate(async () => {
-        const startedAt = performance.now();
         try {
           await globalThis.__embeddedPageState.writeDocument("after-kill");
-          return { ok: true, ms: performance.now() - startedAt };
+          return { ok: true };
         } catch (error) {
-          return { error: String(error), ms: performance.now() - startedAt, ok: false };
+          return { error: String(error), ok: false };
         }
       });
       const report = await lockReport(follower);
       return {
-        elapsedMs: Date.now() - startedAt,
         held: report.held.length,
         leads: report.held.includes(report.me),
         outcome,

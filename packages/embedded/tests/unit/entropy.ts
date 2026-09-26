@@ -17,6 +17,7 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
 describe("entropy spans", () => {
   test("two clients in one process each keep their own frozen clock, and the real one returns", async () => {
     const [left, right] = [core(), core()];
+    const realNow = Date.now;
     const observe = async () => {
       const first = Date.now();
       await pause();
@@ -28,8 +29,7 @@ describe("entropy spans", () => {
     ]);
     expect(seen).toEqual([1_000, 1_000]);
     expect(other).toEqual([2_000, 2_000]);
-    expect(Math.abs(Date.now() - new Date().getTime())).toBeLessThan(1_000);
-    expect(Date.now()).toBeGreaterThan(1_600_000_000_000);
+    expect(Date.now).toBe(realNow);
   });
 
   test("a read settles behind another client's span", async () => {

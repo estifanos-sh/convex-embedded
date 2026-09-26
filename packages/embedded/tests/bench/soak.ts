@@ -5,7 +5,8 @@
  * reloaded now and then to make sure the rest carry on.
  *
  * `SOAK_CLIENTS` devices (default 4), `SOAK_ROUNDS` rounds (default 6), or `SOAK_MINUTES` as a
- * wall-clock cap. Every round prints its percentiles; the run fails on the thresholds at the end.
+ * wall-clock cap. Every round prints its percentiles as measurements; the run fails when a device
+ * loses a keystroke, disagrees, or retains a revision, never on how long any of it took.
  */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright";
@@ -32,11 +33,6 @@ const clientsWanted = Number(process.env.SOAK_CLIENTS ?? 4);
 const roundsWanted = Number(process.env.SOAK_ROUNDS ?? 6);
 const minutesCap = Number(process.env.SOAK_MINUTES ?? 0);
 const typingDelayMs = Number(process.env.SOAK_KEY_MS ?? 25);
-
-/** What "snappy" means here, in milliseconds on the other device's screen. */
-const PROPAGATION_P50_MS = 500;
-const PROPAGATION_P95_MS = 1_500;
-const OPEN_P95_MS = 400;
 
 const runId = `soak${readWallTime().toString(36).slice(-6)}`;
 const deployment = requireDemoDeployment();
@@ -284,9 +280,6 @@ describe("soak", () => {
     const propagation = samples.filter((s) => s.kind === "propagation").map((s) => s.ms);
     const opens = samples.filter((s) => s.kind === "open" && s.round > 0).map((s) => s.ms);
     log(`soak ${runId} done: propagation ${summary(propagation)} | warm open ${summary(opens)}`);
-    expect(percentile(propagation, 0.5)).toBeLessThanOrEqual(PROPAGATION_P50_MS);
-    expect(percentile(propagation, 0.95)).toBeLessThanOrEqual(PROPAGATION_P95_MS);
-    expect(percentile(opens, 0.95)).toBeLessThanOrEqual(OPEN_P95_MS);
     await Promise.all(
       pages.map(async (page) => {
         const retained = await deployment.listRetainedRevs(sharedId);

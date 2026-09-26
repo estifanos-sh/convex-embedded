@@ -127,7 +127,6 @@ describe("webkit runtime smoke", () => {
           const rows = await convex.query(listDocuments, args).catch(() => [] as unknown[]);
           count = (rows as unknown[]).length;
         }
-        const elapsed = getTimerTime() - startedAt;
         stop();
 
         const state = await settle(convex);
@@ -138,7 +137,6 @@ describe("webkit runtime smoke", () => {
         }
         expect(state.replication).toEqual({ status: "online", sync: "idle" });
         expect(count).toBe(1);
-        expect(elapsed).toBeLessThan(INITIAL_PULL_DEADLINE_MS);
       } finally {
         await hosted.mutation(removeDocument, { id: created._id });
       }

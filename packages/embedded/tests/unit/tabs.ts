@@ -236,6 +236,52 @@ describe("browser tabs stay live under every drawn schedule", () => {
         ...rest.map((tab) => `${tab.name}1`),
       ]);
     },
+    handover: async (run) => {
+      const [a, b, c] = [run.tab("a"), run.tab("b"), run.tab("c")];
+      await run.all("three open", [a.open(), b.open(), c.open()]);
+      await run.all("one writes", [a.write("before")]);
+      await run.converge("each sees it", [a, b, c], ["before"]);
+      const leader = run.origin.owner();
+      if (leader === undefined) throw new Error(`seed ${run.seed}: no owner`);
+      const [survivor, closing] = [a, b, c].filter((tab) => tab !== leader);
+      if (survivor === undefined || closing === undefined) throw new Error("no followers");
+      const shut = closing.shut();
+      leader.close();
+      await run.all("a follower closes its client while the leader goes", [shut]);
+      closing.close();
+      await run.all("the survivor writes", [survivor.write("after")]);
+      await run.converge("the survivor sees both", [survivor], ["before", "after"]);
+      await run.step("the survivor owns the store", () => run.origin.owner() === survivor);
+    },
+    reload: async (run) => {
+      let page = run.tab("a");
+      await run.all("a opens", [page.open()]);
+      await run.all("a writes", [page.write("seeded")]);
+      for (let round = 0; round < 3; round += 1) {
+        page.close();
+        const interrupted = run.tab(`opening-${round}`);
+        void interrupted.open();
+        interrupted.close();
+        page = run.tab(`reloaded-${round}`);
+        await run.all(`reload ${round} opens`, [page.open()]);
+        await run.converge(`reload ${round} sees the row`, [page], ["seeded"]);
+      }
+      await run.step("the last reload owns the store", () => run.origin.owner() === page);
+    },
+    killed: async (run) => {
+      const [a, b] = [run.tab("a"), run.tab("b")];
+      await run.all("a opens", [a.open()]);
+      await run.all("b opens", [b.open()]);
+      await run.all("b writes", [b.write("before-kill")]);
+      await run.converge("both see it", [a, b], ["before-kill"]);
+      const leader = run.origin.owner();
+      const follower = leader === a ? b : a;
+      leader?.worker?.die();
+      await run.all("the follower writes after the leader's worker died", [
+        follower.write("after-kill"),
+      ]);
+      await run.converge("the follower sees it", [follower], ["before-kill", "after-kill"]);
+    },
     churn: async (run) => {
       const [a, b, c] = [run.tab("a"), run.tab("b"), run.tab("c")];
       await run.all("three open", [a.open(), b.open(), c.open()]);
