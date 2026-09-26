@@ -79,6 +79,7 @@ test("a silent worker fails initialization generically at the init timeout", asy
         navigator: { locks: { request: async (_name, _options, callback) => await callback({}) } },
       },
       () => worker,
+      null,
     );
     let failure: unknown;
     const opened = runner.open(undefined).catch((error: unknown) => {
@@ -127,6 +128,7 @@ test("an open reads its storage id once, so a write during open cannot split sco
       },
     },
     () => worker,
+    null,
   );
   try {
     localStorage.setItem(key, "first");
