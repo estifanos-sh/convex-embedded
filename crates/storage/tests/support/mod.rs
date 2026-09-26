@@ -4,6 +4,7 @@
 )]
 
 pub(crate) mod linear;
+pub(crate) mod rows;
 
 use serde_json::{json, Value};
 use storage::{
@@ -11,6 +12,40 @@ use storage::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MigrationCandidate,
     MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
+
+fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Hegel settings for a law: derandomized in the lane; `HEGEL_SOAK` (set by `tool laws --long`)
+/// draws from `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
+pub(crate) fn settings(cases: u64) -> hegel::Settings {
+    let settings = hegel::Settings::new().suppress_health_check([
+        hegel::HealthCheck::FilterTooMuch,
+        hegel::HealthCheck::TooSlow,
+        hegel::HealthCheck::TestCasesTooLarge,
+        hegel::HealthCheck::LargeInitialTestCase,
+    ]);
+    if std::env::var_os("HEGEL_SOAK").is_some() {
+        settings
+            .test_cases(setting("HEGEL_CASES", 10_000))
+            .seed(
+                std::env::var("HEGEL_SEED")
+                    .ok()
+                    .and_then(|seed| seed.parse().ok()),
+            )
+            .derandomize(false)
+            .database(std::env::var("HEGEL_DB").ok())
+    } else {
+        settings
+            .test_cases(setting("HEGEL_CASES", cases))
+            .derandomize(true)
+            .database(None)
+    }
+}
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
 pub(crate) const DOMINATING_CLOCK: f64 = 4.0e15;

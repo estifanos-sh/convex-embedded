@@ -971,7 +971,6 @@ dependencies = [
  "insta",
  "lsm",
  "merge",
- "proptest",
  "rustc-hash",
  "serde",
  "serde_json",

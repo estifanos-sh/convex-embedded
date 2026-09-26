@@ -1,5 +1,7 @@
-//! read — migrated from the former inline `src/tests.rs`, reaching private internals only
-//! through `storage::testkit`. Run with `--features testkit`.
+//! read — what the order, bounds and paging laws of `key.rs` do not draw: Convex field paths
+//! planned through aliased columns, paging a compound index over missing values, the refusals of
+//! an unknown index, an oversized page and a cursor presented to another scan, and the page read's allocation gate. Run with
+//! `--features testkit`.
 
 use crate::support;
 use storage::*;
@@ -11,115 +13,6 @@ use crate::HEAP;
 fn measure<R>(f: impl FnOnce() -> R) -> (usize, R) {
     let (usage, result) = HEAP.measure(f);
     (usize::try_from(usage.allocated).expect("bytes"), result)
-}
-
-#[test]
-fn read_page_by_index_bound_and_counts() {
-    let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_index.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&schema()).unwrap();
-    commit(
-        &store,
-        doc_writes(vec![
-            issue(&store, "a", "A", "open"),
-            issue(&store, "b", "B", "closed"),
-            issue(&store, "c", "C", "open"),
-        ]),
-    );
-
-    let only_open = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "issues".into(),
-            index: Some("by_status".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Text("open".into()),
-            }]),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&only_open), vec!["a", "c"]);
-
-    assert_eq!(
-        store
-            .doc()
-            .count()
-            .read(&CountSpec {
-                table: "issues".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        Some(3)
-    );
-    assert_eq!(
-        store
-            .doc()
-            .count()
-            .read(&CountSpec {
-                table: "issues".into(),
-                index: Some("by_status".into()),
-                bounds: Some(vec![Bound::Eq {
-                    value: ColValue::Text("open".into()),
-                }]),
-            })
-            .unwrap(),
-        Some(2)
-    );
-}
-
-#[test]
-fn read_page_boolean_index_values() {
-    let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_bool.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&bool_schema()).unwrap();
-    commit(
-        &store,
-        doc_writes(vec![
-            DocWrite {
-                table: "flags".into(),
-                id: "yes".into(),
-                data: storage::testkit::data(r#"{"active":true}"#),
-                cols: vec![("active".into(), ColValue::Bool(true))],
-                creation_time: store.clock().read().unwrap(),
-            },
-            DocWrite {
-                table: "flags".into(),
-                id: "no".into(),
-                data: storage::testkit::data(r#"{"active":false}"#),
-                cols: vec![("active".into(), ColValue::Bool(false))],
-                creation_time: store.clock().read().unwrap(),
-            },
-        ]),
-    );
-
-    let active = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "flags".into(),
-            index: Some("by_active".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Bool(true),
-            }]),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&active), vec!["yes"]);
 }
 
 #[test]
@@ -190,7 +83,7 @@ fn plans_convex_fields_through_storage_columns() {
 }
 
 #[test]
-fn read_page_total_with_exact_null_and_undefined() {
+fn reads_refuse_an_unknown_index_and_an_oversized_page() {
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("rs_total.db")
             .to_str()
@@ -200,29 +93,6 @@ fn read_page_total_with_exact_null_and_undefined() {
     )
     .unwrap();
     store.setup(&schema()).unwrap();
-    let missing = DocWrite {
-        table: "issues".into(),
-        id: "missing".into(),
-        data: storage::testkit::data(r#"{"title":"M"}"#),
-        cols: vec![],
-        creation_time: store.clock().read().unwrap(),
-    };
-    let explicit_null = DocWrite {
-        table: "issues".into(),
-        id: "null".into(),
-        data: storage::testkit::data(r#"{"title":"N","status":null}"#),
-        cols: vec![("status".into(), ColValue::Null)],
-        creation_time: store.clock().read().unwrap(),
-    };
-    commit(
-        &store,
-        doc_writes(vec![
-            issue(&store, "open", "O", "open"),
-            missing,
-            explicit_null,
-        ]),
-    );
-
     let unknown = store.doc().page().read(&ReadSpec {
         table: "issues".into(),
         index: Some("nope".into()),
@@ -230,50 +100,6 @@ fn read_page_total_with_exact_null_and_undefined() {
         ..Default::default()
     });
     assert!(matches!(unknown, Err(StorageError::Unsatisfiable(_))));
-
-    let by_null = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "issues".into(),
-            index: Some("by_status".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Null,
-            }]),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&by_null), vec!["null"]);
-
-    let by_undefined = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "issues".into(),
-            index: Some("by_status".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Undefined,
-            }]),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&by_undefined), vec!["missing"]);
-
-    let null_count = store
-        .doc()
-        .count()
-        .read(&CountSpec {
-            table: "issues".into(),
-            index: Some("by_status".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Null,
-            }]),
-        })
-        .unwrap();
-    assert_eq!(null_count, Some(1));
-
     let err = store.doc().page().read(&ReadSpec {
         table: "issues".into(),
         order: Order::Asc,
@@ -281,69 +107,6 @@ fn read_page_total_with_exact_null_and_undefined() {
         ..Default::default()
     });
     assert!(matches!(err, Err(StorageError::Unsatisfiable(_))));
-}
-
-#[test]
-fn paged_scans_walk_the_cursor_chain() {
-    let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_paging.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&schema()).unwrap();
-    let rows: Vec<DocWrite> = (0..10)
-        .map(|i| {
-            issue(
-                &store,
-                &format!("i{i}"),
-                &format!("issue {i}"),
-                if i % 2 == 0 { "open" } else { "closed" },
-            )
-        })
-        .collect();
-    commit(&store, doc_writes(rows));
-
-    let full = |order: Order| {
-        doc_ids(
-            &store
-                .doc()
-                .page()
-                .read(&ReadSpec {
-                    table: "issues".into(),
-                    order,
-                    ..Default::default()
-                })
-                .unwrap(),
-        )
-    };
-
-    for order in [Order::Asc, Order::Desc] {
-        let spec = ReadSpec {
-            table: "issues".into(),
-            order,
-            ..Default::default()
-        };
-        for page_size in [1, 3, 10, 11] {
-            assert_eq!(paged_ids(&store, &spec, page_size), full(order));
-        }
-    }
-
-    let bounded = ReadSpec {
-        table: "issues".into(),
-        index: Some("by_status".into()),
-        bounds: Some(vec![Bound::Eq {
-            value: ColValue::Text("open".into()),
-        }]),
-        order: Order::Asc,
-        ..Default::default()
-    };
-    assert_eq!(
-        paged_ids(&store, &bounded, 2),
-        vec!["i0", "i2", "i4", "i6", "i8"]
-    );
 }
 
 #[test]
@@ -440,97 +203,6 @@ fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
         ..spec
     });
     assert!(matches!(both, Err(StorageError::InvalidCursor(_))));
-}
-
-#[test]
-fn order_key_matches_convex_total_order() {
-    let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_orderkey.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&vals_schema()).unwrap();
-
-    let ordered: Vec<(&str, Option<ColValue>)> = vec![
-        ("00_undef", None),
-        ("01_null", Some(ColValue::Null)),
-        ("02_int_neg", Some(ColValue::Integer(-5))),
-        ("03_int_pos", Some(ColValue::Integer(10))),
-        ("04_real_negzero", Some(ColValue::Real(-0.0))),
-        ("05_real_zero", Some(ColValue::Real(0.0))),
-        ("06_real_small", Some(ColValue::Real(1.5))),
-        ("07_real_inf", Some(ColValue::Real(f64::INFINITY))),
-        ("08_real_nan", Some(ColValue::Real(f64::NAN))),
-        ("09_bool_false", Some(ColValue::Bool(false))),
-        ("10_bool_true", Some(ColValue::Bool(true))),
-        ("11_text_a", Some(ColValue::Text("a".into()))),
-        ("12_text_b", Some(ColValue::Text("b".into()))),
-    ];
-    let rows: Vec<DocWrite> = ordered
-        .iter()
-        .rev()
-        .map(|(id, v)| DocWrite {
-            table: "vals".into(),
-            id: (*id).to_owned(),
-            data: storage::testkit::data("{}"),
-            cols: v
-                .clone()
-                .map(|v| vec![("v".to_owned(), v)])
-                .unwrap_or_default(),
-            creation_time: store.clock().read().unwrap(),
-        })
-        .collect();
-    commit(&store, doc_writes(rows));
-
-    let asc = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "vals".into(),
-            index: Some("by_v".into()),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    let expected: Vec<&str> = ordered.iter().map(|(id, _)| *id).collect();
-    assert_eq!(doc_ids(&asc), expected, "ascending order must match Convex");
-
-    // This has the same table/index/bounds shape as the preceding query, so it must not reuse
-    // the cached ascending SQL plan. Direction changes both ORDER BY and cursor predicates.
-    let desc = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "vals".into(),
-            index: Some("by_v".into()),
-            order: Order::Desc,
-            ..Default::default()
-        })
-        .unwrap();
-    let descending: Vec<&str> = expected.iter().rev().copied().collect();
-    assert_eq!(
-        doc_ids(&desc),
-        descending,
-        "descending order must match Convex"
-    );
-
-    let neg_zero = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "vals".into(),
-            index: Some("by_v".into()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Real(-0.0),
-            }]),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&neg_zero), vec!["04_real_negzero"]);
 }
 
 #[test]

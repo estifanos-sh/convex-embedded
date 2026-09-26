@@ -59,51 +59,6 @@ fn current_document_schema() -> StoreSchema {
 }
 
 #[test]
-fn round_trips_and_persists() {
-    let path = storage::testkit::Scratch::path("rs_roundtrip.db");
-    let p = path.to_str().unwrap();
-
-    let first_ct;
-    {
-        let store = EmbeddedStore::open(p, "", "").unwrap();
-        store.setup(&schema()).unwrap();
-        let up = issue(&store, "i1", "hello", "open");
-        first_ct = up.creation_time;
-        commit(&store, doc_writes(vec![up]));
-
-        let got = read_doc(&store, "issues", "i1").expect("row");
-        assert_eq!(got["_id"], "i1");
-        assert!(got["_creationTime"].as_f64().expect("real").is_finite());
-        assert_eq!(got["title"], "hello");
-        assert!(store.doc().read("issues", "missing").unwrap().is_none());
-    }
-
-    let store = EmbeddedStore::open(p, "", "").unwrap();
-    store.setup(&schema()).unwrap();
-    assert_eq!(
-        read_doc(&store, "issues", "i1").expect("persists across reopen")["_id"],
-        "i1"
-    );
-
-    let up2 = issue(&store, "i2", "world", "open");
-    let second_ct = up2.creation_time;
-    commit(&store, doc_writes(vec![up2]));
-    assert!(second_ct > first_ct);
-
-    let all = store
-        .doc()
-        .page()
-        .read(&ReadSpec {
-            table: "issues".into(),
-            order: Order::Asc,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(doc_ids(&all).len(), 2);
-    assert!(all.cursor.is_none());
-}
-
-#[test]
 fn commit_reports_row_changes_for_observability() {
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("rs_commit_changes.db")
@@ -511,58 +466,6 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
         store.setup(&reserved),
         Err(StorageError::ReservedColumn(name)) if name == "data"
     ));
-}
-
-#[test]
-fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
-    let store = EmbeddedStore::open(
-        storage::testkit::Scratch::path("rs_commit.db")
-            .to_str()
-            .unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&bool_schema()).unwrap();
-    commit(
-        &store,
-        doc_writes(vec![
-            flag(&store, "keep", ColValue::Bool(true)),
-            flag(&store, "remove", ColValue::Bool(false)),
-        ]),
-    );
-    commit(
-        &store,
-        WriteBatch {
-            merge_ops: Vec::new(),
-            merge_restores: vec![],
-            local_field_writes: vec![],
-            local_field_deletes: vec![],
-            doc_writes: vec![flag(&store, "new", ColValue::Bool(true))],
-            deletes: vec![DeleteIn {
-                table: "flags".into(),
-                id: "remove".into(),
-            }],
-            fresh_ids: vec![],
-            data_only_ids: vec![],
-            commit_ts_doc_writes: vec![],
-            commit_ts_local_field_writes: vec![],
-            id_mappings: vec![],
-            schedules: vec![],
-        },
-    );
-    assert!(store.doc().read("flags", "new").unwrap().is_some());
-    assert!(store.doc().read("flags", "remove").unwrap().is_none());
-
-    commit(
-        &store,
-        doc_writes(vec![flag(
-            &store,
-            "mixed",
-            ColValue::Text("not-an-integer".into()),
-        )]),
-    );
-    assert!(store.doc().read("flags", "mixed").unwrap().is_some());
 }
 
 #[test]

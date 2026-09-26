@@ -44,6 +44,5 @@ testkit = { workspace = true }
 value = { workspace = true, features = ["testkit"] }
 # The crate's own tests take their store paths from its testkit.
 storage = { path = ".", features = ["testkit"] }
-proptest = { workspace = true }
 insta = { workspace = true }
 

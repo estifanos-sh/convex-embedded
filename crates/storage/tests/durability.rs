@@ -6,3 +6,5 @@ mod bounded;
 mod disposition;
 #[path = "durability/fence.rs"]
 mod fence;
+#[path = "durability/power.rs"]
+mod power;
