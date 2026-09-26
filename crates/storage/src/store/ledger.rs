@@ -35,7 +35,8 @@ impl Txn<'_> {
                 }
             }
         }
-        let write_commit_row = !options.is_local();
+        // A local or device commit is recorded by its commit-sequence high mark alone.
+        let write_commit_row = options.source == CommitSource::Remote;
         if write_commit_row {
             self.driver.execute(
                 sql::ledger::WRITE_COMMIT,
