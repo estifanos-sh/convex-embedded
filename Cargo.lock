@@ -1398,6 +1398,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "hegeltest",
+ "lsm",
  "remote",
  "serde",
  "serde_json",

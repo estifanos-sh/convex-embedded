@@ -1014,6 +1014,21 @@ impl RemoteDriver {
         Ok(())
     }
 
+    /// The exit a command's indeterminate commit ends the actor with. The caller is answered with
+    /// the commit's own error; the actor then stops, as it does when its own turn meets one,
+    /// because the next turn would act on this instance's reads: re-plan the result whose page
+    /// was withdrawn and commit it, so the reopened store resolves that page as applied and
+    /// replays before the repull that settles it.
+    fn indeterminate_exit<T>(&mut self, result: &RemoteResult<T>) -> Option<RemoteExit> {
+        let Err(error @ RemoteError::Storage(storage::StorageError::CommitIndeterminate(_))) =
+            result
+        else {
+            return None;
+        };
+        self.indeterminate = true;
+        Some(RemoteExit::from(error))
+    }
+
     async fn run_command(
         &mut self,
         command: RemoteCommand,
@@ -1036,7 +1051,11 @@ impl RemoteDriver {
                     Ok(tick)
                 }
                 .await;
+                let ended = self.indeterminate_exit(&result);
                 response.send(result).ok();
+                if let Some(exit) = ended {
+                    return Err(RemoteError::Exited(exit));
+                }
             }
             RemoteCommand::PullReady {
                 local_progress,
@@ -1045,7 +1064,11 @@ impl RemoteDriver {
                 let result = self
                     .pull_ready_interruptible(local_progress, || !commands.is_empty())
                     .await;
+                let ended = self.indeterminate_exit(&result);
                 response.send(result).ok();
+                if let Some(exit) = ended {
+                    return Err(RemoteError::Exited(exit));
+                }
             }
             RemoteCommand::ScopeWrite { scope, response } => {
                 response.send(self.scope_write(scope)).ok();

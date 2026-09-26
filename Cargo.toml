@@ -66,6 +66,7 @@ hegeltest = "0.47.0"
 imbl = "7"
 insta = "1.48.0"
 jni = { version = "0.21", default-features = false }
+lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
 mobile = { path = "crates/mobile" }
 napi = "2"

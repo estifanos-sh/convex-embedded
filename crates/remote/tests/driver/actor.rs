@@ -642,3 +642,219 @@ fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
         );
     });
 }
+
+/// Files whose log write, once `countdown` reaches it, lands and then reports failure, as an OPFS
+/// write that overreports its count: the engine cuts the frame and withdraws the commit.
+struct Withdrawing {
+    memory: Arc<lsm::MemoryIo>,
+    countdown: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct WithdrawingFile {
+    file: Arc<dyn lsm::File>,
+    log: bool,
+    countdown: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl lsm::Io for Withdrawing {
+    fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
+        Ok(Arc::new(WithdrawingFile {
+            file: lsm::Io::open(self.memory.as_ref(), name)?,
+            log: name.contains(".log."),
+            countdown: Arc::clone(&self.countdown),
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), lsm::Error> {
+        lsm::Io::delete(self.memory.as_ref(), name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, lsm::Error> {
+        lsm::Io::has(self.memory.as_ref(), name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, lsm::Error> {
+        lsm::Io::names(self.memory.as_ref())
+    }
+}
+
+impl lsm::File for WithdrawingFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        self.file.write(at, bytes)?;
+        let fails = self.log
+            && self
+                .countdown
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |left| left.checked_sub(1),
+                )
+                .is_ok_and(|left| left == 1);
+        if fails {
+            return Err(lsm::Error::Io {
+                file: "log".to_owned(),
+                detail: "the write landed and reported one byte more".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.file.sync()
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        self.file.truncate(size)
+    }
+}
+
+/// The in-process store, arming the log fault inside the first queued page write so that its
+/// second log write, the page commit after its attempt, is withdrawn. Counts queued writes.
+struct FirstPageWithdrawn {
+    inner: NativeStore,
+    countdown: Arc<std::sync::atomic::AtomicUsize>,
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl remote::RemoteStore for FirstPageWithdrawn {
+    fn jobs(&self) -> remote::StoreJobs {
+        self.inner.jobs()
+    }
+
+    fn run(&self, job: remote::StoreJob) -> Result<(), storage::StorageError> {
+        self.inner.run(job)
+    }
+
+    fn queue(&self, job: remote::StoreJob) -> remote::RemoteStoreFuture<()> {
+        let first = self
+            .queued
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            == 0;
+        let countdown = Arc::clone(&self.countdown);
+        let run = job.run;
+        self.inner.queue(remote::StoreJob {
+            write: job.write,
+            run: Box::new(move |store| {
+                if first {
+                    countdown.store(2, std::sync::atomic::Ordering::SeqCst);
+                }
+                run(store)
+            }),
+        })
+    }
+
+    fn embedded(&self) -> Option<Arc<storage::EmbeddedStore>> {
+        self.inner.embedded()
+    }
+}
+
+/// Law (Settlement): a page commit whose outcome the store instance could not report ends the
+/// resident actor. Its caller answers `EMBEDDED_COMMIT_INDETERMINATE`, and nothing the actor
+/// derived on that instance is written or sent afterwards: a retried page would land on the
+/// uncertain instance and resolve as applied on reopen, so the reopened store would push before
+/// the repull that settles the doubtful commit.
+#[test]
+fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
+    crate::task::block_on(async move {
+        let path = storage::testkit::Scratch::path("remote-actor-indeterminate-page.db");
+        let path = path.to_str().unwrap();
+        let memory = Arc::new(lsm::MemoryIo::new());
+        let countdown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let io = Arc::new(Withdrawing {
+            memory: Arc::clone(&memory),
+            countdown: Arc::clone(&countdown),
+        });
+        let store = Arc::new(storage::testkit::open_on(Arc::clone(&io) as _, path).unwrap());
+        store.setup(&storage::testkit::schema()).unwrap();
+        let subscription = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: String::new(),
+            cursor: None,
+        };
+        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([empty_pull_page()]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut driver = RemoteDriver::open(
+            super::test_config(),
+            FirstPageWithdrawn {
+                inner: NativeStore::new(Arc::clone(&store)),
+                countdown: Arc::clone(&countdown),
+                queued: Arc::clone(&queued),
+            },
+            TraceTransport {
+                trace: Arc::clone(&trace),
+            },
+            SystemClock::default(),
+            remote::testkit::Unreachable,
+        );
+        driver.session.connected = true;
+        driver
+            .scope(RemoteScope {
+                subscriptions: vec![subscription],
+            })
+            .unwrap();
+        let handle = driver.handle();
+        let actor = crate::task::spawn(driver.run(|_| {}));
+
+        let pulled = handle.pull_ready(true).await;
+        assert!(
+            matches!(
+                pulled,
+                Err(RemoteError::Storage(
+                    storage::StorageError::CommitIndeterminate(_)
+                ))
+            ),
+            "{pulled:?}"
+        );
+        let closed = handle.close().await;
+        let ended = actor.await.unwrap();
+        assert_eq!(
+            queued.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the actor retried the page on the store instance that could not report its commit"
+        );
+        assert!(matches!(closed, Err(RemoteError::Exited(_))), "{closed:?}");
+        let Err(RemoteError::Exited(exit)) = ended else {
+            panic!("the actor did not end with the indeterminate commit: {ended:?}");
+        };
+        assert_eq!(exit.code, "EMBEDDED_COMMIT_INDETERMINATE");
+        assert!(
+            store
+                .remote()
+                .page()
+                .receipt()
+                .read(&key)
+                .unwrap()
+                .is_none(),
+            "the withdrawn page committed"
+        );
+        drop(store);
+
+        let reopened = Arc::new(storage::testkit::open_on(io, path).unwrap());
+        reopened.setup(&storage::testkit::schema()).unwrap();
+        let mut driver = test_driver(
+            reopened,
+            TraceTransport {
+                trace: Arc::new(Mutex::new(TransportTrace::default())),
+            },
+        );
+        driver.resolve_attempts().unwrap();
+        assert!(
+            driver.recovery_pending.contains(&key),
+            "the reopened store does not fence replay behind the repull"
+        );
+    });
+}
