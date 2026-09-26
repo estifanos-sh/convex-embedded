@@ -5,6 +5,7 @@ import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
+import { Program } from "../../src/browser/program";
 import { commitSpan, reported } from "../testkit/runtime";
 import { locks as pageLocks, type PageLocks } from "../testkit/browser/locks";
 import type { Signal } from "../../src/lib/signal";
@@ -48,6 +49,7 @@ const bundle = new BundleIdentity("modules", "schema");
 function runnerOver(
   worker: EmbeddedWorker,
   init: Partial<WorkerRunnerInit> = {},
+  compile: (() => Promise<Program>) | null = null,
 ): { held: () => boolean; locks: PageLocks; opened: Promise<void>; runner: WorkerRunner } {
   let held = false;
   const locks = pageLocks({
@@ -69,6 +71,7 @@ function runnerOver(
     undefined,
     { navigator: { locks } },
     () => worker,
+    compile,
   );
   const opened = runner.open(undefined);
   opened.catch(() => undefined);
@@ -102,6 +105,35 @@ describe("worker runner death surfacing", () => {
     expect(worker.terminated).toBe(true);
     expect(watchErrors).toHaveLength(1);
     await expect(runner.query("documents:read", {})).rejects.toThrow("worker died");
+  });
+
+  test("an owner page hands its worker the module it compiled in the init", async () => {
+    const worker = fakeWorker();
+    const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+    const metadata = { files: [""], initialPages: 300 };
+    const { runner } = runnerOver(worker, {}, async () => new Program(module, true, metadata));
+
+    await vi.waitUntil(() => worker.requests.length > 0);
+    const request = worker.requests[0];
+    expect(request?.op === "init" ? request.program : undefined).toEqual({
+      metadata,
+      module,
+      streamed: true,
+    });
+    runner.terminate();
+  });
+
+  test("an owner page whose compile failed leaves the worker to compile", async () => {
+    const worker = fakeWorker();
+    const { runner } = runnerOver(worker, {}, async () => {
+      throw new Error("the artifact did not compile");
+    });
+
+    await vi.waitUntil(() => worker.requests.length > 0);
+    const request = worker.requests[0];
+    expect(request?.op).toBe("init");
+    expect(request).not.toHaveProperty("program");
+    runner.terminate();
   });
 
   test("uses one local runner address without forwarding it to remote startup", async () => {

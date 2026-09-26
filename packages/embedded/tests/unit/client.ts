@@ -48,6 +48,7 @@ function pageRunner(
       workers.push(worker);
       return worker;
     },
+    null,
   );
   runtime.open(undefined).catch(() => undefined);
   return { runtime, workers };

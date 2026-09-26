@@ -14,24 +14,40 @@ import { WasmArtifact, type WasmSource } from "./artifact";
 import type { Threads } from "./threads";
 import type { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
+import { Program } from "./program";
 import { Store } from "../storage/store";
 import { WasmStore } from "./store";
 import type { InitRequest, WorkerResponse } from "./protocol";
 import { WorkerRemote } from "./remote";
 
-export interface WorkerOptions {
+/** What the application's bundle gives the runtime: its functions, its schema, and its setup. */
+export interface WorkerBundle {
   localModules?: LocalModuleMap;
   modules: ConvexModules;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
-  page?: WorkerPage;
   setup?: { graphHash: string; reference: string };
+  storeSchema: StoreSchema;
+}
+
+/** Where the runtime's store lives, what it runs on, and the page it reports to. */
+export interface WorkerStorage {
+  page?: WorkerPage;
   remote?: boolean;
   storageWaitNoticeMs?: number;
   storagePath: string;
   temporaryStoragePath?: string;
-  storeSchema: StoreSchema;
   wasm?: WasmSource;
+  /** The artifact's module, when the worker started compiling it before this runtime loaded. */
+  program?: Promise<Program>;
+}
+
+export interface WorkerOptions extends WorkerStorage, WorkerBundle {}
+
+/** What the worker entry starts loading before this runtime's chunk is evaluated. */
+export interface WorkerPreload {
+  readonly embedded: Promise<typeof import("virtual:convex-embedded")>;
+  readonly program: Promise<Program>;
 }
 
 /** The page side of the worker: where spans, connection frames, and settlements go. */
@@ -88,16 +104,41 @@ export class Worker {
     this.remote = new WorkerRemote(this);
   }
 
-  /** The worker the page's init request asks for, over the bundle the adapter compiled in. */
-  static async init(
+  /**
+   * The worker the page's init request asks for, over the bundle the adapter compiled in. The
+   * store opens while the bundle loads; only its setup waits for the bundle.
+   */
+  static init(
     request: InitRequest,
     post: (message: WorkerResponse) => void,
+    preload: WorkerPreload,
   ): Promise<Worker> {
+    const bundle = Worker.bundle(request, preload.embedded);
+    bundle.catch(() => undefined);
+    return Worker.boot(
+      {
+        page: {
+          frame: (frame) => post({ frame, op: "connection" }),
+          observed: () => true,
+          settled: (rejected) => post({ op: "settled", rejected }),
+          span: (span) => post({ op: "span", span }),
+        },
+        program: preload.program,
+        storagePath: request.storagePath,
+        temporaryStoragePath: `:memory:${request.storagePath}`,
+        remote: request.remote !== undefined,
+      },
+      bundle,
+    );
+  }
+
+  private static async bundle(
+    request: InitRequest,
+    loading: WorkerPreload["embedded"],
+  ): Promise<WorkerBundle> {
     let embedded: typeof import("virtual:convex-embedded");
     try {
-      // Convex refuses to cell functions on a page unless this flag is set on its window.
-      Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
-      embedded = await import("virtual:convex-embedded");
+      embedded = await loading;
     } catch (cause) {
       throw Object.assign(
         new Error(
@@ -106,6 +147,9 @@ export class Worker {
         { cause },
       );
     }
+    // The local modules load while the store opens; the runner ingests them once it exists.
+    for (const load of Object.values(embedded.localModules ?? {}))
+      void load().catch(() => undefined);
     const { setup } = request;
     const moduleGraphHash = request.identity?.moduleGraphHash;
     if (setup !== undefined) {
@@ -115,30 +159,27 @@ export class Worker {
       await validateLocalSetup(setup, embedded.localModules, "local");
     }
     const { runtimeStoreSchema } = embedded.embeddedSchema;
-    const storeSchema =
-      setup === undefined
-        ? runtimeStoreSchema
-        : { ...runtimeStoreSchema, setupHash: `${setup.reference}\u0000${setup.graphHash}` };
-    return Worker.open({
+    return {
       localModules: embedded.localModules,
       modules: embedded.modules,
       manifest: embedded.embeddedManifest,
       moduleGraphHash,
-      page: {
-        frame: (frame) => post({ frame, op: "connection" }),
-        observed: () => true,
-        settled: (rejected) => post({ op: "settled", rejected }),
-        span: (span) => post({ op: "span", span }),
-      },
       setup,
-      storagePath: request.storagePath,
-      temporaryStoragePath: `:memory:${request.storagePath}`,
-      storeSchema,
-      remote: request.remote !== undefined,
-    });
+      storeSchema:
+        setup === undefined
+          ? runtimeStoreSchema
+          : { ...runtimeStoreSchema, setupHash: `${setup.reference}\u0000${setup.graphHash}` },
+    };
   }
 
-  static async open(options: WorkerOptions): Promise<Worker> {
+  static open(options: WorkerOptions): Promise<Worker> {
+    return Worker.boot(options, Promise.resolve(options));
+  }
+
+  private static async boot(
+    options: WorkerStorage,
+    loading: Promise<WorkerBundle>,
+  ): Promise<Worker> {
     let worker: Worker | undefined;
     const page = () => (worker === undefined ? options.page : worker.page);
     const trace = new Trace("worker", {
@@ -187,7 +228,8 @@ export class Worker {
     let artifact: WasmArtifact | undefined;
     try {
       let storagePath = options.storagePath;
-      const metadata = await WasmArtifact.metadata(options.wasm);
+      const program = await (options.program ?? Program.open(options.wasm, phase));
+      const { metadata } = program;
       if (!storagePath.startsWith(":memory:")) {
         phase("worker:opfs:cell:start");
         try {
@@ -201,7 +243,11 @@ export class Worker {
         }
       }
       phase("worker:wasm:load:start");
-      const wasm = await WasmArtifact.open(options.wasm, { debug: phase, opfs, metadata });
+      const wasm = await WasmArtifact.open(options.wasm, {
+        debug: phase,
+        opfs,
+        program,
+      });
       artifact = wasm;
       phase("worker:store:open:start");
       const opened = new Store(
@@ -216,19 +262,20 @@ export class Worker {
       phase("worker:store:wal-write:start");
       await opened.wal.write().catch(() => undefined);
       progress({ name: "store-setup" });
-      const setup = options.setup;
-      if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
+      const bundle = await loading;
+      const setup = bundle.setup;
+      if (setup !== undefined && setup.graphHash !== bundle.moduleGraphHash) {
         throw new Error("Candidate setup graph identity does not match the worker runtime.");
       }
       const runner = await new Setup<LocalRunner>(opened, {
         runner: async ({ schema: runnerSchema, mode, remote }) => {
-          const candidateRunner = new LocalRunner(options.modules, opened, runnerSchema, {
+          const candidateRunner = new LocalRunner(bundle.modules, opened, runnerSchema, {
             deferNotify: (run: () => void) => {
               setTimeout(run, 0);
             },
-            localModules: options.localModules,
-            moduleGraphHash: options.moduleGraphHash,
-            manifest: options.manifest,
+            localModules: bundle.localModules,
+            moduleGraphHash: bundle.moduleGraphHash,
+            manifest: bundle.manifest,
             mode,
             remote,
             trace,
@@ -238,7 +285,7 @@ export class Worker {
         },
         progress: () => progress({ name: "store-setup" }),
         remote: options.remote === true,
-        schema: options.storeSchema,
+        schema: bundle.storeSchema,
         action:
           setup &&
           (async (setupRunner) => {

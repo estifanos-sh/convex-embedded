@@ -26,6 +26,7 @@ import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
 import { Opfs } from "./opfs";
+import { Program } from "./program";
 import {
   deserializeError,
   serializeError,
@@ -177,6 +178,9 @@ export class WorkerRunner implements EmbeddedRunner {
         type: "module",
       });
     },
+    // The owner page compiles the artifact while its worker's script loads, off the worker's
+    // thread, and hands the module over in the init; `null` leaves the worker to compile it.
+    private readonly compile: (() => Promise<Program>) | null = () => Program.open(),
   ) {
     this.requestTimeoutMs = init.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.initTimeoutMs = init.initTimeoutMs ?? init.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
@@ -498,6 +502,10 @@ export class WorkerRunner implements EmbeddedRunner {
     const { init, auth } = this;
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
+      const program =
+        storageOwner && this.compile !== null
+          ? await this.compile().catch(() => undefined)
+          : undefined;
       const answered = this.request(
         link,
         {
@@ -516,6 +524,15 @@ export class WorkerRunner implements EmbeddedRunner {
           setup,
           storagePath: browserStoragePath(identity.storageId),
           storageOwner,
+          ...(program === undefined
+            ? {}
+            : {
+                program: {
+                  metadata: program.metadata,
+                  module: program.module,
+                  streamed: program.streamed,
+                },
+              }),
         },
         { timeoutMs: this.initTimeoutMs },
       );

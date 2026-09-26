@@ -9,6 +9,7 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
+import type { Program } from "./program";
 
 /**
  * A connection frame the worker produces; `fence` orders the frames of one leader term across
@@ -68,6 +69,8 @@ export interface InitRequest {
   setup?: { graphHash: string; reference: string };
   storagePath: string;
   storageOwner?: boolean;
+  /** The artifact's module the owner page compiled while its worker started. */
+  program?: Pick<Program, "metadata" | "module" | "streamed">;
 }
 
 /**

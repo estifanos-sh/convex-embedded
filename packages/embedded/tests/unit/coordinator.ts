@@ -127,6 +127,62 @@ describe("browser deployment coordination", () => {
     await runtime.close();
   });
 
+  test("an owner opens its storage while its own worker lock is being granted", async () => {
+    const responses: WorkerResponse[] = [];
+    const granted = deferred<void>();
+    let opens = 0;
+    const runtime = new Coordinator(
+      initRequest("owner"),
+      bundle,
+      { postMessage: (response) => responses.push(response) },
+      {
+        request: async (_name, callback) => {
+          await granted.promise;
+          return await callback();
+        },
+      },
+      { open: () => recordingChannel([]) },
+      async () => {
+        opens += 1;
+        return pendingRemoteRuntime();
+      },
+    );
+
+    const started = runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(opens).toBe(1);
+    expect(result(responses, 1)).toBeUndefined();
+    granted.resolve();
+    await started;
+
+    expect(result(responses, 1)).toEqual({ id: 1, op: "result", result: false });
+    await runtime.close();
+  });
+
+  test("a storage runtime opened beside a worker lock that fails is closed", async () => {
+    const responses: WorkerResponse[] = [];
+    const closed: string[] = [];
+    const runtime = new Coordinator(
+      initRequest("owner"),
+      bundle,
+      { postMessage: (response) => responses.push(response) },
+      {
+        request: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          throw new Error("lock manager unavailable");
+        },
+      },
+      { open: () => recordingChannel([]) },
+      async () => testRuntime("owner", closed, async () => undefined),
+    );
+
+    await runtime.start();
+
+    expect(result(responses, 1)?.error?.message).toContain("lock manager unavailable");
+    await waitUntil(() => closed.length > 0);
+    expect(closed).toEqual(["owner"]);
+  });
+
   test("routes native field pending reads through the local coordinator", async () => {
     const responses: WorkerResponse[] = [];
     const mergeFieldHasPending = vi.fn(async () => false);

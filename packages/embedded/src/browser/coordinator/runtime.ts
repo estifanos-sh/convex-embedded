@@ -9,6 +9,7 @@ import {
   type WorkerResponse,
 } from "../protocol";
 import type { Worker } from "../runtime";
+import { Program } from "../program";
 import { Leader, type RunnerState } from "./leader";
 import { Peer } from "./peer";
 import {
@@ -152,8 +153,8 @@ export class Coordinator {
       this.control = this.listen(controlChannelName(this.identity.storageId));
       this.inbox = this.listen(workerName(this.scope, this.workerId));
       this.leased = this.hold(this.workerId, () => this.lease.promise);
-      await this.leased;
       if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
+      await this.leased;
       this.seek();
       await this.ready.promise;
     } catch (error) {
@@ -436,8 +437,18 @@ export class Coordinator {
     this.stopSeeking();
     this.leave();
     this.state = { kind: "promoting" };
-    await this.leased;
-    const runtime = await this.runtime(this.init, (response) => this.post(response));
+    // The store opens while this worker's own lock is granted; only the announcement below waits
+    // for the lock its followers watch.
+    const [lease, opened] = await Promise.allSettled([
+      this.leased,
+      this.runtime(this.init, (response) => this.post(response)),
+    ]);
+    if (lease.status === "rejected") {
+      if (opened.status === "fulfilled") await opened.value.close().catch(() => undefined);
+      throw lease.reason;
+    }
+    if (opened.status === "rejected") throw opened.reason;
+    const runtime = opened.value;
     let leader: Leader | undefined;
     try {
       const fence = canonicalFence(await runtime.store.leader.fence.write());
@@ -594,8 +605,18 @@ async function openBundledRuntime(
   request: InitRequest,
   post: (response: WorkerResponse) => void,
 ): Promise<Worker> {
+  const handed = request.program;
+  const program =
+    handed === undefined
+      ? Program.open()
+      : Promise.resolve(new Program(handed.module, handed.streamed, handed.metadata));
+  program.catch(() => undefined);
+  // Convex refuses to run functions on a page unless this flag is set on its window.
+  Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
+  const embedded = import("virtual:convex-embedded");
+  embedded.catch(() => undefined);
   const { Worker } = await import("../runtime");
-  return Worker.init(request, post);
+  return Worker.init(request, post, { embedded, program });
 }
 
 function requiredLockManager(): LockManagerLike {

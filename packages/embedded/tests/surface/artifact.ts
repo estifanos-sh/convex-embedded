@@ -52,11 +52,20 @@ describe("Browser WASM artifact loading", () => {
     )?.[1];
     expect(worker).toBeTypeOf("string");
     const workerSource = readFileSync(join(packageRoot, "dist", worker as string), "utf8");
-    const runtime = workerSource.match(/import\("(\.\/runtime-[^"]+\.mjs)"\)/)?.[1];
-    expect(runtime).toBeTypeOf("string");
-    expect(readFileSync(join(packageRoot, "dist", runtime as string), "utf8")).toContain(
-      "wasm/memory.json",
+    // The page compiles the artifact for its worker, and the worker compiles it when handed none,
+    // so both resolve the artifact and its sidecar from one chunk beside `wasm/`.
+    const programs = [browser, workerSource].map((source) =>
+      [...source.matchAll(/from "(\.\/[^"/]+\.mjs)"/g)]
+        .map((match) => match[1] as string)
+        .filter((chunk) =>
+          /class Program\b/.test(readFileSync(join(packageRoot, "dist", chunk), "utf8")),
+        ),
     );
+    expect(programs[0]).toHaveLength(1);
+    expect(programs[1]).toEqual(programs[0]);
+    const program = readFileSync(join(packageRoot, "dist", programs[0]?.[0] as string), "utf8");
+    expect(program).toContain('new URL("./wasm/memory.json", import.meta.url)');
+    expect(program).toContain('new URL("./wasm/index.wasm", import.meta.url)');
   });
 });
 
