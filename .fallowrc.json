@@ -44,6 +44,7 @@
     "packages/embedded/tests/browser/devtools.ts",
     "packages/embedded/tests/browser/{coordination,demo,field-author,gauntlet,memory,protocol,recovery,runtime,stress,webkit}.ts",
     "packages/embedded/tests/bench/{runtime,causal,runtime.bench,soak,engine,idb}.ts",
+    "packages/embedded/tests/bench/linear/shipped.ts",
     "packages/embedded/tests/bench/linear/worker/*.ts",
     "packages/embedded/tests/bench/linear/convex/*.ts",
     "packages/embedded/tests/browser/convex/**/*.ts",

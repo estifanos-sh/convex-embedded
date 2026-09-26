@@ -1,4 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build, type Plugin } from "vite";
 import { playwright } from "vite-plus/test/browser/providers/playwright";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
@@ -6,6 +9,83 @@ import { convexEmbedded } from "../../src/bundler/vite.js";
 import { linearCommands } from "../bench/linear/commands.js";
 import schema from "../bench/linear/convex/schema.js";
 import { browserAliases, localEntryPath } from "./paths.js";
+
+const convexDir = fileURLToPath(new URL("../bench/linear/convex", import.meta.url));
+const localDir = fileURLToPath(new URL("../bench/linear/local", import.meta.url));
+const aliases = [
+  ...browserAliases,
+  { find: "@estifanos-sh/convex-embedded/local", replacement: localEntryPath },
+];
+const shippedDir = fileURLToPath(
+  new URL("../../node_modules/.cache/linear-shipped", import.meta.url),
+);
+const SHIPPED_PATH = "/linear-shipped/";
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+};
+
+/**
+ * The embedded subject as an application ships it: a production build of the bench's client
+ * entry, its worker bundled with the IO probe in front of the package's worker entry, served
+ * as built files under the bench page's origin rather than through the dev server's transforms.
+ */
+function shipped(): Plugin {
+  return {
+    name: "linear-bench:shipped",
+    async configureServer(server) {
+      const probe = fileURLToPath(new URL("../bench/linear/worker/store.ts", import.meta.url));
+      await build({
+        base: SHIPPED_PATH,
+        configFile: false,
+        logLevel: "warn",
+        root: fileURLToPath(new URL("../..", import.meta.url)),
+        plugins: [
+          {
+            name: "linear-bench:probe",
+            enforce: "pre",
+            transform(code, id) {
+              if (!id.endsWith("/dist/browser.mjs")) return null;
+              const worker = 'new URL("./browser-embedded.mjs", import.meta.url)';
+              if (!code.includes(worker)) throw new Error("dist/browser.mjs names no worker entry");
+              return code.replace(worker, `new URL(${JSON.stringify(probe)}, import.meta.url)`);
+            },
+          },
+          convexEmbedded({ convexDir, local: localDir, schema }),
+        ],
+        resolve: { alias: aliases },
+        worker: { format: "es" },
+        build: {
+          outDir: shippedDir,
+          emptyOutDir: true,
+          rollupOptions: {
+            input: fileURLToPath(new URL("../bench/linear/shipped.ts", import.meta.url)),
+            preserveEntrySignatures: "exports-only",
+            output: { entryFileNames: "shipped.js" },
+          },
+        },
+      });
+      server.middlewares.use((request, response, next) => {
+        const url = request.url?.split("?")[0] ?? "";
+        if (!url.startsWith(SHIPPED_PATH)) return next();
+        const path = normalize(join(shippedDir, url.slice(SHIPPED_PATH.length)));
+        if (!path.startsWith(shippedDir)) return next();
+        readFile(path).then(
+          (body) => {
+            response.setHeader("Content-Type", TYPES[extname(path)] ?? "application/octet-stream");
+            response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+            response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+            response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+            response.end(body);
+          },
+          () => next(),
+        );
+      });
+    },
+  };
+}
 
 const numbers = (value: string | undefined, fallback: readonly number[]): readonly number[] =>
   value === undefined || value === "" ? fallback : value.split(",").map(Number);
@@ -21,26 +101,16 @@ export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
           operations: Number(process.env.EMBEDDED_LINEAR_OPERATIONS ?? 200),
           batch: Number(process.env.EMBEDDED_LINEAR_BATCH ?? 500),
           subjects: (
-            process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,indexeddb,opfs-floor,lsm-engine"
+            process.env.EMBEDDED_LINEAR_SUBJECTS ??
+            "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine"
           ).split(","),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
           workloads: process.env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,
         }),
       },
-      plugins: [
-        convexEmbedded({
-          convexDir: fileURLToPath(new URL("../bench/linear/convex", import.meta.url)),
-          local: fileURLToPath(new URL("../bench/linear/local", import.meta.url)),
-          schema,
-        }),
-      ],
-      resolve: {
-        alias: [
-          ...browserAliases,
-          { find: "@estifanos-sh/convex-embedded/local", replacement: localEntryPath },
-        ],
-      },
+      plugins: [convexEmbedded({ convexDir, local: localDir, schema }), shipped()],
+      resolve: { alias: aliases },
       optimizeDeps: { include: ["convex/browser"] },
       test: {
         browser: {

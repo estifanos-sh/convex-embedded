@@ -103,7 +103,11 @@ class Bench(Command):
         ("--writers", "causal"),
         ("--scales", "linear: issue counts, comma-separated (default 10000,100000)"),
         ("--batch", "linear: rows per load transaction (default 500)"),
-        ("--subjects", "linear: embedded, indexeddb, opfs-floor, lsm-engine (default all)"),
+        (
+            "--subjects",
+            "linear: embedded (its production build), embedded-dev (served by the dev server), "
+            "indexeddb, opfs-floor, lsm-engine (default all)",
+        ),
         ("--browsers", "linear: chromium, webkit, firefox (default chromium,webkit)"),
         ("--trace", "linear: a directory for one Chromium trace per workload"),
     )
@@ -128,7 +132,7 @@ class Bench(Command):
         "--noplot",
     )
     TRACE_TOP = 25
-    LINEAR_SUBJECTS = "embedded,indexeddb,opfs-floor,lsm-engine"
+    LINEAR_SUBJECTS = "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine"
     NODE_BENCH = (
         "--config",
         "tests/config/bench.ts",

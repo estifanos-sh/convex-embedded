@@ -75,7 +75,9 @@ function subjectNamed(name: string, scale: number): Subject {
   const id = `linear-${scale}-${run}`;
   switch (name) {
     case "embedded":
-      return new StoreSubject(id);
+      return new StoreSubject(id, true);
+    case "embedded-dev":
+      return new StoreSubject(id, false);
     case "indexeddb":
       return new IdbSubject(id, "default");
     case "opfs-floor":
