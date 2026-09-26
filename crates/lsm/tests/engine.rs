@@ -1,135 +1,170 @@
-//! The engine reads what it committed, in key order, across the memtable, segments, a merge, and
-//! a reopen.
+//! Law: whatever history of commits, fences, checkpoints, steps, ingests and reopens the engine
+//! runs, over any options and files, every read path answers what the committed writes, deletes
+//! and range deletions leave, in key order: a point read, a batched read, and a scan with any
+//! bounds, order and limit, before and after every reopen.
 
-use std::collections::BTreeMap;
+mod support;
+
 use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Batch, Engine, FsIo, MemoryIo, Order};
+use hegel::generators as gs;
+use hegel::TestCase;
+use lsm::{Engine, MemoryIo, Order};
+use support::{key, settings, Dir, Files, History, Model, KEYS};
 
-fn key(index: u32) -> Vec<u8> {
-    format!("k{index:06}").into_bytes()
+fn bound(kind: u8, at: u8) -> Bound<Vec<u8>> {
+    match kind % 3 {
+        0 => Bound::Unbounded,
+        1 => Bound::Included(key(at)),
+        _ => Bound::Excluded(key(at)),
+    }
 }
 
-fn value(index: u32, round: u32) -> Vec<u8> {
-    format!("v{index}-{round}")
-        .repeat(1 + (index % 7) as usize)
-        .into_bytes()
+fn borrowed(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+    match bound {
+        Bound::Unbounded => Bound::Unbounded,
+        Bound::Included(key) => Bound::Included(key),
+        Bound::Excluded(key) => Bound::Excluded(key),
+    }
 }
 
-/// A model and an engine driven through the same rounds of writes, deletes and checkpoints.
-fn driven(io: &Arc<MemoryIo>) -> (Engine, BTreeMap<Vec<u8>, Vec<u8>>) {
-    let engine = Engine::open(Arc::clone(io) as _, "store").expect("open");
-    let mut model = BTreeMap::new();
-    for round in 0..9u32 {
-        for chunk in 0..10u32 {
-            let mut batch = Batch::new();
-            for index in (0..600u32).skip(chunk as usize).step_by(10) {
-                if (index + round) % 5 == 0 {
-                    batch.delete(key(index));
-                    model.remove(&key(index));
-                } else {
-                    batch.write(key(index), value(index, round));
-                    model.insert(key(index), value(index, round));
-                }
-            }
-            engine.commit(batch, chunk % 3 == 0).expect("commit");
-        }
-        if round % 2 == 1 {
-            engine.checkpoint().expect("checkpoint");
+fn inner(bound: &Bound<Vec<u8>>) -> Option<&Vec<u8>> {
+    match bound {
+        Bound::Unbounded => None,
+        Bound::Included(key) | Bound::Excluded(key) => Some(key),
+    }
+}
+
+/// The model's rows within the bounds; bounds that cross hold none.
+fn within(
+    model: &Model,
+    lower: &Bound<Vec<u8>>,
+    upper: &Bound<Vec<u8>>,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    if let (Some(low), Some(high)) = (inner(lower), inner(upper)) {
+        if low > high || (low == high && matches!(lower, Bound::Excluded(_))) {
+            return Vec::new();
         }
     }
-    (engine, model)
-}
-
-fn all(engine: &Engine, order: Order) -> Vec<(Vec<u8>, Vec<u8>)> {
-    engine
-        .scan(Bound::Unbounded, Bound::Unbounded, order, usize::MAX)
-        .expect("scan")
-}
-
-#[test]
-fn reads_and_scans_match_a_model_across_checkpoints_merges_and_reopen() {
-    let io = Arc::new(MemoryIo::new());
-    let (engine, model) = driven(&io);
-    let expected: Vec<_> = model.clone().into_iter().collect();
-    assert_eq!(all(&engine, Order::Asc), expected);
-    let mut reversed = expected.clone();
-    reversed.reverse();
-    assert_eq!(all(&engine, Order::Desc), reversed);
-    for index in 0..600 {
-        assert_eq!(
-            engine.read(&key(index)).expect("read"),
-            model.get(&key(index)).cloned()
-        );
-    }
-    engine.close().expect("close");
-    let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
-    assert_eq!(all(&reopened, Order::Asc), expected);
-}
-
-#[test]
-fn a_bounded_scan_takes_its_range_and_limit_in_either_order() {
-    let io = Arc::new(MemoryIo::new());
-    let (engine, model) = driven(&io);
-    let (lower, upper) = (key(100), key(300));
-    let inside: Vec<_> = model
-        .range::<Vec<u8>, _>((
-            Bound::Excluded(lower.clone()),
-            Bound::Included(upper.clone()),
-        ))
+    model
+        .range::<Vec<u8>, _>((lower.clone(), upper.clone()))
         .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    let bounds = (
-        Bound::Excluded(lower.as_slice()),
-        Bound::Included(upper.as_slice()),
-    );
-    assert_eq!(
-        engine
-            .scan(bounds.0, bounds.1, Order::Asc, 17)
-            .expect("asc"),
-        inside[..17].to_vec()
-    );
-    let tail: Vec<_> = inside.iter().rev().take(17).cloned().collect();
-    assert_eq!(
-        engine
-            .scan(bounds.0, bounds.1, Order::Desc, 17)
-            .expect("desc"),
-        tail
-    );
+        .collect()
 }
 
-/// A directory the test owns, removed when it drops.
-struct Dir(std::path::PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
+/// Every read path of `engine` against `model`, with drawn bounds, order, limit and batch.
+fn agree(tc: &TestCase, engine: &Arc<Engine>, model: &Model) {
+    for index in 0..=KEYS {
+        let held = format!("k{index:02}").into_bytes();
+        assert_eq!(engine.read(&held).expect("read"), model.get(&held).cloned());
     }
+    let (lower_kind, lower, upper_kind, upper, descending, limit) = tc.draw(hegel::tuples!(
+        gs::integers::<u8>(),
+        gs::integers::<u8>(),
+        gs::integers::<u8>(),
+        gs::integers::<u8>(),
+        gs::booleans(),
+        gs::integers::<usize>().min_value(1).max_value(64),
+    ));
+    let (lower, upper) = (bound(lower_kind, lower), bound(upper_kind, upper));
+    let order = if descending { Order::Desc } else { Order::Asc };
+    let mut expected = within(model, &lower, &upper);
+    if descending {
+        expected.reverse();
+    }
+    let all = engine
+        .scan(borrowed(&lower), borrowed(&upper), order, usize::MAX)
+        .expect("scan");
+    assert_eq!(all, expected, "{lower:?}..{upper:?} {order:?}");
+    expected.truncate(limit);
+    let transaction = engine.transaction();
+    assert_eq!(
+        transaction
+            .scan(borrowed(&lower), borrowed(&upper), order, limit)
+            .expect("scan"),
+        expected
+    );
+    let mut visited = Vec::new();
+    transaction
+        .visit(
+            borrowed(&lower),
+            borrowed(&upper),
+            order,
+            limit,
+            &mut |key, value| visited.push((key.to_vec(), value.to_vec())),
+        )
+        .expect("visit");
+    assert_eq!(visited, expected);
+    let mut batch = tc.draw(gs::vecs(gs::integers::<u8>().max_value(KEYS)).max_size(16));
+    if tc.draw(gs::booleans()) {
+        batch.sort_unstable();
+    }
+    let keys: Vec<Vec<u8>> = batch
+        .iter()
+        .map(|index| format!("k{index:02}").into_bytes())
+        .collect();
+    let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    let mut read = vec![None; keys.len()];
+    transaction
+        .read_many(&refs, &mut |at, value| read[at] = Some(value.to_vec()))
+        .expect("read many");
+    let wanted: Vec<_> = keys.iter().map(|held| model.get(held).cloned()).collect();
+    assert_eq!(read, wanted);
 }
 
 #[test]
-fn a_store_in_a_directory_reopens_to_what_it_committed_and_folded() {
-    let stamp = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
-    let dir = Dir(std::env::temp_dir().join(format!("lsm-fs-{stamp:016x}")));
-    let open = || Engine::open(Arc::new(FsIo::open(&dir.0).expect("dir")), "store").expect("open");
-    let engine = open();
-    let mut model = BTreeMap::new();
-    for round in 0..4u32 {
-        let mut batch = Batch::new();
-        for index in 0..200u32 {
-            batch.write(key(index), value(index, round));
-            model.insert(key(index), value(index, round));
+fn every_read_path_answers_what_a_drawn_history_committed_across_reopens() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let history = History::draw(&tc, 6, 32, true);
+        let memory = Arc::new(MemoryIo::new());
+        let dir = Dir::new();
+        let options = history.options;
+        let open = || {
+            let io = match history.files {
+                Files::Memory => Arc::clone(&memory) as _,
+                Files::Pool => support::files(&memory, true),
+                Files::Directory => dir.io(),
+            };
+            Engine::open_with(io, "store", options).expect("open")
+        };
+        let mut engine = Arc::new(open());
+        let mut model = Model::new();
+        for step in &history.steps {
+            step.apply(&mut model);
+            engine = support::run(engine, step, &open);
+            agree(&tc, &engine, &model);
         }
-        batch.delete_range(key(50 + round), key(60 + round));
-        model.retain(|held, _| *held < key(50 + round) || *held >= key(60 + round));
-        engine.commit(batch, round % 2 == 0).expect("commit");
-        if round == 1 {
-            engine.checkpoint().expect("checkpoint");
+        engine.close().expect("close");
+        drop(engine);
+        agree(&tc, &Arc::new(open()), &model);
+    })
+    .settings(settings(300))
+    .run();
+}
+
+/// The law's first counterexample: a scan whose bounds cross panicked in the memtable's
+/// `BTreeMap::range` instead of answering no rows.
+#[test]
+fn a_scan_whose_bounds_cross_answers_no_rows() {
+    let engine = Arc::new(Engine::open(Arc::new(MemoryIo::new()), "store").expect("open"));
+    let mut batch = lsm::Batch::new();
+    batch.write(key(0), Vec::new());
+    engine.commit(batch, false).expect("commit");
+    for (lower, upper) in [
+        (Bound::Included(key(1)), Bound::Included(key(0))),
+        (Bound::Excluded(key(0)), Bound::Excluded(key(0))),
+        (Bound::Excluded(key(0)), Bound::Included(key(0))),
+        (Bound::Included(key(0)), Bound::Excluded(key(0))),
+    ] {
+        for order in [Order::Asc, Order::Desc] {
+            assert_eq!(
+                engine
+                    .scan(borrowed(&lower), borrowed(&upper), order, usize::MAX)
+                    .expect("scan"),
+                Vec::new(),
+                "{lower:?}..{upper:?} {order:?}"
+            );
         }
     }
-    engine.flush().expect("flush");
-    drop(engine);
-    let expected: Vec<_> = model.into_iter().collect();
-    assert_eq!(all(&open(), Order::Asc), expected);
 }

@@ -1,142 +1,126 @@
 //! A power cut keeps each file's synced bytes plus any subset of its later writes. After every file
-//! operation of a workload of commits (with range deletions), flushes and checkpoints, every such cut reopens to:
+//! operation of any drawn history of commits (with range deletions), flushes, checkpoints, bounded
+//! steps, ingests and reopens, over any options and either files, every such cut reopens to:
 //!
-//! - Fence: every commit a returned durable commit, `flush`, or checkpoint covered.
-//! - Atomicity: a prefix of the commits, each whole.
-//! - Order: the two above even when the cut falls inside a checkpoint, which syncs the log before
-//!   it writes a segment, and the segment before the manifest that names it.
+//! - Fence: every commit a returned durable commit, `flush`, checkpoint, ingest or close covered.
+//! - Atomicity: a prefix of the commits and ingests, each whole.
+//! - Order: the two above even when the cut falls inside a checkpoint, a sliced merge or an
+//!   ingest, which sync the log before they write a segment, and the segment before the manifest
+//!   that names it.
 //! - and a store that accepts, fences, and checkpoints later work.
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Batch, Cut, Engine, Error, Io, MemoryIo, Order, PoolIo};
+use hegel::TestCase;
+use lsm::{Batch, Cut, Engine, Error, Io, MemoryIo, Options, PoolIo};
+use support::{content, files, settings, Files, History, Model};
 
-type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 /// Which unsynced operations of each file a cut keeps.
 type Choice = Box<dyn Fn(&str, usize) -> Cut>;
 
-enum Step {
-    Commit { durable: bool },
-    Flush,
-    Checkpoint,
-}
-
-const STEPS: &[Step] = &[
-    Step::Commit { durable: false },
-    Step::Commit { durable: true },
-    Step::Commit { durable: false },
-    Step::Commit { durable: false },
-    Step::Checkpoint,
-    Step::Commit { durable: false },
-    Step::Flush,
-    Step::Commit { durable: false },
-    Step::Checkpoint,
-    Step::Commit { durable: true },
-    Step::Checkpoint,
-    Step::Commit { durable: false },
-    Step::Checkpoint,
-    Step::Commit { durable: false },
-    Step::Checkpoint,
-    Step::Commit { durable: false },
-];
-
-/// After each step: the operations journaled, the commits made, and the commits fenced.
+/// After each step: the operations journaled, the states made, and the states fenced.
 struct Mark {
     operations: usize,
-    commits: usize,
+    made: usize,
     fenced: usize,
 }
 
-fn batch(commit: usize, model: &mut Model) -> Batch {
-    let mut batch = Batch::new();
-    if commit % 3 == 2 {
-        let (lower, upper) = (
-            format!("k{:03}", commit * 11 % 60),
-            format!("k{:03}", commit * 11 % 60 + 30),
-        );
-        model.retain(|key, _| {
-            key.as_slice() < lower.as_bytes() || key.as_slice() >= upper.as_bytes()
-        });
-        batch.delete_range(lower.into_bytes(), upper.into_bytes());
-    }
-    for index in 0..40usize {
-        let key = format!("k{:03}", (index * 7 + commit * 13) % 97).into_bytes();
-        if (index + commit).is_multiple_of(6) {
-            batch.delete(key.clone());
-            model.remove(&key);
-        } else {
-            let value = format!("c{commit}i{index}")
-                .repeat(1 + index % 5)
-                .into_bytes();
-            batch.write(key.clone(), value.clone());
-            model.insert(key, value);
+/// A drawn history run to its end: its journal, every state it made, and its marks.
+struct Run {
+    io: Arc<MemoryIo>,
+    options: Options,
+    pooled: bool,
+    states: Vec<Model>,
+    marks: Vec<Mark>,
+}
+
+impl Run {
+    fn draw(tc: &TestCase) -> Self {
+        let history = History::draw(tc, 4, 16, false);
+        let io = Arc::new(MemoryIo::new());
+        let pooled = matches!(history.files, Files::Pool);
+        let options = history.options;
+        let open = || Engine::open_with(files(&io, pooled), "store", options).expect("open");
+        let mut engine = Arc::new(open());
+        let mut model = Model::new();
+        let mut states = vec![model.clone()];
+        let mut marks = vec![Mark {
+            operations: io.operations(),
+            made: 0,
+            fenced: 0,
+        }];
+        for step in &history.steps {
+            step.apply(&mut model);
+            engine = support::run(engine, step, &open);
+            if step.changes() {
+                states.push(model.clone());
+            }
+            let made = states.len() - 1;
+            let fenced = if step.fences() {
+                made
+            } else {
+                marks.last().map_or(0, |mark| mark.fenced)
+            };
+            marks.push(Mark {
+                operations: io.operations(),
+                made,
+                fenced,
+            });
+        }
+        Self {
+            io,
+            options,
+            pooled,
+            states,
+            marks,
         }
     }
-    batch
-}
 
-fn content(engine: &Engine) -> Model {
-    engine
-        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
-        .expect("scan")
-        .into_iter()
-        .collect()
-}
-
-/// The engine's files: the memory files themselves, or a pool of twelve over them, as the browser
-/// keeps its OPFS handles.
-fn files(memory: &Arc<MemoryIo>, pooled: bool) -> Arc<dyn Io> {
-    if !pooled {
-        return Arc::clone(memory) as _;
+    /// The states fenced once `at` operations are journaled, and the most made by then.
+    fn window(&self, at: usize) -> (usize, usize) {
+        let fenced = self
+            .marks
+            .iter()
+            .filter(|mark| mark.operations <= at)
+            .map(|mark| mark.fenced)
+            .max()
+            .unwrap_or(0);
+        let made = self
+            .marks
+            .iter()
+            .find(|mark| mark.operations >= at)
+            .map_or(self.states.len() - 1, |mark| mark.made);
+        (fenced, made)
     }
-    let slots = (0..12)
-        .map(|slot| memory.open(&format!("pool-{slot}")).expect("slot"))
-        .collect();
-    Arc::new(PoolIo::open(slots).expect("pool"))
-}
 
-fn run(pooled: bool) -> (Arc<MemoryIo>, Vec<Model>, Vec<Mark>) {
-    let io = Arc::new(MemoryIo::new());
-    let engine = Engine::open(files(&io, pooled), "store").expect("open");
-    let mut model = Model::new();
-    let mut states = vec![model.clone()];
-    let mut marks = vec![Mark {
-        operations: io.operations(),
-        commits: 0,
-        fenced: 0,
-    }];
-    for step in STEPS {
-        let commits = states.len() - 1;
-        let fenced = match step {
-            Step::Commit { durable } => {
-                engine
-                    .commit(batch(commits, &mut model), *durable)
-                    .expect("commit");
-                states.push(model.clone());
-                if *durable {
-                    commits + 1
-                } else {
-                    marks.last().map_or(0, |mark| mark.fenced)
-                }
-            }
-            Step::Flush => {
-                engine.flush().expect("flush");
-                commits
-            }
-            Step::Checkpoint => {
-                engine.checkpoint().expect("checkpoint");
-                commits
-            }
-        };
-        marks.push(Mark {
-            operations: io.operations(),
-            commits: states.len() - 1,
-            fenced,
-        });
+    fn reopen(&self, image: &Arc<MemoryIo>, what: &str) -> Engine {
+        Engine::open_with(files(image, self.pooled), "store", self.options)
+            .unwrap_or_else(|error| panic!("reopen {what}: {error}"))
     }
-    (io, states, marks)
+
+    /// The image holds a prefix of the states no shorter than `fenced`, and accepts more work.
+    fn check(&self, image: &Arc<MemoryIo>, fenced: usize, made: usize, what: &str) {
+        let engine = self.reopen(image, what);
+        let found = content(&engine);
+        let prefix = self.states[..=made]
+            .iter()
+            .rposition(|state| *state == found)
+            .unwrap_or_else(|| panic!("{what}: the image is no prefix of the history"));
+        assert!(
+            prefix >= fenced,
+            "{what}: the image holds {prefix} states, {fenced} were fenced"
+        );
+        let mut later = Batch::new();
+        later.write(b"later".to_vec(), b"work".to_vec());
+        engine.commit(later, true).expect("later commit");
+        engine.checkpoint().expect("later checkpoint");
+        drop(engine);
+        let again = self.reopen(image, what);
+        assert_eq!(again.read(b"later").expect("read"), Some(b"work".to_vec()));
+    }
 }
 
 fn cuts(pending: &BTreeMap<String, usize>) -> Vec<Choice> {
@@ -159,109 +143,67 @@ fn cuts(pending: &BTreeMap<String, usize>) -> Vec<Choice> {
 }
 
 #[test]
-fn every_cut_after_every_operation_reopens_to_a_fenced_prefix_that_accepts_more_work() {
-    sweep(false);
-}
-
-#[test]
-fn every_cut_of_the_file_pool_reopens_to_a_fenced_prefix_that_accepts_more_work() {
-    sweep(true);
-}
-
-fn sweep(pooled: bool) {
-    let (io, states, marks) = run(pooled);
-    let mut images = 0;
-    for at in 0..=io.operations() {
-        let fenced = marks
-            .iter()
-            .filter(|mark| mark.operations <= at)
-            .map(|mark| mark.fenced)
-            .max()
-            .unwrap_or(0);
-        let made = marks
-            .iter()
-            .find(|mark| mark.operations >= at)
-            .map_or(states.len() - 1, |mark| mark.commits);
-        for cut in cuts(&io.pending(at)) {
-            let image = Arc::new(io.image(at, cut.as_ref()));
-            images += 1;
-            let engine = Engine::open(files(&image, pooled), "store")
-                .unwrap_or_else(|error| panic!("reopen after {at} operations: {error}"));
-            let found = content(&engine);
-            let prefix = states[..=made]
-                .iter()
-                .rposition(|state| *state == found)
-                .unwrap_or_else(|| panic!("after {at} operations the image is no commit prefix"));
-            assert!(
-                prefix >= fenced,
-                "after {at} operations the image holds {prefix} commits, {fenced} were fenced"
-            );
-            let mut later = Batch::new();
-            later.write(b"later".to_vec(), b"work".to_vec());
-            engine.commit(later, true).expect("later commit");
-            engine.checkpoint().expect("later checkpoint");
-            let again = Engine::open(files(&image, pooled), "store").expect("reopen after work");
-            assert_eq!(again.read(b"later").expect("read"), Some(b"work".to_vec()));
+fn every_cut_after_every_operation_of_a_drawn_history_reopens_to_a_fenced_prefix() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let run = Run::draw(&tc);
+        for at in 0..=run.io.operations() {
+            let (fenced, made) = run.window(at);
+            for cut in cuts(&run.io.pending(at)) {
+                let image = Arc::new(run.io.image(at, cut.as_ref()));
+                run.check(&image, fenced, made, &format!("after {at} operations"));
+            }
         }
-    }
-    assert!(
-        images > 2 * io.operations(),
-        "the sweep reopened only {images} images over {} operations",
-        io.operations()
-    );
+    })
+    .settings(settings(120))
+    .run();
 }
 
 /// Storage that loses recent synced writes in any order, as Safari and Firefox on macOS can
 /// (`fsync` there neither empties the drive cache nor orders writes): after every operation, the
 /// last `lost` syncs never reached storage, and each file keeps any subset of what they would
 /// have made durable, whatever later syncs kept. Fence cannot hold; every image reopens to a
-/// prefix of the commits, each whole, and accepts more work.
+/// prefix of the history, each state whole, and accepts more work.
 ///
 /// Storage that loses whole flushes in order (Chrome on macOS, whose `F_BARRIERFSYNC` orders
-/// writes without emptying the drive cache) leaves exactly the images the sweep above takes at an
-/// earlier sync, so that sweep certifies it.
-fn sweep_lost(pooled: bool, lost: usize) {
-    let (io, states, marks) = run(pooled);
-    let mut images = 0;
-    for at in 0..=io.operations() {
-        let syncs = io.syncs(at);
-        if syncs < lost {
-            continue;
-        }
-        let made = marks
-            .iter()
-            .find(|mark| mark.operations >= at)
-            .map_or(states.len() - 1, |mark| mark.commits);
-        for cut in Cut::families(8) {
-            let image = Arc::new(io.image_before(at, syncs - lost, |_, _| cut));
-            images += 1;
-            let engine = Engine::open(files(&image, pooled), "store").unwrap_or_else(|error| {
-                panic!("reopen after {at} operations losing {lost} flushes: {error}")
-            });
-            let found = content(&engine);
-            assert!(
-                states[..=made].contains(&found),
-                "after {at} operations losing {lost} flushes the image is no commit prefix"
-            );
-            let mut later = Batch::new();
-            later.write(b"later".to_vec(), b"work".to_vec());
-            engine.commit(later, true).expect("later commit");
-            engine.checkpoint().expect("later checkpoint");
-        }
-    }
-    assert!(
-        images > io.operations(),
-        "the sweep reopened only {images} images"
-    );
-}
-
+/// writes without emptying the drive cache) leaves exactly the images the law above takes at an
+/// earlier sync, so that law certifies it.
 #[test]
 #[ignore = "red until a manifest's predecessor files outlive it, so a lost segment falls back"]
-fn every_image_that_loses_recent_synced_writes_in_any_order_reopens_to_a_commit_prefix() {
-    for lost in 1..=2 {
-        sweep_lost(false, lost);
-        sweep_lost(true, lost);
+fn every_image_that_loses_recent_synced_writes_in_any_order_reopens_to_a_prefix() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let run = Run::draw(&tc);
+        for lost in 1..=2 {
+            for at in 0..=run.io.operations() {
+                let syncs = run.io.syncs(at);
+                if syncs < lost {
+                    continue;
+                }
+                let (_, made) = run.window(at);
+                for cut in Cut::families(8) {
+                    let image = Arc::new(run.io.image_before(at, syncs - lost, |_, _| cut));
+                    run.check(
+                        &image,
+                        0,
+                        made,
+                        &format!("after {at} operations losing {lost} flushes"),
+                    );
+                }
+            }
+        }
+    })
+    .settings(settings(24))
+    .run();
+}
+
+fn batch(commit: usize, model: &mut Model) -> Batch {
+    let mut batch = Batch::new();
+    for index in 0..40usize {
+        let key = format!("k{:03}", (index * 7 + commit * 13) % 97).into_bytes();
+        let value = format!("c{commit}i{index}").into_bytes();
+        batch.write(key.clone(), value.clone());
+        model.insert(key, value);
     }
+    batch
 }
 
 #[test]

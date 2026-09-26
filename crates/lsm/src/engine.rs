@@ -393,6 +393,18 @@ impl Engine {
         Ok(out)
     }
 
+    /// Whether no key lies within the bounds, which `BTreeMap::range` refuses by panicking.
+    fn crossed(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> bool {
+        match (lower, upper) {
+            (Bound::Included(low), Bound::Included(high)) => low > high,
+            (
+                Bound::Included(low) | Bound::Excluded(low),
+                Bound::Included(high) | Bound::Excluded(high),
+            ) => low >= high,
+            _ => false,
+        }
+    }
+
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, each borrowed
     /// from where the engine keeps it, so a caller copies only what it keeps.
     pub(crate) fn visit_over(
@@ -405,6 +417,9 @@ impl Engine {
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
         let state = self.state()?;
+        if Self::crossed(lower, upper) {
+            return Ok(());
+        }
         let descending = order == Order::Desc;
         let mut sources = vec![
             Self::ordered(&overlay.points, lower, upper, descending),

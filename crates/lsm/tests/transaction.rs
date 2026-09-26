@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Engine, MemoryIo, Order};
-use proptest::prelude::*;
+use hegel::generators as gs;
+use hegel::{tuples, TestCase};
+use lsm::{Engine, MemoryIo, Order, Transaction};
+
+mod support;
 
 #[derive(Clone, Debug)]
 enum Step {
@@ -19,15 +22,17 @@ enum Step {
     Checkpoint,
 }
 
-fn step() -> impl Strategy<Value = Step> {
-    prop_oneof![
-        6 => (0u8..40, any::<u8>()).prop_map(|(key, value)| Step::Write(key, value)),
-        3 => (0u8..40).prop_map(Step::Delete),
-        1 => (0u8..40, 0u8..40).prop_map(|(lower, upper)| Step::DeleteRange(lower, upper)),
-        2 => Just(Step::Commit),
-        1 => Just(Step::Abandon),
-        1 => Just(Step::Checkpoint),
-    ]
+impl Step {
+    fn decode((kind, a, b): (u8, u8, u8)) -> Self {
+        match kind % 14 {
+            0..=5 => Self::Write(a % 40, b),
+            6..=8 => Self::Delete(a % 40),
+            9 => Self::DeleteRange(a % 40, b % 40),
+            10 | 11 => Self::Commit,
+            12 => Self::Abandon,
+            _ => Self::Checkpoint,
+        }
+    }
 }
 
 fn key(index: u8) -> Vec<u8> {
@@ -41,11 +46,66 @@ fn rows(model: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-proptest! {
-    #[test]
-    fn a_transaction_reads_its_writes_and_commits_or_abandons_them_whole(
-        steps in prop::collection::vec(step(), 1..120)
-    ) {
+/// Every read path of `transaction` answers `staged`.
+fn agree(transaction: &Transaction, staged: &BTreeMap<Vec<u8>, Vec<u8>>) {
+    for index in 0..40 {
+        assert_eq!(
+            transaction.read(&key(index)).expect("read"),
+            staged.get(&key(index)).cloned()
+        );
+    }
+    for batch in [
+        (0..40).collect::<Vec<u8>>(),
+        (0..40).step_by(11).collect(),
+        (0..40).rev().collect(),
+        vec![3, 3, 30, 2, 39],
+    ] {
+        let keys: Vec<Vec<u8>> = batch.iter().map(|index| key(*index)).collect();
+        let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+        let mut read = vec![None; keys.len()];
+        transaction
+            .read_many(&borrowed, &mut |at, value| read[at] = Some(value.to_vec()))
+            .expect("read many");
+        let expected: Vec<_> = keys.iter().map(|held| staged.get(held).cloned()).collect();
+        assert_eq!(read, expected);
+    }
+    let all = transaction
+        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+        .expect("scan");
+    assert_eq!(all, rows(staged));
+    let tail = transaction
+        .scan(
+            Bound::Included(key(10).as_slice()),
+            Bound::Excluded(key(30).as_slice()),
+            Order::Desc,
+            5,
+        )
+        .expect("bounded scan");
+    let expected: Vec<_> = staged
+        .range(key(10)..key(30))
+        .rev()
+        .take(5)
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    assert_eq!(tail, expected);
+}
+
+#[test]
+fn a_transaction_reads_its_writes_and_commits_or_abandons_them_whole() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let steps: Vec<Step> = tc
+            .draw(
+                gs::vecs(tuples!(
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                ))
+                .min_size(16)
+                .max_size(120),
+            )
+            .into_iter()
+            .map(Step::decode)
+            .collect();
         let io = Arc::new(MemoryIo::new());
         let engine = Arc::new(Engine::open(Arc::clone(&io) as _, "store").expect("open"));
         let mut committed = BTreeMap::new();
@@ -82,45 +142,18 @@ proptest! {
                     transaction = engine.transaction();
                 }
             }
-            for index in 0..40 {
-                prop_assert_eq!(transaction.read(&key(index)).expect("read"), staged.get(&key(index)).cloned());
-            }
-            for batch in [
-                (0..40).collect::<Vec<u8>>(),
-                (0..40).step_by(11).collect(),
-                (0..40).rev().collect(),
-                vec![3, 3, 30, 2, 39],
-            ] {
-                let keys: Vec<Vec<u8>> = batch.iter().map(|index| key(*index)).collect();
-                let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
-                let mut read = vec![None; keys.len()];
-                transaction
-                    .read_many(&borrowed, &mut |at, value| read[at] = Some(value.to_vec()))
-                    .expect("read many");
-                let expected: Vec<_> = keys.iter().map(|held| staged.get(held).cloned()).collect();
-                prop_assert_eq!(read, expected);
-            }
-            let all = transaction
-                .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
-                .expect("scan");
-            prop_assert_eq!(all, rows(&staged));
-            let tail = transaction
-                .scan(Bound::Included(key(10).as_slice()), Bound::Excluded(key(30).as_slice()), Order::Desc, 5)
-                .expect("bounded scan");
-            let expected: Vec<_> = staged
-                .range(key(10)..key(30))
-                .rev()
-                .take(5)
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            prop_assert_eq!(tail, expected);
+            agree(&transaction, &staged);
         }
         drop(transaction);
         engine.close().expect("close");
         let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
-        prop_assert_eq!(
-            reopened.scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX).expect("scan"),
+        assert_eq!(
+            reopened
+                .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+                .expect("scan"),
             rows(&committed)
         );
-    }
+    })
+    .settings(support::settings(1_000))
+    .run();
 }

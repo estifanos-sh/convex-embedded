@@ -1,13 +1,12 @@
 //! The engine's bounds: the log folds once its backlog passes 8 MiB and not before, decoded blocks
 //! stay cached within 32 MiB, segments of one size merge so their count grows with the log of the
-//! store, a deletion
-//! or a range deletion survives every merge that does not reach the oldest segment, `close` fences, and a failed sync
-//! inside a fold ends the engine.
+//! store, and a failed sync inside a fold ends the engine. What reads answer across merges, and
+//! what `close` fences, are the laws of `engine.rs` and `power.rs`.
 
 use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Batch, Cut, Engine, Error, Io, MemoryIo, Order};
+use lsm::{Batch, Engine, Error, Io, MemoryIo, Order};
 
 const MIB: usize = 1024 * 1024;
 
@@ -168,85 +167,6 @@ fn checkpoints_that_shrink_a_little_each_time_merge_so_segments_stay_few() {
 }
 
 #[test]
-fn a_deletion_survives_a_merge_that_does_not_reach_the_oldest_segment() {
-    let io = Arc::new(MemoryIo::new());
-    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
-    write(&engine, 0, 2_000, 1024);
-    engine.checkpoint().expect("oldest segment");
-    let mut deletion = Batch::new();
-    deletion.delete(b"k00000007".to_vec());
-    engine.commit(deletion, false).expect("delete");
-    engine.checkpoint().expect("small segment");
-    for round in 0..3 {
-        let mut batch = Batch::new();
-        batch.write(format!("small{round}").into_bytes(), vec![1]);
-        engine.commit(batch, false).expect("commit");
-        engine.checkpoint().expect("small segment");
-    }
-    assert!(
-        (2..5).contains(&segments(&io)),
-        "the deletion's segment did not merge apart from the oldest: {} segments",
-        segments(&io)
-    );
-    assert_eq!(engine.read(b"k00000007").expect("read"), None);
-    engine.close().expect("close");
-    let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
-    assert_eq!(reopened.read(b"k00000007").expect("read"), None);
-}
-
-#[test]
-fn a_range_deletion_survives_a_merge_that_does_not_reach_the_oldest_segment() {
-    let io = Arc::new(MemoryIo::new());
-    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
-    write(&engine, 0, 2_000, 1024);
-    engine.checkpoint().expect("oldest segment");
-    let mut deletion = Batch::new();
-    deletion.delete_range(b"k00000100".to_vec(), b"k00000200".to_vec());
-    deletion.write(b"k00000150".to_vec(), b"after".to_vec());
-    engine.commit(deletion, false).expect("delete range");
-    engine.checkpoint().expect("small segment");
-    for round in 0..3 {
-        let mut batch = Batch::new();
-        batch.write(format!("small{round}").into_bytes(), vec![1]);
-        engine.commit(batch, false).expect("commit");
-        engine.checkpoint().expect("small segment");
-    }
-    assert!(
-        (2..5).contains(&segments(&io)),
-        "the range's segment did not merge apart from the oldest: {} segments",
-        segments(&io)
-    );
-    let inside = |engine: &Engine| {
-        engine
-            .scan(
-                Bound::Included(b"k00000090".as_slice()),
-                Bound::Excluded(b"k00000210".as_slice()),
-                Order::Asc,
-                usize::MAX,
-            )
-            .expect("scan")
-            .into_iter()
-            .map(|(key, _)| String::from_utf8(key).expect("key"))
-            .collect::<Vec<_>>()
-    };
-    let expected: Vec<String> = (90..100)
-        .chain([150])
-        .chain(200..210)
-        .map(|index| format!("k{index:08}"))
-        .collect();
-    assert_eq!(inside(&engine), expected);
-    assert_eq!(engine.read(b"k00000100").expect("read"), None);
-    engine.close().expect("close");
-    let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
-    assert_eq!(inside(&reopened), expected);
-    assert_eq!(reopened.read(b"k00000199").expect("read"), None);
-    assert_eq!(
-        reopened.read(b"k00000150").expect("read"),
-        Some(b"after".to_vec())
-    );
-}
-
-#[test]
 fn a_merge_reaching_the_oldest_segment_drops_a_range_and_what_it_covered() {
     let later = |engine: &Engine| {
         for index in 0..150u32 {
@@ -279,23 +199,6 @@ fn a_merge_reaching_the_oldest_segment_drops_a_range_and_what_it_covered() {
             .expect("scan")
             .len(),
         150
-    );
-}
-
-#[test]
-fn close_fences_every_commit() {
-    let io = Arc::new(MemoryIo::new());
-    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
-    write(&engine, 0, 3, 16);
-    engine.close().expect("close");
-    let image = Arc::new(io.image(io.operations(), |_, _| Cut::None));
-    let reopened = Engine::open(image as _, "store").expect("reopen");
-    assert_eq!(
-        reopened
-            .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
-            .expect("scan")
-            .len(),
-        3
     );
 }
 
