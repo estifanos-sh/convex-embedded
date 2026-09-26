@@ -54,9 +54,10 @@ fn the_log_folds_once_its_backlog_passes_eight_mebibytes_and_not_before() {
 fn a_log_of_exactly_eight_mebibytes_does_not_fold() {
     let io = Arc::new(MemoryIo::new());
     let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
-    // Each frame is its 16-byte header, a 1-byte kind, two 4-byte lengths, the 9-byte key and the
-    // value, so eight of them end the log at exactly 8 MiB.
-    write(&engine, 0, 8, MIB - 34);
+    // Each frame is its 16-byte header, a 1-byte kind, the key's 1-byte length varint, the 9-byte
+    // key, the value's 3-byte length varint and the value, so eight of them end the log at exactly
+    // 8 MiB.
+    write(&engine, 0, 8, MIB - 30);
     assert_eq!(engine.backlog().expect("backlog"), (8 * MIB) as u64);
     assert_eq!(segments(&io), 0, "a log at its backlog bound folded");
 }

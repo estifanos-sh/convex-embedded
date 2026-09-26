@@ -1,6 +1,6 @@
 //! The log frame: `[payload length u32][crc32c u32][sequence u64][payload]`, the checksum covering
-//! the sequence and the payload. A payload is its operations, each `[kind u8][key length u32][key]`
-//! and, for a write, `[value length u32][value]`.
+//! the sequence and the payload. A payload is its operations, each `[kind u8][key length varint]
+//! [key]` and, for a write, `[value length varint][value]`.
 
 use crate::Error;
 
@@ -45,23 +45,64 @@ pub(crate) struct Place {
 pub(crate) fn places(ops: &[Op]) -> impl Iterator<Item = Option<(usize, u32)>> + '_ {
     let mut at = HEADER;
     ops.iter().map(move |op| {
-        at += 5;
+        at += 1;
         match op {
             Op::Write(key, value) => {
-                let place = (at + key.len() + 4, length(value.len()));
-                at += key.len() + 4 + value.len();
+                at += width(key.len()) + key.len() + width(value.len());
+                let place = (at, length(value.len()));
+                at += value.len();
                 Some(place)
             }
             Op::Range(lower, upper) => {
-                at += lower.len() + 4 + upper.len();
+                at += width(lower.len()) + lower.len() + width(upper.len()) + upper.len();
                 None
             }
             Op::Delete(key) => {
-                at += key.len();
+                at += width(key.len()) + key.len();
                 None
             }
         }
     })
+}
+
+/// The bytes a varint of `value` takes.
+fn width(value: usize) -> usize {
+    (usize::BITS - (value | 1).leading_zeros()).div_ceil(7) as usize
+}
+
+pub(crate) fn varint(out: &mut Vec<u8>, mut value: usize) {
+    loop {
+        let low = value.to_le_bytes()[0] & 0x7f;
+        value >>= 7;
+        if value == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+/// A `[length varint][bytes]` field and what follows it.
+fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let short = || Error::corrupt("log frame", "truncated field");
+    let mut size = 0usize;
+    let mut at = 0;
+    loop {
+        let byte = *bytes.get(at).ok_or_else(short)?;
+        size |= usize::from(byte & 0x7f)
+            .checked_shl(u32::try_from(at * 7).map_err(|_| short())?)
+            .ok_or_else(short)?;
+        at += 1;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        if at >= 10 {
+            return Err(short());
+        }
+    }
+    let end = at.checked_add(size).ok_or_else(short)?;
+    let field = bytes.get(at..end).ok_or_else(short)?;
+    Ok((field, &bytes[end..]))
 }
 
 /// Entries in key order, from one place the engine keeps them.
@@ -71,8 +112,10 @@ pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
     let size = ops
         .iter()
         .map(|op| match op {
-            Op::Write(key, value) | Op::Range(key, value) => 9 + key.len() + value.len(),
-            Op::Delete(key) => 5 + key.len(),
+            Op::Write(key, value) | Op::Range(key, value) => {
+                1 + width(key.len()) + key.len() + width(value.len()) + value.len()
+            }
+            Op::Delete(key) => 1 + width(key.len()) + key.len(),
         })
         .sum::<usize>();
     let mut out = Vec::with_capacity(HEADER + size);
@@ -86,10 +129,10 @@ pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
             Op::Range(lower, upper) => (RANGE, lower, Some(upper)),
         };
         out.push(kind);
-        out.extend_from_slice(&length(key.len()).to_le_bytes());
+        varint(&mut out, key.len());
         out.extend_from_slice(key);
         if let Some(second) = second {
-            out.extend_from_slice(&length(second.len()).to_le_bytes());
+            varint(&mut out, second.len());
             out.extend_from_slice(second);
         }
     }
@@ -117,10 +160,10 @@ pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Op>, usize)> {
 fn ops(mut payload: &[u8]) -> Result<Vec<Op>, Error> {
     let mut out = Vec::new();
     while let Some((&kind, rest)) = payload.split_first() {
-        let (key, rest) = take(rest)?;
+        let (key, rest) = field(rest)?;
         let (op, rest) = match kind {
             WRITE | RANGE => {
-                let (second, rest) = take(rest)?;
+                let (second, rest) = field(rest)?;
                 let op = if kind == WRITE {
                     Op::Write(key.to_vec(), second.to_vec())
                 } else {

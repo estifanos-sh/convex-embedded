@@ -1,5 +1,8 @@
 //! An immutable sorted run. Blocks of entries, each `[length u32][crc32c u32][entries]` with an
-//! entry `[key length u32][key][present u8]` and, when present, `[value length u32][value]`; then
+//! entry `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
+//! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
+//! so keys that share a table, partition and index prefix store it once per block; the value
+//! varint is 0 for a deletion and the value's length plus one otherwise. Then
 //! an index of every block's first key and place, followed by the segment's range deletions
 //! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each, and a Bloom filter
 //! over every key it holds `[length u32][bits]`; then a footer
@@ -10,7 +13,7 @@ use std::sync::Arc;
 
 use crate::cache::Cache;
 use crate::filter::{self, Filter};
-use crate::frame::{length, take, Entry, Source};
+use crate::frame::{length, take, varint, Entry, Source};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 
@@ -23,7 +26,7 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
 const FOOTER: usize = 20;
-const MAGIC: u32 = 0x4c53_4d31;
+const MAGIC: u32 = 0x4c53_4d32;
 
 /// A key a segment holds: its value, or its deletion.
 pub(crate) enum Hit {
@@ -54,6 +57,8 @@ pub(crate) struct Builder {
     index: Vec<Place>,
     block: Vec<u8>,
     first: Option<Vec<u8>>,
+    /// The key pushed last into the open block, which the next one shares its prefix with.
+    last: Vec<u8>,
     hashes: Vec<u64>,
     /// Bytes written when the file last synced.
     synced: u64,
@@ -84,6 +89,7 @@ impl Builder {
             index: Vec::new(),
             block: Vec::with_capacity(BLOCK + 1024),
             first: None,
+            last: Vec::new(),
             hashes: Vec::new(),
             synced: 0,
             tail: None,
@@ -101,17 +107,26 @@ impl Builder {
             self.first = Some(key.to_vec());
         }
         let before = self.block.len();
-        self.block
-            .extend_from_slice(&length(key.len()).to_le_bytes());
-        self.block.extend_from_slice(key);
+        let shared = if before == 0 {
+            0
+        } else {
+            self.last
+                .iter()
+                .zip(key)
+                .take_while(|(held, new)| held == new)
+                .count()
+        };
+        varint(&mut self.block, shared);
+        varint(&mut self.block, key.len() - shared);
+        self.block.extend_from_slice(&key[shared..]);
+        self.last.clear();
+        self.last.extend_from_slice(key);
         match value {
             Some(value) => {
-                self.block.push(1);
-                self.block
-                    .extend_from_slice(&length(value.len()).to_le_bytes());
+                varint(&mut self.block, value.len() + 1);
                 self.block.extend_from_slice(value);
             }
-            None => self.block.push(0),
+            None => varint(&mut self.block, 0),
         }
         let added = self.block.len() - before;
         if self.block.len() >= BLOCK {
@@ -227,16 +242,32 @@ impl Builder {
     }
 }
 
-/// One block's bytes and where each entry's key and value sit in them.
+/// One block's bytes, its keys rebuilt from their shared prefixes, and where each entry's key
+/// and value sit.
 pub(crate) struct Block {
     bytes: Vec<u8>,
+    keys: Vec<u8>,
     slots: Vec<Slot>,
 }
 
 struct Slot {
+    /// The key's place in `keys`.
     key: (u32, u32),
-    /// `None` for a deletion.
+    /// The value's place in `bytes`; `None` for a deletion.
     value: Option<(u32, u32)>,
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0usize;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= usize::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
 }
 
 impl Block {
@@ -251,31 +282,47 @@ impl Block {
         let size = word(0)? as usize;
         let crc = word(4)?;
         let end = 8usize.checked_add(size).ok_or_else(|| corrupt("size"))?;
-        if crc32c::crc32c(bytes.get(8..end).ok_or_else(|| corrupt("truncated"))?) != crc {
+        let body = bytes.get(..end).ok_or_else(|| corrupt("truncated"))?;
+        if crc32c::crc32c(&body[8..]) != crc {
             return Err(corrupt("checksum"));
         }
         let mut slots = Vec::new();
+        let mut keys = Vec::with_capacity(size);
+        let mut previous = (0usize, 0usize);
         let mut at = 8;
         while at < end {
-            let key_length = word(at)?;
-            let key = (length(at + 4), key_length);
-            at += 4 + key_length as usize;
-            let present = *bytes.get(at).ok_or_else(|| corrupt("entry"))?;
-            at += 1;
-            let value = if present == 1 {
-                let value_length = word(at)?;
-                let value = (length(at + 4), value_length);
-                at += 4 + value_length as usize;
-                Some(value)
-            } else {
-                None
+            let shared = read_varint(body, &mut at).ok_or_else(|| corrupt("entry"))?;
+            let suffix = read_varint(body, &mut at).ok_or_else(|| corrupt("entry"))?;
+            if shared > previous.1 {
+                return Err(corrupt("a prefix longer than the key before it"));
+            }
+            let start = keys.len();
+            keys.extend_from_within(previous.0..previous.0 + shared);
+            let tail = body
+                .get(at..at.checked_add(suffix).ok_or_else(|| corrupt("entry"))?)
+                .ok_or_else(|| corrupt("entry"))?;
+            keys.extend_from_slice(tail);
+            at += suffix;
+            previous = (start, shared + suffix);
+            let value = match read_varint(body, &mut at).ok_or_else(|| corrupt("entry"))? {
+                0 => None,
+                present => {
+                    let value = (length(at), length(present - 1));
+                    at = at
+                        .checked_add(present - 1)
+                        .ok_or_else(|| corrupt("entry"))?;
+                    Some(value)
+                }
             };
-            slots.push(Slot { key, value });
+            slots.push(Slot {
+                key: (length(start), length(shared + suffix)),
+                value,
+            });
         }
         if at != end {
             return Err(corrupt("entry overruns the block"));
         }
-        Ok(Self { bytes, slots })
+        Ok(Self { bytes, keys, slots })
     }
 
     fn len(&self) -> usize {
@@ -284,12 +331,12 @@ impl Block {
 
     /// The bytes a decoded block holds, as the cache counts them.
     pub(crate) fn size(&self) -> usize {
-        self.bytes.len() + self.slots.len() * std::mem::size_of::<Slot>()
+        self.bytes.len() + self.keys.len() + self.slots.len() * std::mem::size_of::<Slot>()
     }
 
     fn key(&self, at: usize) -> &[u8] {
         let (start, size) = self.slots[at].key;
-        &self.bytes[start as usize..(start + size) as usize]
+        &self.keys[start as usize..(start + size) as usize]
     }
 
     fn value(&self, at: usize) -> Option<&[u8]> {
