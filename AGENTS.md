@@ -250,7 +250,10 @@ rejects.
   A projection that crosses one anyway (a device's pending groups merged with pulled ones, or a
   hosted field whose slot rows a restore or visibility group ended) reads and stages as
   `limitExceeded`, never as an untyped error. A paged field is never projected into
-  its row, so it has no projection bound; its reads are paged.
+  its row, so it has no projection bound; its reads are paged. A row is one Convex document and
+  holds the same bounds whole (its fields, every inline projection among them, by the same
+  `fits`): a device write or a hosted replicated mutation whose row would cross one is
+  `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
 
 ### Admission laws
 

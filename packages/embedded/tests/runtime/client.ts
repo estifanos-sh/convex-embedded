@@ -5,7 +5,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
-import { v, type Value } from "convex/values";
+import { ConvexError, v, type Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
@@ -606,7 +606,12 @@ describe("current embedded client", () => {
       await client.open();
       await expect(
         client.mutation(createPagedPair, { first: "kept?", second: "x".repeat(1024 * 1024) }),
-      ).rejects.toThrow(/maximum size/);
+      ).rejects.toSatisfy(
+        (error) =>
+          error instanceof ConvexError &&
+          error.data.code === "EMBEDDED_INADMISSIBLE" &&
+          error.data.refusal === "limitExceeded",
+      );
       await expect(client.query(listPagedDocuments, {})).resolves.toEqual([]);
       await client.mutation(createPagedPair, { first: "a", second: "b" });
       await expect(client.query(listPagedDocuments, {})).resolves.toHaveLength(2);

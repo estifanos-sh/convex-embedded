@@ -50,7 +50,10 @@ import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { afterImages } from "../../src/runtime/push-envelope";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
-import { MAX_PROJECTION_BYTES } from "../../src/merge/limits";
+import { MAX_PROJECTION_BYTES, fits } from "../../src/merge/limits";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { settings } from "../testkit/merge/history";
 import { bytesHash } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { embedded } from "../testkit/schema";
@@ -1691,6 +1694,52 @@ describe("runtime", () => {
       const tagged = (await r.query("docs:get", { id })) as { tags: string[] };
       expect(tagged.tags).toHaveLength(8_192);
       await expect(r.mutation("docs:seedPast", {})).rejects.toSatisfy(limitExceeded);
+    },
+  );
+
+  test(
+    "a row that would cross a Convex document's 1 MiB bound is refused typed and lands nothing",
+    { timeout: 120_000 },
+    async () => {
+      const rowSchema = defineSchema({ notes: defineTable({ body: v.string(), n: v.number() }) });
+      type RowDataModel = DataModelFromSchemaDefinition<typeof rowSchema>;
+      const { mutation: rowMutation, query: rowQuery } = defineFunctions<RowDataModel>().replicated;
+      const notes = {
+        put: rowMutation({
+          args: { size: v.number() },
+          handler: (ctx, args) => ctx.db.insert("notes", { body: "x".repeat(args.size), n: 0 }),
+        }),
+        grow: rowMutation({
+          args: { id: v.id("notes"), size: v.number() },
+          handler: (ctx, args) => ctx.db.patch(args.id, { body: "y".repeat(args.size), n: 1 }),
+        }),
+        swap: rowMutation({
+          args: { id: v.id("notes"), size: v.number() },
+          handler: (ctx, args) => ctx.db.replace(args.id, { body: "z".repeat(args.size), n: 2 }),
+        }),
+        get: rowQuery({ args: { id: v.id("notes") }, handler: (ctx, args) => ctx.db.get(args.id) }),
+      };
+      const { r } = await nativeFixture("rt_row_bound.db", { notes }, embedded(rowSchema).store);
+      const limitExceeded = (error: unknown) =>
+        error instanceof ConvexError &&
+        error.data.code === "EMBEDDED_INADMISSIBLE" &&
+        error.data.refusal === "limitExceeded";
+      const seeded = text(await r.mutation("notes:put", { size: 1 }));
+      await hegel.testAsync(async (tc) => {
+        const size = tc.draw(
+          gs.integers({ minValue: MAX_PROJECTION_BYTES - 64, maxValue: MAX_PROJECTION_BYTES }),
+        );
+        const step = tc.draw(gs.sampledFrom(["notes:put", "notes:grow", "notes:swap"] as const));
+        const lands = fits({ body: "x".repeat(size), n: 0 });
+        const call = r.mutation(step, step === "notes:put" ? { size } : { id: seeded, size });
+        if (lands) {
+          await call;
+          return;
+        }
+        await expect(call).rejects.toSatisfy(limitExceeded);
+        const kept = (await r.query("notes:get", { id: seeded })) as { body: string };
+        expect(kept.body.length).toBeLessThan(size);
+      }, settings(40));
     },
   );
 

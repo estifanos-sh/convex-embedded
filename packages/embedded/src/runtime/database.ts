@@ -610,6 +610,7 @@ export class Writer<DM extends GenericDataModel>
       paged = true;
       assignFieldPath(data, field.field, {});
     }
+    if (!fits(data)) throw inadmissible("limitExceeded");
     const { writes } = this;
     writes.deletes.get(def.name)?.delete(id);
     let docWrites = writes.docWrites.get(def.name);

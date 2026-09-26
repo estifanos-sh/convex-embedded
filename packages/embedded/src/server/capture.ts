@@ -16,6 +16,8 @@ import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/di
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { docField } from "../schema/document";
 import { ProjectedQuery } from "./hosted";
+import { fits } from "../merge/limits";
+import { inadmissible } from "../merge/inadmissible";
 import { Reads } from "./reads";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure, QueryRow } from "./query";
@@ -107,7 +109,9 @@ export class Capture implements HostedWriter {
     assertReplicatedTable(this.installation.tableNames, table);
     this.assertReplicatedWrite(table, value);
     this.assertHostedMergeInsert(table, value);
-    const id = await this.writer().insert(table, this.plainValue(table, value));
+    const plain = this.plainValue(table, value);
+    bounded(plain);
+    const id = await this.writer().insert(table, plain);
     const capabilities = this.pagedCapabilities(table, id);
     if (Object.keys(capabilities).length > 0) await this.writer().patch(table, id, capabilities);
     this.recordInitialMerge(table, id, value);
@@ -128,7 +132,10 @@ export class Capture implements HostedWriter {
     this.assertPlain(table, value);
     this.assertReplicatedWrite(table, value);
     await this.track(table, id, true);
-    await this.writer().patch(table, id, this.plainValue(table, value));
+    const plain = this.plainValue(table, value);
+    const current = await this.row(table, id);
+    bounded({ ...current, ...plain });
+    await this.writer().patch(table, id, plain);
     this.rows.delete(memberKey(table, id));
   }
 
@@ -147,11 +154,9 @@ export class Capture implements HostedWriter {
     const replaced = restore
       ? value
       : this.withPreservedRemoteMerge(table, value, await this.row(table, id));
-    await this.writer().replace(
-      table,
-      id,
-      this.withPagedCapabilities(table, id, this.plainValue(table, replaced)),
-    );
+    const next = this.withPagedCapabilities(table, id, this.plainValue(table, replaced));
+    bounded(next);
+    await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
     if (restore) this.restoreGrants.delete(memberKey(table, id));
   }
@@ -515,6 +520,18 @@ export async function wireChange(
 }
 
 const DELETE_FIELD = Symbol("delete field");
+
+/**
+ * Refuses a row past a Convex document's bounds as `limitExceeded`, measured by `fits` as the
+ * device measures it, before the deployment's own commit would fail it untyped.
+ */
+function bounded(row: Record<string, unknown>): void {
+  const { _id, _creationTime, ...fields } = row;
+  const stored = Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
+  );
+  if (!fits(stored)) throw inadmissible("limitExceeded");
+}
 
 function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
   const parts = path.split(".");
