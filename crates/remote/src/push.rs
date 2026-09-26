@@ -1,11 +1,10 @@
-use convex::Value;
-use convex_sync_types::UdfPath;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use storage::{MergeFieldKind, MergeMaterialization, Order};
 
 use crate::{
     codec::{self, ActorId, Bytes, CommitTs, Index, Present, Seq, Sha256Hex},
+    sync::{UdfPath, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 

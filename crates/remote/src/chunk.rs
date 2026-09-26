@@ -4,9 +4,7 @@
 //! client rejects a raw chunk outright, so the transport joins the sequence and hands the actor the
 //! `Transition` the protocol promises.
 
-use convex_sync_types::ServerMessage as SyncServerMessage;
-
-use crate::{transport::ServerMessage, RemoteError, RemoteResult};
+use crate::{sync::ServerMessage, RemoteError, RemoteResult};
 
 /// Largest raw frame, and largest assembled `Transition`, in bytes.
 const MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -61,8 +59,8 @@ impl TransitionChunkDecoder {
         if raw.len() > MESSAGE_BYTES {
             return Err(RemoteError::protocol(INPUT_LIMIT));
         }
-        match decode_frame(raw)? {
-            SyncServerMessage::TransitionChunk {
+        match ServerMessage::decode(raw)? {
+            ServerMessage::TransitionChunk {
                 chunk,
                 part_number,
                 total_parts,
@@ -114,58 +112,34 @@ impl TransitionChunkDecoder {
         }
         let assembled = pending.parts.concat();
         self.pending = None;
-        match decode_frame(&assembled)? {
-            message @ SyncServerMessage::Transition { .. } => Ok(Some(message)),
+        match ServerMessage::decode(&assembled)? {
+            message @ ServerMessage::Transition { .. } => Ok(Some(message)),
             other => Err(RemoteError::Protocol(format!(
                 "expected Transition after assembling chunks, got {}",
-                frame_name(&other)
+                other.name()
             ))),
         }
     }
 }
 
-/// Parse one text frame into the protocol message it carries.
-fn decode_frame(raw: &str) -> RemoteResult<ServerMessage> {
-    let json: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| RemoteError::Protocol(e.to_string()))?;
-    json.try_into()
-        .map_err(|e: anyhow::Error| RemoteError::Protocol(e.to_string()))
-}
-
-const fn frame_name(message: &ServerMessage) -> &'static str {
-    match message {
-        SyncServerMessage::Transition { .. } => "Transition",
-        SyncServerMessage::TransitionChunk { .. } => "TransitionChunk",
-        SyncServerMessage::MutationResponse { .. } => "MutationResponse",
-        SyncServerMessage::ActionResponse { .. } => "ActionResponse",
-        SyncServerMessage::AuthError { .. } => "AuthError",
-        SyncServerMessage::FatalError { .. } => "FatalError",
-        SyncServerMessage::Ping => "Ping",
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use convex_sync_types::{ServerMessage as SyncServerMessage, StateVersion, Timestamp};
 
     use super::{TransitionChunkDecoder, MESSAGE_BYTES, TOTAL_PARTS};
-    use crate::transport::ServerMessage;
+    use crate::sync::ServerMessage;
 
     /// The exact frame a deployment sends when it does not chunk, so a reassembled sequence can be
     /// compared against it rather than against a hand-written approximation.
     fn transition_frame() -> String {
-        let message: ServerMessage = SyncServerMessage::Transition {
-            start_version: StateVersion::initial(),
-            end_version: StateVersion {
-                query_set: 1,
-                identity: 0,
-                ts: Timestamp::MIN,
-            },
-            modifications: Vec::new(),
-            client_clock_skew: Some(3),
-            server_ts: None,
-        };
-        serde_json::Value::from(message).to_string()
+        serde_json::json!({
+            "type": "Transition",
+            "startVersion": { "querySet": 0, "identity": 0, "ts": "AAAAAAAAAAA=" },
+            "endVersion": { "querySet": 1, "identity": 0, "ts": "AAAAAAAAAAA=" },
+            "modifications": [],
+            "clientClockSkew": 3,
+            "serverTs": null,
+        })
+        .to_string()
     }
 
     fn chunk_frame(chunk: &str, part_number: u32, total_parts: u32, transition_id: &str) -> String {
@@ -208,7 +182,7 @@ mod tests {
         let mut decoder = TransitionChunkDecoder::new();
         assert!(matches!(
             decoder.accept(&frame).unwrap(),
-            Some(SyncServerMessage::Transition { .. })
+            Some(ServerMessage::Transition { .. })
         ));
     }
 

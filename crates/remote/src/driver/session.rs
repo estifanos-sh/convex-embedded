@@ -1,16 +1,9 @@
 //! The Convex sync session: connecting, authenticating, receiving, and one-shot queries and mutations.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+#[cfg(feature = "testkit")]
+use std::sync::{Arc, Mutex};
+use std::{collections::HashMap, time::Duration};
 
-use convex::{
-    base_client::{AuthTokenFetcher, BaseConvexClient, FunctionResult, SubscriberId},
-    AuthenticationToken, Value,
-};
-use convex_sync_types::{SessionId, SessionRequestSeqNumber};
 use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -21,6 +14,10 @@ use crate::{
     protocol,
     push::ReplicaId,
     store::{RemoteClock, RemoteStore},
+    sync::{
+        FunctionResult, ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId,
+        SyncClient, Value,
+    },
     transport::{ConnectRequest, RemoteTransport, TransportEvent},
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
@@ -85,7 +82,7 @@ pub fn parse_identity_response(
 /// The hosted session: the sync client, the socket it speaks over, and the local store its
 /// traffic settles into.
 pub struct Session {
-    pub base: BaseConvexClient,
+    pub base: SyncClient,
     pub transport: Box<dyn RemoteTransport + Send>,
     pub store: Box<dyn RemoteStore + Send>,
     pub clock: Box<dyn RemoteClock + Send>,
@@ -120,7 +117,7 @@ impl Session {
         clock: Box<dyn RemoteClock + Send>,
     ) -> Self {
         Self {
-            base: BaseConvexClient::new(),
+            base: SyncClient::new(),
             transport,
             store,
             clock,
@@ -324,9 +321,7 @@ impl Session {
                     Ok(token) => token,
                     Err(e) => return Err(RemoteError::Auth(e.to_string())),
                 };
-                self.base
-                    .set_auth_fetcher(Some(cached_first_token_fetcher(token, Arc::clone(fetcher))))
-                    .await;
+                self.base.authenticate(token);
             }
         }
         self.auth_configured = true;
@@ -393,10 +388,10 @@ impl Session {
             TransportEvent::ServerMessage(message) => {
                 tick.received = 1;
                 match &message {
-                    convex_sync_types::ServerMessage::Transition { end_version, .. } => {
+                    ServerMessage::Transition { end_version, .. } => {
                         self.results_ts = Some(server_ts_ms(end_version.ts));
                     }
-                    convex_sync_types::ServerMessage::MutationResponse {
+                    ServerMessage::MutationResponse {
                         request_id,
                         ts: Some(ts),
                         ..
@@ -407,14 +402,12 @@ impl Session {
                 }
                 #[cfg(feature = "testkit")]
                 let trace_step = match &message {
-                    convex_sync_types::ServerMessage::MutationResponse { .. } => {
-                        "mutation_response"
-                    }
-                    convex_sync_types::ServerMessage::Transition { .. } => "transition",
+                    ServerMessage::MutationResponse { .. } => "mutation_response",
+                    ServerMessage::Transition { .. } => "transition",
                     _ => "ingress",
                 };
                 match self.base.receive_message(message) {
-                    Ok(Some(_) | None) => {
+                    Ok(()) => {
                         #[cfg(feature = "testkit")]
                         self.trace(trace_step);
                     }
@@ -448,17 +441,19 @@ impl Session {
             }
             return Err(error);
         }
-        if let RemoteAuth::Fetcher(fetcher) = &self.config.auth {
-            let fetcher = Arc::clone(fetcher);
-            let Ok(token) = (fetcher.as_ref())(true).await else {
-                self.connected = false;
-                return Ok(false);
-            };
-            self.base
-                .set_auth_fetcher(Some(reconnect_token_fetcher(token, fetcher)))
-                .await;
-        }
-        self.base.resend_ongoing_queries_mutations().await;
+        // Gating the resend on a fresh token keeps authenticated queries and mutations from
+        // replaying on an unauthenticated connection.
+        let token = match &self.config.auth {
+            RemoteAuth::None => None,
+            RemoteAuth::Fetcher(fetcher) => {
+                let Ok(token) = (fetcher.as_ref())(true).await else {
+                    self.connected = false;
+                    return Ok(false);
+                };
+                Some(token)
+            }
+        };
+        self.base.restart(token);
         Ok(true)
     }
 
@@ -525,64 +520,4 @@ fn convex_error_code(data: &Value) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-/// A fetcher that serves a freshly validated reconnect token to the immediate replay — the
-/// `set_auth_fetcher` install (`force_refresh=false`, cloned) and the resend restart
-/// (`force_refresh=true`, consumed) — so neither re-fetches; later refreshes delegate to the app
-/// fetcher. Gating the resend on a successful pre-fetch keeps authenticated queries and mutations
-/// from replaying on an unauthenticated connection.
-fn reconnect_token_fetcher(
-    token: AuthenticationToken,
-    fetcher: Arc<AuthTokenFetcher>,
-) -> AuthTokenFetcher {
-    let pending = Arc::new(Mutex::new(Some(token)));
-    Box::new(move |force_refresh| {
-        let pending = Arc::clone(&pending);
-        let fetcher = Arc::clone(&fetcher);
-        Box::pin(async move {
-            if force_refresh {
-                let reserved = pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                match reserved {
-                    Some(validated) => Ok(validated),
-                    None => (fetcher.as_ref())(true).await,
-                }
-            } else {
-                let cached = pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                match cached {
-                    Some(token) => Ok(token),
-                    None => (fetcher.as_ref())(false).await,
-                }
-            }
-        })
-    })
-}
-
-fn cached_first_token_fetcher(
-    token: AuthenticationToken,
-    fetcher: Arc<AuthTokenFetcher>,
-) -> AuthTokenFetcher {
-    let first = Arc::new(Mutex::new(Some(token)));
-    Box::new(move |force_refresh| {
-        let first = Arc::clone(&first);
-        let fetcher = Arc::clone(&fetcher);
-        Box::pin(async move {
-            if !force_refresh {
-                let cached = first
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                if let Some(token) = cached {
-                    return Ok(token);
-                }
-            }
-            (fetcher.as_ref())(force_refresh).await
-        })
-    })
 }

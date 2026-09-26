@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use binding::{Failure, HostRequest, RemoteOptions, Tick};
-use convex::AuthenticationToken;
+use remote::AuthenticationToken;
 use remote::{
     HostIngress, RemoteAuth, RemoteConfig, RemoteDriver, RemoteError, RemoteHandle, RemoteResult,
     RemoteScope, RemoteTick,

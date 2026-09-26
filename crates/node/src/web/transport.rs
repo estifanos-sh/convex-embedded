@@ -6,6 +6,7 @@ use std::time::Duration;
 use binding::Failure;
 use futures_util::future::{BoxFuture, FutureExt};
 use remote::{
+    sync::ClientMessage,
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
     HostIngressReceiver, RemoteError, RemoteResult, RemoteTransport,
@@ -35,38 +36,30 @@ impl Transport {
             signals,
         }
     }
-
-    fn message(message: convex_sync_types::ClientMessage) -> RemoteResult<String> {
-        serde_json::Value::try_from(message)
-            .map(|json| json.to_string())
-            .map_err(|e| RemoteError::Protocol(e.to_string()))
-    }
 }
 
 impl RemoteTransport for Transport {
     fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         let url = request.sync_url.to_string();
-        let connect = Self::message(convex_sync_types::ClientMessage::Connect {
+        let connect = ClientMessage::Connect {
             session_id: request.session_id,
             connection_count: request.connection_count,
             last_close_reason: request.last_close_reason,
             max_observed_timestamp: request.max_observed_timestamp,
             client_ts: request.client_ts,
-        });
+        }
+        .encode();
         async move {
             self.host.connect(&url).await.map_err(transport)?;
             self.signals.reset();
-            self.host.send(&connect?).await.map_err(transport)
+            self.host.send(&connect).await.map_err(transport)
         }
         .boxed()
     }
 
-    fn send(
-        &mut self,
-        message: convex_sync_types::ClientMessage,
-    ) -> BoxFuture<'_, RemoteResult<()>> {
-        let message = Self::message(message);
-        async move { self.host.send(&message?).await.map_err(transport) }.boxed()
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        let message = message.encode();
+        async move { self.host.send(&message).await.map_err(transport) }.boxed()
     }
 
     /// The bounded foreground read: the same ingress channel, given up on once the host reports

@@ -1,11 +1,10 @@
 use base64::Engine as _;
-use convex::Value;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-use crate::{ConvexArgs, RemoteError, RemoteResult};
+use crate::{sync::Value, ConvexArgs, RemoteError, RemoteResult};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
 pub struct Number;

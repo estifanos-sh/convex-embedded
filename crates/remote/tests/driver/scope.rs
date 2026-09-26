@@ -180,7 +180,7 @@ async fn reconnect_resends_each_query_and_mutation_once() {
 async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use convex::{base_client::AuthTokenFetcher, AuthenticationToken};
+    use remote::{AuthTokenFetcher, AuthenticationToken};
 
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let fetch_ok = Arc::new(AtomicBool::new(true));

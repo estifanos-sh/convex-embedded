@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
-use convex::Value;
 use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD};
 
-use crate::{config::RemoteFunction, ConvexArgs, RemoteResult};
+use crate::{config::RemoteFunction, sync::Value, ConvexArgs, RemoteResult};
 
 pub fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)

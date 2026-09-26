@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use convex::base_client::{FunctionResult, SubscriberId};
 use sha2::{Digest, Sha256};
 use storage::{AuthoritativeRow, EmbeddedStore, WIRE_ENDPOINT_PULL};
 
@@ -14,8 +13,12 @@ use super::{
     RemoteScope, RemoteSubscription, WriteAdmission,
 };
 use crate::{
-    codec, config::RemoteFunction, protocol, pull, store::RemoteStoreFuture, RemoteError,
-    RemoteResult, RemoteTick,
+    codec,
+    config::RemoteFunction,
+    protocol, pull,
+    store::RemoteStoreFuture,
+    sync::{FunctionResult, SubscriberId},
+    RemoteError, RemoteResult, RemoteTick,
 };
 
 pub struct PullSubscription {

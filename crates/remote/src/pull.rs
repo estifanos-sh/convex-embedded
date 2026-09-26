@@ -1,4 +1,3 @@
-use convex::Value;
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChange, RowChangeOp};
@@ -6,6 +5,7 @@ use storage::{MergeFieldKind, RowChange, RowChangeOp};
 use crate::{
     codec::{self, Bytes, Cursor, Index, Integral, Present, Text},
     push::RuntimeWireIdentity,
+    sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
 };
 

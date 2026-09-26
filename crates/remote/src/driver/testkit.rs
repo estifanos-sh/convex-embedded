@@ -2,12 +2,14 @@
 
 use std::{sync::Arc, time::Duration};
 
-use convex::base_client::{BaseConvexClient, FunctionResult};
 use storage::EmbeddedStore;
 use tokio::sync::mpsc;
 
 use super::{RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission};
-use crate::{RemotePending, RemoteResult, RemoteTick};
+use crate::{
+    sync::{FunctionResult, SyncClient},
+    RemotePending, RemoteResult, RemoteTick,
+};
 
 pub const MAX_CHECKPOINT_BYTES: usize = super::MAX_CHECKPOINT_BYTES;
 pub const MAX_CHECKPOINT_CHUNK_BYTES: usize = super::MAX_CHECKPOINT_CHUNK_BYTES;
@@ -41,7 +43,7 @@ impl RemoteDriver {
         self.session.receive_once(&mut self.pushes, timeout).await
     }
 
-    pub fn base(&mut self) -> &mut BaseConvexClient {
+    pub fn base(&mut self) -> &mut SyncClient {
         &mut self.session.base
     }
 

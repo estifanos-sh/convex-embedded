@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use convex::base_client::FunctionResult;
 use storage::{AuthoritativeRow, EmbeddedStore};
 
 use super::{
@@ -13,6 +12,7 @@ use crate::push::PushResponse;
 use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
+    sync::FunctionResult,
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };

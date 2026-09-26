@@ -5,9 +5,9 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# No shipped artifact installs a tracing subscriber, so every event Turso and the Convex client emit
-# is dead at runtime; compiling them out drops their callsite code and metadata (file paths,
-# names, field lists) from every artifact. Tests keep them: the level cap applies to release only.
+# No shipped artifact installs a tracing subscriber, so every event Turso emits is dead at
+# runtime; compiling them out drops their callsite code and metadata (file paths, names, field
+# lists) from every artifact. Tests keep them: the level cap applies to release only.
 ARTIFACTS = (
     ("node", "wasm32-wasip1-threads"),
     ("node", "aarch64-apple-darwin"),

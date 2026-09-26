@@ -4,5 +4,7 @@ mod envelope;
 mod pull;
 #[path = "protocol/push.rs"]
 mod push;
+#[path = "protocol/sync.rs"]
+mod sync;
 #[path = "protocol/upload.rs"]
 mod upload;

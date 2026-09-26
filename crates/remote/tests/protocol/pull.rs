@@ -1,4 +1,4 @@
-use convex::Value;
+use remote::sync::Value;
 use remote::{pull::*, push::RuntimeWireIdentity, RemoteResult};
 use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChangeOp};

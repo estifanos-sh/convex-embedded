@@ -160,7 +160,7 @@ async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
     let trace = Arc::new(Mutex::new(TransportTrace {
         auto_respond_to_mutations: true,
         mutation_settlements: VecDeque::from([
-            FunctionResult::ConvexError(convex::ConvexError {
+            FunctionResult::ConvexError(remote::sync::ConvexError {
                 message: "witness moved".to_owned(),
                 data: Value::Null,
             }),

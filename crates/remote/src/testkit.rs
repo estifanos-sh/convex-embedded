@@ -2,13 +2,13 @@
 //! response it decodes, reached by name with JSON in the Convex export spelling. Built only with
 //! the `testkit` feature.
 
-use convex::Value;
 use serde_json::{json, Value as JsonValue};
 use storage::{PendingUpload, UploadLease};
 
 use crate::{
     driver, protocol, pull,
     push::{PushEnvelope, PushResponse, ReplicaId, RuntimeWireIdentity},
+    sync::Value,
     upload, ConvexArgs,
 };
 

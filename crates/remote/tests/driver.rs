@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use convex_sync_types::{
+use remote::sync::{
     ClientMessage, LogLinesMessage, QuerySetModification, ServerMessage, StateModification,
     StateVersion,
 };
@@ -39,7 +39,7 @@ use remote::{
     NativeStore, RemoteError, RemotePending, RemoteResult, RemoteTick, SystemClock,
 };
 
-use convex::{base_client::FunctionResult, ConvexError, Value};
+use remote::sync::{ConvexError, FunctionResult, Value};
 
 #[path = "driver/actor.rs"]
 mod actor;
@@ -385,7 +385,7 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
 }
 
 fn covering_mutation_events(
-    request_id: convex_sync_types::SessionRequestSeqNumber,
+    request_id: remote::sync::SessionRequestSeqNumber,
     result: FunctionResult,
 ) -> [TransportEvent; 2] {
     covering_mutation_events_after(StateVersion::initial(), request_id, result).0
@@ -393,7 +393,7 @@ fn covering_mutation_events(
 
 fn covering_mutation_events_after(
     start: StateVersion,
-    request_id: convex_sync_types::SessionRequestSeqNumber,
+    request_id: remote::sync::SessionRequestSeqNumber,
     result: FunctionResult,
 ) -> ([TransportEvent; 2], StateVersion) {
     let end = StateVersion {
@@ -404,7 +404,7 @@ fn covering_mutation_events_after(
         [
             TransportEvent::ServerMessage(ServerMessage::MutationResponse {
                 request_id,
-                result: result.into(),
+                result,
                 ts: Some(end.ts),
                 log_lines: LogLinesMessage(Vec::new()),
             }),
@@ -575,10 +575,7 @@ impl RemoteTransport for WaitingTransport {
         async { Ok(()) }.boxed()
     }
 
-    fn send(
-        &mut self,
-        _message: convex_sync_types::ClientMessage,
-    ) -> BoxFuture<'_, RemoteResult<()>> {
+    fn send(&mut self, _message: remote::sync::ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
         async { Ok(()) }.boxed()
     }
 

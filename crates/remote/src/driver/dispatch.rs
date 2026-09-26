@@ -3,8 +3,6 @@
 
 use std::collections::VecDeque;
 
-use convex::{base_client::FunctionResult, Value};
-use convex_sync_types::SessionRequestSeqNumber;
 use serde::{de::value::StrDeserializer, Deserialize};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
 use tokio::sync::oneshot;
@@ -17,6 +15,7 @@ use super::{
 use crate::{
     codec, protocol,
     push::{PushEnvelope, PushOutcome, PushResponse},
+    sync::{FunctionResult, SessionRequestSeqNumber, Value},
     RemoteError, RemoteResult, RemoteTick,
 };
 

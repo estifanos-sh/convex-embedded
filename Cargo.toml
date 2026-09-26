@@ -13,7 +13,7 @@ members = [
   "crates/binding",
   "crates/value",
 ]
-exclude = ["vendor/convex", "vendor/turso-core"]
+exclude = ["vendor/turso-core"]
 
 [workspace.package]
 version = "0.0.0"
@@ -57,8 +57,6 @@ anyhow = "1"
 base64 = "0.22"
 binding = { path = "crates/binding" }
 value = { path = "crates/value" }
-convex = { version = "0.10.4", default-features = false }
-convex_sync_types = "0.10.4"
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom03 = { version = "0.3", package = "getrandom" }
@@ -78,7 +76,9 @@ remote = { path = "crates/remote" }
 reqwest = { version = "0.12.28", default-features = false }
 rustc-hash = "2"
 serde = "1"
-serde_json = "1"
+# Objects keep their keys in the order they were written: a row's fields reach the application in
+# the order the deployment sent them, followed by `_id` and `_creationTime`.
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 storage = { path = "crates/storage" }
 testkit = { path = "crates/testkit" }
@@ -128,7 +128,6 @@ codegen-units = 16
 opt-level = 2
 
 [patch.crates-io]
-convex = { path = "vendor/convex" }
 turso_core = { path = "vendor/turso-core" }
 
 # Tests run on the dev profile. The merge and storage suites are compute-bound property and

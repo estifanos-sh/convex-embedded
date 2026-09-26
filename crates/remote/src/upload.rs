@@ -2,11 +2,10 @@
 use std::time::Duration;
 use std::{future::Future, pin::Pin};
 
-use convex::Value;
 use serde::{Deserialize, Serialize};
 use storage::PendingUpload;
 
-use crate::{codec, push::RuntimeWireIdentity, ConvexArgs, RemoteError, RemoteResult};
+use crate::{codec, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError, RemoteResult};
 
 pub type RemoteUploadFuture<'a> =
     Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;

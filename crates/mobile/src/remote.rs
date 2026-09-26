@@ -8,7 +8,7 @@ use std::{
 };
 
 use binding::{Failure, HostRequest, RemoteOptions, Tick};
-use convex::AuthenticationToken;
+use remote::AuthenticationToken;
 use remote::{
     RemoteAuth, RemoteClient, RemoteConfig, RemoteScope, RemoteStore, RemoteTick, StoreJob,
     StoreJobs,
@@ -263,7 +263,7 @@ mod tests {
     use std::sync::{atomic::AtomicUsize, mpsc, Arc, Barrier};
 
     use binding::{Failure, HostCall, Reader, Reply};
-    use convex::AuthenticationToken;
+    use remote::AuthenticationToken;
     use remote::{RemoteAuth, RemoteError, RemoteStore, StoreJob};
     use storage::StorageError;
 

@@ -2,8 +2,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use convex::Value as ProtocolValue;
-use convex_sync_types::{ClientMessage, SessionId, Timestamp};
 use futures_util::future::BoxFuture;
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::{
@@ -23,9 +21,11 @@ use tokio_tungstenite::{
 use crate::chunk::TransitionChunkDecoder;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::RemoteError;
-use crate::{config::ConvexClientHeader, RemoteResult};
-
-pub(crate) type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
+use crate::{
+    config::ConvexClientHeader,
+    sync::{ClientMessage, ServerMessage, SessionId, Timestamp},
+    RemoteResult,
+};
 
 #[derive(Debug, Clone)]
 pub struct ConnectRequest {
@@ -265,10 +265,8 @@ impl Default for WebSocketTransport {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WebSocketTransport {
-    fn encode_message(message: ClientMessage) -> RemoteResult<Message> {
-        let json = serde_json::Value::try_from(message)
-            .map_err(|e| RemoteError::Protocol(e.to_string()))?;
-        Ok(Message::Text(json.to_string().into()))
+    fn encode_message(message: &ClientMessage) -> Message {
+        Message::Text(message.encode().into())
     }
 
     fn raw_event(message: Option<Result<Message, WebSocketError>>) -> RemoteResult<RawEvent> {
@@ -358,7 +356,7 @@ impl RemoteTransport for WebSocketTransport {
                 client_ts: request.client_ts,
             };
             stream
-                .send(Self::encode_message(connect)?)
+                .send(Self::encode_message(&connect))
                 .await
                 .map_err(|e| RemoteError::Transport(e.to_string()))?;
             if let Some(reader) = self.reader.take() {
@@ -381,7 +379,7 @@ impl RemoteTransport for WebSocketTransport {
                 .sink
                 .as_mut()
                 .ok_or_else(|| RemoteError::Transport("websocket is not connected".to_owned()))?;
-            sink.send(Self::encode_message(message)?)
+            sink.send(Self::encode_message(&message))
                 .await
                 .map_err(|e| RemoteError::Transport(e.to_string()))
         }
@@ -440,32 +438,28 @@ impl RemoteTransport for WebSocketTransport {
 mod tests {
     use std::time::Duration;
 
-    use convex_sync_types::{SessionId, StateVersion, Timestamp};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::{accept_async, tungstenite::protocol::Message};
 
-    use super::{
-        ConnectRequest, HostIngress, RemoteTransport, ServerMessage, TransportEvent,
-        WebSocketTransport,
+    use super::{ConnectRequest, HostIngress, RemoteTransport, TransportEvent, WebSocketTransport};
+    use crate::{
+        config::ConvexClientHeader,
+        sync::{ServerMessage as Server, SessionId},
     };
-    use crate::config::ConvexClientHeader;
 
     const RECEIVE: Duration = Duration::from_secs(5);
 
     fn transition_frame() -> String {
-        let message: ServerMessage = convex_sync_types::ServerMessage::Transition {
-            start_version: StateVersion::initial(),
-            end_version: StateVersion {
-                query_set: 1,
-                identity: 0,
-                ts: Timestamp::MIN,
-            },
-            modifications: Vec::new(),
-            client_clock_skew: Some(3),
-            server_ts: None,
-        };
-        serde_json::Value::from(message).to_string()
+        serde_json::json!({
+            "type": "Transition",
+            "startVersion": { "querySet": 0, "identity": 0, "ts": "AAAAAAAAAAA=" },
+            "endVersion": { "querySet": 1, "identity": 0, "ts": "AAAAAAAAAAA=" },
+            "modifications": [],
+            "clientClockSkew": 3,
+            "serverTs": null,
+        })
+        .to_string()
     }
 
     fn chunk_frame(chunk: &str, part_number: u32, total_parts: u32) -> String {
@@ -534,7 +528,7 @@ mod tests {
 
         assert!(matches!(
             signals.next_event().await.unwrap(),
-            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Ping)
+            TransportEvent::ServerMessage(Server::Ping)
         ));
     }
 
@@ -547,7 +541,7 @@ mod tests {
 
         assert!(matches!(
             signals.next_event().await.unwrap(),
-            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Ping)
+            TransportEvent::ServerMessage(Server::Ping)
         ));
     }
 
@@ -630,7 +624,7 @@ mod tests {
         ));
         assert!(matches!(
             transport.receive(RECEIVE).await.unwrap(),
-            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Transition { .. })
+            TransportEvent::ServerMessage(Server::Transition { .. })
         ));
     }
 
@@ -663,7 +657,7 @@ mod tests {
         ));
         assert!(matches!(
             transport.receive(RECEIVE).await.unwrap(),
-            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Transition { .. })
+            TransportEvent::ServerMessage(Server::Transition { .. })
         ));
     }
 }

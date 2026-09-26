@@ -2,10 +2,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use convex::base_client::FunctionResult;
 use storage::WIRE_ENDPOINT_PULL;
 
-use convex::base_client::SubscriberId;
 
 use super::{
     dispatch::PushLane,
@@ -13,7 +11,11 @@ use super::{
     RemoteSubscription, MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_CHUNKS, MAX_CHECKPOINT_CHUNK_BYTES,
     MAX_CHECKPOINT_PAYLOADS, MAX_CONCURRENT_HISTORY_REQUESTS,
 };
-use crate::{codec, protocol, pull, ConvexArgs, RemoteError, RemoteResult};
+use crate::{
+    codec, protocol, pull,
+    sync::{FunctionResult, SubscriberId},
+    ConvexArgs, RemoteError, RemoteResult,
+};
 
 /// The page's write for one merge field, or `None` for a field the manifest already holds.
 pub type PreparedMerge = Option<storage::RemoteMergeChange>;

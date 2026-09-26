@@ -1,6 +1,5 @@
 //! Draining pending uploads through `embedded:upload` and the host uploader.
 
-use convex::base_client::FunctionResult;
 use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_UPLOAD};
 
 use super::{
@@ -10,6 +9,7 @@ use super::{
 };
 use crate::{
     codec, protocol, upload,
+    sync::FunctionResult,
     upload::{RemoteUploadRequest, RemoteUploader},
     RemoteError, RemoteResult, RemoteTick,
 };

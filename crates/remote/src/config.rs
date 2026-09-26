@@ -1,12 +1,14 @@
 use std::{str::FromStr, sync::Arc, time::Duration};
 
-use convex::base_client::AuthTokenFetcher;
-use convex_sync_types::UdfPath;
+use futures_util::future::BoxFuture;
 use storage::CURRENT_WIRE_CONTRACT_ID;
 
 use crate::push::RuntimeWireIdentity;
 
-use crate::{RemoteError, RemoteResult};
+use crate::{
+    sync::{AuthenticationToken, UdfPath},
+    RemoteError, RemoteResult,
+};
 
 /// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
 pub const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
@@ -120,6 +122,11 @@ impl Default for RemoteTiming {
     }
 }
 
+/// Fetches the session's auth token; `true` asks for a fresh one rather than a cached one, as a
+/// reconnect does.
+pub type AuthTokenFetcher =
+    Box<dyn Fn(bool) -> BoxFuture<'static, anyhow::Result<AuthenticationToken>> + Send + Sync>;
+
 #[derive(Default)]
 pub enum RemoteAuth {
     #[default]
@@ -157,10 +164,7 @@ pub struct RemoteFunction(UdfPath);
 
 impl RemoteFunction {
     pub fn parse(input: &str) -> RemoteResult<Self> {
-        input
-            .parse()
-            .map(Self)
-            .map_err(|e| RemoteError::InvalidConfig(format!("invalid function path: {e}")))
+        input.parse().map(Self)
     }
 
     #[must_use]

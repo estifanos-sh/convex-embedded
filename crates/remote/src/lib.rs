@@ -55,6 +55,7 @@ mod protocol;
 pub mod pull;
 pub mod push;
 mod store;
+pub mod sync;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 mod tick;
@@ -66,7 +67,9 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::RemoteClient;
 pub use codec::Number;
-pub use config::{ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
+pub use config::{
+    AuthTokenFetcher, ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming,
+};
 pub use driver::{
     RemoteCursor, RemoteDriver, RemoteEnd, RemoteExit, RemoteHandle, RemoteScope,
     RemoteSubscription,
@@ -76,6 +79,7 @@ pub use push::RuntimeWireIdentity;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::NativeStore;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
+pub use sync::AuthenticationToken;
 pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };
@@ -83,5 +87,5 @@ pub use transport::{
     ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
-pub(crate) type ConvexArgs = BTreeMap<String, convex::Value>;
+pub(crate) type ConvexArgs = BTreeMap<String, sync::Value>;
 pub type RemoteResult<T> = Result<T, RemoteError>;

@@ -5,7 +5,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use binding::{Failure, RemoteOptions, Tick};
-use convex::AuthenticationToken;
 use napi::{
     bindgen_prelude::{Promise, Uint8Array},
     threadsafe_function::{
@@ -13,6 +12,7 @@ use napi::{
     },
     Env, JsFunction, JsObject,
 };
+use remote::AuthenticationToken;
 use remote::RemoteClient;
 use remote::{RemoteAuth, RemoteConfig, RemoteError, RemoteResult, RemoteScope, RemoteTick};
 
