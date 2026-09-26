@@ -9,6 +9,10 @@ pub enum Error {
     /// A durable sync failed: what it covered may or may not be durable.
     #[error("a durable sync failed; what it covered is indeterminate")]
     Indeterminate,
+    /// A commit's log write failed and the engine cut its frame from the log: the commit is not
+    /// applied, though a crash before the next sync may still keep it.
+    #[error("a commit's log write failed; its frame was cut, and only a crash before the next sync keeps it")]
+    Withdrawn,
     /// A durable sync failed on this instance earlier; the owner reopens the same files.
     #[error("the engine ended after a failed durable sync")]
     Ended,

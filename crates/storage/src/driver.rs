@@ -44,6 +44,8 @@ pub(crate) struct Driver {
     open: Guarded<Open>,
     generation: AtomicI64,
     ended: AtomicBool,
+    /// Whether a commit returns only once it is durable: a FULL commit.
+    full: AtomicBool,
     changes: AtomicI64,
     /// Engine keys every statement read and wrote: the work a cost gate counts.
     work: std::sync::atomic::AtomicU64,
@@ -58,7 +60,14 @@ struct Open {
 
 impl Driver {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
-        Self::open_on(path, Self::io(path)?)
+        let io = Self::io(path)?;
+        #[cfg(target_arch = "wasm32")]
+        if !path.starts_with(":memory:") {
+            // The pool is the store's alone, so its files are named for no path: a store's pool
+            // copied to another path, as a crash image is, opens as the same store.
+            return Self::named(io, "store");
+        }
+        Self::open_on(path, io)
     }
 
     fn io(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
@@ -92,7 +101,11 @@ impl Driver {
     }
 
     pub(crate) fn open_on(path: &str, io: Arc<dyn lsm::Io>) -> Result<Self, StorageError> {
-        let engine = lsm::Engine::open(io, Self::name(path)).map_err(|error| match error {
+        Self::named(io, Self::name(path))
+    }
+
+    fn named(io: Arc<dyn lsm::Io>, name: &str) -> Result<Self, StorageError> {
+        let engine = lsm::Engine::open(io, name).map_err(|error| match error {
             lsm::Error::Corrupt { .. } => {
                 StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
             }
@@ -107,6 +120,7 @@ impl Driver {
             }),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             changes: AtomicI64::new(0),
             work: std::sync::atomic::AtomicU64::new(0),
         })
@@ -127,8 +141,17 @@ impl Driver {
         let frames = self.wal_frames()?;
         self.engine
             .checkpoint()
-            .map_err(|error| self.failed(engine(error)))?;
+            .map_err(|error| self.failed(error))?;
         Ok((0, frames))
+    }
+
+    /// Makes every later commit durable before it returns (FULL), or not (NORMAL).
+    pub(crate) fn synchronous(&self, full: bool) {
+        self.full.store(full, Ordering::Release);
+    }
+
+    fn durable(&self) -> bool {
+        self.full.load(Ordering::Acquire)
     }
 
     pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {
@@ -138,9 +161,7 @@ impl Driver {
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
-        self.engine
-            .flush()
-            .map_err(|error| self.failed(engine(error)))
+        self.engine.flush().map_err(|error| self.failed(error))
     }
 
     fn live(&self) -> Result<(), StorageError> {
@@ -150,24 +171,20 @@ impl Driver {
         Ok(())
     }
 
-    /// An error, ending the instance when it is the engine's own end.
-    fn failed(&self, error: StorageError) -> StorageError {
-        if matches!(
-            error,
-            StorageError::CommitIndeterminate(_) | StorageError::Ended
-        ) {
+    /// An engine error, ending the instance when the engine ended: a failed sync, not a
+    /// withdrawn write.
+    fn failed(&self, error: lsm::Error) -> StorageError {
+        if matches!(error, lsm::Error::Indeterminate | lsm::Error::Ended) {
             self.ended.store(true, Ordering::Release);
         }
-        error
+        engine(error)
     }
 
     pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
         self.open.lock().txn = None;
         self.live()?;
         if durable {
-            self.engine
-                .close()
-                .map_err(|error| self.failed(engine(error)))
+            self.engine.close().map_err(|error| self.failed(error))
         } else {
             Ok(())
         }
@@ -269,8 +286,8 @@ impl Driver {
                     StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
                 })?;
                 staged
-                    .commit(false)
-                    .map_err(|error| self.failed(engine(error)))?;
+                    .commit(self.durable())
+                    .map_err(|error| self.failed(error))?;
                 return Ok(Vec::new());
             }
             Some(Statement::Rollback) => {
@@ -307,8 +324,8 @@ impl Driver {
                     return Err(error);
                 }
                 alone
-                    .commit(false)
-                    .map_err(|error| self.failed(engine(error)))?;
+                    .commit(self.durable())
+                    .map_err(|error| self.failed(error))?;
                 (rows, changes)
             }
         };
@@ -352,8 +369,8 @@ impl Driver {
         self.work.fetch_add(keys.work, Ordering::Relaxed);
         done?;
         alone
-            .commit(false)
-            .map_err(|error| self.failed(engine(error)))
+            .commit(self.durable())
+            .map_err(|error| self.failed(error))
     }
 
     pub(crate) fn run_row<T, I>(

@@ -109,6 +109,7 @@ fn code(error: &Error) -> i32 {
         Error::Corrupt { .. } => -2,
         Error::Indeterminate => -3,
         Error::Ended => -4,
+        Error::Withdrawn => -6,
     }
 }
 

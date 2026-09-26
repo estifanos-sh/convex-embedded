@@ -8,8 +8,7 @@ impl Fence<'_> {
         self.store.read(|txn| {
             txn.active_contract()?;
             txn.leader_fence_read()?;
-            txn.driver
-                .execute("PRAGMA synchronous = FULL", Vec::new())?;
+            txn.driver.synchronous(true);
             let advanced = txn.atomic(|| {
                 let next = txn.leader_fence_read()?.checked_add(1).ok_or_else(|| {
                     StorageError::IncompatibleStore(
@@ -20,19 +19,8 @@ impl Fence<'_> {
                 txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
                 Ok(encoded)
             });
-            let restored = txn
-                .driver
-                .execute("PRAGMA synchronous = NORMAL", Vec::new());
-            match advanced {
-                Ok(value) => {
-                    drop(restored);
-                    Ok(value)
-                }
-                Err(error) => {
-                    drop(restored);
-                    Err(error)
-                }
-            }
+            txn.driver.synchronous(false);
+            advanced
         })
     }
 }

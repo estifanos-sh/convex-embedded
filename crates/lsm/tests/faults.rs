@@ -1,5 +1,6 @@
-//! Faults outside a power cut: a fold that fails after a commit's frame landed, files a crash
-//! left between a publish and its deletes, and a pool slot whose header never reached storage.
+//! Faults outside a power cut: a fold that fails after a commit's frame landed, a log write that
+//! lands and reports failure, files a crash left between a publish and its deletes, and a pool
+//! slot whose header never reached storage.
 
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,104 @@ fn a_commit_answers_committed_when_the_fold_it_triggers_fails() {
     drop(engine);
     let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
     assert_eq!(keys(&reopened), 8);
+}
+
+/// Files whose writes to the log land and then report failure while `failing`, as an OPFS write
+/// that reports a short or overreported count after its bytes reached the file.
+struct Landing {
+    memory: MemoryIo,
+    failing: Arc<AtomicBool>,
+}
+
+struct LandingFile {
+    file: Arc<dyn File>,
+    log: bool,
+    failing: Arc<AtomicBool>,
+}
+
+impl Io for Landing {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        Ok(Arc::new(LandingFile {
+            file: Io::open(&self.memory, name)?,
+            log: name.contains(".log."),
+            failing: Arc::clone(&self.failing),
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        Io::delete(&self.memory, name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        Io::has(&self.memory, name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        Io::names(&self.memory)
+    }
+}
+
+impl File for LandingFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.file.write(at, bytes)?;
+        if self.log && self.failing.swap(false, Ordering::Relaxed) {
+            return Err(Error::Io {
+                file: "log".to_owned(),
+                detail: "the write landed and reported failure".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.file.sync()
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.file.truncate(size)
+    }
+}
+
+/// Law: a commit whose log write fails may have landed, so the engine cuts its frame from the
+/// log and answers `Withdrawn`, not a plain failure: the commit is not applied, the engine keeps
+/// committing, and neither a later sync nor a reopen brings the frame back.
+#[test]
+fn a_log_write_that_lands_and_fails_is_cut_and_the_engine_keeps_committing() {
+    let failing = Arc::new(AtomicBool::new(false));
+    let io = Arc::new(Landing {
+        memory: MemoryIo::new(),
+        failing: Arc::clone(&failing),
+    });
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut first = Batch::new();
+    first.write(b"acknowledged".to_vec(), b"v".to_vec());
+    engine.commit(first, true).expect("first commit");
+    failing.store(true, Ordering::Relaxed);
+    let mut doubtful = Batch::new();
+    doubtful.write(b"doubtful".to_vec(), vec![b'd'; 4096]);
+    assert_eq!(engine.commit(doubtful, false), Err(Error::Withdrawn));
+    assert_eq!(engine.read(b"doubtful"), Ok(None));
+    engine.flush().expect("a sync after the cut");
+    let mut later = Batch::new();
+    later.write(b"later".to_vec(), b"v".to_vec());
+    engine.commit(later, true).expect("a later commit");
+    drop(engine);
+    let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
+    assert!(reopened.read(b"acknowledged").expect("read").is_some());
+    assert!(reopened.read(b"later").expect("read").is_some());
+    assert_eq!(
+        reopened.read(b"doubtful"),
+        Ok(None),
+        "a withdrawn commit came back after a sync"
+    );
 }
 
 /// Files over a pool whose deletes fail while `failing`, as if the worker died between a

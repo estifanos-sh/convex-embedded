@@ -295,7 +295,7 @@ impl Txn<'_> {
     }
 
     /// Bind the candidate's tables, validate its physical schema, then switch the bootstrap to
-    /// it under `PRAGMA synchronous = FULL`. The driver is back on the previous generation after
+    /// it in a FULL commit. The driver is back on the previous generation after
     /// any failure; the caller restores the previous tables.
     pub(crate) fn candidate_publish(
         &self,
@@ -323,8 +323,7 @@ impl Txn<'_> {
         self.driver.generation_write(previous_generation);
         let (candidate_max_commit_seq, candidate_high) = highs?;
 
-        self.driver
-            .execute("PRAGMA synchronous = FULL", Vec::new())?;
+        self.driver.synchronous(true);
         let cutover = serde_json::to_vec(target)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
             .and_then(|contract| {
@@ -332,10 +331,7 @@ impl Txn<'_> {
                     self.bootstrap_activate(active_generation, generation, &contract, target_setup)
                 })
             });
-        drop(
-            self.driver
-                .execute("PRAGMA synchronous = NORMAL", Vec::new()),
-        );
+        self.driver.synchronous(false);
         cutover?;
         self.driver.generation_write(generation);
         self.store()

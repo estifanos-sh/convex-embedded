@@ -14,7 +14,7 @@ use crate::error::StorageError;
 #[cold]
 pub(crate) fn engine(error: lsm::Error) -> StorageError {
     match error {
-        lsm::Error::Indeterminate => {
+        lsm::Error::Indeterminate | lsm::Error::Withdrawn => {
             StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
         }
         lsm::Error::Ended => StorageError::Ended,

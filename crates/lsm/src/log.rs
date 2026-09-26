@@ -62,7 +62,8 @@ impl Log {
         }
     }
 
-    /// Appends `ops` as one frame and applies them to `memtable`.
+    /// Appends `ops` as one frame and applies them to `memtable`. A failed write answers
+    /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`.
     pub(crate) fn append(
         &mut self,
         ops: Vec<Op>,
@@ -70,7 +71,15 @@ impl Log {
         durable: bool,
     ) -> Result<(), Error> {
         let frame = frame::encode(self.next, &ops);
-        self.file.write(self.end, &frame)?;
+        if self.file.write(self.end, &frame).is_err() {
+            // A write that reports failure may have landed in part or whole, and a later sync
+            // would make it durable behind the caller's back: cut it, or end the engine when even
+            // the cut fails.
+            return Err(match self.file.truncate(self.end) {
+                Ok(()) => Error::Withdrawn,
+                Err(_) => Error::Indeterminate,
+            });
+        }
         let base = self.end;
         self.end += frame.len() as u64;
         self.next += 1;
