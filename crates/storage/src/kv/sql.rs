@@ -387,15 +387,10 @@ impl Statement {
         Ok(statement)
     }
 
-    /// Carries the statement out with `params`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "transitional: deleted with the SQL reader"
-    )]
-    pub(crate) fn run(&self, exec: &mut Exec<'_>, params: &[Value]) -> Result<(), StorageError> {
+    /// The catalog a `sqlite_master` read or a `PRAGMA` names, as rows.
+    #[inline(never)]
+    fn catalog(&self, exec: &mut Exec<'_>) -> Result<(), StorageError> {
         match self {
-            Self::Ddl(sql) => super::ddl::run(exec, sql),
-            Self::Nothing => Ok(()),
             Self::Tables => {
                 for name in exec.tables()? {
                     exec.emit(vec![Value::build_text(name)]);
@@ -439,6 +434,18 @@ impl Statement {
                 }
                 Ok(())
             }
+            _ => Ok(()),
+        }
+    }
+
+    /// Carries the statement out with `params`.
+    pub(crate) fn run(&self, exec: &mut Exec<'_>, params: &[Value]) -> Result<(), StorageError> {
+        match self {
+            Self::Ddl(sql) => super::ddl::run(exec, sql),
+            Self::Nothing => Ok(()),
+            Self::Tables | Self::TableInfo(_) | Self::IndexList(_) | Self::IndexInfo(_) => {
+                self.catalog(exec)
+            }
             Self::Begin | Self::Commit | Self::Rollback => Err(StorageError::Unsatisfiable(
                 "a transaction statement reached a plan".to_owned(),
             )),
@@ -465,56 +472,7 @@ impl Statement {
                     filter,
                     params,
                 };
-                if outputs
-                    .iter()
-                    .any(|output| matches!(output, Output::Aggregate(..)))
-                {
-                    let row = outputs
-                        .iter()
-                        .map(|output| match output {
-                            Output::Aggregate(aggregate, default) => {
-                                read.aggregate(exec, aggregate, default.as_ref())
-                            }
-                            Output::Literal(value) => Ok(value.clone()),
-                            Output::Column(_) | Output::All => {
-                                Err(refused("a column beside an aggregate"))
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    exec.emit(row);
-                    return Ok(());
-                }
-                let mut columns = Vec::new();
-                for output in outputs {
-                    match output {
-                        Output::Column(column) => columns.push(Ok(column_of(&shape, column)?)),
-                        Output::All => columns.extend((0..shape.columns.len()).map(Ok)),
-                        Output::Literal(value) => columns.push(Err(value.clone())),
-                        Output::Aggregate(..) => columns.push(Err(Value::Null)),
-                    }
-                }
-                let order = order
-                    .iter()
-                    .map(|(column, direction)| Ok((column_of(&shape, column)?, *direction)))
-                    .collect::<Result<Vec<_>, StorageError>>()?;
-                let bound = if *distinct { usize::MAX } else { limit };
-                let mut seen = std::collections::BTreeSet::new();
-                for row in read.rows(exec, &order, bound)? {
-                    let output: Vec<Value> = columns
-                        .iter()
-                        .map(|column| match column {
-                            Ok(at) => row[*at].clone(),
-                            Err(literal) => literal.clone(),
-                        })
-                        .collect();
-                    if *distinct
-                        && (exec.rows.len() >= limit || !seen.insert(super::tuple::encode(&output)))
-                    {
-                        continue;
-                    }
-                    exec.emit(output);
-                }
-                Ok(())
+                read.select(exec, *distinct, outputs, order, limit)
             }
             Self::Insert {
                 table,
@@ -553,34 +511,7 @@ impl Statement {
                     filter,
                     params,
                 };
-                for mut row in read.rows(exec, &[], usize::MAX)? {
-                    let key = shape
-                        .key
-                        .iter()
-                        .map(|&at| row[at].clone())
-                        .collect::<Vec<_>>();
-                    let before = row.clone();
-                    for (at, assign) in &sets {
-                        row[*at] = match assign {
-                            Assign::Value(arg) => value(arg, params)?,
-                            Assign::Offset(source, negative, arg) => offset(
-                                &before[column_of(&shape, source)?],
-                                &value(arg, params)?,
-                                *negative,
-                            ),
-                        };
-                    }
-                    if shape
-                        .key
-                        .iter()
-                        .any(|&at| sets.iter().any(|(set, _)| *set == at))
-                    {
-                        exec.delete(&shape, &key)?;
-                        exec.changes -= 1;
-                    }
-                    exec.put(&shape, row)?;
-                }
-                Ok(())
+                read.update(exec, &sets)
             }
             Self::Delete {
                 table,
@@ -811,6 +742,99 @@ impl Read<'_> {
             rows.truncate(limit);
         }
         Ok(rows)
+    }
+
+    // Kept out of `Statement::run`, which would otherwise pass the 16 KiB size rule.
+    #[inline(never)]
+    fn select(
+        &self,
+        exec: &mut Exec<'_>,
+        distinct: bool,
+        outputs: &[Output],
+        order: &[(String, Direction)],
+        limit: usize,
+    ) -> Result<(), StorageError> {
+        if outputs
+            .iter()
+            .any(|output| matches!(output, Output::Aggregate(..)))
+        {
+            let row = outputs
+                .iter()
+                .map(|output| match output {
+                    Output::Aggregate(aggregate, default) => {
+                        self.aggregate(exec, aggregate, default.as_ref())
+                    }
+                    Output::Literal(value) => Ok(value.clone()),
+                    Output::Column(_) | Output::All => Err(refused("a column beside an aggregate")),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            exec.emit(row);
+            return Ok(());
+        }
+        let mut columns = Vec::new();
+        for output in outputs {
+            match output {
+                Output::Column(column) => columns.push(Ok(column_of(self.shape, column)?)),
+                Output::All => columns.extend((0..self.shape.columns.len()).map(Ok)),
+                Output::Literal(value) => columns.push(Err(value.clone())),
+                Output::Aggregate(..) => columns.push(Err(Value::Null)),
+            }
+        }
+        let order = order
+            .iter()
+            .map(|(column, direction)| Ok((column_of(self.shape, column)?, *direction)))
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let bound = if distinct { usize::MAX } else { limit };
+        let mut seen = std::collections::BTreeSet::new();
+        for row in self.rows(exec, &order, bound)? {
+            let output: Vec<Value> = columns
+                .iter()
+                .map(|column| match column {
+                    Ok(at) => row[*at].clone(),
+                    Err(literal) => literal.clone(),
+                })
+                .collect();
+            if distinct && (exec.rows.len() >= limit || !seen.insert(super::tuple::encode(&output)))
+            {
+                continue;
+            }
+            exec.emit(output);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn update(&self, exec: &mut Exec<'_>, sets: &[(usize, &Assign)]) -> Result<(), StorageError> {
+        for mut row in self.rows(exec, &[], usize::MAX)? {
+            let key = self
+                .shape
+                .key
+                .iter()
+                .map(|&at| row[at].clone())
+                .collect::<Vec<_>>();
+            let before = row.clone();
+            for (at, assign) in sets {
+                row[*at] = match assign {
+                    Assign::Value(arg) => value(arg, self.params)?,
+                    Assign::Offset(source, negative, arg) => offset(
+                        &before[column_of(self.shape, source)?],
+                        &value(arg, self.params)?,
+                        *negative,
+                    ),
+                };
+            }
+            if self
+                .shape
+                .key
+                .iter()
+                .any(|&at| sets.iter().any(|(set, _)| *set == at))
+            {
+                exec.delete(self.shape, &key)?;
+                exec.changes -= 1;
+            }
+            exec.put(self.shape, row)?;
+        }
+        Ok(())
     }
 
     /// One aggregate over the rows the filter admits: `MAX` and `MIN` read one row of their
