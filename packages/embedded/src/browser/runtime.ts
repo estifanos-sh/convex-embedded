@@ -68,7 +68,6 @@ const OPEN_EVENT_BY_PHASE: Record<string, string> = {
   "worker:wasm:load:start": "wasm-load",
   "worker:store:open:start": "store-open",
   "worker:store:setup:start": "store-setup",
-  "worker:store:wal-write:start": "store-wal-write",
 };
 
 const STARTING: ConnectionFrame = { local: { status: "starting" } };
@@ -259,8 +258,6 @@ export class Worker {
         ),
       );
       store = opened;
-      phase("worker:store:wal-write:start");
-      await opened.wal.write().catch(() => undefined);
       progress({ name: "store-setup" });
       const bundle = await loading;
       const setup = bundle.setup;

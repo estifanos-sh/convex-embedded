@@ -1153,13 +1153,12 @@ describe("browser boot stress", () => {
 
     expect(phases[0]).toBe("opfs-cell");
     expect(phases.at(-1)).toBe("ready");
-    // Setup is a resumable candidate phase: it runs once the write-ahead log is live, and may be
-    // attempted more than once in a boot. Pin the order phases first appear, not their multiplicity.
+    // Setup is a resumable candidate phase: it runs once the store is open, and may be attempted
+    // more than once in a boot. Pin the order phases first appear, not their multiplicity.
     expect([...new Set(phases)]).toEqual([
       "opfs-cell",
       "wasm-load",
       "store-open",
-      "store-wal-write",
       "store-setup",
       "ready",
     ]);
