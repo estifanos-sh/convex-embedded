@@ -332,8 +332,7 @@ export class Coordinator {
   private lead(term: Term): void {
     if (term.leaderId === this.workerId || this.state.kind === "closed") return;
     if (!this.accept(term)) return;
-    // `accept` failed a newer term already; a known one is the outgoing leader's, announced
-    // before its page released storage to this one, and the fence this worker writes supersedes it.
+    // `accept` failed a newer term already, and drops every term while promoting.
     if (this.state.kind === "leader" || this.state.kind === "promoting") return;
     if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
     this.stopSeeking();
@@ -387,11 +386,14 @@ export class Coordinator {
       this.fail(new Error("Conflicting browser leader sessions used the same durable term."));
       return false;
     }
-    if (adopted === "higher" && (this.state.kind === "leader" || this.state.kind === "promoting")) {
+    if (adopted === "higher" && this.state.kind === "leader") {
       this.fail(new Error("A newer browser leader term superseded this runtime."));
       return false;
     }
-    return adopted !== "stale";
+    // A promoting worker's page holds storage, so any term it hears is an outgoing leader's, still
+    // in flight when that leader's page released storage; the fence this worker writes is judged
+    // against the highest one once written.
+    return adopted !== "stale" && this.state.kind !== "promoting";
   }
 
   private adopt(term: Term): "first" | "higher" | "same" | "stale" | "conflict" {

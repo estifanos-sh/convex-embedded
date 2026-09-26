@@ -351,7 +351,7 @@ export class WorkerRunner implements EmbeddedRunner {
         {
           auth: options.auth,
           mutationIsFresh: generated,
-          mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId}`,
+          mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
           ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
         },
       ],

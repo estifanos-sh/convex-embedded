@@ -21,9 +21,13 @@ import { withRemote } from "../runtime";
  * timers and decides what is delayed, held, reordered, or never delivered.
  */
 
-/** One browsing agent: a page or a dedicated worker. Its death releases what it holds. */
+/**
+ * One browsing agent: a page or a dedicated worker. A stopped worker runs nothing more, as a
+ * terminated or self-closed one does at once, but what it holds stays held until its death.
+ */
 export class Agent {
   alive = true;
+  stopped = false;
 
   constructor(readonly name: string) {}
 }
@@ -54,18 +58,18 @@ class Immediate implements Schedule {
   }
 }
 
-/** A seeded schedule: every hop is delayed by up to `spread` ms, FIFO per sender and receiver. */
+/**
+ * A drawn schedule: every hop is delayed by up to `spread` ms, FIFO per sender and receiver, each
+ * delay drawn as the hop happens, so a failing schedule shrinks toward immediate delivery.
+ */
 export class Drawn implements Schedule {
-  private state: number;
   private readonly last = new Map<string, number>();
 
   constructor(
-    seed: number,
+    private readonly draw: (most: number) => number,
     private readonly spread: number,
     private readonly now: () => number,
-  ) {
-    this.state = seed >>> 0 || 1;
-  }
+  ) {}
 
   frame(from: Agent, to: Agent): number {
     return this.ordered(`${from.name}>${to.name}`);
@@ -76,24 +80,16 @@ export class Drawn implements Schedule {
   }
 
   death(): number {
-    return Math.floor(this.next() * this.spread * 4);
+    return this.draw(this.spread * 4);
   }
 
   open(): number {
-    return Math.floor(this.next() * this.spread * 4);
-  }
-
-  next(): number {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t = this.state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    return this.draw(this.spread * 4);
   }
 
   private ordered(pair: string): number {
     const now = this.now();
-    const at = Math.max(now + Math.floor(this.next() * this.spread), this.last.get(pair) ?? 0);
+    const at = Math.max(now + this.draw(this.spread), this.last.get(pair) ?? 0);
     this.last.set(pair, at);
     return at - now;
   }
@@ -120,11 +116,11 @@ export class Locks {
     callback: (lock: object | null) => T | Promise<T>,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      if (!agent.alive) return;
+      if (!agent.alive || agent.stopped) return;
       const queue = this.queues.get(name) ?? [];
       if (options.ifAvailable && queue.length > 0) {
         setTimeout(() => {
-          if (!agent.alive) return;
+          if (!agent.alive || agent.stopped) return;
           Promise.resolve()
             .then(() => callback(null))
             .then(resolve, reject);
@@ -145,6 +141,8 @@ export class Locks {
         const index = waiting?.indexOf(grant) ?? -1;
         if (waiting === undefined || index < 0) return;
         waiting.splice(index, 1);
+        if (waiting.length === 0) this.queues.delete(name);
+        else if (index === 0 && waiting[0] !== undefined) this.grant(name, waiting[0]);
         reject(new DOMException("aborted", "AbortError"));
       });
       queue.push(grant);
@@ -177,7 +175,7 @@ export class Locks {
 
   private grant(name: string, grant: Grant): void {
     setTimeout(() => {
-      if (!grant.agent.alive || this.queues.get(name)?.[0] !== grant) return;
+      if (!grant.agent.alive || grant.agent.stopped || this.queues.get(name)?.[0] !== grant) return;
       grant.held = true;
       this.trace(`lock ${name} -> ${grant.agent.name}`);
       Promise.resolve()
@@ -235,7 +233,7 @@ export class Channels {
   }
 
   post(sender: Endpoint, frame: Frame): void {
-    if (!sender.agent.alive) return;
+    if (!sender.agent.alive || sender.agent.stopped) return;
     for (const endpoint of this.named.get(sender.name) ?? []) {
       if (endpoint === sender) continue;
       const copy = structuredClone(frame);
@@ -284,12 +282,16 @@ class Endpoint implements BroadcastChannelLike {
   }
 
   receive(frame: Frame): void {
-    if (this.closed || !this.agent.alive) return;
+    if (this.closed || !this.agent.alive || this.agent.stopped) return;
     for (const listener of this.listeners) listener({ data: frame });
   }
 }
 
-/** The durable store every leader of the origin opens: rows and the leader fence. */
+/**
+ * The durable store every leader of the origin opens: rows and the leader fence. A mutation
+ * applied through a runtime whose fence is not the latest is a second leader writing, reported
+ * to `fault`.
+ */
 export class Disk {
   fence = 0;
   readonly rows: string[] = [];
@@ -298,12 +300,21 @@ export class Disk {
   private readonly listeners = new Set<() => void>();
   private readonly applied = new Map<string, string>();
 
-  runtime(): Worker {
+  constructor(private readonly fault: (line: string) => void = () => undefined) {}
+
+  /** The store as `agent` opens it: a call from a stopped worker never returns. */
+  runtime(agent: Agent): Worker {
+    let term: number | undefined;
+    const running = () => (agent.stopped ? new Promise<never>(() => undefined) : undefined);
     return withRemote({
       runner: {
         local: { configured: false },
-        query: async () => this.rows.slice(),
+        query: async () => {
+          await running();
+          return this.rows.slice();
+        },
         mutation: async (_name, args, options) => {
+          await running();
           const mutationId = Reflect.get(Object(options), "mutationId");
           const accepted = Reflect.get(Object(options), "onAccepted");
           if (typeof accepted === "function" && typeof mutationId === "string") {
@@ -315,6 +326,9 @@ export class Disk {
             typeof mutationId === "string" ? this.applied.get(mutationId) : undefined;
           if (previous !== undefined) return previous;
           if (typeof mutationId === "string") this.applied.set(mutationId, body);
+          if (term !== this.fence) {
+            this.fault(`"${body}" was applied under fence ${term} while fence ${this.fence} leads`);
+          }
           this.rows.push(body);
           for (const listener of this.listeners) listener();
           return body;
@@ -341,7 +355,9 @@ export class Disk {
           fence: {
             write: async () => {
               await this.gate;
+              await running();
               this.fence += 1;
+              term = this.fence;
               return String(this.fence);
             },
           },
@@ -356,7 +372,9 @@ export class Origin {
   /** Set to record every hop, for reading a failing schedule. */
   log: string[] | undefined;
   readonly bundle = new BundleIdentity("modules", "schema");
-  readonly disk = new Disk();
+  /** Every broken coordination law seen: a second leader, or a write under a stale fence. */
+  readonly faults: string[] = [];
+  readonly disk = new Disk((line) => this.faults.push(line));
   readonly locks = new Locks((line) => this.trace(line));
   readonly channels: Channels;
   readonly tabs: Tab[] = [];
@@ -385,9 +403,28 @@ export class Origin {
     return this.tabs.find((tab) => tab.page === holder);
   }
 
-  /** Advances simulated time until `settled` holds or `ms` passes; answers whether it held. */
+  /** The running workers whose coordinator leads. */
+  leaders(): Hosted[] {
+    return this.tabs.flatMap((tab) =>
+      tab.workers.filter(
+        (worker) =>
+          worker.agent.alive &&
+          !worker.agent.stopped &&
+          worker.coordinator?.state.kind === "leader",
+      ),
+    );
+  }
+
+  /**
+   * Advances simulated time until `settled` holds or `ms` passes; answers whether it held. Every
+   * tick checks that at most one worker leads.
+   */
   async until(settled: () => boolean, ms: number): Promise<boolean> {
     for (let spent = 0; spent <= ms; spent += 10) {
+      const leaders = this.leaders();
+      if (leaders.length > 1) {
+        this.faults.push(`${leaders.map((worker) => worker.agent.name).join(", ")} lead at once`);
+      }
       if (settled()) return true;
       await vi.advanceTimersByTimeAsync(10);
     }
@@ -516,17 +553,19 @@ export class Tab {
 
 /**
  * A dedicated worker running the product's coordinator in process. Its messages to and from the
- * page are scheduled hops; `terminate` stops it after the schedule's death delay, and a dead
- * worker's locks and channels go with it.
+ * page are scheduled hops; `terminate` stops it at once, its store calls never return, and after
+ * the schedule's death delay its locks and channels go with it.
  */
 export class Hosted implements EmbeddedWorker {
   readonly agent: Agent;
   coordinator: Coordinator | undefined;
   private readonly listeners = new Map<string, Set<(event: never) => void>>();
   private readonly endpoints: Endpoint[] = [];
-  private dying = false;
-  /** Set once the page terminates it: nothing it posts afterwards reaches the page. */
+  /** Set once the page terminates it: nothing it posted reaches the page afterwards. */
   private terminated = false;
+  /** Set once its page holds its init answer, and so watches its lock for its death. */
+  answered = false;
+  private init: number | undefined;
 
   constructor(
     private readonly tab: Tab,
@@ -546,7 +585,7 @@ export class Hosted implements EmbeddedWorker {
   }
 
   postMessage(request: WorkerRequest): void {
-    if (this.dying || !this.tab.page.alive) return;
+    if (this.agent.stopped || !this.tab.page.alive) return;
     const copy = structuredClone(request);
     setTimeout(
       () => this.receive(copy),
@@ -559,15 +598,15 @@ export class Hosted implements EmbeddedWorker {
     this.stop();
   }
 
-  /** The worker stops: at once for the page, after the schedule's death delay for the browser. */
+  /** The worker stops at once; the browser releases what it holds after the death delay. */
   private stop(): void {
-    if (this.dying) return;
-    this.dying = true;
+    if (this.agent.stopped) return;
+    this.agent.stopped = true;
     setTimeout(() => this.die(), this.tab.origin.schedule.death(this.agent));
   }
 
   die(): void {
-    this.dying = true;
+    this.agent.stopped = true;
     if (!this.agent.alive) return;
     this.agent.alive = false;
     this.tab.origin.locks.release(this.agent);
@@ -576,9 +615,10 @@ export class Hosted implements EmbeddedWorker {
   }
 
   private receive(request: WorkerRequest): void {
-    if (!this.agent.alive) return;
+    if (!this.agent.alive || this.agent.stopped) return;
     this.tab.origin.trace(`${this.tab.name} => ${this.agent.name} ${summary(request)}`);
     if (request.op !== "init") return this.coordinator?.handle(request);
+    this.init = request.id;
     const { origin } = this.tab;
     const locks: LockManagerLike = {
       request: (name, callback) => origin.locks.request(this.agent, name, {}, callback),
@@ -586,7 +626,7 @@ export class Hosted implements EmbeddedWorker {
     const open: OpenRuntime = async () => {
       await new Promise((resolve) => setTimeout(resolve, origin.schedule.open?.(this.agent) ?? 0));
       await origin.disk.gate;
-      return origin.disk.runtime();
+      return origin.disk.runtime(this.agent);
     };
     this.coordinator = new Coordinator(
       request,
@@ -609,12 +649,13 @@ export class Hosted implements EmbeddedWorker {
   }
 
   private post(response: WorkerResponse): void {
-    if (!this.agent.alive || this.terminated) return;
+    if (!this.agent.alive || this.agent.stopped) return;
     const copy = structuredClone(response);
     setTimeout(
       () => {
         if (!this.tab.page.alive || this.terminated) return;
         this.tab.origin.trace(`${this.agent.name} => ${this.tab.name} ${summary(copy)}`);
+        if (copy.op === "result" && copy.id === this.init) this.answered = true;
         for (const listener of this.listeners.get("message") ?? []) {
           listener({ data: copy } as never);
         }

@@ -1,8 +1,11 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { Frame } from "../../src/browser/coordinator/protocol";
 
 import { Drawn, Origin, type Agent, type Probe, type Tab } from "../testkit/browser/tabs";
+import { settings } from "../testkit/merge/history";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -13,22 +16,15 @@ afterEach(() => {
 });
 
 describe("browser tabs coordinate one store", () => {
-  test("two tabs elect one owner and each sees the other's writes", async () => {
+  test("two writes issued at once from one tab each land under their own mutation id", async () => {
     const origin = new Origin();
     const a = origin.tab("a");
-    const b = origin.tab("b");
-    const opened = [a.open(), b.open()];
-    expect(await origin.until(() => opened.every((open) => open.settled), 2_000)).toBe(true);
-    expect(opened.map((open) => open.state)).toEqual(["resolved", "resolved"]);
-    expect(origin.owner()).toBe(a);
-    const writes = [b.write("from-b"), a.write("from-a")];
-    expect(
-      await origin.until(
-        () => [a, b].every((tab) => tab.rows.length === 2) && writes.every((w) => w.settled),
-        2_000,
-      ),
-    ).toBe(true);
-    expect(writes.map((write) => write.state)).toEqual(["resolved", "resolved"]);
+    const opened = a.open();
+    expect(await origin.until(() => opened.settled, 2_000)).toBe(true);
+    const writes = [a.write("w0"), a.write("w1")];
+    expect(await origin.until(() => writes.every((write) => write.settled), 2_000)).toBe(true);
+    expect(writes.map((write) => write.value)).toEqual(["w0", "w1"]);
+    expect(origin.disk.rows).toEqual(["w0", "w1"]);
   });
 
   test("a follower whose owner leaves before it attaches takes the store over", async () => {
@@ -103,218 +99,280 @@ describe("browser tabs coordinate one store", () => {
     expect(origin.owner()).toBe(b);
     expect(b.worker?.coordinator?.state.kind).toBe("leader");
   });
+
+  test("a follower promoting past a leader that died ignores that leader's last announcement", async () => {
+    const origin = new Origin();
+    const [a, b, c] = [origin.tab("a"), origin.tab("b"), origin.tab("c")];
+    const opened = [a.open(), b.open(), c.open()];
+    expect(await origin.until(() => opened.every((open) => open.settled), 2_000)).toBe(true);
+    // The next leader's announcements to the last tab are still in flight when its worker dies.
+    origin.schedule = {
+      death: () => 0,
+      frame: (from, to, frame) =>
+        from.name.startsWith("b/") && to.name.startsWith("c/") && frame.op === "lead"
+          ? undefined
+          : 0,
+      message: () => 0,
+      open: () => 500,
+    };
+    a.dispatch("pagehide");
+    expect(await origin.until(() => origin.channels.held.length > 0, 2_000)).toBe(true);
+    b.worker?.die();
+    expect(await origin.until(() => c.worker?.coordinator?.state.kind === "promoting", 2_000)).toBe(
+      true,
+    );
+    origin.channels.release();
+    const write = c.write("after");
+    expect(await origin.until(() => write.settled, 4_000)).toBe(true);
+    expect(c.errors.map(String)).toEqual([]);
+    expect(write.state).toBe("resolved");
+  });
 });
 
 /**
- * The browser lanes' multi-tab scenarios under drawn schedules: every hop between agents is
- * delayed by up to a spread, FIFO per sender and receiver, and a terminated worker or a closed
- * page's document lingers for a drawn while. Each step must finish within a bound scaled to the
- * spread, which no retry of the protocol's own needs to reach, so a step that only a page timeout
- * or a lucky retry ends is a stall.
+ * The browser lanes' multi-tab programs under drawn schedules: rounds of tab actions issued at
+ * once, every hop between agents delayed by a drawn amount up to a drawn spread, FIFO per sender
+ * and receiver, and a stopped worker's locks or a closed page's document lingering a drawn while. A
+ * round must finish within a bound scaled to the spread, which no retry of the protocol's own
+ * needs to reach, so a round that only a page timeout or a lucky retry ends is a stall.
  */
-describe("browser tabs stay live under every drawn schedule", () => {
-  const SEEDS = 120;
+describe("browser tabs coordinate one store under every drawn program and schedule", () => {
   const SPREADS = [20, 250, 900];
-  // A step crosses a few hops, a store open and a worker's death, each up to a few spreads.
-  const step = (spread: number) => Math.max(5_000, spread * 12);
+  const bound = (spread: number) => Math.max(5_000, spread * 12);
 
-  class Run {
+  type Status = "opening" | "open" | "hidden" | "gone";
+  type Kind = "open" | "write" | "read" | "hide" | "show" | "close" | "shut" | "kill";
+
+  interface Issued {
+    /** The tab was hidden or closed after issuing it, which may end it either way. */
+    interrupted: boolean;
+    kept: boolean;
+    label: string;
+    probe: Probe<unknown>;
+    seen?: string[];
+    tab: Tab;
+  }
+
+  class Program {
     readonly origin = new Origin();
+    readonly status = new Map<Tab, Status>();
+    readonly acknowledged = new Set<string>();
+    readonly writes = new Map<string, Probe<unknown>>();
+    readonly transcript: string[] = [];
+    private named = 0;
+    private exhausted: unknown;
+    private ended = false;
 
     constructor(
-      readonly seed: number,
+      readonly tc: hegel.TestCase,
       readonly spread: number,
     ) {
-      this.origin.schedule = new Drawn(seed, spread, () => Date.now());
+      this.origin.schedule = new Drawn(
+        (most) => this.delay(most),
+        spread,
+        () => Date.now(),
+      );
     }
 
-    tab(name: string): Tab {
-      return this.origin.tab(name);
+    /** A hop's delay; once the test case's data runs out, the case is discarded at its end. */
+    delay(most: number): number {
+      if (this.ended || this.exhausted !== undefined) return 0;
+      try {
+        return this.tc.draw(gs.integers({ minValue: 0, maxValue: most }));
+      } catch (error) {
+        this.exhausted = error;
+        return 0;
+      }
+    }
+
+    end(): void {
+      this.ended = true;
+      if (this.exhausted !== undefined) throw this.exhausted;
+    }
+
+    tabs(...statuses: Status[]): Tab[] {
+      return [...this.status].filter(([, status]) => statuses.includes(status)).map(([tab]) => tab);
+    }
+
+    kinds(): Kind[] {
+      const open = this.tabs("open");
+      const owner = this.origin.owner();
+      const kinds: Kind[] = [];
+      if (this.tabs("opening", "open", "hidden").length < 3) kinds.push("open");
+      if (open.length > 0) kinds.push("write", "read", "hide", "shut");
+      if (this.tabs("hidden").length > 0) kinds.push("show");
+      if (this.tabs("opening", "open", "hidden").length > 0) kinds.push("close");
+      if (owner !== undefined && this.status.get(owner) === "open" && owner.worker?.answered) {
+        kinds.push("kill");
+      }
+      return kinds;
+    }
+
+    /** One of `tabs`, the storage owner first, so a program shrinks toward acting on it. */
+    choose(tabs: Tab[]): Tab {
+      const owner = this.origin.owner();
+      const ordered = [...tabs].sort((a, b) => Number(b === owner) - Number(a === owner));
+      const tab = ordered[this.tc.draw(gs.integers({ minValue: 0, maxValue: ordered.length - 1 }))];
+      if (tab === undefined) throw new Error("no tab to act on");
+      return tab;
+    }
+
+    act(kind: Kind, issued: Issued[], after: Tab[]): void {
+      if (kind === "open") {
+        const tab = this.origin.tab(`t${this.named++}`);
+        this.status.set(tab, "opening");
+        this.transcript.push(`${tab.name} opens`);
+        issued.push({
+          interrupted: false,
+          kept: false,
+          label: `${tab.name} opens`,
+          probe: tab.open(),
+          tab,
+        });
+        return;
+      }
+      const tab = this.choose(
+        kind === "show"
+          ? this.tabs("hidden")
+          : kind === "close"
+            ? this.tabs("opening", "open", "hidden")
+            : kind === "kill"
+              ? this.tabs("open").filter((each) => each === this.origin.owner())
+              : this.tabs("open"),
+      );
+      const label = `${tab.name} ${kind}s`;
+      this.transcript.push(label);
+      if (kind === "hide" || kind === "close" || kind === "shut" || kind === "kill") {
+        for (const entry of issued) if (entry.tab === tab) entry.interrupted = true;
+      }
+      switch (kind) {
+        case "write": {
+          const body = `w${this.writes.size}`;
+          const probe = tab.write(body);
+          this.writes.set(body, probe);
+          issued.push({
+            interrupted: false,
+            kept: false,
+            label: `${tab.name} writes ${body}`,
+            probe,
+            tab,
+          });
+          return;
+        }
+        case "read":
+          issued.push({
+            interrupted: false,
+            kept: false,
+            label,
+            probe: tab.read(),
+            seen: [...this.acknowledged],
+            tab,
+          });
+          return;
+        case "hide":
+          tab.dispatch("pagehide");
+          this.status.set(tab, "hidden");
+          return;
+        case "show":
+          tab.dispatch("pageshow");
+          this.status.set(tab, "open");
+          return;
+        case "close":
+          tab.close();
+          this.status.set(tab, "gone");
+          return;
+        case "shut":
+          issued.push({ interrupted: false, kept: true, label, probe: tab.shut(), tab });
+          this.status.set(tab, "gone");
+          after.push(tab);
+          return;
+        case "kill":
+          tab.worker?.die();
+          this.status.set(tab, "gone");
+          after.push(tab);
+      }
+    }
+
+    async round(round: number): Promise<void> {
+      const issued: Issued[] = [];
+      const after: Tab[] = [];
+      const actions = this.tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+      this.transcript.push(`round ${round}:`);
+      for (let action = 0; action < actions; action += 1) {
+        this.act(this.tc.draw(gs.sampledFrom(this.kinds())), issued, after);
+      }
+      const required = issued.filter(({ interrupted, kept }) => kept || !interrupted);
+      await this.step(`round ${round}`, () => required.every(({ probe }) => probe.settled));
+      for (const { label, probe } of required) {
+        if (probe.state === "rejected") this.fail(`"${label}" failed: ${String(probe.error)}`);
+      }
+      for (const tab of this.tabs("opening")) this.status.set(tab, "open");
+      for (const tab of after) tab.close();
+      this.acknowledge();
+      for (const { label, probe, seen } of required) {
+        const rows = Array.isArray(probe.value) ? probe.value.map(String) : [];
+        const missing = (seen ?? []).filter((body) => !rows.includes(body));
+        if (missing.length > 0) this.fail(`"${label}" missed acknowledged ${missing.join(", ")}`);
+      }
+      const open = this.tabs("open");
+      await this.step(`round ${round} converges`, () =>
+        open.every((tab) => [...this.acknowledged].every((body) => tab.rows.includes(body))),
+      );
+      this.acknowledge();
+      for (const tab of open) {
+        if (tab.errors.length > 0)
+          this.fail(`${tab.name} saw ${tab.errors.map(String).join("; ")}`);
+      }
+      this.durable();
+    }
+
+    acknowledge(): void {
+      for (const [body, probe] of this.writes) {
+        if (probe.state === "resolved") this.acknowledged.add(body);
+      }
+    }
+
+    durable(): void {
+      const { rows } = this.origin.disk;
+      if (new Set(rows).size !== rows.length)
+        this.fail(`the disk applied a write twice: ${rows.join(", ")}`);
+      const lost = [...this.acknowledged].filter((body) => !rows.includes(body));
+      if (lost.length > 0) this.fail(`acknowledged ${lost.join(", ")} never reached the disk`);
+      if (this.origin.faults.length > 0) this.fail(this.origin.faults.join("; "));
     }
 
     async step(label: string, done: () => boolean): Promise<void> {
-      if (await this.origin.until(done, step(this.spread))) return;
+      if (await this.origin.until(done, bound(this.spread))) return;
+      this.fail(`"${label}" did not finish within ${bound(this.spread)} ms`);
+    }
+
+    fail(message: string): never {
+      if (this.exhausted !== undefined) throw this.exhausted;
       throw new Error(
-        `seed ${this.seed}, spread ${this.spread}: "${label}" did not finish within ${step(this.spread)} ms: ${JSON.stringify(
+        `spread ${this.spread}: ${message}\n${this.transcript.join("\n")}\n${JSON.stringify(
           this.origin.tabs.map((tab) => ({
             errors: tab.errors.map(String),
             name: tab.name,
             rows: tab.rows,
             state: tab.worker?.coordinator?.state.kind,
+            status: this.status.get(tab),
           })),
         )}`,
       );
     }
-
-    async all(label: string, probes: Probe<unknown>[]): Promise<void> {
-      await this.step(label, () => probes.every((probe) => probe.settled));
-      const failed = probes.filter((probe) => probe.state === "rejected");
-      if (failed.length > 0) {
-        throw new Error(
-          `seed ${this.seed}: "${label}" failed: ${failed.map((p) => String(p.error)).join("; ")}`,
-        );
-      }
-    }
-
-    async converge(label: string, tabs: Tab[], rows: string[]): Promise<void> {
-      await this.step(label, () =>
-        tabs.every((tab) => rows.every((row) => tab.rows.includes(row))),
-      );
-      for (const tab of tabs) expect(tab.errors.map(String), `seed ${this.seed}`).toEqual([]);
-    }
   }
 
-  const scenarios: Record<string, (run: Run) => Promise<void>> = {
-    simultaneous: async (run) => {
-      const [a, b] = [run.tab("a"), run.tab("b")];
-      await run.all("both open", [a.open(), b.open()]);
-      await run.all("both write", [b.write("from-b"), a.write("from-a")]);
-      await run.converge("both see both", [a, b], ["from-a", "from-b"]);
-    },
-    handoff: async (run) => {
-      const [a, b] = [run.tab("a"), run.tab("b")];
-      await run.all("a opens", [a.open()]);
-      await run.all("b opens", [b.open()]);
-      await run.all("a writes", [a.write("owner")]);
-      await run.converge("b sees a", [b], ["owner"]);
-      a.dispatch("pagehide");
-      await run.all("b reads after a hid", [b.read()]);
-      await run.all("b writes after a hid", [b.write("follower")]);
-      const c = run.tab("c");
-      await run.all("c opens", [c.open()]);
-      await run.converge("c converges", [c], ["owner", "follower"]);
-      b.close();
-      await run.all("c reads after b closed", [c.read()]);
-      await run.all("c writes after b closed", [c.write("second")]);
-      await run.converge("c sees its write", [c], ["owner", "follower", "second"]);
-    },
-    late: async (run) => {
-      const [a, b] = [run.tab("a"), run.tab("b")];
-      await run.all("a opens", [a.open()]);
-      await run.all("b opens", [b.open()]);
-      await run.all("a writes", [a.write("seed")]);
-      await run.converge("a and b see it", [a, b], ["seed"]);
-      const c = run.tab("c");
-      await run.all("c opens", [c.open()]);
-      await run.converge("c sees the existing result", [c], ["seed"]);
-      c.close();
-      const reloadedC = run.tab("c2");
-      await run.all("c reopens", [reloadedC.open()]);
-      await run.converge("reloaded c sees it", [reloadedC], ["seed"]);
-      a.close();
-      const reloadedA = run.tab("a2");
-      await run.all("a reopens", [reloadedA.open()]);
-      await run.converge("every page sees it", [reloadedA, b, reloadedC], ["seed"]);
-    },
-    cached: async (run) => {
-      const [a, b] = [run.tab("a"), run.tab("b")];
-      await run.all("a opens", [a.open()]);
-      await run.all("b opens", [b.open()]);
-      await run.all("a writes", [a.write("before")]);
-      a.dispatch("pagehide");
-      await run.all("b writes while a is cached", [b.write("during")]);
-      a.dispatch("pageshow");
-      await run.converge("a returns and sees b's write", [a, b], ["before", "during"]);
-      await run.all("a writes as a follower", [a.write("after")]);
-      await run.converge("both see it", [a, b], ["before", "during", "after"]);
-    },
-    graceful: async (run) => {
-      const [a, b, c] = [run.tab("a"), run.tab("b"), run.tab("c")];
-      await run.all("three open at once", [a.open(), b.open(), c.open()]);
-      await run.all("each writes", [a.write("a0"), b.write("b0"), c.write("c0")]);
-      const leader = run.origin.owner();
-      if (leader === undefined) throw new Error(`seed ${run.seed}: no owner`);
-      const rest = [a, b, c].filter((tab) => tab !== leader);
-      const pending = rest.map((tab) => tab.write(`${tab.name}1`));
-      await run.all("the leader closes its client", [leader.shut()]);
-      leader.close();
-      await run.all("the followers' writes land", pending);
-      await run.converge("the followers see every write", rest, [
-        "a0",
-        "b0",
-        "c0",
-        ...rest.map((tab) => `${tab.name}1`),
-      ]);
-    },
-    handover: async (run) => {
-      const [a, b, c] = [run.tab("a"), run.tab("b"), run.tab("c")];
-      await run.all("three open", [a.open(), b.open(), c.open()]);
-      await run.all("one writes", [a.write("before")]);
-      await run.converge("each sees it", [a, b, c], ["before"]);
-      const leader = run.origin.owner();
-      if (leader === undefined) throw new Error(`seed ${run.seed}: no owner`);
-      const [survivor, closing] = [a, b, c].filter((tab) => tab !== leader);
-      if (survivor === undefined || closing === undefined) throw new Error("no followers");
-      const shut = closing.shut();
-      leader.close();
-      await run.all("a follower closes its client while the leader goes", [shut]);
-      closing.close();
-      await run.all("the survivor writes", [survivor.write("after")]);
-      await run.converge("the survivor sees both", [survivor], ["before", "after"]);
-      await run.step("the survivor owns the store", () => run.origin.owner() === survivor);
-    },
-    reload: async (run) => {
-      let page = run.tab("a");
-      await run.all("a opens", [page.open()]);
-      await run.all("a writes", [page.write("seeded")]);
-      for (let round = 0; round < 3; round += 1) {
-        page.close();
-        const interrupted = run.tab(`opening-${round}`);
-        void interrupted.open();
-        interrupted.close();
-        page = run.tab(`reloaded-${round}`);
-        await run.all(`reload ${round} opens`, [page.open()]);
-        await run.converge(`reload ${round} sees the row`, [page], ["seeded"]);
+  test("one leader writes at a time, every step of a tab that stays open finishes, and every acknowledged write is durable once and seen by every open tab", async () => {
+    await hegel.testAsync(async (tc) => {
+      vi.clearAllTimers();
+      const program = new Program(tc, tc.draw(gs.sampledFrom(SPREADS)));
+      try {
+        const rounds = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+        for (let round = 0; round < rounds; round += 1) await program.round(round);
+      } finally {
+        vi.clearAllTimers();
+        program.end();
       }
-      await run.step("the last reload owns the store", () => run.origin.owner() === page);
-    },
-    killed: async (run) => {
-      const [a, b] = [run.tab("a"), run.tab("b")];
-      await run.all("a opens", [a.open()]);
-      await run.all("b opens", [b.open()]);
-      await run.all("b writes", [b.write("before-kill")]);
-      await run.converge("both see it", [a, b], ["before-kill"]);
-      const leader = run.origin.owner();
-      const follower = leader === a ? b : a;
-      leader?.worker?.die();
-      await run.all("the follower writes after the leader's worker died", [
-        follower.write("after-kill"),
-      ]);
-      await run.converge("the follower sees it", [follower], ["before-kill", "after-kill"]);
-    },
-    churn: async (run) => {
-      const [a, b, c] = [run.tab("a"), run.tab("b"), run.tab("c")];
-      await run.all("three open", [a.open(), b.open(), c.open()]);
-      await run.all("each writes", [a.write("a0"), b.write("b0"), c.write("c0")]);
-      const rows = ["a0", "b0", "c0"];
-      await run.converge("each sees all", [a, b, c], rows);
-      void a.write("closing");
-      a.close();
-      let active = [b, c];
-      for (let index = 0; index < 12; index += 1) {
-        const tab = active[index % 2];
-        if (tab === undefined) throw new Error("no tab");
-        await run.all(`stress write ${index}`, [tab.write(`s${index}`)]);
-        rows.push(`s${index}`);
-        if (index === 5) {
-          c.close();
-          const reloaded = run.tab("c2");
-          await run.all("c reloads", [reloaded.open()]);
-          active = [b, reloaded];
-        }
-        await run.converge(`stress bodies ${index}`, active, rows);
-      }
-      const d = run.tab("d");
-      await run.all("fresh page opens", [d.open()]);
-      await run.converge("fresh page catches up", [d], rows);
-    },
-  };
-
-  for (const [name, scenario] of Object.entries(scenarios)) {
-    for (const spread of SPREADS) {
-      test(`${name}: every step finishes under ${SEEDS} schedules spread over ${spread} ms`, async () => {
-        for (let seed = 1; seed <= SEEDS; seed += 1) await scenario(new Run(seed, spread));
-      }, 120_000);
-    }
-  }
+    }, settings(2_000));
+  }, 600_000);
 });
