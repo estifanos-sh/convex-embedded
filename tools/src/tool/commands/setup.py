@@ -98,7 +98,15 @@ class Setup(Command):
             self.output.result(
                 "Provisioning a Convex dev deployment with `convex dev --once --configure`...",
             )
-            self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once", "--configure")
+            self.shell.run(
+                self.workspace.vp,
+                "exec",
+                "convex",
+                "dev",
+                "--once",
+                "--configure",
+                tty=True,
+            )
         else:
             while not self.https(
                 answer := input(

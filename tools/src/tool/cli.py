@@ -1,3 +1,4 @@
+import os
 import sys
 
 from tool.commands.bench import Bench
@@ -54,7 +55,8 @@ def main(argv: list[str] | None = None) -> None:
     output = Output()
     try:
         label = " ".join(["tool", *argv])
-        shell = Shell(workspace.root, output=output).with_env({COMMAND: label})
+        logs = None if os.environ.get("TOOL_VERBOSE") else workspace.scratch / "logs"
+        shell = Shell(workspace.root, output=output, logs=logs).with_env({COMMAND: label})
         outcome = args.command(workspace, shell, output).run(args)
         if outcome is not None:
             outcome.raise_problems()

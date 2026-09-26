@@ -1,6 +1,7 @@
 import threading
 from typing import TYPE_CHECKING
 
+from tool.commands.validate import Validate
 from tool.core.fingerprint import Fingerprint
 from tool.core.outcome import Outcome
 from tool.core.output import Output
@@ -164,3 +165,23 @@ def test_a_crashing_step_fails_itself_and_the_run_goes_on(tmp_path: Path) -> Non
     assert not report.ok
     crashed = next(step for step in report.steps if step.name == "crash")
     assert crashed.problems == ("FileNotFoundError: gone",)
+
+
+def test_a_rust_test_change_leaves_a_whole_tree_key_alone(tmp_path: Path) -> None:
+    test = tmp_path / "crates/storage/tests/store.rs"
+    test.parent.mkdir(parents=True)
+    source = tmp_path / "crates/storage/src/lib.rs"
+    source.parent.mkdir(parents=True)
+    fingerprint = Fingerprint(
+        tmp_path,
+        ("crates/storage/src/lib.rs", "crates/storage/tests/store.rs"),
+    )
+    unread = Validate.UNREAD
+
+    source.write_text("fn a() {}")
+    test.write_text("#[test] fn t() {}")
+    before = fingerprint.of(without=unread)
+    test.write_text("#[test] fn u() {}")
+    assert fingerprint.of(without=unread) == before
+    source.write_text("fn b() {}")
+    assert fingerprint.of(without=unread) != before

@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import time
 
 from tool.core.error import FailureError, MissingError
 from tool.core.output import Output
@@ -25,6 +26,10 @@ class Shell:
     # Descriptors every command inherits, such as the budget's build lock.
     keep: tuple[int, ...] = ()
     output: Output = field(default_factory=Output)
+    # Where a command's output goes when no `log` is set: one line per command on the terminal, and
+    # its whole output in a file shown only when it fails. `None` streams everything, as
+    # TOOL_VERBOSE=1 asks.
+    logs: Path | None = None
 
     @staticmethod
     def merge(base: Mapping[str, str], overrides: Env) -> dict[str, str]:
@@ -70,11 +75,15 @@ class Shell:
         cwd: Path | None = None,
         env: Env | None = None,
         check: bool = True,
+        tty: bool = False,
     ) -> int:
+        """Run a command to completion; a `tty` one (a dev server, a prompt) keeps the terminal."""
         command = self.argv(args)
         where = cwd or self.cwd
-        self.say(f"$ {shlex.join(command)}  ({where})")
         environment = self.merge(self.env, env or {})
+        if self.log is None and self.logs is not None and not tty:
+            return self.quiet(command, where, environment, self.logs, check=check)
+        self.say(f"$ {shlex.join(command)}  ({where})")
         if self.log is None:
             code = subprocess.run(
                 command,
@@ -97,6 +106,49 @@ class Shell:
         if check and code != 0:
             raise FailureError(what=f"`{shlex.join(command)}`", code=code)
         return code
+
+    def quiet(
+        self,
+        command: list[str],
+        where: Path,
+        environment: Mapping[str, str],
+        logs: Path,
+        *,
+        check: bool,
+    ) -> int:
+        label = self.label(command)
+        logs.mkdir(parents=True, exist_ok=True)
+        log = logs / f"{time.strftime('%Y%m%d-%H%M%S')}-{label.replace(' ', '-')[:60]}.log"
+        self.output.running(label)
+        started = time.monotonic()
+        with log.open("w") as out:
+            out.write(f"$ {shlex.join(command)}  ({where})\n")
+            out.flush()
+            code = subprocess.run(
+                command,
+                cwd=where,
+                env=environment,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                pass_fds=self.keep,
+                check=False,
+            ).returncode
+        self.output.finished(label, ok=code == 0, seconds=time.monotonic() - started)
+        if code != 0:
+            self.output.excerpt(log)
+            if check:
+                raise FailureError(what=f"`{label}`", code=code)
+        return code
+
+    @staticmethod
+    def label(command: list[str]) -> str:
+        """Name a command by its program and its first few words that are not flags or paths."""
+        words = [
+            word
+            for word in command[1:]
+            if not word.startswith("-") and "/" not in word and "=" not in word
+        ]
+        return " ".join([Path(command[0]).name, *words[:3]])
 
     def read(
         self,

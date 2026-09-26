@@ -27,11 +27,21 @@ class Fingerprint:
         listed = shell.at(root).read("jj", "file", "list", "--no-pager")
         return cls(root, tuple(sorted(line for line in listed.splitlines() if line)))
 
-    def of(self, *prefixes: str, masked: bool = True) -> str:
-        """Hash every tracked file whose path starts with one of `prefixes` (all files if none)."""
+    def of(
+        self,
+        *prefixes: str,
+        masked: bool = True,
+        without: re.Pattern[str] | None = None,
+    ) -> str:
+        """Hash every tracked file whose path starts with one of `prefixes` (all files if none).
+
+        A path `without` matches is left out.
+        """
         digest = hashlib.sha256()
         for path in self.files:
             if prefixes and not path.startswith(prefixes):
+                continue
+            if without is not None and without.match(path):
                 continue
             digest.update(path.encode())
             digest.update(b"\0")

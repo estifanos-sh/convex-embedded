@@ -2,7 +2,7 @@
   "large": 16384,
   "tolerance": 0.02,
   "crates": {
-    "storage": 1111024,
+    "storage": 1110968,
     "merge": 446358,
     "imbl": 368080,
     "remote": 312355,

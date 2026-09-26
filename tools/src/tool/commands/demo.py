@@ -55,10 +55,10 @@ class Demo(Command):
         )
         match args.action, demo:
             case Action.DEV, App.BROWSER:
-                self.shell.run("pnpm", "--filter", self.BROWSER, "dev")
+                self.shell.run("pnpm", "--filter", self.BROWSER, "dev", tty=True)
             case Action.DEV, App.EXPO:
                 start = "start:optimized" if args.optimized else "start"
-                self.shell.run("pnpm", "--filter", self.EXPO, start, env=self.expo())
+                self.shell.run("pnpm", "--filter", self.EXPO, start, env=self.expo(), tty=True)
             case (Action.BUILD | Action.PREVIEW) as action, App.BROWSER:
                 self.shell.run("pnpm", "--filter", self.BROWSER, action)
             case (Action.IOS | Action.ANDROID) as action, App.EXPO:
@@ -76,7 +76,7 @@ class Demo(Command):
                 self.deploy()
             case Action.CONVEX, _:
                 self.package()
-                self.shell.run(self.workspace.vp, "exec", "convex", "dev")
+                self.shell.run(self.workspace.vp, "exec", "convex", "dev", tty=True)
             case action, demo:
                 raise MissingError(what=f"a {action} action for the {demo} demo")
 

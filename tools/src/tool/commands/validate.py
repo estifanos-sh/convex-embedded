@@ -1,6 +1,7 @@
 from itertools import filterfalse
 import json
 from pathlib import Path
+import re
 import time
 from typing import TYPE_CHECKING, ClassVar, override
 
@@ -96,6 +97,8 @@ class Validate(Command):
             (),
         ),
     }
+    # What a whole-tree step never reads: Rust tests, benches and fuzz targets reach no artifact.
+    UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/(fuzz/|[^/]+/(tests|benches)/)")
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
@@ -181,7 +184,12 @@ class Validate(Command):
         if step not in self.INPUTS:
             return None
         fingerprint = Fingerprint.open(self.shell, self.workspace.root)
-        return fingerprint.of(*self.INPUTS[step], masked=step not in self.ARTIFACTS)
+        inputs = self.INPUTS[step]
+        return fingerprint.of(
+            *inputs,
+            masked=step not in self.ARTIFACTS,
+            without=None if inputs else self.UNREAD,
+        )
 
     def full(self) -> dict[str, Body]:
         workspace = self.workspace

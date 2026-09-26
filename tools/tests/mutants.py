@@ -49,6 +49,7 @@ class Recorder(Shell):
         cwd: Path | None = None,
         env: Env | None = None,
         check: bool = True,
+        tty: bool = False,
     ) -> int:
         merged = self.merge(self.env, env or {})
         self.calls.append(([str(arg) for arg in args], merged))
