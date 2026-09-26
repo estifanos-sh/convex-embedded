@@ -45,6 +45,8 @@ export interface FaultResult {
   pullError: { name: string; message: string } | undefined;
   /** The faulted page commit's log write: bytes asked for, stored, and reported. */
   write: { requested: number; stored: number; reported: number } | undefined;
+  /** How the actor's run ended once the pull faulted, or that it was still running. */
+  runError: string | undefined;
 }
 
 export interface PageRecoverResult {
@@ -132,8 +134,16 @@ async function fault(request: PageFaultRequest): Promise<FaultResult> {
     }
     if (faulted !== undefined) after += 1;
   }
+  // The worker returns only once the actor has ended: a turn it ran after returning would land
+  // before the caller terminates the worker or not, depending on load.
+  const runError = await Promise.race([
+    loop.run,
+    new Promise<string>((resolve) => {
+      setTimeout(() => resolve("the actor still runs after its indeterminate commit"), 5_000);
+    }),
+  ]);
   loop.close();
-  return { before, pushes: loop.pushes, pullError, write: faulted };
+  return { before, pushes: loop.pushes, pullError, write: faulted, runError };
 }
 
 async function recover(request: PageFaultRequest): Promise<PageRecoverResult> {

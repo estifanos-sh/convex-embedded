@@ -588,6 +588,7 @@ describe("browser runtime", () => {
       // page that committed resolves as applied: remote's driver::write
       // a_reopened_driver_accepts_the_exact_committed_page_receipt.)
       expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
+      expect(faulted.runError, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
       expect(beforePage, evidence).toEqual([]);
     },
     60_000,
