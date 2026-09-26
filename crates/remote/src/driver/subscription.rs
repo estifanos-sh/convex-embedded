@@ -133,7 +133,13 @@ impl PullLane {
         let mut tick = RemoteTick::default();
         for (key, result) in pending {
             tick.pull_attempted += 1;
-            tick.merge(self.enqueue_result(session, pushes, result, &key).await?);
+            match self.enqueue_result(session, pushes, result, &key).await {
+                Ok(enqueued) => tick.merge(enqueued),
+                // The socket going down while a result's history is fetched is not the actor
+                // failing: the result stays unobserved, and the turn after the reconnect stages it.
+                Err(error) if error.is_transient() => break,
+                Err(error) => return Err(error),
+            }
         }
         self.start_next_write(session, pushes, admission);
         Ok(tick)

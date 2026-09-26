@@ -293,11 +293,19 @@ pub(crate) fn read(handle: u64) -> BridgeResult<Arc<StoreHost>> {
         .ok_or_else(|| BridgeError::Closed(format!("unknown or closed store handle {handle}")))
 }
 
+/// The store stays reachable until its client's close ends: that close waits on the socket,
+/// whose frames and host answers arrive through the handle.
 pub(crate) fn close(handle: u64) -> BridgeResult<()> {
-    let host = lock(stores())
-        .remove(&handle)
-        .ok_or_else(|| BridgeError::Closed(format!("unknown or closed store handle {handle}")))?;
-    host.close()
+    let host = read(handle)?;
+    let closed = host.close();
+    let mut stores = lock(stores());
+    if stores
+        .get(&handle)
+        .is_some_and(|held| Arc::ptr_eq(held, &host))
+    {
+        stores.remove(&handle);
+    }
+    closed
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

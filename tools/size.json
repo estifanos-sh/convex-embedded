@@ -13,7 +13,7 @@
     "serde": 101291,
     "hashbrown": 65661,
     "lsm": 52163,
-    "<libc>": 43590,
+    "<libc>": 43532,
     "imbl_sized_chunks": 30089,
     "<unnamed>": 29356,
     "node": 24959,

@@ -79,6 +79,12 @@ pub fn parse_identity_response(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Open,
+    Closing,
+}
+
 /// The hosted session: the sync client, the socket it speaks over, and the local store its
 /// traffic settles into.
 pub struct Session {
@@ -98,6 +104,10 @@ pub struct Session {
     /// the idle actor's reconnect pace, never once per receive.
     reconnect_at: u64,
     pub last_close_reason: String,
+    /// `Closing` once the actor starts closing: it reports its progress only over the connection
+    /// it still has, and never connects again, so a torn-down actor holding stale auth cannot open
+    /// a socket on the host its successor now owns.
+    pub lifecycle: Lifecycle,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -131,6 +141,7 @@ impl Session {
             reconnect_wake_armed: false,
             reconnect_at: 0,
             last_close_reason: "InitialConnect".to_owned(),
+            lifecycle: Lifecycle::Open,
             results_ts: None,
             mutation_ts: HashMap::new(),
             carried_tick: RemoteTick::default(),
@@ -290,7 +301,7 @@ impl Session {
     }
 
     pub async fn ensure_connected(&mut self) -> RemoteResult<usize> {
-        if !self.auth_configured {
+        if !self.auth_configured && self.lifecycle == Lifecycle::Open {
             self.refresh_auth().await?;
         }
         let mut sent = 0;
@@ -303,6 +314,11 @@ impl Session {
     }
 
     async fn connect_transport(&mut self) -> RemoteResult<()> {
+        if self.lifecycle == Lifecycle::Closing {
+            return Err(RemoteError::Transport(
+                "the remote actor is closing".to_owned(),
+            ));
+        }
         let request = ConnectRequest {
             sync_url: self.config.deployment_url.sync_url(),
             convex_client_header: self.config.convex_client_header.clone(),

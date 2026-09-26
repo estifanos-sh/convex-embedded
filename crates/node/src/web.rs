@@ -135,22 +135,40 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
     }
 }
 
-/// Closes the store `handle` names. With no replication client it closes here; otherwise the
-/// client closes first, and the store's shutdown checkpoint runs back on this worker.
-#[unsafe(no_mangle)]
-pub extern "C" fn store_close(handle: u32) -> *mut u8 {
-    let web = usize::try_from(handle)
+/// Takes `web` out of the slot `handle` names, unless the slot already holds another store.
+fn release(handle: u32, web: &Arc<Web>) {
+    let Some(index) = usize::try_from(handle)
         .ok()
         .and_then(|handle| handle.checked_sub(1))
-        .and_then(|index| stores().get_mut(index).and_then(Option::take));
-    let Some(web) = web else {
+    else {
+        return;
+    };
+    let mut stores = stores();
+    if let Some(slot) = stores.get_mut(index) {
+        if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, web)) {
+            *slot = None;
+        }
+    }
+}
+
+/// Closes the store `handle` names. With no replication client it closes here; otherwise the
+/// client closes first, and the store's shutdown checkpoint runs back on this worker.
+///
+/// The store stays in its slot until the client's close ends: that close waits on the
+/// deployment's answer to what it pushed, whose frames reach the actor only through the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn store_close(handle: u32) -> *mut u8 {
+    let Ok(web) = store(handle) else {
         return memory::leak(&Reply::done(Ok(())));
     };
-    let Some(remote) = web.take() else {
+    let Ok(remote) = web.resident() else {
+        release(handle, &web);
         return memory::leak(&Reply::done(web.store.close().map_err(storage)));
     };
     pending(async move {
         let closed = remote.close().await.map_err(Failure::from);
+        web.take();
+        release(handle, &web);
         let (sender, receiver) = futures_channel::oneshot::channel();
         let store = Arc::clone(&web.store);
         Queue::job(Box::new(move || {

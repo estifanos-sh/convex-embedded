@@ -624,6 +624,20 @@ describe("browser runtime", () => {
     expect(closed.held).toBeGreaterThan(0);
   }, 30_000);
 
+  // The same answers, for a store closed with its remote actor still running: the store stays
+  // reachable until the actor's close ends, so the answers reach it there too.
+  test("routes the frames that answer a closing store's remote actor to that actor", async () => {
+    const storageId = `closing-store-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    const closed = await pageFaultPhase<ClosingResult>({
+      fault: "short",
+      phase: "storeClosing",
+      storageId,
+      writes: { before: 0, after: 0 },
+    });
+    expect(closed.wire.filter((event) => event === "progress")).toEqual(["progress"]);
+    expect(closed.held).toBeGreaterThan(0);
+  }, 30_000);
+
   // An author call queued behind a checkpoint waits for one step of it: the engine freezes the
   // due log and folds it, then merges what the fold calls for, in steps of at most
   // `WAL_WRITE_STEP_FRAMES` frames of work, while authors commit to the next log. The gate is

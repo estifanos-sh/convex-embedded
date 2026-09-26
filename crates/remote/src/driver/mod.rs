@@ -636,6 +636,7 @@ impl RemoteDriver {
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.session.last_close_reason);
+        self.session.lifecycle = session::Lifecycle::Closing;
         if !self.indeterminate {
             self.pushes.await_progress(&mut self.session).await.ok();
         }

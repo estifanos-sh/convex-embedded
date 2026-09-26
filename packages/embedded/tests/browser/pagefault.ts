@@ -31,7 +31,7 @@ const listDocuments = makeFunctionReference<"query", { limit: number }, unknown[
 
 export interface PageFaultRequest {
   fault: "short" | "overreported";
-  phase: "fault" | "recover" | "malformed" | "closing";
+  phase: "fault" | "recover" | "malformed" | "closing" | "storeClosing";
   storageId: string;
   /** Local writes queued before the faulting session, and before the recovering one. */
   writes: { before: number; after: number };
@@ -86,7 +86,7 @@ self.onmessage = (event: MessageEvent<PageFaultRequest>) => {
         ? recover(event.data)
         : phase === "malformed"
           ? malformed(event.data)
-          : closing(event.data),
+          : closing(event.data, phase === "storeClosing"),
   );
 };
 
@@ -224,7 +224,7 @@ async function start(state: Worker, loop: Loopback, operationTimeoutMs = 5_000):
  * once its close begins drops them. The operation timeout is set past any test's, so a dropped
  * answer leaves the close waiting for good instead of until a deadline.
  */
-async function closing(request: PageFaultRequest): Promise<ClosingResult> {
+async function closing(request: PageFaultRequest, store: boolean): Promise<ClosingResult> {
   const state = await Worker.open({
     ...(await loadWorkerFixture()),
     remote: true,
@@ -238,7 +238,7 @@ async function closing(request: PageFaultRequest): Promise<ClosingResult> {
     loop.holding = true;
     await start(state, loop, 2_000_000_000);
     await remote.pull(true);
-    const closed = remote.close();
+    const closed = store ? state.store.close() : remote.close();
     while (!loop.wire.includes("progress")) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }

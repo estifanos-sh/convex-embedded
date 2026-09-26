@@ -470,6 +470,11 @@ impl PushLane {
         session.flush_outbound().await?;
         let deadline = session.operation_deadline();
         while self.progress.is_some() {
+            if !session.connected {
+                return Err(RemoteError::Transport(
+                    "the connection closed before the progress report was answered".to_owned(),
+                ));
+            }
             session.ensure_before(deadline, "progress")?;
             let received = session
                 .receive_once_before(self, deadline, "progress")
