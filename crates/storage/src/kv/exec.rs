@@ -449,6 +449,8 @@ impl<'t> Exec<'t> {
         let mut low = bound(lower, true).unwrap_or(Bound::Unbounded);
         let mut high = bound(upper, false).unwrap_or(Bound::Unbounded);
         loop {
+            // A seek is work whether or not it finds a key.
+            self.work += 1;
             let chunk = self
                 .txn
                 .scan(

@@ -113,14 +113,11 @@ impl Txn<'_> {
     pub(super) fn initial_merge_values(
         &self,
         batch: &WriteBatch,
+        rows: &super::batch::BatchRows<'_>,
     ) -> Result<Vec<InitialMergeValue>, StorageError> {
         let mut values = Vec::new();
         for write in &batch.doc_writes {
-            if !batch
-                .fresh_ids
-                .iter()
-                .any(|row| row.is(&write.table, &write.id))
-            {
+            if !rows.fresh(&write.table, &write.id) {
                 continue;
             }
             let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
@@ -131,11 +128,7 @@ impl Txn<'_> {
                 }
             })?;
             for field in &self.store().def(&write.table)?.merge_fields {
-                if batch.merge_ops.iter().any(|op| {
-                    op.row.table == write.table
-                        && op.row.document_id == write.id
-                        && op.field == field.field
-                }) {
+                if rows.seeded(&write.table, &write.id, &field.field) {
                     continue;
                 }
                 let Some(value) = read_json_path(&row, &field.field) else {

@@ -61,6 +61,7 @@ impl Txn<'_> {
         &self,
         commit_seq: i64,
         batch: &WriteBatch,
+        rows: &super::batch::BatchRows<'_>,
     ) -> Result<(), StorageError> {
         let logical_clock = self.store().clock.lock().now(wall_ms()?);
         let now_ms = millis(logical_clock);
@@ -74,10 +75,7 @@ impl Txn<'_> {
                 commit_seq,
                 now_ms,
                 logical_clock,
-                batch
-                    .fresh_ids
-                    .iter()
-                    .any(|row| row.is(&doc_write.table, &doc_write.id)),
+                rows.fresh(&doc_write.table, &doc_write.id),
             )?;
         }
         for delete in &batch.deletes {

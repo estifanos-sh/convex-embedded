@@ -3,6 +3,8 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 
 mod support;
 
+#[path = "cost/batch.rs"]
+mod batch;
 #[path = "cost/bounds.rs"]
 mod bounds;
 #[path = "cost/checkpoint.rs"]

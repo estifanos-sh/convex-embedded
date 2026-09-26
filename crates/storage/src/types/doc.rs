@@ -1248,11 +1248,6 @@ impl IndexDef {
     }
 }
 
-impl RowKey {
-    pub(crate) fn is(&self, table: &str, document_id: &str) -> bool {
-        self.table == table && self.document_id == document_id
-    }
-}
 
 /// A local document id the store minted for a projected server row: the table, then 32 hex
 /// characters of the server id's digest.

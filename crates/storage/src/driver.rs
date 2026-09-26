@@ -409,6 +409,12 @@ impl Driver {
         self.changes.load(Ordering::Acquire)
     }
 
+    /// Counts `rows` a commit examined outside the engine, such as a batch's rows it looked
+    /// through, as work a cost gate counts.
+    pub(crate) fn note(&self, rows: u64) {
+        self.work.fetch_add(rows, Ordering::Relaxed);
+    }
+
     /// Forgets the tables the last schema change described; the catalog rereads them.
     pub(crate) fn clear_statements(&self) {
         self.open.lock().catalog.clear();

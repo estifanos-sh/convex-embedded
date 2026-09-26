@@ -1,5 +1,6 @@
 use std::collections::hash_map::Entry;
 
+use super::batch::BatchRows;
 use super::{
     durable_doc_data, hex, millis, origin_key, parse_json_row, read_json_path,
     resolve_pending_commit_ts, set_json_path, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
@@ -457,6 +458,9 @@ impl Txn<'_> {
     ) -> Result<std::collections::BTreeMap<String, i64>, StorageError> {
         let mut versions = std::collections::BTreeMap::new();
         Ident::decode(table)?;
+        if self.store().def(table)?.placement != TablePlacement::Replicated {
+            return Ok(versions);
+        }
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
@@ -621,15 +625,12 @@ impl Txn<'_> {
         Ok(result)
     }
 
-    fn write_rows(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+    fn write_rows(&self, batch: &WriteBatch, rows: &BatchRows<'_>) -> Result<(), StorageError> {
         if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
             let doc_write = &batch.doc_writes[0];
             let table = self.store().runtime(&doc_write.table)?;
-            let data_only = batch
-                .data_only_ids
-                .iter()
-                .any(|row| row.is(&doc_write.table, &doc_write.id));
-            let carried = self.unseeded_carry(doc_write, &table, batch)?;
+            let data_only = rows.data_only(&doc_write.table, &doc_write.id);
+            let carried = self.unseeded_carry(doc_write, &table, rows)?;
             self.doc_write_carrying(doc_write, &table, data_only, carried)?;
         } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
             let delete = &batch.deletes[0];
@@ -646,11 +647,8 @@ impl Txn<'_> {
 
             for doc_write in &batch.doc_writes {
                 let table = &tables[doc_write.table.as_str()];
-                let data_only = batch
-                    .data_only_ids
-                    .iter()
-                    .any(|row| row.is(&doc_write.table, &doc_write.id));
-                let carried = self.unseeded_carry(doc_write, table, batch)?;
+                let data_only = rows.data_only(&doc_write.table, &doc_write.id);
+                let carried = self.unseeded_carry(doc_write, table, rows)?;
                 self.doc_write_carrying(doc_write, table, data_only, carried)?;
             }
             for delete in &batch.deletes {
@@ -1016,13 +1014,15 @@ impl Txn<'_> {
         } else {
             FxHashMap::default()
         };
+        let rows = BatchRows::new(batch);
+        self.driver.note(rows.len() as u64);
         let initial_merge = if options.is_local() {
-            self.initial_merge_values(batch)?
+            self.initial_merge_values(batch, &rows)?
         } else {
             Vec::new()
         };
 
-        self.write_rows(batch)?;
+        self.write_rows(batch, &rows)?;
         for mapping in &batch.id_mappings {
             self.id_write(mapping)?;
             self.origin_id_mapping_write(mapping)?;
@@ -1037,7 +1037,7 @@ impl Txn<'_> {
             self.merge_restore(restore, result.commit_seq)?;
         }
         if options.is_local() {
-            self.write_dirty_heads_for_batch(result.commit_seq, batch)?;
+            self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
             if !batch.merge_ops.is_empty() {
                 let replica_id = self.replica_id()?;
                 result.merge_ops =
@@ -1095,25 +1095,18 @@ impl Txn<'_> {
         &self,
         doc_write: &DocWrite,
         table: &TableRuntime,
-        batch: &WriteBatch,
+        rows: &BatchRows<'_>,
     ) -> Result<Vec<(String, serde_json::Value)>, StorageError> {
         if table.def.placement != TablePlacement::Replicated
             || table.def.merge_fields.is_empty()
-            || batch
-                .fresh_ids
-                .iter()
-                .any(|row| row.is(&doc_write.table, &doc_write.id))
+            || rows.fresh(&doc_write.table, &doc_write.id)
         {
             return Ok(Vec::new());
         }
         let mut stored: Option<Option<serde_json::Value>> = None;
         let mut carried = Vec::new();
         for field in &table.def.merge_fields {
-            let seeded = batch.merge_ops.iter().any(|op| {
-                op.row.table == doc_write.table
-                    && op.row.document_id == doc_write.id
-                    && op.field == field.field
-            });
+            let seeded = rows.seeded(&doc_write.table, &doc_write.id, &field.field);
             if seeded
                 || self
                     .merge_manifest_read(&FieldAt::new(

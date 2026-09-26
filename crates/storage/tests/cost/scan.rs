@@ -108,3 +108,15 @@ fn a_default_order_page_costs_the_page_not_the_table() {
         "a resumed default-order page grows with the table: 1k={small_next} 16k={large_next}"
     );
 }
+
+/// A page of a device table reads its rows and nothing else: device rows carry no projection
+/// versions, so the page probes no projection per id.
+#[test]
+fn a_device_page_reads_no_projection_versions() {
+    let (first, next) = page_steps(&seeded(1_000));
+    println!("cost matrix: device page of {PAGE} work first={first} resumed={next}");
+    assert!(
+        first <= PAGE as u64 + 8 && next <= PAGE as u64 + 8,
+        "a device page of {PAGE} rows cost {first} and {next} work"
+    );
+}

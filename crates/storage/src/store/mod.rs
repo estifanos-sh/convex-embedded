@@ -32,6 +32,7 @@ use crate::types::{
 };
 
 mod author;
+mod batch;
 mod blob;
 mod change;
 mod core;
