@@ -56,17 +56,11 @@ function id(label: string): string {
  * Reopens an image in a fresh worker against the oracle, then reopens the power-cut image of that
  * recovered session's own durable commit in another.
  */
-async function certify(
-  storageId: string,
-  acked: Ack,
-  workload: Workload,
-  label: string,
-): Promise<Verdict> {
+async function certify(storageId: string, acked: Ack, label: string): Promise<Verdict> {
   const verdict = await once<Verdict>({
     op: "certify",
     storageId,
     acked,
-    durability: workload.durability,
     recover: true,
   }).catch((error: unknown) => {
     throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
@@ -77,7 +71,6 @@ async function certify(
     op: "certify",
     storageId: after,
     acked: afterAck,
-    durability: workload.durability,
     recover: false,
   }).catch((error: unknown) => {
     throw new Error(
@@ -93,14 +86,13 @@ async function certify(
 
 /** The crash workloads, by the names the native sweep (`crates/storage/tests/durability/crash.rs`) runs. */
 const workloads = {
-  fence: { durability: "fence", commits: 16, every: 3, shape: "plain" },
-  full: { durability: "full", commits: 16, every: 3, shape: "plain" },
-  vacuum: { durability: "fence", commits: 18, every: 2, shape: "vacuum" },
-  cancel: { durability: "fence", commits: 12, every: 2, shape: "cancel" },
-  rearrange: { durability: "fence", commits: 12, every: 2, shape: "rearrange" },
-  async: { durability: "fence", commits: 400, every: 7, shape: "plain" },
-  refuse: { durability: "fence", commits: 9, every: 3, shape: "refuse" },
-  loose: { durability: "fence", commits: 12, every: 1, shape: "loose" },
+  fence: { commits: 16, every: 3, shape: "plain" },
+  vacuum: { commits: 18, every: 2, shape: "vacuum" },
+  cancel: { commits: 12, every: 2, shape: "cancel" },
+  rearrange: { commits: 12, every: 2, shape: "rearrange" },
+  async: { commits: 400, every: 7, shape: "plain" },
+  refuse: { commits: 9, every: 3, shape: "refuse" },
+  loose: { commits: 12, every: 1, shape: "loose" },
 } as const satisfies Record<string, Workload>;
 
 /** How an image was cut: a kill, a power cut, or a power cut that lost one pool file's writes only. */
@@ -114,7 +106,7 @@ function named(name: keyof typeof workloads): Workload {
   return workloads[name];
 }
 
-async function sweep(name: "fence" | "full" | "cancel" | "loose"): Promise<Recording> {
+async function sweep(name: "fence" | "cancel" | "loose"): Promise<Recording> {
   const workload = named(name);
   const storageId = id(name);
   const recorder = spawn();
@@ -126,7 +118,6 @@ async function sweep(name: "fence" | "full" | "cancel" | "loose"): Promise<Recor
       await certify(
         imageId,
         image.acked,
-        workload,
         `${name} ${family(image)} ${image.at}/${recording.operations}`,
       );
     }
@@ -143,7 +134,6 @@ async function sweep(name: "fence" | "full" | "cancel" | "loose"): Promise<Recor
         op: "certify",
         storageId: control,
         acked: last,
-        durability: workload.durability,
         recover: false,
       }),
     ).rejects.toThrow(`acknowledged ${last.key} but recovered 0`);
@@ -161,13 +151,6 @@ describe("OPFS crash images", () => {
     expect(recording.images.length).toBeGreaterThan(0);
   }, 900_000);
 
-  test("every FULL commit, first after open and after each checkpoint, survives a kill and a power cut at every OPFS operation", async () => {
-    const recording = await sweep("full");
-    expect(recording.checkpoints.completed).toBe(
-      Math.floor(workloads.full.commits / workloads.full.every),
-    );
-  }, 900_000);
-
   test("a store whose checkpoints are cancelled survives a kill and a power cut at every OPFS operation", async () => {
     const recording = await sweep("cancel");
     expect(recording.checkpoints.cancelled).toBe(recording.checkpoints.completed);
@@ -179,17 +162,11 @@ describe("OPFS crash images", () => {
     expect(recording.checkpoints.completed).toBe(workloads.loose.commits);
   }, 900_000);
 
-  test.each([
-    { durability: "full", mode: "submit" },
-    { durability: "full", mode: "completion" },
-    { durability: "fence", mode: "submit" },
-    { durability: "fence", mode: "completion" },
-  ] as const)(
-    "a $durability commit whose log flush fails at $mode ends the store instance with a typed error, and its images reopen",
-    async ({ durability, mode }) => {
-      const storageId = id(`sync-${durability}-${mode}`);
-      const workload: Workload = { ...named("fence"), durability };
-      const result = await once<SyncFaultResult>({ op: "syncFault", durability, mode, storageId });
+  test.each(["submit", "completion"] as const)(
+    "a fenced commit whose log flush fails at %s ends the store instance with a typed error, and its images reopen",
+    async (mode) => {
+      const storageId = id(`sync-${mode}`);
+      const result = await once<SyncFaultResult>({ op: "syncFault", mode, storageId });
       expect(result.trapped).toBe(false);
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
       expect(result.later).toEqual([
@@ -198,9 +175,9 @@ describe("OPFS crash images", () => {
         "EMBEDDED_STORE_ENDED",
       ]);
       expect(result.closed).not.toBe("hang");
-      const label = `${durability} ${mode} sync failure`;
-      await certify(result.images.kill, result.failed, workload, `${label} kill`);
-      await certify(result.images.power, result.failed, workload, `${label} power cut`);
+      const label = `${mode} sync failure`;
+      await certify(result.images.kill, result.failed, `${label} kill`);
+      await certify(result.images.power, result.failed, `${label} power cut`);
       await once({ op: "delete", storageIds: [storageId] });
     },
     120_000,

@@ -8,8 +8,7 @@ impl Fence<'_> {
         self.store.read(|txn| {
             txn.active_contract()?;
             txn.leader_fence_read()?;
-            txn.driver.synchronous(true);
-            let advanced = txn.atomic(|| {
+            txn.atomic(|| {
                 let next = txn.leader_fence_read()?.checked_add(1).ok_or_else(|| {
                     StorageError::IncompatibleStore(
                         "leader fence overflow; the store was preserved".to_owned(),
@@ -18,9 +17,7 @@ impl Fence<'_> {
                 let encoded = next.to_string();
                 txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
                 Ok(encoded)
-            });
-            txn.driver.synchronous(false);
-            advanced
+            })
         })
     }
 }

@@ -48,16 +48,14 @@ interface Document {
 export type Shape = "plain" | "vacuum" | "rearrange" | "cancel" | "refuse" | "loose";
 
 export interface Workload {
-  durability: "fence" | "full";
   commits: number;
   every: number;
   shape: Shape;
 }
 
-/** An acknowledgement: commit `key` is durable, and for FULL commits so is leader fence `fence`. */
+/** An acknowledgement: commit `key` is durable. */
 export interface Ack {
   key: number;
-  fence: number;
 }
 
 /** A file of the store's pool, by its suffix on the storage path. */
@@ -78,8 +76,7 @@ export interface Recording {
 
 export interface Verdict {
   rows: number;
-  fence: number;
-  /** The storage holding the power-cut image taken after the post-recovery FULL commit. */
+  /** The storage holding the power-cut image taken after the post-recovery fenced commit. */
   after: string | undefined;
   afterAck: Ack | undefined;
 }
@@ -87,7 +84,7 @@ export interface Verdict {
 export interface SyncFaultResult {
   /** The code the commit whose sync failed answered with. */
   pending: string;
-  /** The codes a mutation, a query, and a FULL commit on the ended instance answered with. */
+  /** The codes a mutation, a query, and a leader fence write on the ended instance answered with. */
   later: string[];
   closed: string;
   trapped: boolean;
@@ -116,10 +113,9 @@ type Request =
       op: "certify";
       storageId: string;
       acked: Ack;
-      durability: Workload["durability"];
       recover: boolean;
     }
-  | { op: "syncFault"; durability: Workload["durability"]; mode: Fault["mode"]; storageId: string }
+  | { op: "syncFault"; mode: Fault["mode"]; storageId: string }
   | { op: "reopen"; mode: Fault["mode"]; storageId: string }
   | { op: "delete"; storageIds: string[] };
 
@@ -143,7 +139,7 @@ type Operation =
   | { kind: "truncate"; file: string; size: number }
   | { kind: "flush"; file: string };
 
-const NONE: Ack = { key: 0, fence: 0 };
+const NONE: Ack = { key: 0 };
 
 async function storeFiles(): Promise<readonly Suffix[]> {
   const { wasm } = await loadWorkerFixture();
@@ -337,9 +333,9 @@ self.onmessage = (event: MessageEvent<Request>) => {
       : request.op === "image"
         ? image(request.index, request.storageId)
         : request.op === "certify"
-          ? certify(request.storageId, request.acked, request.durability, request.recover)
+          ? certify(request.storageId, request.acked, request.recover)
           : request.op === "syncFault"
-            ? syncFault(request.durability, request.mode, request.storageId)
+            ? syncFault(request.mode, request.storageId)
             : request.op === "reopen"
               ? reopen(request.mode, request.storageId)
               : remove(request.storageIds),
@@ -377,12 +373,11 @@ function fields(key: number): { slug: string; title: string; updatedAt: number }
   };
 }
 
-/** One acknowledged transaction: a NORMAL commit made durable by the workload's durability. */
-async function commit(state: Worker, key: number, durability: Workload["durability"]) {
+/** One acknowledged transaction: a NORMAL commit made durable by a log fence. */
+async function commit(state: Worker, key: number): Promise<Ack> {
   await state.runner.mutation(createDocument, fields(key));
-  if (durability === "full") return { key, fence: Number(await state.store.leader.fence.write()) };
   await state.store.wal.fence.write();
-  return { key, fence: 0 };
+  return { key };
 }
 
 /** A NORMAL commit left unfenced, so the checkpoint after it meets its WAL frames unflushed. */
@@ -398,7 +393,7 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
   try {
     for (let key = 1; key <= workload.commits; key += 1) {
       if (workload.shape === "loose" && key % 2 === 1) await unfenced(state, key);
-      else recorder.ack(await commit(state, key, workload.durability));
+      else recorder.ack(await commit(state, key));
       if (key % workload.every !== 0) continue;
       if (workload.shape === "cancel") {
         // A cancelled checkpoint: the fold's first write lands and then reports failure, so the
@@ -457,15 +452,10 @@ async function materialize(
 /**
  * Reopens an image and holds it to the native sweep's oracle: every acknowledged transaction is
  * present, the documents form one gapless prefix, and none is torn. Then it makes one more
- * transaction durable — the first FULL commit after crash recovery, for a FULL workload — and
+ * transaction durable — the first fenced commit after crash recovery — and
  * leaves the power-cut image of that session for the page to reopen in turn.
  */
-async function certify(
-  storageId: string,
-  acked: Ack,
-  durability: Workload["durability"],
-  recover: boolean,
-): Promise<Verdict> {
+async function certify(storageId: string, acked: Ack, recover: boolean): Promise<Verdict> {
   const path = storagePath(storageId);
   const session = new Recorder(path, await storeFiles());
   const state = await open(storageId);
@@ -484,13 +474,8 @@ async function certify(
       }
     });
     if (rows < acked.key) throw new Error(`acknowledged ${acked.key} but recovered ${rows}`);
-    if (!recover) return { rows, fence: 0, after: undefined, afterAck: undefined };
-    const after = await commit(state, rows + 1, durability);
-    if (durability === "full" && after.fence <= acked.fence) {
-      throw new Error(
-        `acknowledged fence ${acked.fence} but the next FULL commit wrote ${after.fence}`,
-      );
-    }
+    if (!recover) return { rows, after: undefined, afterAck: undefined };
+    const after = await commit(state, rows + 1);
     session.ack(after);
     const afterId = `${storageId}-after`;
     await materialize(
@@ -498,7 +483,7 @@ async function certify(
       session.replay().image(session.operations.length, session.suffixes),
       afterId,
     );
-    verdict = { rows, fence: after.fence - 1, after: afterId, afterAck: after };
+    verdict = { rows, after: afterId, afterAck: after };
   } finally {
     await state.close().catch(() => undefined);
   }
@@ -533,18 +518,14 @@ async function settle(call: () => unknown): Promise<string> {
  * answer with the indeterminate-commit code, and none hangs or traps. The kill and power-cut images
  * taken then must hold everything acknowledged before it.
  */
-async function syncFault(
-  durability: Workload["durability"],
-  mode: Fault["mode"],
-  storageId: string,
-): Promise<SyncFaultResult> {
+async function syncFault(mode: Fault["mode"], storageId: string): Promise<SyncFaultResult> {
   const path = storagePath(storageId);
   const session = new Recorder(path, await storeFiles());
   const state = await open(storageId);
-  const first = await commit(state, 1, durability);
+  const first = await commit(state, 1);
   session.ack(first);
   session.fault = { op: "flush", file: "log", mode };
-  const pending = await settle(() => commit(state, 2, durability));
+  const pending = await settle(() => commit(state, 2));
   if (session.faults !== 1) throw new Error("the log flush fault never fired");
   const later = [
     await settle(() => state.runner.mutation(createDocument, fields(3))),

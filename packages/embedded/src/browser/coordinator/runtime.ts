@@ -460,9 +460,9 @@ export class Coordinator {
     try {
       const fence = canonicalFence(await runtime.store.leader.fence.write());
       if (fence === undefined) {
-        throw new Error("Browser storage returned a non-canonical durable leader fence.");
+        throw new Error("Browser storage returned a non-canonical leader fence.");
       }
-      // The local modules finish loading behind the fence's durable write; the page is answered
+      // The local modules finish loading behind the fence's write; the page is answered
       // only once they have, so a module that fails to load still fails the open.
       await runtime.runner.local.ready;
       const term: Term = { fence, leaderId: this.workerId };
@@ -508,7 +508,7 @@ export class Coordinator {
 
   /**
    * Replaces a leader whose store could not report a page commit's outcome. Closing it fences its
-   * term; the promotion that follows reopens the same storage path under a higher durable fence,
+   * term; the promotion that follows reopens the same storage path under a higher fence,
    * resolves the page against its receipt, and replays the requests and watches the page holds.
    * A reopen that fails ends the runtime the way an abandoned store does; nothing is deleted.
    */

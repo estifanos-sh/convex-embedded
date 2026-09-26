@@ -305,10 +305,14 @@ that keep one file's unflushed writes and lose the other's, over one workload se
 
 | Law       | Guarantee                                                                                                                                         |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fence     | A write is durable once `flush` or `close` returns, or once its FULL commit returns (the first on a connection too, fresh or after recovery).     |
+| Fence     | A write is durable once `flush` or `close` returns, or once a migration's FULL cutover commit returns. A leader fence is not a durability point.  |
 | Atomicity | Every image holds a prefix of committed transactions, each whole, and accepts, fences, and checkpoints later work.                                |
 | Order     | A checkpoint syncs the WAL before its first database write, and the database before it restarts, truncates, or publishes the log as backfilled.   |
 | Ownership | The statement that starts a checkpoint owns it: its reset, drop, interrupt, or failure drains the IO, then releases the guards; nothing else can. |
+
+A browser leader's fence is visible to the origin's peers once written and need not survive a
+power cut: only in-browser peers read it and a power cut ends every one of them, so its write
+syncs nothing (`crates/storage/tests/durability/fence.rs`).
 
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell
 read by `connection.get` and observed by `connection.subscribe`. Diagnostics are spans published to

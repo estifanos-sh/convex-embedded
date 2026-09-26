@@ -11,7 +11,7 @@ export type Timer = ReturnType<typeof globalThis.setTimeout>;
 
 export const BrowserCoordinationContractId = CURRENT_BROWSER_COORDINATION_CONTRACT_ID;
 
-/** One leader's term: its durable fence and the worker that holds it, which leads at most once. */
+/** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {
   fence: string;
   leaderId: string;
@@ -66,7 +66,7 @@ export function workerName(scope: string, workerId: string): string {
   return `${scope}:worker:${workerId}`;
 }
 
-/** The value as a canonical durable fence, or `undefined`. */
+/** The value as a canonical leader fence, or `undefined`. */
 export function fence(value: unknown): string | undefined {
   return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value) ? value : undefined;
 }
