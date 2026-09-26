@@ -388,7 +388,10 @@ impl Statement {
     }
 
     /// Carries the statement out with `params`.
-    #[expect(clippy::too_many_lines, reason = "transitional: deleted with the SQL reader")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transitional: deleted with the SQL reader"
+    )]
     pub(crate) fn run(&self, exec: &mut Exec<'_>, params: &[Value]) -> Result<(), StorageError> {
         match self {
             Self::Ddl(sql) => super::ddl::run(exec, sql),

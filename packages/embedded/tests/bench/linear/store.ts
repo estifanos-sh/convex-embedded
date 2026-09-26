@@ -137,7 +137,9 @@ export class StoreSubject implements Subject {
   }
 
   size(): Promise<number | undefined> {
-    return opfsBytes(STORE_SUFFIXES.map((suffix) => `convex-embedded-${this.storageId}.db${suffix}`));
+    return opfsBytes(
+      STORE_SUFFIXES.map((suffix) => `convex-embedded-${this.storageId}.db${suffix}`),
+    );
   }
 
   async io(): Promise<IoCount | undefined> {

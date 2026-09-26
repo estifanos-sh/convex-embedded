@@ -25,7 +25,10 @@ impl Path {
     /// The key whose leading columns the most equalities bind, narrowed by a range, an `IN`
     /// list, or a lexicographic bound on the columns after them. A partial index is a candidate
     /// only when the statement names it.
-    #[expect(clippy::too_many_lines, reason = "transitional: deleted with the SQL reader")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transitional: deleted with the SQL reader"
+    )]
     pub(crate) fn choose(
         exec: &mut Exec<'_>,
         shape: &Shape,
