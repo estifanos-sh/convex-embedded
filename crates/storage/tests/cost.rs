@@ -7,8 +7,6 @@ mod support;
 mod batch;
 #[path = "cost/bounds.rs"]
 mod bounds;
-#[path = "cost/checkpoint.rs"]
-mod checkpoint;
 #[path = "cost/memory.rs"]
 mod memory;
 #[path = "cost/paged.rs"]
