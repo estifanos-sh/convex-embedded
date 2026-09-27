@@ -1,3 +1,4 @@
+use crate::keyspace::revisions::Base;
 use super::{
     durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, sql, text_value,
     wall_ms, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn,
@@ -30,15 +31,15 @@ impl Txn<'_> {
         table: &str,
         document_id: &str,
     ) -> Result<Option<DirtyHead>, StorageError> {
-        self.driver.run_row(
-            sql::revisions::READ_DIRTY_HEAD,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(document_id),
-            ],
-            DirtyHead::decode,
-        )
+        let identity = self.identity_key.read();
+        let row = RowKey {
+            table: table.to_owned(),
+            document_id: document_id.to_owned(),
+        };
+        Ok(self
+            .driver
+            .keys(|keys| keys.dirty_read(&identity, &row))?
+            .map(DirtyHead::new))
     }
 
     pub(super) fn clear_pending_row(
@@ -46,15 +47,12 @@ impl Txn<'_> {
         table: &str,
         document_id: &str,
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::revisions::DELETE_DIRTY_HEAD,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(document_id),
-            ],
-        )?;
-        Ok(())
+        let identity = self.identity_key.read();
+        let row = RowKey {
+            table: table.to_owned(),
+            document_id: document_id.to_owned(),
+        };
+        self.driver.keys(|keys| keys.dirty_delete(&identity, &row))
     }
 
     pub(super) fn write_dirty_heads_for_batch(
@@ -104,52 +102,31 @@ impl Txn<'_> {
         fresh: bool,
     ) -> Result<(), StorageError> {
         self.commit_seq_note(commit_seq);
-        if fresh {
-            let result = self.driver.execute(
-                sql::revisions::WRITE_DIRTY_HEAD_FRESH,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&row.table),
-                    text_value(&row.document_id),
-                    text_value(op.as_str()),
-                    Value::from_i64(commit_seq),
-                    Value::from_i64(commit_seq),
-                    Value::from_i64(now_ms),
-                    Value::from_i64(now_ms),
-                    Value::from_f64(logical_clock),
-                ],
-            );
-            return result;
-        }
-        self.driver.execute(
-            sql::revisions::WRITE_DIRTY_HEAD_FROM_PROJECTION,
-            vec![
-                text_value(self.identity_key),
-                text_value(&row.table),
-                text_value(&row.document_id),
-                text_value(op.as_str()),
-                Value::from_i64(commit_seq),
-                Value::from_i64(commit_seq),
-                Value::from_i64(now_ms),
-                Value::from_i64(now_ms),
-                Value::from_f64(logical_clock),
-                text_value(self.identity_key),
-                text_value(&row.table),
-                text_value(&row.document_id),
-            ],
-        )
+        let identity = self.identity_key.read();
+        let base = if fresh {
+            None
+        } else {
+            let head = self.remote_doc_read(&row.table, &row.document_id)?;
+            Some(Base {
+                server_document_id: head.as_ref().map(|head| head.server_document_id.clone()),
+                projection_hash: head.as_ref().and_then(|head| head.server_base.clone()),
+                root_id: head.as_ref().and_then(|head| head.current_root_id.clone()),
+                node_id: head.and_then(|head| head.current_node_id),
+            })
+        };
+        self.driver.keys(|keys| {
+            keys.dirty_write(&identity, row, op, commit_seq, now_ms, logical_clock, base)
+        })
     }
 
     pub(super) fn materialize_dirty_heads_in_tx(&self) -> Result<(), StorageError> {
-        let mut heads = Vec::new();
-        self.driver.run_rows(
-            sql::revisions::READ_DIRTY_HEADS,
-            vec![text_value(self.identity_key)],
-            |row| {
-                heads.push(DirtyHead::decode(row)?);
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let heads: Vec<DirtyHead> = self
+            .driver
+            .keys(|keys| keys.dirty_list(&identity))?
+            .into_iter()
+            .map(DirtyHead::new)
+            .collect();
         let mut start = 0usize;
         while start < heads.len() {
             let commit_seq = heads[start].first_commit_seq;

@@ -165,36 +165,25 @@ struct DirtyHead {
 }
 
 impl DirtyHead {
-    pub(super) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
-        let op_text = row.text(2)?;
-        let Some(op) = RowChangeOp::decode(&op_text) else {
-            return Err(StorageError::Decode {
-                expected: "dirty head operation",
-                index: 2,
-                got: op_text,
-            });
-        };
-        Ok(Self {
-            row: RowKey {
-                table: row.text(0)?,
-                document_id: row.text(1)?,
-            },
+    fn new(dirty: crate::keyspace::revisions::Dirty) -> Self {
+        Self {
             change: RowChange {
-                op,
-                table: row.text(0)?,
-                id: row.text(1)?,
+                op: dirty.op,
+                table: dirty.row.table.clone(),
+                id: dirty.row.document_id.clone(),
                 row: None,
             },
-            first_commit_seq: row.int(3)?,
-            updated_commit_seq: row.int(4)?,
-            created_time: row.int(5)?,
-            updated_time: row.int(6)?,
-            server_document_id: row.optional_text(7)?,
-            base_projection_hash: row.optional_text(8)?,
-            base_root_id: row.optional_text(9)?,
-            base_node_id: row.optional_text(10)?,
-            logical_clock: row.real(11)?,
-        })
+            row: dirty.row,
+            first_commit_seq: dirty.first_commit_seq,
+            updated_commit_seq: dirty.updated_commit_seq,
+            created_time: dirty.created_time,
+            updated_time: dirty.updated_time,
+            server_document_id: dirty.server_document_id,
+            base_projection_hash: dirty.base_projection_hash,
+            base_root_id: dirty.base_root_id,
+            base_node_id: dirty.base_node_id,
+            logical_clock: dirty.logical_clock,
+        }
     }
 }
 

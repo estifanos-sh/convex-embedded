@@ -12,9 +12,11 @@ pub(crate) mod marks;
 pub(crate) mod memberships;
 pub(crate) mod merge;
 pub(crate) mod names;
+pub(crate) mod projections;
 pub(crate) mod record;
 pub(crate) mod remote;
 pub(crate) mod replicas;
+pub(crate) mod revisions;
 pub(crate) mod schedules;
 pub(crate) mod table;
 

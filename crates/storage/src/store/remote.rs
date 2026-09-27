@@ -1629,22 +1629,15 @@ impl Txn<'_> {
         digest: &mut SubscriptionStateDigest,
     ) -> Result<(), StorageError> {
         for member in members {
-            let mut found = 0;
-            self.driver.run_rows(
-                sql::projections::READ_PROJECTION_HEAD_BY_SERVER,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(table),
-                    text_value(&member.server_document_id),
-                ],
-                |row| {
-                    let projection = RowHead::decode(row)?;
-                    digest.write(&remote_member_projection_hash(&projection));
-                    digest.count += 1;
-                    found += 1;
-                    Ok(())
-                },
-            )?;
+            let identity = self.identity_key.read();
+            let heads = self.driver.keys(|keys| {
+                keys.projections_by_server(&identity, table, &member.server_document_id)
+            })?;
+            for projection in &heads {
+                digest.write(&remote_member_projection_hash(projection));
+                digest.count += 1;
+            }
+            let found = heads.len();
             match found {
                 0 => {
                     return Err(StorageError::IncompatibleStore(format!(
@@ -1668,15 +1661,9 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
-        self.driver.run_row(
-            sql::projections::READ_PROJECTION_BY_SERVER,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(server_document_id),
-            ],
-            |row| row.text(0),
-        )
+        Ok(self
+            .remote_projection_read(table, server_document_id)?
+            .map(|head| head.local_document_id))
     }
 
     pub(super) fn membership_projection_delete(
@@ -2125,29 +2112,8 @@ impl Txn<'_> {
                 usize::MAX,
             )
         })?;
-        self.driver.execute(
-            sql::projections::WRITE_PROJECTION,
-            vec![
-                text_value(self.identity_key),
-                text_value(&state.table),
-                text_value(&state.local_document_id),
-                text_value(&state.current_rev_id),
-                text_value(&state.server_document_id),
-                text_value(&state.projection_hash),
-                state
-                    .current_root_id
-                    .clone()
-                    .map_or(Value::Null, text_value),
-                state
-                    .current_node_id
-                    .clone()
-                    .map_or(Value::Null, text_value),
-                state.server_base.clone().map_or(Value::Null, text_value),
-                state.server_row.clone().map_or(Value::Null, text_value),
-                Value::from_i64(state.updated_time),
-                Value::from_f64(state.logical_clock),
-            ],
-        )?;
+        self.driver
+            .keys(|keys| keys.projection_write(&identity, state))?;
         if previous.is_none() && !subscriptions.is_empty()
             || previous.is_some_and(|head| head.server_document_id != state.server_document_id)
         {
@@ -2178,15 +2144,9 @@ impl Txn<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        self.driver.run_row(
-            sql::projections::READ_PROJECTION,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(local_document_id),
-            ],
-            RowHead::decode,
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.projection_read(&identity, table, local_document_id))
     }
 
     pub(super) fn remote_doc_has(
@@ -2194,18 +2154,7 @@ impl Txn<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<bool, StorageError> {
-        Ok(self
-            .driver
-            .run_row(
-                sql::projections::PROJECTION_HAS,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(table),
-                    text_value(local_document_id),
-                ],
-                |_| Ok(()),
-            )?
-            .is_some())
+        Ok(self.remote_doc_read(table, local_document_id)?.is_some())
     }
 
     pub(super) fn remote_projection_read(
@@ -2213,30 +2162,21 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        self.driver.run_row(
-            sql::projections::READ_PROJECTION_HEAD_BY_SERVER,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(server_document_id),
-            ],
-            RowHead::decode,
-        )
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(|keys| keys.projections_by_server(&identity, table, server_document_id))?
+            .into_iter()
+            .next())
     }
 
     /// Whether the store holds one delivered row as delivered: one projection read and, for a
     /// live row whose adopted hash still matches, one document probe.
     pub(super) fn remote_projection_held(&self, held: &HeldRow<'_>) -> Result<bool, StorageError> {
         Ident::decode(held.table)?;
-        let Some((document_id, root, base)) = self.driver.run_row(
-            sql::projections::READ_PROJECTION_BASE_BY_SERVER,
-            vec![
-                text_value(self.identity_key),
-                text_value(held.table),
-                text_value(held.server_document_id),
-            ],
-            |row| Ok((row.text(0)?, row.optional_text(1)?, row.optional_text(2)?)),
-        )?
+        let Some((document_id, root, base)) = self
+            .remote_projection_read(held.table, held.server_document_id)?
+            .map(|head| (head.local_document_id, head.current_root_id, head.server_base))
         else {
             return Ok(false);
         };

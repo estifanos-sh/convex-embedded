@@ -1,0 +1,223 @@
+//! What the store adopted from the server, per identity:
+//!
+//! - projections: `[Projections][identity][table][row]` → the row's head, with
+//!   `[ProjectionsByServer][identity][table][server id][row]` finding it by server id;
+//! - results: `[Results][identity][key]` → a retained query result.
+
+use super::key::Key;
+use super::record::{Record, Values};
+use super::table::Table;
+use super::Keys;
+use crate::error::StorageError;
+use crate::types::{ResultEntry, RowHead};
+
+fn head_encode(head: &RowHead) -> Vec<u8> {
+    Record::default()
+        .text(&head.current_rev_id)
+        .text(&head.server_document_id)
+        .text(&head.projection_hash)
+        .opt_text(head.current_root_id.as_deref())
+        .opt_text(head.current_node_id.as_deref())
+        .opt_text(head.server_base.as_deref())
+        .opt_text(head.server_row.as_deref())
+        .int(head.updated_time)
+        .real(head.logical_clock)
+        .into_bytes()
+}
+
+fn head_decode(table: &str, local_document_id: &str, bytes: &[u8]) -> Result<RowHead, StorageError> {
+    let mut values = Values::new(bytes);
+    Ok(RowHead {
+        table: table.to_owned(),
+        local_document_id: local_document_id.to_owned(),
+        current_rev_id: values.text()?,
+        server_document_id: values.text()?,
+        projection_hash: values.text()?,
+        current_root_id: values.opt_text()?,
+        current_node_id: values.opt_text()?,
+        server_base: values.opt_text()?,
+        server_row: values.opt_text()?,
+        updated_time: values.int()?,
+        logical_clock: values.real()?,
+    })
+}
+
+impl Keys<'_> {
+    fn projection_key(&self, identity: &str, table: &str, local_document_id: &str) -> Key {
+        self.table(Table::Projections)
+            .text(identity)
+            .text(table)
+            .text(local_document_id)
+    }
+
+    fn projection_server_key(&self, identity: &str, head: &RowHead) -> Vec<u8> {
+        self.table(Table::ProjectionsByServer)
+            .text(identity)
+            .text(&head.table)
+            .text(&head.server_document_id)
+            .text(&head.local_document_id)
+            .into_bytes()
+    }
+
+    pub(crate) fn projection_read(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let key = self.projection_key(identity, table, local_document_id);
+        self.read(key.as_bytes())?
+            .map(|bytes| head_decode(table, local_document_id, &bytes))
+            .transpose()
+    }
+
+    /// Hands the logical clock of each of `local_ids`' projections that exists to `visit`.
+    pub(crate) fn projection_clocks(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_ids: &[&str],
+        visit: &mut dyn FnMut(&str, f64),
+    ) -> Result<(), StorageError> {
+        let mut order: Vec<usize> = (0..local_ids.len()).collect();
+        order.sort_by(|&left, &right| local_ids[left].cmp(local_ids[right]));
+        let keys: Vec<Vec<u8>> = order
+            .iter()
+            .map(|&at| self.projection_key(identity, table, local_ids[at]).into_bytes())
+            .collect();
+        let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+        let mut failed = None;
+        self.read_many(&borrowed, &mut |at, bytes| {
+            let local_id = local_ids[order[at]];
+            match head_decode(table, local_id, bytes) {
+                Ok(head) => visit(local_id, head.logical_clock),
+                Err(error) => failed = Some(error),
+            }
+        })?;
+        failed.map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn projection_write(
+        &mut self,
+        identity: &str,
+        head: &RowHead,
+    ) -> Result<(), StorageError> {
+        self.projection_delete(identity, &head.table, &head.local_document_id)?;
+        let index = self.projection_server_key(identity, head);
+        self.write(index, Vec::new());
+        let key = self
+            .projection_key(identity, &head.table, &head.local_document_id)
+            .into_bytes();
+        self.write(key, head_encode(head));
+        Ok(())
+    }
+
+    /// Deletes a row's projection; answers whether it held one.
+    pub(crate) fn projection_delete(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(held) = self.projection_read(identity, table, local_document_id)? else {
+            return Ok(false);
+        };
+        let index = self.projection_server_key(identity, &held);
+        self.delete(index);
+        let key = self
+            .projection_key(identity, table, local_document_id)
+            .into_bytes();
+        self.delete(key);
+        Ok(true)
+    }
+
+    /// Every projection whose server id is `server_document_id`, by local id.
+    pub(crate) fn projections_by_server(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Vec<RowHead>, StorageError> {
+        let prefix = self
+            .table(Table::ProjectionsByServer)
+            .text(identity)
+            .text(table)
+            .text(server_document_id);
+        let mut local_ids = Vec::new();
+        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
+            local_ids.push(fields.text()?);
+            Ok(true)
+        })?;
+        let mut out = Vec::with_capacity(local_ids.len());
+        for local_id in &local_ids {
+            if let Some(head) = self.projection_read(identity, table, local_id)? {
+                out.push(head);
+            }
+        }
+        Ok(out)
+    }
+
+    fn result_key(&self, identity: &str, key: &str) -> Key {
+        self.table(Table::Results).text(identity).text(key)
+    }
+
+    pub(crate) fn result_read(
+        &mut self,
+        identity: &str,
+        key: &str,
+    ) -> Result<Option<ResultEntry>, StorageError> {
+        let Some(bytes) = self.read(self.result_key(identity, key).as_bytes())? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        Ok(Some(ResultEntry {
+            key: key.to_owned(),
+            function: values.text()?,
+            args: values.text()?,
+            schema_hash: values.text()?,
+            module_hash: values.text()?,
+            skeleton: values.bytes()?.to_vec(),
+            paths: values.bytes()?.to_vec(),
+            skeleton_hash: values.text()?,
+            clock: values.real()?,
+        }))
+    }
+
+    pub(crate) fn result_write(&mut self, identity: &str, entry: &ResultEntry) {
+        let record = Record::default()
+            .text(&entry.function)
+            .text(&entry.args)
+            .text(&entry.schema_hash)
+            .text(&entry.module_hash)
+            .bytes(&entry.skeleton)
+            .bytes(&entry.paths)
+            .text(&entry.skeleton_hash)
+            .real(entry.clock);
+        let key = self.result_key(identity, &entry.key).into_bytes();
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn result_delete(&mut self, identity: &str, key: &str) {
+        let key = self.result_key(identity, key).into_bytes();
+        self.delete(key);
+    }
+
+    /// Hands every retained result's key and disclosed paths to `visit`, in key order.
+    pub(crate) fn result_paths(
+        &mut self,
+        identity: &str,
+        visit: &mut dyn FnMut(&str, &[u8]) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.table(Table::Results).text(identity);
+        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
+            let key = fields.text()?;
+            let mut values = Values::new(value);
+            for _ in 0..4 {
+                values.bytes()?;
+            }
+            values.bytes()?;
+            visit(&key, values.bytes()?)?;
+            Ok(true)
+        })
+    }
+}

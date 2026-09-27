@@ -108,66 +108,34 @@ pub(super) fn result_paths_encode(
 
 impl Txn<'_> {
     pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
-        self.driver.run_row(
-            sql::projections::READ_RESULT,
-            vec![text_value(key)],
-            |row| {
-                Ok(ResultEntry {
-                    key: key.to_owned(),
-                    function: row.text(0)?,
-                    args: row.text(1)?,
-                    schema_hash: row.text(2)?,
-                    module_hash: row.text(3)?,
-                    skeleton: row.blob(4)?.to_vec(),
-                    paths: row.blob(5)?.to_vec(),
-                    skeleton_hash: row.text(6)?,
-                    clock: row.real(7)?,
-                })
-            },
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| keys.result_read(&identity, key))
     }
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        let stored = self.driver.run_row(
-            sql::projections::READ_RESULT_WRITE_GATE,
-            vec![text_value(&entry.key)],
-            |row| Ok((row.text(0)?, row.blob(1)?.to_vec())),
-        )?;
-        let stored_gate = stored
-            .as_ref()
-            .map(|(hash, paths)| (hash.as_str(), paths.as_slice()));
-        if stored_gate == Some((entry.skeleton_hash.as_str(), entry.paths.as_slice())) {
-            let stored = self.result_read(&entry.key)?.ok_or_else(|| {
-                StorageError::IncompatibleStore(format!(
-                    "retained result {} vanished during its no-op write",
-                    entry.key
-                ))
-            })?;
-            self.origin_remote_result_write(&stored)?;
-            return Ok(false);
+        if let Some(stored) = self.result_read(&entry.key)? {
+            if (stored.skeleton_hash.as_str(), stored.paths.as_slice())
+                == (entry.skeleton_hash.as_str(), entry.paths.as_slice())
+            {
+                self.origin_remote_result_write(&stored)?;
+                return Ok(false);
+            }
         }
-        self.driver.execute(
-            sql::projections::WRITE_RESULT,
-            vec![
-                text_value(&entry.key),
-                text_value(&entry.function),
-                text_value(&entry.args),
-                text_value(self.identity_key),
-                text_value(&entry.schema_hash),
-                text_value(&entry.module_hash),
-                Value::Blob(entry.skeleton.clone()),
-                Value::Blob(entry.paths.clone()),
-                text_value(&entry.skeleton_hash),
-                Value::from_f64(entry.clock),
-            ],
-        )?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.result_write(&identity, entry);
+            Ok(())
+        })?;
         self.origin_remote_result_write(entry)?;
         Ok(true)
     }
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
-        self.driver
-            .execute(sql::projections::DELETE_RESULT, vec![text_value(key)])?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.result_delete(&identity, key);
+            Ok(())
+        })?;
         self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
     }
 
@@ -176,19 +144,15 @@ impl Txn<'_> {
         replacing_result_key: Option<&str>,
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
         let mut edges = FxHashSet::default();
-        self.driver.run_rows(
-            sql::projections::READ_RESULT_PATHS,
-            vec![text_value(self.identity_key)],
-            |row| {
-                let key = row.text(0)?;
-                if replacing_result_key == Some(key.as_str()) {
-                    return Ok(());
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.result_paths(&identity, &mut |key, paths| {
+                if replacing_result_key != Some(key) {
+                    edges.extend(result_disclosed_rows_from_paths(paths)?);
                 }
-                let paths = row.blob(1)?;
-                edges.extend(result_disclosed_rows_from_paths(paths)?);
                 Ok(())
-            },
-        )?;
+            })
+        })?;
         Ok(edges)
     }
 }

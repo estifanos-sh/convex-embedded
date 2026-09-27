@@ -757,20 +757,13 @@ impl Txn<'_> {
 
     pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
         let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .run_row(
-                sql::ledger::MAX_COMMIT_SEQ,
-                vec![text_value(&identity); 4],
-                |row| row.int(0),
-            )?
-            .unwrap_or(0)
-            .max(self.driver.keys(|keys| {
-                Ok(keys
-                    .commits_seq_high(&identity)?
-                    .max(keys.mutations_seq_high(&identity)?)
-                    .max(keys.remote_seq_high(&identity, super::REMOTE_PUSH_ENVELOPE_PREFIX)?))
-            })?))
+        self.driver.keys(|keys| {
+            Ok(keys
+                .commits_seq_high(&identity)?
+                .max(keys.mutations_seq_high(&identity)?)
+                .max(keys.remote_seq_high(&identity, super::REMOTE_PUSH_ENVELOPE_PREFIX)?)
+                .max(keys.dirty_seq_high(&identity)?))
+        })
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {

@@ -10,38 +10,11 @@ impl Txn<'_> {
         state: &RevState,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        let archived = state.lifecycle.archived();
-        self.driver.execute(
-            sql::revisions::WRITE_REV,
-            vec![
-                text_value(self.identity_key),
-                text_value(&state.key.row.table),
-                text_value(&state.key.row.document_id),
-                text_value(&state.key.rev_id),
-                Value::Blob(state.snapshot.clone()),
-                Value::Blob(state.frontier.clone()),
-                text_value(state.lifecycle.as_str()),
-                archived.map_or(Value::Null, |value| text_value(&value.parent)),
-                archived
-                    .and_then(|value| value.server_rev_id.clone())
-                    .map_or(Value::Null, text_value),
-                archived
-                    .and_then(|value| value.server_root_id.clone())
-                    .map_or(Value::Null, text_value),
-                archived
-                    .and_then(|value| value.server_node_id.clone())
-                    .map_or(Value::Null, text_value),
-                archived
-                    .and_then(|value| value.base_root_id.clone())
-                    .map_or(Value::Null, text_value),
-                archived
-                    .and_then(|value| value.base_node_id.clone())
-                    .map_or(Value::Null, text_value),
-                Value::from_i64(now_ms),
-                Value::from_i64(now_ms),
-            ],
-        )?;
-        Ok(())
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.rev_write(&identity, state, now_ms);
+            Ok(())
+        })
     }
 
     pub(super) fn archive_current_rev(
@@ -155,16 +128,12 @@ impl Txn<'_> {
         table: &str,
         document_id: &str,
     ) -> Result<bool, StorageError> {
-        let dirty = self.driver.run_row(
-            sql::revisions::DIRTY_HEAD_HAS,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(document_id),
-            ],
-            |_| Ok(()),
-        )?;
-        Ok(dirty.is_some())
+        let identity = self.identity_key.read();
+        let row = RowKey {
+            table: table.to_owned(),
+            document_id: document_id.to_owned(),
+        };
+        self.driver.keys(|keys| keys.dirty_has(&identity, &row))
     }
 
     pub(super) fn read_pending_local_edit(
@@ -187,18 +156,13 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.clear_current_rev(table, document_id)?;
         self.clear_pending_row(table, document_id)?;
-        let params = || {
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(document_id),
-            ]
-        };
-        self.driver
-            .execute(sql::projections::DELETE_PROJECTION_ROW, params())?;
+        let identity = self.identity_key.read();
+        let held = self
+            .driver
+            .keys(|keys| keys.projection_delete(&identity, table, document_id))?;
         // A page detaches a row's server id on every write in case a document is keyed by it;
         // only a head that was there changes a subscription digest.
-        if self.driver.changes() > 0 {
+        if held {
             self.remote_subscription_state_cache_clear();
         }
         Ok(())
@@ -209,28 +173,23 @@ impl Txn<'_> {
         table: &str,
         document_id: &str,
     ) -> Result<(), StorageError> {
-        let params = || {
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(document_id),
-                text_value("main"),
-            ]
+        let identity = self.identity_key.read();
+        let key = RevKey {
+            rev_id: "main".to_owned(),
+            row: RowKey {
+                table: table.to_owned(),
+                document_id: document_id.to_owned(),
+            },
         };
-        self.driver.execute(sql::revisions::DELETE_REV, params())
+        self.driver.keys(|keys| {
+            keys.rev_delete(&identity, &key);
+            Ok(())
+        })
     }
 
     pub(super) fn read_rev(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
-        let stored = self.driver.run_row(
-            sql::revisions::READ_REV,
-            vec![
-                text_value(self.identity_key),
-                text_value(&key.row.table),
-                text_value(&key.row.document_id),
-                text_value(&key.rev_id),
-            ],
-            crate::types::RevState::decode,
-        )?;
+        let identity = self.identity_key.read();
+        let stored = self.driver.keys(|keys| keys.rev_read(&identity, key))?;
         if let Some(state) = stored {
             return Ok(Some(state));
         }

@@ -507,22 +507,14 @@ impl Txn<'_> {
         if self.store().def(table)?.placement != TablePlacement::Replicated {
             return Ok(versions);
         }
-        for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(|id| text_value(*id)));
-            self.driver.run_rows(
-                &sql::projections::read_page_versions(chunk.len()),
-                params,
-                |row| {
-                    let local_id = row.text(0)?;
-                    let logical_clock = row.real(1)?;
-                    if logical_clock.is_finite() {
-                        versions.insert(local_id, millis(logical_clock));
-                    }
-                    Ok(())
-                },
-            )?;
-        }
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.projection_clocks(&identity, table, local_ids, &mut |local_id, logical_clock| {
+                if logical_clock.is_finite() {
+                    versions.insert(local_id.to_owned(), millis(logical_clock));
+                }
+            })
+        })?;
         Ok(versions)
     }
 
