@@ -125,7 +125,7 @@ export class Mutations {
         tracker: reads,
         disclosure: fn.mergeDisclosure,
       });
-    const snapshot = tx?.snapshot();
+    const mark = tx?.mark();
     const replay = options.revisionReplay;
     const replayMark = replay && {
       checkpointCount: replay.checkpoints.length,
@@ -144,7 +144,7 @@ export class Mutations {
       await store.merge.materialize.read(
         String(row.table),
         String(row.rowId),
-        root.batch().rootBatch.mergeOps ?? [],
+        root.staged(core.scope).mergeOpsOf(String(row.table), String(row.rowId)),
       );
     let checked = await fn.resolve(store, args, {
       checked: argsChecked,
@@ -329,11 +329,15 @@ export class Mutations {
         const staged = root.staged(core.scope);
         const restoredFields = new Set(taken.map((snapshot) => snapshot.field));
         for (const snapshot of taken) {
-          staged.mergeRestores.push({ table: restored.table, id: restored.rowId, ...snapshot });
+          staged.push(staged.mergeRestores, {
+            table: restored.table,
+            id: restored.rowId,
+            ...snapshot,
+          });
         }
         for (const field of core.scope.schema.get(restored.table)?.mergeFields ?? []) {
           if (restoredFields.has(field.field)) continue;
-          staged.mergeRestores.push({
+          staged.push(staged.mergeRestores, {
             table: restored.table,
             id: restored.rowId,
             field: field.field,
@@ -341,11 +345,11 @@ export class Mutations {
             clear: true,
           });
         }
-        staged.revisionRestores.set(restored.rowId, restored);
+        staged.revision(restored.rowId, restored);
       }
       phase("handler_ms");
     } catch (error) {
-      if (snapshot) root.restore(snapshot);
+      if (mark !== undefined) root.rewind(mark);
       if (!tx && recorded !== undefined && store.mutation) {
         if (options.mutationIsFresh) {
           await store.mutation
@@ -514,7 +518,7 @@ export class Mutations {
       for (const apply of pendingEffects) await apply().catch(() => undefined);
       return resolvedResult;
     } catch (error) {
-      if (snapshot) root.restore(snapshot);
+      if (mark !== undefined) root.rewind(mark);
       if (replayMark && replay) {
         replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
         replay.nextOrdinal = replayMark.nextOrdinal;

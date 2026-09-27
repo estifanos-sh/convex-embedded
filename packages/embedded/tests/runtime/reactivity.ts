@@ -17,12 +17,11 @@ import { embedded } from "../testkit/schema";
  * One write costs the watches it touches. With 1x and 10x open watches, each reading its own
  * channel through an index, a write to one channel reruns one watch and evaluates the bounds of
  * the watches that could hold the row, never every watch; a remote change re-derives only the
- * hosted subscriptions it moved; and closing every watch costs linear work. Red until the
- * notify pass, the scope publish, the remote `forget` and `deleteResult` stop visiting every
- * watcher per event.
+ * hosted subscriptions it moved; and opening or closing every watch costs work linear in the
+ * watches, including the scope each publish lists, which is kept in order rather than sorted.
  */
 
-const counted = vi.hoisted(() => ({ bounds: 0, hashes: 0, probe: "" }));
+const counted = vi.hoisted(() => ({ bounds: 0, hashes: 0, probe: "", sorted: 0 }));
 
 vi.mock("../../src/schema/field", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../src/schema/field")>();
@@ -101,8 +100,24 @@ interface Cost {
   bounds: number;
   scopeScans: number;
   remoteHashes: number;
+  openHashes: number;
   openScans: number;
   closeScans: number;
+  openSorted: number;
+  closeSorted: number;
+}
+
+/** Elements the runtime hands to `Array.prototype.sort`; the test store's own sorts are not its work. */
+function sorting(): () => void {
+  const sort = Array.prototype.sort;
+  Array.prototype.sort = function (this: unknown[], compare?: (a: unknown, b: unknown) => number) {
+    const caller = new Error().stack?.split("\n")[2] ?? "";
+    if (!caller.includes("/tests/")) counted.sorted += this.length;
+    return Reflect.apply(sort, this, compare === undefined ? [] : [compare]) as unknown[];
+  };
+  return () => {
+    Array.prototype.sort = sort;
+  };
 }
 
 async function measure(watches: number): Promise<Cost> {
@@ -118,6 +133,8 @@ async function measure(watches: number): Promise<Cost> {
     if (span.name === "watch.rerun" && span.end !== undefined) reruns += 1;
   });
   let scopeScans = 0;
+  counted.hashes = 0;
+  counted.sorted = 0;
   const values = new Map<string, unknown>();
   const stops = Array.from({ length: watches }, (_, channel) =>
     watch.open(
@@ -137,6 +154,8 @@ async function measure(watches: number): Promise<Cost> {
   await watch.publish();
   await quiet();
   const openScans = scopeScans;
+  const openHashes = counted.hashes;
+  const openSorted = counted.sorted;
 
   const probe = message("probe", "c0", watches + 1);
   counted.probe = probe._id;
@@ -160,40 +179,63 @@ async function measure(watches: number): Promise<Cost> {
   const remoteHashes = counted.hashes;
 
   scopeScans = 0;
+  counted.sorted = 0;
   for (const stop of stops) {
     stop();
     await quiet();
   }
   await watch.publish();
-  return { ...local, remoteHashes, openScans, closeScans: scopeScans };
+  return {
+    ...local,
+    remoteHashes,
+    openHashes,
+    openScans,
+    closeScans: scopeScans,
+    openSorted,
+    closeSorted: counted.sorted,
+  };
 }
 
 test("one write costs the watches it touches, not every open watch", async () => {
-  const small = await measure(10);
-  const large = await measure(100);
+  const restore = sorting();
+  let small: Cost;
+  let large: Cost;
+  try {
+    small = await measure(10);
+    large = await measure(100);
+  } finally {
+    restore();
+  }
   const ratio = (key: keyof Cost) => (large[key] / Math.max(small[key], 1)).toFixed(1);
-  console.log(
-    `cost matrix: watches 10/100: reruns ${small.reruns}/${large.reruns}, ` +
-      `bound checks ${small.bounds}/${large.bounds} (${ratio("bounds")}x), ` +
-      `scope scans ${small.scopeScans}/${large.scopeScans} (${ratio("scopeScans")}x), ` +
-      `remote hashes ${small.remoteHashes}/${large.remoteHashes} (${ratio("remoteHashes")}x), ` +
-      `open scans ${small.openScans}/${large.openScans} (${ratio("openScans")}x), ` +
-      `close scans ${small.closeScans}/${large.closeScans} (${ratio("closeScans")}x)`,
-  );
-  expect({ small: small.reruns, large: large.reruns }).toEqual({ small: 1, large: 1 });
-  expect
-    .soft(large.bounds, "a local write evaluates every watch's bounds (measured 8.5x)")
-    .toBeLessThanOrEqual(small.bounds * 2);
-  expect
-    .soft(large.scopeScans, "a local write rescans every watch's remote scope (measured 9.6x)")
-    .toBeLessThanOrEqual(small.scopeScans * 2);
-  expect
-    .soft(large.remoteHashes, "a remote change re-derives every subscription (measured 10x)")
-    .toBeLessThanOrEqual(small.remoteHashes * 2);
-  expect
-    .soft(large.openScans, "opening every watch costs linear scope work")
-    .toBeLessThanOrEqual(small.openScans * 20);
-  expect
-    .soft(large.closeScans, "closing every watch is quadratic in watches (measured 100x)")
-    .toBeLessThanOrEqual(small.closeScans * 20);
+  const row = (key: keyof Cost) => `${key} ${small[key]}/${large[key]} (${ratio(key)}x)`;
+  const keys: (keyof Cost)[] = [
+    "reruns",
+    "bounds",
+    "scopeScans",
+    "remoteHashes",
+    "openHashes",
+    "openScans",
+    "closeScans",
+    "openSorted",
+    "closeSorted",
+  ];
+  console.log(`cost matrix: watches 10/100: ${keys.map(row).join(", ")}`);
+  // Opening a watch forms its hosted subscription, so the hash counter is seen to count.
+  expect(small.openHashes).toBeGreaterThan(0);
+  expect(large).toMatchObject({
+    reruns: small.reruns,
+    bounds: small.bounds,
+    scopeScans: small.scopeScans,
+    remoteHashes: small.remoteHashes,
+  });
+  expect(small.reruns).toBe(1);
+  for (const key of [
+    "openHashes",
+    "openScans",
+    "closeScans",
+    "openSorted",
+    "closeSorted",
+  ] as const) {
+    expect(large[key], key).toBeLessThanOrEqual(small[key] * 10);
+  }
 });

@@ -38,6 +38,7 @@ import {
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
 import { column } from "./doc";
+import type { Ordered } from "./ordered";
 
 interface ReadBound {
   field: string;
@@ -98,9 +99,13 @@ export interface ReadTracker {
   authority?: ReadAuthority;
 }
 
+/** The rows a mutation staged over one table, as its queries read them. */
 export interface QueryOverlay {
-  staged: readonly StoredDoc[];
-  deleted: ReadonlySet<string>;
+  readonly deleted: ReadonlySet<string>;
+  readonly shadows: number;
+  readonly empty: boolean;
+  has(id: string): boolean;
+  ordered(fields: readonly string[]): Ordered<StoredDoc>;
 }
 
 type TableInfo<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> = NamedTableInfo<
@@ -447,14 +452,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const byOrder = (a: StoredDoc, b: StoredDoc): number =>
       this.compareKeys(this.key(a, orderFields), this.key(b, orderFields));
     const overlay = this.activeOverlay();
-    const overridden = overlay ? new Set(overlay.staged.map((d) => d._id)) : undefined;
-    const staged =
-      overlay && overlay.staged.length
-        ? overlay.staged
-            .filter((d) => !overlay.deleted.has(d._id) && this.matchesBounds(d))
-            .sort(byOrder)
-        : [];
-    const slack = overlay ? overlay.deleted.size + overlay.staged.length : 0;
+    const staged = overlay ? this.staged(overlay, orderFields, after) : undefined;
+    let next = staged?.next().value;
+    const slack = overlay?.shadows ?? 0;
     const hint = limitHint ?? this.limitCount;
     const firstPage =
       hint === undefined
@@ -462,7 +462,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         : Math.min(Math.max(hint + slack + 1, MIN_PAGE), DEFAULT_READ_PAGE);
 
     let emitted = 0;
-    let stagedIndex = 0;
     const limit = this.limitCount;
     const last = after?.at(-1);
     const afterId = typeof last === "string" ? last : undefined;
@@ -506,20 +505,16 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
       const out: StoredDoc[] = [];
       for (const doc of page) {
-        for (
-          let next = staged[stagedIndex];
-          next !== undefined && byOrder(next, doc) < 0;
-          next = staged[++stagedIndex]
-        ) {
+        for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
           if (passes(next)) {
-            out.push(next);
+            out.push(Value.clone(next));
             if (limit !== undefined && ++emitted >= limit) {
               yield out;
               return;
             }
           }
         }
-        if (overlay?.deleted.has(doc._id) || overridden?.has(doc._id)) continue;
+        if (overlay?.deleted.has(doc._id) || overlay?.has(doc._id)) continue;
         if (passes(doc)) {
           out.push(doc);
           if (limit !== undefined && ++emitted >= limit) {
@@ -535,13 +530,54 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     }
 
     const out: StoredDoc[] = [];
-    for (let next = staged[stagedIndex]; next !== undefined; next = staged[++stagedIndex]) {
+    for (; next !== undefined; next = staged?.next().value) {
       if (passes(next)) {
-        out.push(next);
+        out.push(Value.clone(next));
         if (limit !== undefined && ++emitted >= limit) break;
       }
     }
     if (out.length) yield out;
+  }
+
+  /**
+   * The staged rows inside the query's bounds, in its order and past `after`. The rows matching
+   * an index range are contiguous in that index's order, so the walk seeks to the first and stops
+   * at the first row past the range.
+   */
+  private *staged(
+    overlay: QueryOverlay,
+    orderFields: readonly string[],
+    after: KeyTuple | undefined,
+  ): Generator<StoredDoc, void, undefined> {
+    const descending = this.orderDir === "desc";
+    const seek: unknown[] = [];
+    let inclusive = true;
+    for (const bound of this.bounds ?? []) {
+      if (bound.kind === "eq") {
+        seek.push(bound.value);
+        continue;
+      }
+      const edge = descending ? bound.upper : bound.lower;
+      const edgeInclusive = descending ? bound.upperInclusive : bound.lowerInclusive;
+      if (edgeInclusive !== undefined) {
+        seek.push(edge);
+        inclusive = edgeInclusive;
+      }
+    }
+    const reached = (doc: StoredDoc): boolean => {
+      for (const [index, value] of seek.entries()) {
+        const order = Value.compare(fieldValue(doc, this.indexFields[index] ?? ""), value);
+        if (order !== 0) return descending ? order < 0 : order > 0;
+      }
+      return inclusive;
+    };
+    const start = (doc: StoredDoc): boolean =>
+      reached(doc) &&
+      (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0);
+    for (const doc of overlay.ordered(orderFields).walk(start, descending)) {
+      if (!this.matchesBounds(doc)) return;
+      yield doc;
+    }
   }
 
   private mergeFields(): string[] {
@@ -556,7 +592,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   private activeOverlay(): QueryOverlay | undefined {
     const overlay = this.overlay();
-    return overlay && (overlay.staged.length || overlay.deleted.size) ? overlay : undefined;
+    return overlay && !overlay.empty ? overlay : undefined;
   }
 
   private orderFields(): string[] {

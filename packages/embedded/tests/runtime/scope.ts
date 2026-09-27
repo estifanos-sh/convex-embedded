@@ -130,6 +130,7 @@ interface TurnCost {
   idRead: number;
   total: number;
   remoteEvents: number;
+  close: number;
 }
 
 async function turnCost(
@@ -178,14 +179,18 @@ async function turnCost(
       await runner.mutation(send, { channel: "c0", body: `b${turn}` });
       await drain(calls);
     }
-    for (const stop of stops) stop();
-    await drain(calls);
-    return {
+    const total = (map: Map<string, number>) =>
+      [...map.values()].reduce((sum, count) => sum + count, 0);
+    const turned = {
       identityRead: (calls.get("identity.read") ?? 0) / turns,
       idRead: (calls.get("id.read") ?? 0) / turns,
-      total: [...calls.values()].reduce((sum, count) => sum + count, 0) / turns,
+      total: total(calls) / turns,
       remoteEvents: events.filter((event) => event.name.startsWith("remote.")).length / turns,
     };
+    calls.clear();
+    for (const stop of stops) stop();
+    await drain(calls);
+    return { ...turned, close: total(calls) };
   } finally {
     await store.close();
     for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
@@ -193,19 +198,22 @@ async function turnCost(
 }
 
 describe("local-only watch scope", () => {
-  test("keeps per-turn store traffic linear in the watch count", async () => {
+  test("a turn costs the watches it touches, and closing costs each watch once", async () => {
     const small = await turnCost(8);
-    const large = await turnCost(32);
+    const large = await turnCost(80);
+    console.log(
+      `scope turn cost 1x/10x: per turn ${small.total}/${large.total}, close ${small.close}/${large.close}`,
+    );
 
     // A local-only runtime has no server subscription to describe, so it forms no cache key and
     // therefore reads no identity partition at all.
     expect(small.identityRead).toBe(0);
     expect(large.identityRead).toBe(0);
 
-    // Quadratic growth over a 4x watch count is 16x. Linear is 4x; the bound leaves room for the
-    // per-turn constants without leaving room for the defect.
-    expect(large.total).toBeLessThan(small.total * 8);
-  });
+    // A send to one channel reruns the one watch reading it, whatever else is open.
+    expect(large.total).toBeLessThanOrEqual(small.total);
+    expect(large.close).toBeLessThanOrEqual(small.close * 10);
+  }, 60_000);
 
   test("a local turn re-describes no watcher whose subscription it cannot change", async () => {
     // Each descriptor resolves its `v.id` argument through the id map, so id reads count the
@@ -213,10 +221,10 @@ describe("local-only watch scope", () => {
     // reruns watchers must not re-describe the ones it left unchanged: the cost of a keystroke
     // cannot grow with how many hosted queries are open.
     const small = await turnCost(8, { hosted: true, mapped: true });
-    const large = await turnCost(32, { hosted: true, mapped: true });
+    const large = await turnCost(80, { hosted: true, mapped: true });
     expect(small.idRead).toBeLessThanOrEqual(1);
     expect(large.idRead).toBeLessThanOrEqual(1);
-  });
+  }, 60_000);
 
   test("publishes a subscription once its id is mapped, whichever change follows", async () => {
     const path = temporaryPath("scope-mapping");

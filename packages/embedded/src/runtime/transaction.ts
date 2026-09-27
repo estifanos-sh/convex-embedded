@@ -14,6 +14,9 @@ import { Value } from "./value";
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
+import { materialize } from "./doc";
+import { Journal } from "./journal";
+import { Overlay } from "./overlay";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
@@ -65,34 +68,161 @@ const LISTS = [
 
 /** Everything one scope's writer has staged; the batch the store commits is read from it. */
 export class Staged {
-  docWrites = new Map<string, Map<string, StagedWrite>>();
-  deletes = new Map<string, Set<string>>();
-  mergeOps: MergeOp[] = [];
-  mergeRestores: MergeRestore[] = [];
-  freshIds: DeleteIn[] = [];
-  idMappings: IdMapping[] = [];
-  localFieldWrites = new Map<string, LocalFieldWrite>();
-  localFieldDeletes = new Map<string, { table: string; id: string; field: string }>();
-  deviceViews = new Map<string, Map<string, StoredDoc>>();
-  revisionRestores = new Map<string, RevisionRestore>();
-  pendingCommitTsCount = 0;
+  readonly docWrites = new Map<string, Map<string, StagedWrite>>();
+  readonly overlays = new Map<string, Overlay>();
+  readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
+  readonly mergeRestores: MergeRestore[] = [];
+  readonly freshIds: DeleteIn[] = [];
+  readonly idMappings: IdMapping[] = [];
+  readonly localFieldWrites = new Map<string, LocalFieldWrite>();
+  readonly localFieldDeletes = new Map<string, { table: string; id: string; field: string }>();
+  readonly revisionRestores = new Map<string, RevisionRestore>();
+  private pendingCommitTs = 0;
+  private readonly ops = new Map<number, MergeOp>();
+  private readonly rowOps = new Map<string, Set<number>>();
+  private opSeq = 0;
+  private readonly freshKeys = new Set<string>();
 
-  clone(): Staged {
-    const copy = new Staged();
-    copy.docWrites = new Map([...this.docWrites].map(([table, map]) => [table, new Map(map)]));
-    copy.deletes = new Map([...this.deletes].map(([table, ids]) => [table, new Set(ids)]));
-    copy.mergeOps = [...this.mergeOps];
-    copy.mergeRestores = [...this.mergeRestores];
-    copy.freshIds = [...this.freshIds];
-    copy.idMappings = [...this.idMappings];
-    copy.localFieldWrites = new Map(this.localFieldWrites);
-    copy.localFieldDeletes = new Map(this.localFieldDeletes);
-    copy.deviceViews = new Map(
-      [...this.deviceViews].map(([table, docs]) => [table, new Map(docs)]),
+  constructor(private readonly journal = new Journal()) {}
+
+  get mergeOpCount(): number {
+    return this.ops.size;
+  }
+
+  overlay(table: string): Overlay {
+    let overlay = this.overlays.get(table);
+    if (!overlay) this.overlays.set(table, (overlay = new Overlay()));
+    return overlay;
+  }
+
+  write(table: string, id: string, entry: StagedWrite | undefined): void {
+    let writes = this.docWrites.get(table);
+    if (!writes) this.docWrites.set(table, (writes = new Map()));
+    const previous = writes.get(id);
+    if (previous === entry) return;
+    this.pendingCommitTs +=
+      Number(entry?.input.pendingCommitTs === true) -
+      Number(previous?.input.pendingCommitTs === true);
+    if (entry === undefined) writes.delete(id);
+    else writes.set(id, entry);
+    this.journal.record(() => this.write(table, id, previous));
+    this.refresh(table, id);
+  }
+
+  view(table: string, id: string, doc: StoredDoc | undefined): void {
+    let views = this.deviceViews.get(table);
+    if (!views) this.deviceViews.set(table, (views = new Map()));
+    const previous = views.get(id);
+    if (previous === doc) return;
+    if (doc === undefined) views.delete(id);
+    else views.set(id, doc);
+    this.journal.record(() => this.view(table, id, previous));
+    this.refresh(table, id);
+  }
+
+  remove(table: string, id: string, deleted: boolean): void {
+    const overlay = this.overlay(table);
+    if (overlay.deleted.has(id) === deleted) return;
+    overlay.delete(id, deleted);
+    this.journal.record(() => this.remove(table, id, !deleted));
+    this.refresh(table, id);
+  }
+
+  /** Records a row this mutation created, which no stored row stands behind. */
+  insert(table: string, id: string, replicated: boolean): void {
+    this.overlay(table).insert(id, true);
+    this.journal.record(() => this.overlay(table).insert(id, false));
+    if (!replicated) return;
+    const key = rowKey(table, id);
+    this.push(this.freshIds, { table, id });
+    this.freshKeys.add(key);
+    this.journal.record(() => this.freshKeys.delete(key));
+  }
+
+  /** Whether this mutation inserted the replicated row `id`. */
+  fresh(table: string, id: string): boolean {
+    return this.freshKeys.has(rowKey(table, id));
+  }
+
+  push<T>(list: T[], item: T): void {
+    list.push(item);
+    this.journal.record(() => list.pop());
+  }
+
+  mergeOp(op: MergeOp): void {
+    const seq = this.opSeq++;
+    this.addOp(seq, op);
+    this.journal.record(() => this.dropOp(seq, op));
+  }
+
+  /** The merge ops staged on one row, in the order they were authored. */
+  mergeOpsOf(table: string, id: string): MergeOp[] {
+    const out: MergeOp[] = [];
+    for (const seq of this.rowOps.get(rowKey(table, id)) ?? []) {
+      const op = this.ops.get(seq);
+      if (op !== undefined) out.push(op);
+    }
+    return out;
+  }
+
+  dropMergeOps(table: string, id: string): void {
+    for (const seq of [...(this.rowOps.get(rowKey(table, id)) ?? [])]) {
+      const op = this.ops.get(seq);
+      if (op === undefined) continue;
+      this.dropOp(seq, op);
+      this.journal.record(() => this.addOp(seq, op));
+    }
+  }
+
+  localField(key: string, write: LocalFieldWrite | undefined): void {
+    const previous = this.localFieldWrites.get(key);
+    this.pendingCommitTs +=
+      Number(write?.pendingCommitTs === true) - Number(previous?.pendingCommitTs === true);
+    if (write === undefined) this.localFieldWrites.delete(key);
+    else this.localFieldWrites.set(key, write);
+    this.journal.record(() => this.localField(key, previous));
+  }
+
+  localFieldDelete(key: string, entry: { table: string; id: string; field: string } | undefined) {
+    const previous = this.localFieldDeletes.get(key);
+    if (entry === undefined) this.localFieldDeletes.delete(key);
+    else this.localFieldDeletes.set(key, entry);
+    this.journal.record(() => this.localFieldDelete(key, previous));
+  }
+
+  revision(id: string, restore: RevisionRestore | undefined): void {
+    const previous = this.revisionRestores.get(id);
+    if (restore === undefined) this.revisionRestores.delete(id);
+    else this.revisionRestores.set(id, restore);
+    this.journal.record(() => this.revision(id, previous));
+  }
+
+  /** The row a query sees: the device view laid over the staged write, absent once deleted. */
+  private refresh(table: string, id: string): void {
+    const overlay = this.overlay(table);
+    const write = this.docWrites.get(table)?.get(id);
+    overlay.write(
+      id,
+      overlay.deleted.has(id)
+        ? undefined
+        : (this.deviceViews.get(table)?.get(id) ?? (write && materialize(write.input))),
     );
-    copy.revisionRestores = new Map(this.revisionRestores);
-    copy.pendingCommitTsCount = this.pendingCommitTsCount;
-    return copy;
+  }
+
+  private addOp(seq: number, op: MergeOp): void {
+    this.ops.set(seq, op);
+    const key = rowKey(op.table, op.id);
+    let seqs = this.rowOps.get(key);
+    if (!seqs) this.rowOps.set(key, (seqs = new Set()));
+    seqs.add(seq);
+  }
+
+  private dropOp(seq: number, op: MergeOp): void {
+    this.ops.delete(seq);
+    const key = rowKey(op.table, op.id);
+    const seqs = this.rowOps.get(key);
+    seqs?.delete(seq);
+    if (seqs?.size === 0) this.rowOps.delete(key);
   }
 
   batch(): WriteBatch {
@@ -108,11 +238,11 @@ export class Staged {
       }
     }
     const deletes: DeleteIn[] = [];
-    for (const [table, ids] of this.deletes) {
-      for (const id of ids) deletes.push({ table, id });
+    for (const [table, overlay] of this.overlays) {
+      for (const id of overlay.deleted) deletes.push({ table, id });
     }
     return {
-      mergeOps: [...this.mergeOps],
+      mergeOps: [...this.ops].sort(([left], [right]) => left - right).map(([, op]) => op),
       mergeOnlyIds,
       mergeRestores: [...this.mergeRestores],
       dataOnlyIds,
@@ -122,23 +252,24 @@ export class Staged {
       localFieldDeletes: [...this.localFieldDeletes.values()],
       localFieldWrites: [...this.localFieldWrites.values()],
       docWrites,
-      ...(this.pendingCommitTsCount > 0 ? { pendingCommitTs: true } : {}),
+      ...(this.pendingCommitTs > 0 ? { pendingCommitTs: true } : {}),
     };
   }
 
   oneDocWrite(): OneDocWriteCommit | undefined {
     if (
-      this.mergeOps.length > 0 ||
+      this.ops.size > 0 ||
       this.mergeRestores.length > 0 ||
       this.idMappings.length > 0 ||
       this.localFieldWrites.size > 0 ||
       this.localFieldDeletes.size > 0 ||
-      this.deletes.size > 0 ||
-      this.docWrites.size !== 1
+      [...this.overlays.values()].some((overlay) => overlay.deleted.size > 0)
     ) {
       return undefined;
     }
-    const [entries] = this.docWrites.values();
+    const tables = [...this.docWrites.values()].filter((entries) => entries.size > 0);
+    if (tables.length !== 1) return undefined;
+    const [entries] = tables;
     if (entries?.size !== 1) return undefined;
     const [entry] = entries.values();
     if (!entry || entry.input.pendingCommitTs === true) return undefined;
@@ -160,6 +291,7 @@ export class Staged {
 export class Transaction {
   private readonly writers = new Map<string, Writer<GenericDataModel>>();
   private readonly scopes = new Map<string, Staged>();
+  private readonly journal = new Journal();
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
@@ -194,7 +326,7 @@ export class Transaction {
 
   staged(scope: RuntimeScope): Staged {
     let existing = this.scopes.get(scope.instancePath);
-    if (!existing) this.scopes.set(scope.instancePath, (existing = new Staged()));
+    if (!existing) this.scopes.set(scope.instancePath, (existing = new Staged(this.journal)));
     return existing;
   }
 
@@ -203,16 +335,14 @@ export class Transaction {
     return this.scopes.get(ROOT_INSTANCE)?.oneDocWrite();
   }
 
-  restore(snapshot: Map<string, Staged>): void {
-    for (const [instancePath, staged] of this.scopes) {
-      Object.assign(staged, (snapshot.get(instancePath) ?? new Staged()).clone());
-    }
+  /** A point a nested call can roll back to; marking copies nothing staged. */
+  mark(): number {
+    return this.journal.mark();
   }
 
-  snapshot(): Map<string, Staged> {
-    return new Map(
-      [...this.scopes].map(([instancePath, staged]) => [instancePath, staged.clone()]),
-    );
+  /** Undoes every staged change since `mark`, in every scope. */
+  rewind(mark: number): void {
+    this.journal.rewind(mark);
   }
 
   /** Every scope's writes as one batch; the store's table names already tell the scopes apart. */
@@ -244,4 +374,8 @@ export class Transaction {
       );
     }
   }
+}
+
+function rowKey(table: string, id: string): string {
+  return `${table}\u0000${id}`;
 }

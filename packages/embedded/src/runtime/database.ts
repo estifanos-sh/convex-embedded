@@ -48,7 +48,6 @@ import {
   extractColEntries,
   type Ids,
   known,
-  materialize,
   hosted,
   owner,
 } from "./doc";
@@ -421,26 +420,14 @@ export class Writer<DM extends GenericDataModel>
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
-    const { writes } = this;
-    if (writes.deletes.get(table)?.has(id)) return null;
-    const deviceView = writes.deviceViews.get(table)?.get(id);
-    if (deviceView) return Value.clone(deviceView);
-    const write = writes.docWrites.get(table)?.get(id);
-    return write && Value.clone(materialize(write.input));
+    const overlay = this.writes.overlays.get(table);
+    if (overlay?.deleted.has(id)) return null;
+    const row = overlay?.row(id);
+    return row && Value.clone(row);
   }
 
   protected override overlay(def: TableDef): QueryOverlay {
-    const { writes } = this;
-    const table = def.name;
-    return {
-      staged: [
-        ...[...(writes.docWrites.get(table)?.values() ?? [])].map((e) =>
-          Value.clone(materialize(e.input)),
-        ),
-        ...[...(writes.deviceViews.get(table)?.values() ?? [])].map((doc) => Value.clone(doc)),
-      ],
-      deleted: writes.deletes.get(table) ?? EMPTY_DELETES,
-    };
+    return this.writes.overlay(def.name);
   }
 
   insert<T extends TableNamesInDataModel<DM>>(
@@ -467,9 +454,9 @@ export class Writer<DM extends GenericDataModel>
     }
     assertMergeInitialValues(def, fields);
     const creationTime = this.store.clock.read();
+    writes.insert(def.name, id, view === "replicated");
     if (view === "replicated") {
-      writes.freshIds.push({ table: def.name, id });
-      writes.idMappings.push({
+      writes.push(writes.idMappings, {
         table: def.name,
         localId: id,
         mapping: "local",
@@ -500,7 +487,7 @@ export class Writer<DM extends GenericDataModel>
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       const previous = this.writes.docWrites.get(def.name)?.get(id);
-      const fresh = this.writes.freshIds.some((row) => row.table === def.name && row.id === id);
+      const fresh = this.writes.fresh(def.name, id);
       const previousCols =
         previous && !previous.dataOnly && Array.isArray(previous.input.cols)
           ? previous.input.cols
@@ -543,7 +530,7 @@ export class Writer<DM extends GenericDataModel>
       restore !== undefined && !restore.deleted && Value.equal(data(value), restore.value ?? {});
     if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
     this.stage(def, id, data(value), current._creationTime);
-    if (allowedRestore) this.writes.revisionRestores.delete(id);
+    if (allowedRestore) this.writes.revision(id, undefined);
   }
 
   async delete(
@@ -565,15 +552,11 @@ export class Writer<DM extends GenericDataModel>
       existingMapping?.mapping === "mapped" || existingMapping?.mapping === "deleted"
         ? existingMapping.convexId
         : undefined;
-    const deletedWrite = writes.docWrites.get(def.name)?.get(id);
-    if (deletedWrite?.input.pendingCommitTs === true) writes.pendingCommitTsCount -= 1;
-    writes.docWrites.get(def.name)?.delete(id);
-    let deletes = writes.deletes.get(def.name);
-    if (!deletes) writes.deletes.set(def.name, (deletes = new Set()));
-    deletes.add(id);
-    writes.mergeOps = writes.mergeOps.filter((op) => op.table !== def.name || op.id !== id);
+    writes.write(def.name, id, undefined);
+    writes.remove(def.name, id, true);
+    writes.dropMergeOps(def.name, id);
     if (view === "replicated") {
-      writes.idMappings.push({
+      writes.push(writes.idMappings, {
         table: def.name,
         localId: id,
         ...(convexId === undefined ? {} : { convexId }),
@@ -582,7 +565,7 @@ export class Writer<DM extends GenericDataModel>
         updatedTime: Math.trunc(this.store.clock.read()),
       });
     }
-    if (writes.revisionRestores.get(id)?.deleted) writes.revisionRestores.delete(id);
+    if (writes.revisionRestores.get(id)?.deleted) writes.revision(id, undefined);
   }
 
   private stage(
@@ -611,16 +594,12 @@ export class Writer<DM extends GenericDataModel>
     }
     if (!fits(data)) throw inadmissible("limitExceeded");
     const { writes } = this;
-    writes.deletes.get(def.name)?.delete(id);
-    let docWrites = writes.docWrites.get(def.name);
-    if (!docWrites) writes.docWrites.set(def.name, (docWrites = new Map()));
-    const previous = docWrites.get(id);
+    writes.remove(def.name, id, false);
+    const previous = writes.docWrites.get(def.name)?.get(id);
     const pendingCommitTs = Value.pending(data);
-    if (previous?.input.pendingCommitTs === true) writes.pendingCommitTsCount -= 1;
-    if (pendingCommitTs) writes.pendingCommitTsCount += 1;
     // A data-only write is replication metadata, which a device commit refuses.
     const dataOnly = options.dataOnly === true && def.placement !== "device";
-    docWrites.set(id, {
+    writes.write(def.name, id, {
       mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
       dataOnly,
       input: {
@@ -633,9 +612,7 @@ export class Writer<DM extends GenericDataModel>
       },
     });
     if (paged) {
-      let views = writes.deviceViews.get(def.name);
-      if (!views) writes.deviceViews.set(def.name, (views = new Map()));
-      views.set(id, { ...Value.clone(visible), _id: id, _creationTime: creationTime });
+      writes.view(def.name, id, { ...Value.clone(visible), _id: id, _creationTime: creationTime });
     }
   }
 
@@ -674,7 +651,7 @@ export class Writer<DM extends GenericDataModel>
       current._creationTime,
       { mergeOnly: true },
     );
-    this.writes.mergeOps.push(op);
+    this.writes.mergeOp(op);
     return op;
   }
 
@@ -702,7 +679,7 @@ export class Writer<DM extends GenericDataModel>
       (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
     ) {
       this.stage(def, current._id, data(current), current._creationTime, { mergeOnly: true });
-      this.writes.mergeOps.push({
+      this.writes.mergeOp({
         table: def.name,
         id,
         field,
@@ -725,7 +702,7 @@ export class Writer<DM extends GenericDataModel>
     const projection = paged
       ? docField(def.name, id, field)
       : await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
-          ...this.writes.mergeOps,
+          ...this.writes.mergeOpsOf(def.name, id),
           op,
         ]);
     this.contribute(def, seeded, field, projection, op, op.seed);
@@ -817,19 +794,15 @@ export class Writer<DM extends GenericDataModel>
         validateJson(value, declared.validator, `${def.name}.${field}`);
       }
       const key = `${table}${SEP}${id}${SEP}${field}`;
-      if (writes.localFieldWrites.get(key)?.pendingCommitTs === true) {
-        writes.pendingCommitTsCount -= 1;
-      }
-      writes.localFieldWrites.delete(key);
       if (value === undefined) {
-        writes.localFieldDeletes.set(key, { table, id, field });
+        writes.localField(key, undefined);
+        writes.localFieldDelete(key, { table, id, field });
         delete next[field];
         continue;
       }
-      writes.localFieldDeletes.delete(key);
+      writes.localFieldDelete(key, undefined);
       const pendingCommitTs = Value.pending(value);
-      if (pendingCommitTs) writes.pendingCommitTsCount += 1;
-      writes.localFieldWrites.set(key, {
+      writes.localField(key, {
         table,
         id,
         field,
@@ -838,9 +811,7 @@ export class Writer<DM extends GenericDataModel>
       });
       Value.put(next, field, value);
     }
-    let views = writes.deviceViews.get(table);
-    if (!views) writes.deviceViews.set(table, (views = new Map()));
-    views.set(id, next);
+    writes.view(table, id, next);
   }
 }
 
@@ -857,8 +828,6 @@ function mergeSeed(document: Record<string, unknown>, field: string, kind: Merge
   const value = fieldValue(document, field);
   return Value.clone(value === undefined ? emptyMergeValue(kind) : value);
 }
-
-const EMPTY_DELETES: ReadonlySet<string> = new Set();
 
 function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
   for (const meta of def.mergeFields ?? []) {
