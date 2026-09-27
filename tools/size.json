@@ -2,10 +2,10 @@
   "large": 16384,
   "tolerance": 0.02,
   "crates": {
-    "storage": 1045548,
+    "storage": 1045547,
     "merge": 445045,
     "imbl": 368156,
-    "remote": 354112,
+    "remote": 354086,
     "alloc": 305216,
     "core": 288853,
     "serde_json": 175241,

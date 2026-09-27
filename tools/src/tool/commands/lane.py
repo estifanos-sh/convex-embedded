@@ -4,8 +4,10 @@ from typing import Annotated
 
 import typer
 
+from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import RefusalError
+from tool.core.lock import Lock
 from tool.core.table import Table
 
 
@@ -44,6 +46,7 @@ class Lane(Command):
                 fix=f"work there (`cd {path}`), or name another lane or --path",
             )
         self.shell.run("jj", "workspace", "add", "--name", name, path, "-r", base)
+        self.cache()
         copied = self.env_files()
         for relative in copied:
             (path / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +66,22 @@ class Lane(Command):
             'change_id.short(8) ++ " " ++ description.first_line()',
         ).strip()
         self.output.table(self.ready(name, path, change, copied))
+
+    def cache(self) -> None:
+        """Restart the compile cache so its base directories name the new lane too.
+
+        sccache reads SCCACHE_BASEDIRS once, when its server starts, and the wrapper lists every
+        checkout; a server started before this lane existed would key the lane's crates by its
+        full path and share nothing with the others. A running build would lose its compiles to
+        the restart, so while one holds the jobserver the lane waits for the server's idle exit.
+        """
+        users = Lock.open(Budget.open(self.shell.env).directory / "users.lock", block=False)
+        if users is None:
+            return
+        try:
+            self.shell.run("sccache", "--stop-server", check=False)
+        finally:
+            users.close()
 
     @staticmethod
     def ready(name: str, path: Path, base: str, copied: list[Path]) -> Table:
