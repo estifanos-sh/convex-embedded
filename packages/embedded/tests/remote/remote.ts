@@ -385,6 +385,12 @@ describe("current real Convex vertical slice", () => {
         cursor = page.continueCursor;
       }
       expect(new Set(history)).toEqual(new Set(revisionIds.map(({ revId }) => revId)));
+      await expect(
+        client.query(api.rev.list, {
+          where: { id: document._id },
+          paginationOpts: { cursor: null, numItems: 65 },
+        }),
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
     } finally {
       for (const revision of revisionIds) {
         await client.mutation(api.rev.remove, {
@@ -1504,7 +1510,7 @@ describe("current real Convex vertical slice", () => {
       (
         await client.query(api.rev.list, {
           where: { id: document._id },
-          paginationOpts: { cursor: null, numItems: 100 },
+          paginationOpts: { cursor: null, numItems: 64 },
         })
       ).page,
     ).toHaveLength(1);
@@ -1553,7 +1559,7 @@ describe("current real Convex vertical slice", () => {
         (
           await client.query(api.rev.list, {
             where: { id: document._id },
-            paginationOpts: { cursor: null, numItems: 100 },
+            paginationOpts: { cursor: null, numItems: 64 },
           })
         ).page,
       ).toEqual([]);
@@ -1716,7 +1722,7 @@ describe("current real Convex vertical slice", () => {
         (
           await client.query(api.rev.list, {
             where: { id: unrelated._id },
-            paginationOpts: { cursor: null, numItems: 100 },
+            paginationOpts: { cursor: null, numItems: 64 },
           })
         ).page,
       ).toEqual([]);

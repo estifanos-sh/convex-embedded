@@ -346,7 +346,7 @@ export function App(): ReactElement {
     if (!selectedDocument) return;
     const result = await client.query(api.rev.list, {
       where: { id: selectedDocument._id },
-      paginationOpts: { cursor: null, numItems: 256 },
+      paginationOpts: { cursor: null, numItems: 64 },
     });
     setRevs(sortRevs(result.page.map(revisionFromWire)));
   }, [selectedDocument]);
@@ -360,7 +360,7 @@ export function App(): ReactElement {
     if (!selectedDocument || !historyOpen || !historyConnected) return;
     const watch = client.watch(api.rev.list, {
       where: { id: selectedDocument._id },
-      paginationOpts: { cursor: null, numItems: 256 },
+      paginationOpts: { cursor: null, numItems: 64 },
     });
     const read = () => {
       try {

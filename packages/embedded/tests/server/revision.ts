@@ -48,7 +48,9 @@ describe("revisions", () => {
     expect((await list(64)).page).toHaveLength(3);
     expect((await list(1)).page).toHaveLength(1);
     for (const numItems of [0, 65, 1.5, -1, Number.MAX_SAFE_INTEGER + 2]) {
-      await expect(list(numItems)).rejects.toThrow(/paginationOpts/);
+      await expect(list(numItems)).rejects.toMatchObject({
+        data: { code: "EMBEDDED_INVALID_ARGUMENT" },
+      });
     }
   });
 });

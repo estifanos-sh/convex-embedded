@@ -200,7 +200,7 @@ export const browserCommands = {
           ? await hosted
               .query(history, {
                 where: { id: remoteId },
-                paginationOpts: { cursor: null, numItems: 100 },
+                paginationOpts: { cursor: null, numItems: 64 },
               })
               .catch((historyError) => ({
                 error: historyError instanceof Error ? historyError.message : String(historyError),

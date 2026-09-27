@@ -631,7 +631,7 @@ export async function installHostedDevicePage(
           do {
             const result = (await currentClient().query("rev:list", {
               where: { id },
-              paginationOpts: { cursor, numItems: 100 },
+              paginationOpts: { cursor, numItems: 64 },
             })) as {
               continueCursor: string;
               isDone: boolean;

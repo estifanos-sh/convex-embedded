@@ -1,5 +1,7 @@
 import type { PaginationOptions } from "convex/server";
+import { ConvexError } from "convex/values";
 
+import { errorMessage } from "../lib/error";
 import { bytesHash, hashValue } from "../lib/hash";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
@@ -49,7 +51,12 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async list(where: Where, paginationOpts: PaginationOptions) {
-    pagination(paginationOpts);
+    try {
+      pagination(paginationOpts);
+    } catch (error) {
+      // Convex redacts an untyped error thrown on the deployment to "Server Error".
+      throw new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message: errorMessage(error) });
+    }
     const page = await this.#page(where, paginationOpts);
     return {
       page: await Promise.all(page.page.map((row) => this.#value(row))),
