@@ -53,14 +53,19 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Build and exercise the runtime
         run: |
-          vp run '@estifanos-sh/convex-embedded#build:ts'
+          uv run tool build ts
           uv run tool build native
           uv run tool build wasm
           uv run tool test smoke
           uv run tool test stress
-          cargo test -p storage --features testkit --test store migration::
+          uv run tool test rust -- -E 'package(storage) & binary(store) & test(/^migration::/)'
 
   android:
     name: Android
@@ -106,10 +111,9 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
-      - name: Enable pnpm for the Expo compile fixture
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.5.2 --activate
+      # The Expo compile fixture installs with pnpm, at the root package.json's `packageManager`.
+      - name: Setup pnpm for the Expo compile fixture
+        uses: pnpm/action-setup@v4
 
       - name: Build and compile all Android ABIs
         env:

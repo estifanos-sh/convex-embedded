@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -25,6 +26,21 @@ class Tarball:
     def listing(self) -> list[str]:
         with tarfile.open(self.path) as archive:
             return sorted(name.removeprefix("./") for name in archive.getnames())
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.path.read_bytes()).hexdigest()
+
+    @property
+    def manifest(self) -> dict[str, object]:
+        return json.loads(self.member("package.json"))
+
+    def unpack(self, destination: Path) -> Path:
+        """Extract the archive into `destination`; return its `package` directory."""
+        destination.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(self.path) as archive:
+            archive.extractall(destination, filter="data")
+        return destination / "package"
 
     def member(self, name: str) -> str:
         with tarfile.open(self.path) as archive:

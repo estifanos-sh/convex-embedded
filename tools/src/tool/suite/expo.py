@@ -130,11 +130,14 @@ class Expo:
             **({"ANDROID_HOME": str(home), "ANDROID_SDK_ROOT": str(home)} if home else {}),
         }
         abis = ",".join(sdk.slices(Sdk.ANDROID_ABIS))
+        # The app is scaffolded fresh every run, so Gradle reuses task output only through its build
+        # cache in the user home.
         self.shell.run(
             android / "gradlew",
             ":app:assembleDebug",
             f"-PreactNativeArchitectures={abis}",
             "--no-daemon",
+            "--build-cache",
             cwd=android,
             env=env,
         )

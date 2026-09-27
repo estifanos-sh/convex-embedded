@@ -2,9 +2,10 @@ from dataclasses import dataclass
 import json
 import re
 import shutil
+import time
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError
+from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError, ToolError
 from tool.release.manifest import Manifest
 from tool.release.platform import PLATFORMS, Platform
 from tool.release.tarball import Tarball
@@ -24,6 +25,8 @@ class Package:
     """The assembled package directory and the platform packages built beside it."""
 
     SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+    ATTEMPTS: ClassVar[int] = 10
+    PAUSE: ClassVar[float] = 3.0
     SEMVER: ClassVar[re.Pattern[str]] = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?")
 
     directory: Path
@@ -199,8 +202,23 @@ class Package:
             )
         return created[0].rename(destination / stable)
 
-    def published(self, shell: Shell, specifier: str) -> None:
-        """Require npm to render exactly the README of this verified directory."""
+    def published(self, shell: Shell, specifier: str, *, attempts: int = ATTEMPTS) -> None:
+        """Require npm to render exactly the README of this verified directory.
+
+        The registry stores a new version's README a few seconds after the publish returns, so a
+        miss is asked again, `PAUSE` apart, until `attempts` run out.
+        """
+        for attempt in range(1, attempts + 1):
+            try:
+                self.readme(shell, specifier)
+            except ToolError:
+                if attempt == attempts:
+                    raise
+                time.sleep(self.PAUSE)
+            else:
+                return
+
+    def readme(self, shell: Shell, specifier: str) -> None:
         answer = shell.capture("npm", "view", specifier, "readme", "--json")
         published = json.loads(answer.stdout) if answer.returncode == 0 and answer.stdout else None
         if not isinstance(published, str):

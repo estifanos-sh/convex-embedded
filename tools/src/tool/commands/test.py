@@ -2,6 +2,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.commands.build import Build
+from tool.commands.demo import Demo
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
@@ -37,6 +38,7 @@ class Lane(StrEnum):
     SMOKE = "smoke"
     STRESS = "stress"
     MOBILE = "mobile"
+    EXPO = "expo"
     RUST = "rust"
 
 
@@ -45,8 +47,9 @@ class Test(Command):
     summary = (
         "Run a test lane: a vitest project (unit, demo-unit, storage, runtime, server, surface, "
         "cost, remote, demo, soak, gauntlet, wal-fence), or browser, bun, smoke, stress, "
-        "mobile <ios|android>, or rust: the workspace under nextest, --changed for only the crates "
-        "the change touches and their dependents, --cost for the release-profile cost gates; every "
+        "mobile <ios|android>, expo (the Expo demo's node tests over the built addon), or rust: "
+        "the workspace under nextest, --changed for only the crates the change touches and their "
+        "dependents, --cost for the release-profile cost gates; every "
         "rust run must leave TMPDIR empty, and arguments after `--` go to it. With no lane, the "
         "default vitest lanes after `vp pack`."
     )
@@ -55,7 +58,9 @@ class Test(Command):
     # Long-running suites that report failures but hold no evidence rule; every other vitest lane
     # fails unless it runs at least one test and fails and skips none.
     PLAIN = frozenset({Lane.SOAK, Lane.GAUNTLET, Lane.WAL_FENCE})
-    SPECIAL = frozenset({Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.RUST})
+    SPECIAL = frozenset(
+        {Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.EXPO, Lane.RUST},
+    )
     BROWSER = ("browser", "webkit", "paged-chromium", "paged-webkit")
     # Lanes whose files are each minutes of single-threaded work take more of the budget, so they
     # run more files at once instead of setting the whole validation's length.
@@ -84,6 +89,22 @@ class Test(Command):
             "--name",
             help="a vitest or browser lane: run only tests whose name matches",
         )
+        parser.add_argument(
+            "--built",
+            action="store_true",
+            help=(
+                "browser: test the dist already built (a CI job's downloaded artifact) as it is, "
+                "without building the WASM or packing first"
+            ),
+        )
+        parser.add_argument(
+            "--require-deployment",
+            action="store_true",
+            help=(
+                "fail before running when no Convex deployment URL is configured, so a missing "
+                "CI secret never passes as skipped hosted tests"
+            ),
+        )
 
     @override
     def run(self, args: Namespace) -> Outcome | None:
@@ -93,6 +114,11 @@ class Test(Command):
                 what="extra arguments",
                 expected="for the rust lane",
                 received=received,
+            )
+        if args.require_deployment and not self.workspace.deployment_url():
+            raise MissingError(
+                what="a Convex deployment URL for the hosted tests",
+                fix="set VITE_CONVEX_URL (in CI, the CONVEX_DEMO_URL secret)",
             )
         what = f"test {args.lane or 'default'}"
         slots = self.SLOTS.get(str(args.lane), 1)
@@ -117,30 +143,33 @@ class Test(Command):
                     Expo(self.workspace, built).compile(args.platform)
                     return None
                 case lane if lane in self.SPECIAL:
-                    return test.special(lane, filters=filters)
+                    return test.special(lane, filters=filters, built=args.built)
                 case lane:
                     return test.lane(lane, filters=filters)
 
-    def special(self, lane: Lane, *, filters: tuple[str, ...] = ()) -> Outcome | None:
+    def special(
+        self,
+        lane: Lane,
+        *,
+        filters: tuple[str, ...] = (),
+        built: bool = False,
+    ) -> Outcome | None:
         match lane:
             case Lane.BROWSER:
-                return self.browser(filters=filters)
+                return self.browser(build=not built, filters=filters)
             case Lane.BUN:
                 return Bun(self.workspace, self.shell).run()
             case Lane.SMOKE:
                 return self.smoke()
+            case Lane.EXPO:
+                return self.expo()
             case _:
                 return self.stress()
 
     def lane(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
         """Run one vitest lane and judge it by its report."""
         if name == Lane.DEMO:
-            self.shell.run(
-                "pnpm",
-                "--filter",
-                "@estifanos-sh/convex-embedded-demo-browser-vite",
-                "build",
-            )
+            Demo(self.workspace, self.shell, self.output).build()
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         slots = self.SLOTS.get(name, 1)
         tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
@@ -158,7 +187,7 @@ class Test(Command):
         return outcome
 
     def browser(self, *, build: bool = True, filters: tuple[str, ...] = ()) -> Outcome:
-        """Run the Chromium and WebKit lanes, building the WASM artifacts unless `build` is off.
+        """Run the Chromium and WebKit lanes; unless `build` is off, build the WASM and pack first.
 
         Hosted tests run only against a deployment on this contract. With `filters`, each project
         runs only the files and tests they match, and a project that matches none is passed over.
@@ -169,16 +198,17 @@ class Test(Command):
             builder.wasm(testkit=True)
         outcome = Outcome()
         for name in self.BROWSER:
-            outcome += self.project(name, filters=filters)
+            outcome += self.project(name, filters=filters, pack=build)
         return outcome
 
-    def project(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
+    def project(self, name: str, *, filters: tuple[str, ...] = (), pack: bool = True) -> Outcome:
         """Run one browser project over the built WASM artifacts."""
         hosted = Hosted(self.workspace, self.shell)
         unhosted = hosted.unhosted()
         if unhosted is not None:
             self.shell.say(f"Hosted browser tests are skipped: {unhosted}")
-        self.pack()
+        if pack:
+            self.pack()
         env: Env = {} if unhosted is None else {"CONVEX_EMBEDDED_HOSTED": "off"}
         narrowed = (*filters, "--passWithNoTests") if filters else ()
         tally = Vitest(self.workspace, self.shell).run(name, *narrowed, env=env)
@@ -197,6 +227,16 @@ class Test(Command):
     def smoke(self) -> None:
         with Dist.open(self.workspace).read(self.shell, "smoke") as reading:
             reading.run("node", "tests/node/smoke.ts", cwd=self.workspace.package)
+
+    def expo(self) -> None:
+        """Run the Expo demo's node tests against the package's build and this host's addon."""
+        build = Build(self.workspace, self.shell, self.output)
+        build.ts()
+        build.native()
+        demo = self.workspace.root / Demo.EXPO
+        tests = sorted(path.relative_to(demo) for path in (demo / "tests").glob("*.ts"))
+        with Dist.open(self.workspace).read(self.shell, "expo tests") as reading:
+            reading.run(self.workspace.vp, "exec", "tsx", "--test", *tests, cwd=demo)
 
     def stress(self) -> None:
         with Dist.open(self.workspace).read(self.shell, "stress") as reading:

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 
 class Artifact(StrEnum):
+    TS = "ts"
     NATIVE = "native"
     WASM = "wasm"
     MOBILE = "mobile"
@@ -43,7 +44,7 @@ class Target(StrEnum):
 
 class Build(Command):
     name = "build"
-    summary = "Build a Rust artifact of the package."
+    summary = "Build an artifact of the package: its TypeScript (ts), or a Rust one."
 
     ARCHES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
         {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"},
@@ -106,6 +107,8 @@ class Build(Command):
         ) as built:
             build = Build(self.workspace, built, self.output)
             match args.artifact:
+                case Artifact.TS:
+                    build.ts()
                 case Artifact.NATIVE:
                     build.native(args.features)
                 case Artifact.WASM:
@@ -129,6 +132,11 @@ class Build(Command):
                 return f"linux-{arch}-{'gnu' if platform.libc_ver()[0] == 'glibc' else 'musl'}"
             case other:
                 return f"{other}-{arch}"
+
+    def ts(self) -> None:
+        """Build the package's JavaScript and declarations into `dist` (`build:ts`, cached)."""
+        with Dist.open(self.workspace).write(self.shell, "build:ts") as writing:
+            writing.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
 
     def native(self, features: str | None = None) -> Path:
         """Build the Node addon and copy it into `dist/native/<target>`."""

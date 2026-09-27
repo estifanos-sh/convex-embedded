@@ -3,13 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "scripts": {
-    "build:package": "vp run @estifanos-sh/convex-embedded#build:ts",
-    "dev": "vp run build:package && vp dev",
-    "build": "tsc && vp build",
-    "preview": "vp preview",
-    "typecheck": "tsc --noEmit"
-  },
   "dependencies": {
     "@blocknote/ariakit": "^0.47.2",
     "@blocknote/core": "^0.47.2",

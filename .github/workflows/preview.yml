@@ -107,7 +107,7 @@ jobs:
         run: uv run tool check contract
 
       - name: Build embedded TypeScript
-        run: vp run @estifanos-sh/convex-embedded#build:ts
+        run: uv run tool build ts
 
       - name: Build the WASM runtime
         run: uv run tool build wasm
@@ -122,11 +122,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Typecheck Expo demo
-        run: vp run @estifanos-sh/convex-embedded-demo-expo#typecheck
-
       - name: Test Expo editor helpers
-        run: vp run @estifanos-sh/convex-embedded-demo-expo#test
+        run: uv run tool test expo
 
       # Bundling the demo validates the @estifanos-sh/convex-embedded metro and expo entrypoints.
       # The demo's metro config wires its own client-safe deployment URL into the bundle;
@@ -134,9 +131,7 @@ jobs:
       - name: Export Expo bundles
         env:
           VITE_CONVEX_URL: https://embedded-ci.convex.cloud
-        run: |
-          vp run @estifanos-sh/convex-embedded-demo-expo#export:ios
-          vp run @estifanos-sh/convex-embedded-demo-expo#export:android
+        run: uv run tool demo export expo
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -145,8 +140,7 @@ jobs:
 
       - name: Check
         run: |
-          vp check
-          uv run tool check dead rust
+          uv run tool check ts dead rust
           uv run tool test rust
 
       - name: Build the node native addon
@@ -209,29 +203,20 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Require a demo deployment
-        env:
-          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: |
-          if [[ -z "$DEMO_URL" ]]; then
-            echo "The CONVEX_DEMO_URL secret is unset, so the demo durability lane cannot run." >&2
-            exit 1
-          fi
-
       - name: Build the runtime
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: |
-          vp run '@estifanos-sh/convex-embedded#build:ts'
+          uv run tool build ts
           uv run tool build wasm
 
       - name: Install Chromium
-        run: vp exec playwright install --with-deps chromium
+        run: uv run tool setup --browsers chromium
 
       - name: Run the demo durability lane
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: uv run tool test demo
+        run: uv run tool test demo --require-deployment
 
       # One round at the smallest shape: the instrument that bounds end-to-end settlement runs on
       # every change, against the same deployment, inside a few minutes. The full sweep stays a
@@ -287,29 +272,20 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Require a deployment
-        env:
-          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: |
-          if [[ -z "$DEMO_URL" ]]; then
-            echo "The CONVEX_DEMO_URL secret is unset, so the browser gate lanes cannot run." >&2
-            exit 1
-          fi
-
       - name: Build the runtime
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: |
-          vp run '@estifanos-sh/convex-embedded#build:ts'
+          uv run tool build ts
           uv run tool build wasm
 
       - name: Install Chromium and WebKit
-        run: vp exec playwright install --with-deps chromium webkit
+        run: uv run tool setup --browsers chromium webkit
 
       - name: Run the browser and WebKit lanes
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: uv run tool test browser
+        run: uv run tool test browser --require-deployment
 
   wasm:
     name: WASM
@@ -387,10 +363,8 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Enable pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.5.2 --activate
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
@@ -468,17 +442,8 @@ jobs:
       - name: Gradle setup
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
 
-      # The smoke app is generated into a fresh temp directory on every run, so task output reuse
-      # has to come from the build cache in the shared Gradle user home that setup-gradle caches.
-      - name: Enable the Gradle build cache
-        run: |
-          mkdir -p "$HOME/.gradle"
-          echo "org.gradle.caching=true" >> "$HOME/.gradle/gradle.properties"
-
-      - name: Enable pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.5.2 --activate
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v7

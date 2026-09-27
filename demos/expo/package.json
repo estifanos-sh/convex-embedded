@@ -4,21 +4,8 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "android": "vp run build:package && vp run native:android && expo run:android --no-bundler",
-    "build:package": "vp run @estifanos-sh/convex-embedded#build:ts",
-    "eas-build-post-install": "vp run build:package",
     "eas-build-pre-install": "(command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/0.12.18/install.sh | sh) && PATH=\"$HOME/.local/bin:$PATH\" uv run tool build mobile eas",
-    "export": "vp run build:package && expo export",
-    "export:android": "vp run build:package && expo export --platform android --output-dir dist/android",
-    "export:ios": "vp run build:package && expo export --platform ios --output-dir dist/ios",
-    "ios": "vp run build:package && vp run native:ios && expo run:ios --no-bundler",
-    "native:android": "uv run tool build mobile android --prepare",
-    "native:dry-run": "uv run tool build mobile eas --dry-run",
-    "native:ios": "uv run tool build mobile ios --prepare",
-    "start": "vp run build:package && expo start --dev-client",
-    "start:optimized": "vp run build:package && expo start --dev-client --no-dev --minify",
-    "test": "vp run build:package && uv run tool build native && tsx --test tests/*.ts",
-    "typecheck": "tsc --noEmit"
+    "eas-build-post-install": "PATH=\"$HOME/.local/bin:$PATH\" uv run tool build ts"
   },
   "dependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",

@@ -43,9 +43,29 @@ class Setup(Command):
         )
         parser.add_argument("--link", action="store_true", help="provision a Convex dev deployment")
         parser.add_argument("--yes", action="store_true", help="never prompt")
+        parser.add_argument(
+            "--browsers",
+            nargs="+",
+            choices=["chromium", "webkit"],
+            help=(
+                "only install these Playwright browsers with their system dependencies, as a CI "
+                "runner needs, and prepare nothing else"
+            ),
+        )
 
     @override
     def run(self, args: Namespace) -> None:
+        if args.browsers:
+            self.shell.run(
+                self.workspace.vp,
+                "exec",
+                "playwright",
+                "install",
+                "--with-deps",
+                *args.browsers,
+                cwd=self.workspace.package,
+            )
+            return
         self.env_file()
         self.browsers()
         if args.mobile:

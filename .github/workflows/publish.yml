@@ -45,6 +45,17 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
 
     steps:
+      # The gate runs this workflow revision's `tool`; the source it resolves is checked out after.
+      - name: Checkout the workflow revision
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Resolve package build
         id: gate
         env:
@@ -56,46 +67,9 @@ jobs:
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           PACKAGE_PREVIEW: ${{ contains(github.event.pull_request.labels.*.name, 'package preview') }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          echo "enabled=false" >> "$GITHUB_OUTPUT"
-          if [[ "$EVENT" == "workflow_dispatch" ]]; then
-            if [[ "$WORKFLOW_REF" != "refs/heads/main" ]]; then
-              echo "::error::Package releases must dispatch the reviewed workflow from main."
-              exit 1
-            fi
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            # `verify` deliberately takes the complete build, qualification, and assembly path;
-            # the release-tag, preview, and npm-publish jobs below only admit publishing modes.
-            echo "mode=$INPUT_MODE" >> "$GITHUB_OUTPUT"
-            if [[ "$INPUT_MODE" == "release" || "$INPUT_MODE" == "prerelease" ]]; then
-              if [[ -z "$INPUT_TAG" ]]; then
-                echo "::error::Prerelease and release modes require a v* tag."
-                exit 1
-              fi
-              VERSION=${INPUT_TAG#v}
-              if [[ "$VERSION" == "$INPUT_TAG" || -z "$VERSION" ]]; then
-                echo "::error::Prerelease and release tags must use v<version>."
-                exit 1
-              fi
-              if [[ "$INPUT_MODE" == "prerelease" && "$VERSION" != *-* ]]; then
-                echo "::error::Prerelease mode requires an x.y.z-prerelease tag."
-                exit 1
-              fi
-              if [[ "$INPUT_MODE" == "release" && "$VERSION" == *-* ]]; then
-                echo "::error::Release mode requires a stable x.y.z tag."
-                exit 1
-              fi
-              echo "ref=$INPUT_REF" >> "$GITHUB_OUTPUT"
-              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-              echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
-            else
-              echo "ref=$INPUT_REF" >> "$GITHUB_OUTPUT"
-            fi
-          elif [[ "$EVENT" == "pull_request" && "$IS_DRAFT" == "false" && "$PACKAGE_PREVIEW" == "true" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "mode=preview" >> "$GITHUB_OUTPUT"
-            echo "ref=$PR_SHA" >> "$GITHUB_OUTPUT"
-          fi
+        # `verify` deliberately takes the complete build, qualification, and assembly path; the
+        # release-tag, preview, and npm-publish jobs below only admit publishing modes.
+        run: uv run tool release gate
 
       - name: Checkout requested package source
         if: steps.gate.outputs.enabled == 'true'
@@ -111,26 +85,9 @@ jobs:
         env:
           MODE: ${{ steps.gate.outputs.mode }}
           RELEASE_TAG: ${{ steps.gate.outputs.tag }}
-        run: |
-          SOURCE_SHA=$(git rev-parse HEAD)
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-
-          if [[ "$MODE" == "release" || "$MODE" == "prerelease" ]]; then
-            # `actions/checkout` above used fetch-depth: 0 and already fetched origin/main.
-            # Credentials are deliberately removed from this job, so a second fetch here would
-            # turn an otherwise valid release gate into an interactive-authentication failure.
-            if ! git merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
-              echo "::error::Embedded npm releases must build a commit already reachable from main."
-              exit 1
-            fi
-            if git rev-parse --verify "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-              TAG_SHA=$(git rev-list -n 1 "$RELEASE_TAG")
-              if [[ "$TAG_SHA" != "$SOURCE_SHA" ]]; then
-                echo "::error::Tag $RELEASE_TAG points to $TAG_SHA, not validated source $SOURCE_SHA."
-                exit 1
-              fi
-            fi
-          fi
+        # `actions/checkout` above fetched origin/main (fetch-depth: 0); this job holds no
+        # credentials to fetch again.
+        run: uv run tool release source "$MODE" --tag "$RELEASE_TAG"
 
   qualification:
     name: Qualify
@@ -178,32 +135,28 @@ jobs:
           name: embedded-dist
           path: packages/embedded/dist
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Check source contracts and reachability
-        run: |
-          uv run tool check contract
-          vp check
-          uv run tool check dead rust
+        run: uv run tool check contract ts dead rust
 
       - name: Verify storage migrations and release stress
         run: |
-          cargo test -p storage --features testkit --test store migration::
-          cargo test -p storage --features testkit --test field repository::
-          cargo test -p remote
-          cargo test -p mobile
-          cargo test -p storage --release --features testkit --test cost stress::candidate_cold_and_warm_stress_preserves_every_row -- --ignored --exact --nocapture
-          cargo test -p storage --release --features testkit --test cost stress::result_only_cursor_updates_batch_projection_dependencies -- --ignored --exact --nocapture
-          vp test run packages/embedded/tests/unit/expo.ts
+          uv run tool test rust -- -E '(package(storage) & binary(store) & test(/^migration::/)) | (package(storage) & binary(field) & test(/^repository::/)) | package(remote) | package(mobile)'
+          uv run tool test rust -- --release --run-ignored only -E 'package(storage) & binary(cost) & test(/^stress::(candidate_cold_and_warm_stress_preserves_every_row|result_only_cursor_updates_batch_projection_dependencies)$/)'
+          uv run tool test unit --file tests/unit/expo.ts
 
       - name: Install Chromium for production OPFS gates
-        working-directory: packages/embedded
-        run: vp exec playwright install --with-deps chromium
+        run: uv run tool setup --browsers chromium
 
       - name: Verify production WASM OPFS conformance, recovery, stress, and memory ceilings
-        working-directory: packages/embedded
+        # `--built` tests the downloaded artifact as it is, never a rebuild of it.
         run: |
-          vp test run --config tests/vite.config.ts --project browser tests/browser/runtime.ts -t "truncates the OPFS write-ahead log on wal.write|reopens after unclean worker termination every round|preserves data when the OPFS owner dies during open, commit, wal write, and close"
-          vp test run --config tests/vite.config.ts --project browser tests/browser/stress.ts
-          vp test run --config tests/vite.config.ts --project browser tests/browser/memory.ts
+          uv run tool test browser --built --file tests/browser/runtime.ts --name "truncates the OPFS write-ahead log on wal.write|reopens after unclean worker termination every round|preserves data when the OPFS owner dies during open, commit, wal write, and close"
+          uv run tool test browser --built --file tests/browser/stress.ts --file tests/browser/memory.ts
 
   javascript:
     name: JavaScript
@@ -246,7 +199,7 @@ jobs:
       - name: Build and verify JavaScript
         run: |
           uv run tool release build-version --version "${{ needs.gate.outputs.version }}"
-          vp run '@estifanos-sh/convex-embedded#build:ts'
+          uv run tool build ts
 
       - name: Build WASM
         run: uv run tool build wasm
@@ -324,22 +277,21 @@ jobs:
           uv run tool build native
           uv run tool test smoke
 
-      # Blacksmith's Windows image exposes Visual Studio but sets CC to clang-cl,
-      # which is not installed on that image. Keep this setup adjacent to the
-      # build so the Visual Studio environment and explicit MSVC compiler choice
-      # apply only to the Windows native target.
+      # Blacksmith's Windows image exposes Visual Studio but sets CC to clang-cl, which is not
+      # installed on that image, so the MSVC developer environment and an explicit MSVC compiler
+      # apply to the Windows native target only.
+      - name: Enter the MSVC developer environment
+        if: matrix.target == 'win32-x64'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Build and load Windows Node addon
         if: matrix.target == 'win32-x64'
-        shell: cmd
+        env:
+          CC: cl.exe
+          CXX: cl.exe
         run: |
-          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-          for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          if not defined VSINSTALL exit /b 1
-          call "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
-          set CC=cl.exe
-          set CXX=cl.exe
-          where cl.exe
-          where link.exe
           uv run tool build native
           uv run tool test smoke
 
@@ -401,10 +353,9 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Enable pnpm for the Expo compile fixture
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.5.2 --activate
+      # The Expo compile fixture installs with pnpm, at the root package.json's `packageManager`.
+      - name: Setup pnpm for the Expo compile fixture
+        uses: pnpm/action-setup@v4
 
       - name: Build every Apple slice through the Expo hook
         env:
@@ -469,10 +420,9 @@ jobs:
           run-install: |
             args: ['--frozen-lockfile']
 
-      - name: Enable pnpm for the Expo compile fixture
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.5.2 --activate
+      # The Expo compile fixture installs with pnpm, at the root package.json's `packageManager`.
+      - name: Setup pnpm for the Expo compile fixture
+        uses: pnpm/action-setup@v4
 
       - name: Build every Android ABI through the Expo hook
         env:
@@ -525,13 +475,8 @@ jobs:
         id: source
         env:
           EXPECTED_SHA: ${{ needs.gate.outputs.sha }}
-        run: |
-          SOURCE_SHA=$(git rev-parse HEAD)
-          if [[ "$SOURCE_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "::error::Assembly checked out $SOURCE_SHA instead of qualified source $EXPECTED_SHA."
-            exit 1
-          fi
-          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          MODE: ${{ needs.gate.outputs.mode }}
+        run: uv run tool release source "$MODE" --expect "$EXPECTED_SHA"
 
       - name: Download JavaScript and WASM
         uses: actions/download-artifact@v8
@@ -581,13 +526,7 @@ jobs:
 
       - name: Bind packed artifact digest
         id: tarball
-        run: |
-          SHA256=$(sha256sum artifacts/convex-embedded.tgz | awk '{print $1}')
-          if [[ ! "$SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Could not calculate a SHA-256 for the assembled package."
-            exit 1
-          fi
-          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+        run: uv run tool release digest artifacts/convex-embedded.tgz
 
       - name: Upload assembled package
         uses: actions/upload-artifact@v7
@@ -617,6 +556,11 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.gate.outputs.sha }}
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Create or verify exact release tag
         id: tag
         env:
@@ -624,44 +568,9 @@ jobs:
           ASSEMBLED_TARBALL_SHA256: ${{ needs.assemble.outputs.tarball_sha256 }}
           EXPECTED_SHA: ${{ needs.gate.outputs.sha }}
           RELEASE_TAG: ${{ needs.gate.outputs.tag }}
-        run: |
-          SOURCE_SHA=$(git rev-parse HEAD)
-          if [[ "$SOURCE_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "::error::Checked out $SOURCE_SHA instead of validated source $EXPECTED_SHA."
-            exit 1
-          fi
-          if [[ "$ASSEMBLED_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "::error::Package was assembled from $ASSEMBLED_SHA instead of validated source $EXPECTED_SHA."
-            exit 1
-          fi
-          if [[ ! "$ASSEMBLED_TARBALL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Assembled package does not have a valid SHA-256."
-            exit 1
-          fi
-
-          if git rev-parse --verify "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-            TAG_SHA=$(git rev-list -n 1 "$RELEASE_TAG")
-            if [[ "$TAG_SHA" != "$EXPECTED_SHA" ]]; then
-              echo "::error::Tag $RELEASE_TAG points to $TAG_SHA, not validated source $EXPECTED_SHA."
-              exit 1
-            fi
-            if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" != "tag" ]]; then
-              echo "::error::Tag $RELEASE_TAG must be annotated with its assembled package digest."
-              exit 1
-            fi
-            if ! git cat-file -p "refs/tags/$RELEASE_TAG" | grep -Fq "Embedded package SHA-256: $ASSEMBLED_TARBALL_SHA256"; then
-              echo "::error::Tag $RELEASE_TAG is not bound to the assembled package digest."
-              exit 1
-            fi
-          else
-            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              tag -a "$RELEASE_TAG" "$EXPECTED_SHA" -m "Embedded package SHA-256: $ASSEMBLED_TARBALL_SHA256"
-            git push origin "refs/tags/$RELEASE_TAG"
-          fi
-
-          echo "sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "tarball_sha256=$ASSEMBLED_TARBALL_SHA256" >> "$GITHUB_OUTPUT"
+        run: >-
+          uv run tool release tag --tag "$RELEASE_TAG" --expect "$EXPECTED_SHA"
+          --assembled "$ASSEMBLED_SHA" --digest "$ASSEMBLED_TARBALL_SHA256"
 
   preview:
     name: Preview
@@ -675,6 +584,17 @@ jobs:
       pull-requests: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          ref: ${{ needs.assemble.outputs.sha }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Download assembled package
         uses: actions/download-artifact@v8
         with:
@@ -686,28 +606,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.assemble.outputs.sha }}
-        run: |
-          SHORT_SHA=${SHA:0:12}
-          TAG="embedded-preview-$SHORT_SHA"
-          TITLE="Embedded preview $SHORT_SHA"
-          NOTES="Complete @estifanos-sh/convex-embedded preview assembled from $SHA. This is not an npm release."
-
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/*.tgz \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
-          else
-            gh release create "$TAG" artifacts/*.tgz \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$SHA" \
-              --prerelease \
-              --title "$TITLE" \
-              --notes "$NOTES"
-          fi
-
-          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/convex-embedded.tgz"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
+        run: uv run tool release preview artifacts --sha "$SHA"
 
       - name: Update pull request preview comment
         if: github.event_name == 'pull_request'
@@ -757,23 +656,6 @@ jobs:
               });
             }
 
-      - name: Document the official-name alias
-        env:
-          PREVIEW_TAG: ${{ steps.preview.outputs.tag }}
-        run: |
-          {
-            echo "## Download and install this private-repository preview"
-            echo
-            echo "Authenticate \`gh\`, then run:"
-            echo
-            echo "\`gh release download $PREVIEW_TAG --repo $GITHUB_REPOSITORY --pattern 'convex-embedded*.tgz' --dir . --clobber\`"
-            echo
-            echo "Then add the root package together with the Node addon for this machine's target"
-            echo "(\`darwin-arm64\`, \`linux-arm64-gnu\`, \`linux-x64-gnu\`, or \`win32-x64\`):"
-            echo
-            echo "\`pnpm add \"@estifanos-sh/convex-embedded@file:./convex-embedded.tgz\" \"@estifanos-sh/convex-embedded-darwin-arm64@file:./convex-embedded-darwin-arm64.tgz\" convex\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   publish:
     name: Publish
     needs: [gate, qualification, assemble, release-tag]
@@ -818,85 +700,27 @@ jobs:
           EXPECTED_TARBALL_SHA256: ${{ needs.release-tag.outputs.tarball_sha256 }}
           PUBLISH_MODE: ${{ needs.gate.outputs.mode }}
           RELEASE_TAG: ${{ needs.release-tag.outputs.tag }}
-        run: |
-          PACKAGE_NAME=$(
-            tar -xOzf artifacts/convex-embedded.tgz package/package.json |
-              node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).name"
-          )
-          VERSION=$(
-            tar -xOzf artifacts/convex-embedded.tgz package/package.json |
-              node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version"
-          )
-          TAG="v$VERSION"
-
-          if [[ "$PACKAGE_NAME" != "@estifanos-sh/convex-embedded" ]]; then
-            echo "::error::Refusing to publish unexpected package $PACKAGE_NAME."
-            exit 1
-          fi
-          if [[ "$RELEASE_TAG" != "$TAG" ]]; then
-            echo "::error::Tag $RELEASE_TAG does not match package version $VERSION."
-            exit 1
-          fi
-          if [[ "$VERSION" != "$EXPECTED_VERSION" ]]; then
-            echo "::error::Assembled version $VERSION does not match requested version $EXPECTED_VERSION."
-            exit 1
-          fi
-          ACTUAL_TARBALL_SHA256=$(sha256sum artifacts/convex-embedded.tgz | awk '{print $1}')
-          if [[ "$ACTUAL_TARBALL_SHA256" != "$EXPECTED_TARBALL_SHA256" ]]; then
-            echo "::error::Downloaded package digest $ACTUAL_TARBALL_SHA256 does not match release tag digest $EXPECTED_TARBALL_SHA256."
-            exit 1
-          fi
-          if ! git cat-file -p "refs/tags/$RELEASE_TAG" | grep -Fq "Embedded package SHA-256: $EXPECTED_TARBALL_SHA256"; then
-            echo "::error::Release tag $RELEASE_TAG is not bound to the downloaded package digest."
-            exit 1
-          fi
-          uv run tool release verify-tarball artifacts/convex-embedded.tgz "$PUBLISH_MODE"
-
-          if npm view "$PACKAGE_NAME@$VERSION" version --json >/dev/null 2>&1; then
-            PUBLISHED=true
-          else
-            PUBLISHED=false
-          fi
-          echo "package=$PACKAGE_NAME" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          # The Embedded scope is the pre-official test channel. Its newest
-          # qualified package must also be the default installation target,
-          # including prereleases.
-          echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
-          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+        run: >-
+          uv run tool release resolve artifacts/convex-embedded.tgz "$PUBLISH_MODE"
+          --tag "$RELEASE_TAG" --version "$EXPECTED_VERSION" --digest "$EXPECTED_TARBALL_SHA256"
 
       # Each Node target is its own optional dependency of the root package, so every addon must
       # already resolve on the registry before the root package that points at it is published.
+      - name: Stage platform addon packages
+        id: platforms
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: uv run tool release stage-platforms artifacts publish/native --version "$VERSION"
+
       - name: Publish platform addon packages
         env:
           NPM_CONFIG_PROVENANCE: "true"
           DIST_TAG: ${{ steps.release.outputs.dist_tag }}
-          VERSION: ${{ steps.release.outputs.version }}
+          DIRECTORIES: ${{ steps.platforms.outputs.directories }}
         run: |
-          rm -rf publish/native
-          mkdir -p publish/native
           unset NODE_AUTH_TOKEN
-          for TARGET in darwin-arm64 linux-arm64-gnu linux-x64-gnu win32-x64; do
-            ARCHIVE="artifacts/convex-embedded-$TARGET.tgz"
-            MANIFEST=$(tar -xOzf "$ARCHIVE" package/package.json)
-            NAME=$(node -p "JSON.parse(process.argv[1]).name" "$MANIFEST")
-            PACKED_VERSION=$(node -p "JSON.parse(process.argv[1]).version" "$MANIFEST")
-            if [[ "$NAME" != "@estifanos-sh/convex-embedded-$TARGET" ]]; then
-              echo "::error::Refusing to publish unexpected package $NAME."
-              exit 1
-            fi
-            if [[ "$PACKED_VERSION" != "$VERSION" ]]; then
-              echo "::error::Platform package $NAME is at $PACKED_VERSION, not $VERSION."
-              exit 1
-            fi
-            if npm view "$NAME@$VERSION" version --json >/dev/null 2>&1; then
-              echo "$NAME@$VERSION is already published."
-              continue
-            fi
-            tar -xzf "$ARCHIVE" -C publish/native
-            mv publish/native/package "publish/native/$TARGET"
-            npm publish "publish/native/$TARGET" --ignore-scripts --access public --tag "$DIST_TAG"
+          for DIRECTORY in $DIRECTORIES; do
+            npm publish "$DIRECTORY" --ignore-scripts --access public --tag "$DIST_TAG"
           done
 
       # Publishing the unpacked directory causes npm to store its root README as package metadata.
@@ -907,23 +731,7 @@ jobs:
           NPM_CONFIG_PROVENANCE: "true"
           EXPECTED_TARBALL_SHA256: ${{ needs.release-tag.outputs.tarball_sha256 }}
         run: |
-          rm -rf publish
-          mkdir -p publish/repacked
-          tar -xzf artifacts/convex-embedded.tgz -C publish
-          (
-            cd publish/package
-            npm pack --ignore-scripts --pack-destination ../repacked >/dev/null
-          )
-          REPACKED=$(find publish/repacked -name '*.tgz' -type f -print -quit)
-          if [[ -z "$REPACKED" ]]; then
-            echo "::error::npm did not repack the qualified package."
-            exit 1
-          fi
-          REPACKED_TARBALL_SHA256=$(sha256sum "$REPACKED" | awk '{print $1}')
-          if [[ "$REPACKED_TARBALL_SHA256" != "$EXPECTED_TARBALL_SHA256" ]]; then
-            echo "::error::npm's directory publish payload differs from the qualified archive."
-            exit 1
-          fi
+          uv run tool release stage artifacts/convex-embedded.tgz publish --digest "$EXPECTED_TARBALL_SHA256"
           echo "Publishing with npm trusted publishing (OIDC)."
           unset NODE_AUTH_TOKEN
           npm publish ./publish/package --ignore-scripts --access public --tag "${{ steps.release.outputs.dist_tag }}"
@@ -932,17 +740,7 @@ jobs:
         env:
           PACKAGE_NAME: ${{ steps.release.outputs.package }}
           VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          for attempt in {1..10}; do
-            if uv run tool release published-readme "$PACKAGE_NAME@$VERSION"; then
-              exit 0
-            fi
-            if [[ "$attempt" -lt 10 ]]; then
-              sleep 3
-            fi
-          done
-          echo "::error::npm did not store the assembled package README."
-          exit 1
+        run: uv run tool release published-readme "$PACKAGE_NAME@$VERSION"
 
       - name: Move prerelease channel
         if: needs.gate.outputs.mode == 'prerelease'
