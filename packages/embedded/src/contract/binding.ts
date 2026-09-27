@@ -527,6 +527,7 @@ export const BINDING_DECLARATION = {
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
+    "id.hostedRead": { args: { table: "str", convexId: "str" }, returns: "IdMapping?" },
     "id.list": { args: { table: "str" }, returns: "IdMapping[]" },
     "file.write": { args: { input: "FileStore" } },
     "file.read": { args: { storageId: "str" }, returns: "FileMetadata?" },

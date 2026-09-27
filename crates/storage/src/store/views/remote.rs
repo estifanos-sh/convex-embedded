@@ -85,7 +85,6 @@ impl Subscription<'_> {
     ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             let result = txn.atomic(|| {
-                txn.materialize_dirty_heads_in_tx()?;
                 let mut projection = AuthoritativeApplyResult {
                     committed: Vec::new(),
                     reroots: Vec::new(),

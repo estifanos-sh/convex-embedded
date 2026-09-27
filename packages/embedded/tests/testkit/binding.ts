@@ -1398,6 +1398,7 @@ export const OPERATIONS: {
   "result.delete": (tc) => [tc.draw(TEXT)],
   "id.write": (tc) => [drawIdMapping(tc)],
   "id.read": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
+  "id.hostedRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "id.list": (tc) => [tc.draw(TEXT)],
   "file.write": (tc) => [drawFileStore(tc)],
   "file.read": (tc) => [tc.draw(TEXT)],

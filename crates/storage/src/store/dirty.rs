@@ -127,37 +127,6 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn materialize_dirty_heads_in_tx(&self) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        let heads: Vec<DirtyHead> = self
-            .driver
-            .keys(&mut |keys| keys.dirty_list(&identity))?
-            .into_iter()
-            .map(DirtyHead::new)
-            .collect();
-        let mut start = 0usize;
-        while start < heads.len() {
-            let commit_seq = heads[start].first_commit_seq;
-            let mut end = start + 1;
-            while end < heads.len() && heads[end].first_commit_seq == commit_seq {
-                end += 1;
-            }
-            self.materialize_dirty_head_commit(&heads[start..end])?;
-            start = end;
-        }
-        Ok(())
-    }
-
-    pub(super) fn materialize_dirty_head_commit(
-        &self,
-        heads: &[DirtyHead],
-    ) -> Result<(), StorageError> {
-        for head in heads {
-            self.materialize_dirty_head_state(head)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn materialize_dirty_head_state(
         &self,
         head: &DirtyHead,

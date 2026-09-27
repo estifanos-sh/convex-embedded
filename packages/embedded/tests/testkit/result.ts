@@ -1,7 +1,7 @@
 import { convexToJson, type Value } from "convex/values";
 
 import { FakeRemote } from "./fake/remote";
-import { emptyMergeStorage, orderedRows } from "./storage";
+import { emptyMergeStorage, hostedMapping, orderedRows } from "./storage";
 import type {
   CountSpec,
   DocPage,
@@ -104,6 +104,10 @@ export class RetainedResultStore implements RuntimeStorage {
     },
     read: (table: string, localId: string): Promise<IdMapping | undefined> =>
       Promise.resolve(this.ids.get(`${table}\0${localId}`)),
+    hosted: {
+      read: (table: string, convexId: string): Promise<IdMapping | undefined> =>
+        Promise.resolve(hostedMapping(this.ids.values(), table, convexId)),
+    },
     page: {
       read: (table: string): Promise<IdMapping[]> =>
         Promise.resolve([...this.ids.values()].filter((mapping) => mapping.table === table)),
@@ -155,6 +159,14 @@ export function resultReader(
   bases: Map<string, StoredDoc>,
   mappings: ReadonlyArray<{ localId: string; convexId: string }>,
 ): RuntimeStorageReader {
+  const stored = mappings.map((mapping) => ({
+    table: "messages",
+    localId: mapping.localId,
+    mapping: "mapped" as const,
+    convexId: mapping.convexId,
+    createdTime: 1,
+    updatedTime: 1,
+  }));
   return {
     doc: {
       read: (_table: string, id: string) => Promise.resolve(present.get(id)),
@@ -167,19 +179,11 @@ export function resultReader(
     id: {
       write: () => Promise.resolve(),
       read: () => Promise.resolve(undefined),
-      page: {
-        read: () =>
-          Promise.resolve(
-            mappings.map((mapping) => ({
-              table: "messages",
-              localId: mapping.localId,
-              mapping: "mapped" as const,
-              convexId: mapping.convexId,
-              createdTime: 1,
-              updatedTime: 1,
-            })),
-          ),
+      hosted: {
+        read: (table: string, convexId: string) =>
+          Promise.resolve(hostedMapping(stored, "messages", convexId)),
       },
+      page: { read: () => Promise.resolve(stored) },
     },
   };
 }

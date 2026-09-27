@@ -990,12 +990,7 @@ export async function mapped(
   table: string,
   hostedId: string,
 ): Promise<string | undefined> {
-  for (const mapping of await store.id.page.read(table)) {
-    const convexId =
-      mapping.mapping === "mapped" || mapping.mapping === "deleted" ? mapping.convexId : undefined;
-    if (convexId === hostedId) return mapping.localId;
-  }
-  return undefined;
+  return (await store.id.hosted.read(table, hostedId))?.localId;
 }
 
 function invalidId(id: string): Error {

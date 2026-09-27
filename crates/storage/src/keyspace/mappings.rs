@@ -196,6 +196,33 @@ impl Keys<'_> {
             .next())
     }
 
+    /// The mapping hosted id `convex_id` names: its live mapping, else the deleted one created
+    /// last.
+    pub(crate) fn id_mapping_hosted(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        if let Some(live) = self.id_mapping_by_convex(identity, table, convex_id)? {
+            return Ok(Some(live));
+        }
+        let prefix = self.key(
+            Table::IdMappingsDeletedByConvex,
+            &[identity, table, convex_id],
+        );
+        let mut last = None;
+        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            fields.int()?;
+            last = Some(fields.text()?);
+            Ok(false)
+        })?;
+        match last {
+            Some(local_id) => self.id_mapping_read(identity, table, &local_id),
+            None => Ok(None),
+        }
+    }
+
     /// The deleted mappings that name hosted id `convex_id`, by creation time and local id.
     pub(crate) fn id_mappings_deleted_by_convex(
         &mut self,

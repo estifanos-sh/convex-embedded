@@ -150,6 +150,7 @@ export class FakeBinding implements NativeBinding {
     return {
       write: undrawn("id.write"),
       read: undrawn("id.read"),
+      hostedRead: undrawn("id.hostedRead"),
       list: undrawn("id.list"),
       ...this.drawn.id?.(),
     };

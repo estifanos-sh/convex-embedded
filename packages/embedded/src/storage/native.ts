@@ -250,6 +250,12 @@ export class NativeStore implements StoreBinding {
         const mapping = await id.read(table, localId);
         return mapping === null ? undefined : decodeMapping(mapping);
       },
+      hosted: {
+        read: async (table, convexId) => {
+          const mapping = await id.hostedRead(table, convexId);
+          return mapping === null ? undefined : decodeMapping(mapping);
+        },
+      },
       page: { read: async (table) => (await id.list(table)).map((entry) => decodeMapping(entry)) },
     };
     this.file = {

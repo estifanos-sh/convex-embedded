@@ -9,7 +9,7 @@ import { owner } from "./doc";
 
 export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
-type LocalIds = ReadonlyMap<string, { localId: string; deleted: boolean }>;
+type LocalId = { localId: string; deleted: boolean } | undefined;
 
 export class UnattributableIdError extends Error {}
 
@@ -29,7 +29,7 @@ function string(value: unknown, name: string): string {
 export class Retained {
   readonly rows: Array<{ path: string; table: string; rowId: string }>;
   private readonly members = new Map<string, string>();
-  private readonly locals = new Map<string, Promise<LocalIds>>();
+  private readonly locals = new Map<string, Promise<LocalId>>();
 
   constructor(
     readonly entry: ResultEntry,
@@ -70,7 +70,7 @@ export class Retained {
   async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
     let root = Retained.skeleton(this.entry.skeleton);
     for (const row of this.rows) {
-      const localId = (await this.local(row.table)).get(row.rowId)?.localId;
+      const localId = (await this.local(row.table, row.rowId))?.localId;
       if (localId === undefined) {
         throw new Error(
           `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
@@ -105,7 +105,7 @@ export class Retained {
     const deleted = new Set<string>();
     let unmapped = 0;
     for (const row of this.rows) {
-      const local = (await this.local(row.table)).get(row.rowId);
+      const local = await this.local(row.table, row.rowId);
       if (local === undefined) {
         unmapped += 1;
         continue;
@@ -148,12 +148,14 @@ export class Retained {
       if (typeof id === "string" && owner(id) === undefined) hosted.push({ path, id });
     }
     if (hosted.length === 0) return root;
-    const pending = new Set(hosted.map((position) => position.id));
     const localById = new Map<string, string>();
-    for (const table of scope.tables) {
-      if (pending.size === 0) break;
-      for (const [convexId, { localId }] of await this.local(table)) {
-        if (pending.delete(convexId)) localById.set(convexId, localId);
+    for (const { id } of hosted) {
+      if (localById.has(id)) continue;
+      for (const table of scope.tables) {
+        const local = await this.local(table, id);
+        if (local === undefined) continue;
+        localById.set(id, local.localId);
+        break;
       }
     }
     let value = root;
@@ -189,23 +191,19 @@ export class Retained {
     return (await hashDocument(current ?? null, omitted)) !== (await hashDocument(base, omitted));
   }
 
-  // A table's hosted ids by local id, read once per result: the mappings the store holds now.
-  private local(table: string): Promise<LocalIds> {
-    let loading = this.locals.get(table);
+  // The local row a hosted id names, read once per result: the mapping the store holds now.
+  private local(table: string, convexId: string): Promise<LocalId> {
+    const key = `${table}\0${convexId}`;
+    let loading = this.locals.get(key);
     if (loading === undefined) {
-      loading = this.store.id.page.read(table).then((mappings) => {
-        const reverse = new Map<string, { localId: string; deleted: boolean }>();
-        for (const mapping of mappings) {
-          if (mapping.mapping !== "mapped" && mapping.mapping !== "deleted") continue;
-          if (mapping.convexId === undefined) continue;
-          reverse.set(mapping.convexId, {
-            localId: mapping.localId,
-            deleted: mapping.mapping === "deleted",
-          });
-        }
-        return reverse;
-      });
-      this.locals.set(table, loading);
+      loading = this.store.id.hosted
+        .read(table, convexId)
+        .then((mapping) =>
+          mapping === undefined || (mapping.mapping !== "mapped" && mapping.mapping !== "deleted")
+            ? undefined
+            : { localId: mapping.localId, deleted: mapping.mapping === "deleted" },
+        );
+      this.locals.set(key, loading);
     }
     return loading;
   }

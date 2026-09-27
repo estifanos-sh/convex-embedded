@@ -85,6 +85,10 @@ export function idStorage(mappings: Map<string, IdMapping>) {
       const mapping = mappings.get(`${table}\0${localId}`);
       return Promise.resolve(mapping ? { ...mapping } : undefined);
     },
+    hosted: {
+      read: (table: string, convexId: string): Promise<IdMapping | undefined> =>
+        Promise.resolve(hostedMapping(mappings.values(), table, convexId)),
+    },
     page: {
       read: (table: string): Promise<IdMapping[]> =>
         Promise.resolve(
@@ -124,4 +128,24 @@ export function orderedRows(
       }
       return 0;
     });
+}
+
+/** The mapping `convexId` names among `mappings`: its live one, else the deleted one created last. */
+export function hostedMapping(
+  mappings: Iterable<IdMapping>,
+  table: string,
+  convexId: string,
+): IdMapping | undefined {
+  let deleted: IdMapping | undefined;
+  for (const mapping of mappings) {
+    if (mapping.mapping === "local") continue;
+    if (mapping.table !== table || mapping.convexId !== convexId) continue;
+    if (mapping.mapping === "mapped") return { ...mapping };
+    const later =
+      deleted === undefined ||
+      mapping.createdTime > deleted.createdTime ||
+      (mapping.createdTime === deleted.createdTime && mapping.localId > deleted.localId);
+    if (later) deleted = mapping;
+  }
+  return deleted === undefined ? undefined : { ...deleted };
 }

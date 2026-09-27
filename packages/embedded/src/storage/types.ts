@@ -479,6 +479,8 @@ export interface BlobSurface {
 export interface IdSurface {
   write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | undefined>;
+  /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
+  hosted: { read(table: string, convexId: string): Promise<IdMapping | undefined> };
   page: { read(table: string): Promise<IdMapping[]> };
 }
 

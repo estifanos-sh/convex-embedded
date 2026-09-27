@@ -169,24 +169,29 @@ impl Keys<'_> {
         Ok(jobs)
     }
 
-    /// The jobs a lease may take at `now_ms`, by due time and then id: pending jobs due by then
-    /// and running jobs whose lease ended before it.
+    /// The job a lease takes at `now_ms`, the least by due time and then id among the pending
+    /// jobs due by then and the running jobs whose lease ended before it. Pending jobs are indexed
+    /// by due time, so only the first is read; expired leases are indexed by lease, so each is.
     pub(crate) fn schedule_leasable(
         &mut self,
         identity: &str,
         now_ms: i64,
-    ) -> Result<Vec<ScheduledJob>, StorageError> {
+    ) -> Result<Option<ScheduledJob>, StorageError> {
         let mut ids = Vec::new();
-        for (state, last) in [
-            (ScheduledState::PENDING, now_ms),
-            (ScheduledState::RUNNING, now_ms.saturating_sub(1)),
+        for (state, last, limit) in [
+            (ScheduledState::PENDING, now_ms, 1),
+            (
+                ScheduledState::RUNNING,
+                now_ms.saturating_sub(1),
+                usize::MAX,
+            ),
         ] {
             let prefix = self.schedule_state_prefix(identity, state);
             self.range(
                 &prefix,
                 None,
                 lsm::Order::Asc,
-                usize::MAX,
+                limit,
                 &mut |mut fields, _| {
                     if fields.int()? > last {
                         return Ok(false);
@@ -196,17 +201,17 @@ impl Keys<'_> {
                 },
             )?;
         }
-        let mut jobs = Vec::with_capacity(ids.len());
+        let mut next: Option<ScheduledJob> = None;
         for id in ids {
             if let Some(job) = self.schedule_read(identity, &id)? {
-                jobs.push(job);
+                if next
+                    .as_ref()
+                    .is_none_or(|held| (job.due_time, &job.job_id) < (held.due_time, &held.job_id))
+                {
+                    next = Some(job);
+                }
             }
         }
-        jobs.sort_by(|a, b| {
-            a.due_time
-                .cmp(&b.due_time)
-                .then_with(|| a.job_id.cmp(&b.job_id))
-        });
-        Ok(jobs)
+        Ok(next)
     }
 }

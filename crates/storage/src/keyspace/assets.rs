@@ -1,5 +1,6 @@
 //! Stored files and pending uploads, each `[table][identity][storage id]` → its metadata.
 
+use super::counts::Count;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -142,7 +143,7 @@ impl Keys<'_> {
         self.write(entry, Vec::new());
         let key = self.upload_key(identity, &upload.local_storage_id);
         self.write(key, upload_encode(upload));
-        Ok(())
+        self.count_add(identity, Count::Uploads, 1)
     }
 
     pub(crate) fn upload_delete(
@@ -155,6 +156,7 @@ impl Keys<'_> {
             self.delete(entry);
             let key = self.upload_key(identity, storage_id);
             self.delete(key);
+            self.count_add(identity, Count::Uploads, -1)?;
         }
         Ok(())
     }
@@ -231,8 +233,7 @@ impl Keys<'_> {
     }
 
     pub(crate) fn upload_count(&mut self, identity: &str) -> Result<usize, StorageError> {
-        let prefix = self.key(Table::Uploads, &[identity]);
-        self.count(&prefix)
+        self.count_read(identity, Count::Uploads)
     }
 
     pub(crate) fn upload_has(&mut self, identity: &str) -> Result<bool, StorageError> {

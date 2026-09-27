@@ -160,11 +160,12 @@ export class Retention {
   /** The unexpired holds on one field epoch, whole-epoch holds and checkpoint holds alike. */
   async holds(fieldId: Id<"fields">, epoch: number): Promise<Hold[]> {
     const now = readTime();
-    const rows = await this.ctx.db
+    return await this.ctx.db
       .query("holds")
-      .withIndex("by_fieldid_and_epoch", (q) => q.eq("fieldId", fieldId).eq("epoch", epoch))
+      .withIndex("by_fieldid_and_epoch_and_expiresat", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", epoch).gte("expiresAt", now),
+      )
       .collect();
-    return rows.filter((row) => row.expiresAt >= now);
   }
 
   /** Whether an unexpired hold names this checkpoint or its whole epoch. */

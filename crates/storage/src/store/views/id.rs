@@ -1,9 +1,12 @@
 use super::{scoped, subviews};
 use crate::store::{origin_key, IdMapping, Ident, OriginKind, StorageError};
 
-scoped! { Id, Local }
+scoped! { Id, Local, Hosted }
 
-subviews!(Id { local: Local });
+subviews!(Id {
+    local: Local,
+    hosted: Hosted
+});
 
 impl Id<'_> {
     pub fn write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
@@ -62,6 +65,18 @@ impl Local<'_> {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.local_id_for_server(table, server_document_id)
+        })
+    }
+}
+
+impl Hosted<'_> {
+    pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.store().validate_id_mapping_table(table)?;
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))
         })
     }
 }

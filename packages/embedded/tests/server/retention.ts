@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Fields } from "../../src/component/merge/field";
+import { Retention } from "../../src/component/retention";
 import { Host, type Address } from "../testkit/hosted";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -393,5 +394,38 @@ describe("scheduled collection and orphan blobs", () => {
     expect(
       await host.convex.run(async (ctx) => (blobId ? await ctx.db.get(blobId) : null)),
     ).not.toBeNull();
+  });
+
+  test("collection and a fold's hold check read the unexpired holds, beside 1x and 10x expired ones", async () => {
+    const expired = async (count: number) => {
+      const host = new Host();
+      await folded(host);
+      const fieldId = await host.fieldId(views);
+      const [latest] = await checkpoints(host, 0);
+      if (latest === undefined) throw new Error("no checkpoint");
+      await host.convex.run(async (ctx) => {
+        for (let at = 0; at < count; at += 1) {
+          await ctx.db.insert("holds", { fieldId, epoch: 0, reason: "read", expiresAt: at });
+        }
+      });
+      await hold(host, "read", 0, latest.id);
+      const collected = await host.measure((ctx) =>
+        ctx.runMutation(api.protocol.collect, { fieldId, limit: 1024 }),
+      );
+      expect(collected.result.held).toEqual([
+        { epoch: 0, reason: "read", checkpointId: latest.id },
+      ]);
+      const protects = await host.measure(async (ctx) => {
+        const checkpoint = await ctx.db.get(latest.id);
+        if (checkpoint === null) throw new Error("checkpoint missing");
+        return await new Retention(ctx).protects(checkpoint);
+      });
+      expect(protects.result).toBe(true);
+      return { collect: collected.cost.documentsRead, protects: protects.cost.documentsRead };
+    };
+    const small = await expired(20);
+    const large = await expired(200);
+    expect(large.collect).toBe(small.collect);
+    expect(large.protects).toBe(small.protects);
   });
 });

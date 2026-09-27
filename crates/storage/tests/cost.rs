@@ -11,6 +11,10 @@ mod batch;
 mod bounds;
 #[path = "cost/detail.rs"]
 mod detail;
+#[path = "cost/dirty.rs"]
+mod dirty;
+#[path = "cost/ledger.rs"]
+mod ledger;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]
@@ -25,6 +29,8 @@ mod pull;
 mod reads;
 #[path = "cost/scan.rs"]
 mod scan;
+#[path = "cost/schedule.rs"]
+mod schedule;
 #[path = "cost/sequence.rs"]
 mod sequence;
 #[path = "cost/space.rs"]

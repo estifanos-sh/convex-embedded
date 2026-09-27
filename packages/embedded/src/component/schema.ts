@@ -266,7 +266,7 @@ export default defineSchema({
     checkpointId: v.id("checkpoints").optional(),
     expiresAt: v.number(),
   })
-    .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
+    .index("by_fieldid_and_epoch_and_expiresat", ["fieldId", "epoch", "expiresAt"])
     .index("by_checkpointid", ["checkpointId"]),
 
   /** One field's collection pass in flight, so a second schedule starts no second pass. */

@@ -1792,7 +1792,6 @@ impl Txn<'_> {
         &self,
         pull: &RemotePageWrite,
     ) -> Result<RemotePageWriteResult, StorageError> {
-        self.materialize_dirty_heads_in_tx()?;
         let mut projection = self.remote_doc_page_write(&pull.projections)?;
 
         let owning = pull

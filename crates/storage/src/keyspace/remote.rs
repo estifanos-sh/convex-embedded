@@ -6,6 +6,7 @@
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull.
 
+use super::counts::Count;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -105,6 +106,7 @@ impl Keys<'_> {
         if row.cursor.is_some() && watermark.starts_with(ENVELOPE) {
             let entry = self.envelope_key(identity, row.commit_seq, watermark);
             self.write(entry, Vec::new());
+            self.count_add(identity, Count::Envelopes, 1)?;
         }
         let key = self.watermark_key(identity, watermark).into_bytes();
         self.write(key, row.encode());
@@ -118,8 +120,11 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if watermark.starts_with(ENVELOPE) {
             if let Some(held) = self.remote_read(identity, watermark)? {
-                let entry = self.envelope_key(identity, held.commit_seq, watermark);
-                self.delete(entry);
+                if held.cursor.is_some() {
+                    let entry = self.envelope_key(identity, held.commit_seq, watermark);
+                    self.delete(entry);
+                    self.count_add(identity, Count::Envelopes, -1)?;
+                }
             }
         }
         let key = self.watermark_key(identity, watermark).into_bytes();
@@ -167,8 +172,7 @@ impl Keys<'_> {
 
     /// How many push envelopes are queued.
     pub(crate) fn remote_pending(&mut self, identity: &str) -> Result<usize, StorageError> {
-        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
-        self.count(&prefix)
+        self.count_read(identity, Count::Envelopes)
     }
 
     /// The highest commit sequence a queued push envelope holds, or 0.

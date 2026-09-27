@@ -115,11 +115,7 @@ impl Lease<'_> {
                 let identity = txn.identity_key.read();
                 let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
                 let leased = txn.driver.keys(&mut |keys| {
-                    let Some(candidate) = keys
-                        .schedule_leasable(&identity, now_ms)?
-                        .into_iter()
-                        .next()
-                    else {
+                    let Some(candidate) = keys.schedule_leasable(&identity, now_ms)? else {
                         return Ok(None);
                     };
                     let updated = ScheduledJob {

@@ -4,6 +4,7 @@
 
 pub(crate) mod assets;
 pub(crate) mod bootstrap;
+pub(crate) mod counts;
 pub(crate) mod documents;
 pub(crate) mod key;
 pub(crate) mod ledger;

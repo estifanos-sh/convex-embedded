@@ -4,7 +4,8 @@
 //! - commits: `[identity][commit sequence]` → source, mutation id, changed tables, with
 //!   `CommitsByMutation` `[identity][mutation id][commit sequence]` keeping a mutation id to one
 //!   commit;
-//! - mutations: `[identity][mutation id]` → name, args, status, result, error, commit sequence;
+//! - mutations: `[identity][mutation id]` → name, args, status, result, error, commit sequence,
+//!   with `MutationsBySeq` `[identity][commit sequence][mutation id]` for each that holds one;
 //! - blobs: `[identity][key]` → the bytes.
 
 use super::key::Key;
@@ -224,6 +225,13 @@ impl Keys<'_> {
         self.key(Table::Mutations, &[identity, mutation_id])
     }
 
+    fn mutation_seq_key(&self, identity: &str, commit_seq: i64, mutation_id: &str) -> Vec<u8> {
+        self.key(Table::MutationsBySeq, &[identity])
+            .int(commit_seq)
+            .text(mutation_id)
+            .into_bytes()
+    }
+
     fn mutation_stored(
         &mut self,
         identity: &str,
@@ -272,6 +280,10 @@ impl Keys<'_> {
         if self.read(key.as_bytes())?.is_some() {
             return Err(held("__embedded_mutations.mutation_id"));
         }
+        if let Some(seq) = row.commit_seq {
+            let index = self.mutation_seq_key(identity, seq, mutation_id);
+            self.write(index, Vec::new());
+        }
         self.write(key.into_bytes(), row.encode());
         Ok(())
     }
@@ -300,6 +312,16 @@ impl Keys<'_> {
             },
             ..stored.row()
         };
+        if row.commit_seq != stored.commit_seq {
+            if let Some(seq) = stored.commit_seq {
+                let index = self.mutation_seq_key(identity, seq, mutation_id);
+                self.delete(index);
+            }
+            if let Some(seq) = row.commit_seq {
+                let index = self.mutation_seq_key(identity, seq, mutation_id);
+                self.write(index, Vec::new());
+            }
+        }
         let key = self.mutation_key(identity, mutation_id);
         self.write(key.into_bytes(), row.encode());
         Ok(true)
@@ -307,20 +329,12 @@ impl Keys<'_> {
 
     /// The highest commit sequence a mutation of `identity` holds.
     pub(crate) fn mutations_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::Mutations, &[identity]);
+        let prefix = self.key(Table::MutationsBySeq, &[identity]);
         let mut high = 0;
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| {
-                if let Some(seq) = Stored::decode(value)?.commit_seq {
-                    high = high.max(seq);
-                }
-                Ok(true)
-            },
-        )?;
+        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            high = fields.int()?;
+            Ok(false)
+        })?;
         Ok(high)
     }
 
@@ -330,24 +344,25 @@ impl Keys<'_> {
         identity: &str,
         bound: i64,
     ) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::Mutations, &[identity]);
+        let prefix = self.key(Table::MutationsBySeq, &[identity]);
         let mut doomed = Vec::new();
         self.range(
             &prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, value| {
-                if Stored::decode(value)?
-                    .commit_seq
-                    .is_some_and(|seq| seq <= bound)
-                {
-                    doomed.push(fields.text()?);
+            &mut |mut fields, _| {
+                let seq = fields.int()?;
+                if seq > bound {
+                    return Ok(false);
                 }
+                doomed.push((seq, fields.text()?));
                 Ok(true)
             },
         )?;
-        for mutation_id in &doomed {
+        for (seq, mutation_id) in &doomed {
+            let index = self.mutation_seq_key(identity, *seq, mutation_id);
+            self.delete(index);
             let key = self.mutation_key(identity, mutation_id);
             self.delete(key.into_bytes());
         }

@@ -125,9 +125,7 @@ export class Rows {
       case "_storage": {
         if (!service.file) return [];
         const ids = new Set<string>();
-        for (const mapping of await this.mappings()) {
-          if (mapping.table === "_storage") ids.add(mapping.localId);
-        }
+        for (const mapping of await service.id.page.read("_storage")) ids.add(mapping.localId);
         for (const upload of (await service.upload?.read()) ?? []) ids.add(upload.localStorageId);
         const files = [];
         for (const id of ids) {

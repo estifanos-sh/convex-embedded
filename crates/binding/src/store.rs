@@ -1360,6 +1360,14 @@ impl Handler for EmbeddedStore {
         Ok(self.id().read(&table, &local_id)?.map(Into::into))
     }
 
+    fn id_hosted_read(
+        &self,
+        table: String,
+        convex_id: String,
+    ) -> Result<Option<IdMapping>, Failure> {
+        Ok(self.id().hosted().read(&table, &convex_id)?.map(Into::into))
+    }
+
     fn id_list(&self, table: String) -> Result<Vec<IdMapping>, Failure> {
         Ok(self
             .id()

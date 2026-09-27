@@ -1,6 +1,7 @@
 //! A read that returns a bounded prefix of an ordered backlog costs what it returns: draining
 //! queued push envelopes in fixed batches, and claiming the next pending upload, spend the same
-//! engine work beside 10x the backlog.
+//! engine work beside 10x the backlog, and so does reading how much is pending, which the remote
+//! driver does every turn.
 
 use storage::{EmbeddedStore, PendingUpload, UploadLease, UploadLeaseWrite};
 
@@ -9,6 +10,7 @@ const BATCH: usize = 16;
 struct Work {
     envelopes: Vec<u64>,
     claim: u64,
+    pending: u64,
 }
 
 fn backlog(size: usize) -> Work {
@@ -32,6 +34,10 @@ fn backlog(size: usize) -> Work {
             })
             .expect("upload");
     }
+    let before = store.work();
+    let pending = store.remote().pending().read().expect("pending");
+    let pending_work = store.work() - before;
+    assert_eq!((pending.mutations, pending.uploads), (size, size));
     let mut envelopes = Vec::new();
     for batch in 1..=4 {
         let before = store.work();
@@ -59,6 +65,7 @@ fn backlog(size: usize) -> Work {
     Work {
         envelopes,
         claim: store.work() - before,
+        pending: pending_work,
     }
 }
 
@@ -67,8 +74,15 @@ fn draining_a_backlog_costs_the_same_at_1x_and_10x() {
     let small = backlog(200);
     let large = backlog(2_000);
     println!(
-        "backlog: envelopes per batch 1x={:?} 10x={:?}; next upload claim 1x={} 10x={}",
-        small.envelopes, large.envelopes, small.claim, large.claim
+        "backlog: envelopes per batch 1x={:?} 10x={:?}; next upload claim 1x={} 10x={}; pending \
+         1x={} 10x={}",
+        small.envelopes, large.envelopes, small.claim, large.claim, small.pending, large.pending
+    );
+    assert!(
+        large.pending <= small.pending + 8,
+        "reading what is pending grows with the backlog: 1x={} 10x={}",
+        small.pending,
+        large.pending
     );
     for (small, large) in small.envelopes.iter().zip(&large.envelopes) {
         assert!(
