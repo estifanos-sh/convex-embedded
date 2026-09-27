@@ -616,16 +616,13 @@ impl Device {
     /// Runs the actor's pull turns until the deployment has nothing more to say and every page
     /// write has landed.
     fn settle(&mut self) -> RemoteTick {
-        let mut rows_applied = 0;
+        let mut settled = RemoteTick::default();
         for _ in 0..1_000 {
-            rows_applied += task::block_on(self.driver().pull(|| false))
-                .unwrap()
-                .rows_applied;
+            let tick = task::block_on(self.driver().pull(|| false)).unwrap();
+            settled.rows_applied += tick.rows_applied;
+            settled.pull_attempted += tick.pull_attempted;
             if self.settled() {
-                return RemoteTick {
-                    rows_applied,
-                    ..RemoteTick::default()
-                };
+                return settled;
             }
         }
         panic!("the device never settled");
@@ -723,6 +720,28 @@ fn tail(groups: u8) -> (usize, usize, usize, usize) {
         counters.inbox_results,
         tick.rows_applied,
     )
+}
+
+/// `pull.attempted` counts every query result a turn staged, whichever path carried it: a page
+/// opened or re-run is a pull, as a live subscription's result is.
+#[test]
+fn a_page_answer_counts_as_a_pull() {
+    let mut device = Device::new("rows-pull-count.db", seeded(3, B));
+    for group in 0..3 {
+        device.scope.push(subscription(group, B));
+    }
+    assert_eq!(device.write_scope().pull_attempted, 3);
+
+    let target = device.page_of(1);
+    let row = device.model().pages[&target].members[0].0.clone();
+    device.model().write(
+        &row,
+        Some(Row {
+            group: 1,
+            title: "renamed".to_owned(),
+        }),
+    );
+    assert_eq!(device.settle().pull_attempted, 1);
 }
 
 #[test]

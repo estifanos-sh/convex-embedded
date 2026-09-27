@@ -673,6 +673,7 @@ impl RowsLane {
         while let Some((page_id, scope, page, merge)) = pages.pop() {
             let first = !pages.iter().any(|(_, earlier, _, _)| *earlier == scope);
             let result = if first { self.compose(&scope) } else { None };
+            tick.pull_attempted += 1;
             self.stage(session, pulls, &page_id, page, merge, result)?;
         }
         Ok(tick)
