@@ -318,6 +318,23 @@ fn range_placed() -> Vec<Case> {
             candidate: range(vec![b, ordinal(2, 0, 0)]),
             held: true,
         },
+        Case {
+            name: "a sequence range from the gap after its first member",
+            kind: "doc",
+            history: sequence(),
+            candidate: vec![
+                touch(),
+                AuthoredOperation::Require {
+                    container: Some(list),
+                    selector: Selector::SequenceRange {
+                        from: gap(true, PositionAnchor::Position(a)),
+                        to: gap(false, PositionAnchor::End),
+                    },
+                    holds: Holds::Placements(vec![b]),
+                },
+            ],
+            held: true,
+        },
     ]
 }
 
@@ -499,4 +516,72 @@ fn the_device_judges_every_requirement_case_as_it_states() {
         let verdict = engine.require(&decode_requirements(&candidate).expect("decodes"));
         assert_eq!(verdict.is_ok(), case.held, "{}", case.name);
     }
+}
+
+/// Tree visits one node requirement spends beside `nodes` other nodes, each group well under the
+/// group's operation bound.
+fn node_requirement_visits(nodes: u64) -> usize {
+    let tree = ordinal(1, 0, 0);
+    let mut engine = Engine::new(
+        "0",
+        &[Container {
+            id: String::new(),
+            kind: ContainerKind::Map,
+        }],
+    )
+    .expect("engine");
+    let deliver = |engine: &mut Engine, counter: u64, operations: Vec<AuthoredOperation>| {
+        let frame = authored(engine, 1, counter, &operations);
+        engine
+            .deliver(&decode_group(&frame).expect("decodes"))
+            .expect("delivers");
+    };
+    deliver(
+        &mut engine,
+        0,
+        published("tree", 6, ContainerKind::Tree, tree),
+    );
+    for batch in 0..nodes.div_ceil(64) {
+        let count = (nodes - batch * 64).min(64);
+        deliver(
+            &mut engine,
+            batch + 1,
+            (0..count)
+                .map(|_| AuthoredOperation::TreeInsert {
+                    container: Some(tree),
+                    parent: None,
+                    after: None,
+                    value: text("n"),
+                })
+                .collect(),
+        );
+    }
+    let node = ordinal(1, 1, 0);
+    let candidate = authored(
+        &engine,
+        9,
+        0,
+        &[
+            touch(),
+            AuthoredOperation::Require {
+                container: Some(tree),
+                selector: Selector::Node(node),
+                holds: Holds::Operation(Some(node)),
+            },
+        ],
+    );
+    let requirements = decode_requirements(&candidate).expect("decodes");
+    let tree = id(tree);
+    assert!(engine.work(&tree).is_some());
+    assert!(engine.require(&requirements).is_ok());
+    engine.work(&tree).expect("a tree").visits
+}
+
+/// A node requirement reads the node it names: its work does not follow the tree's size.
+#[test]
+fn a_node_requirement_costs_one_node_whatever_the_tree_holds() {
+    let small = node_requirement_visits(64);
+    let large = node_requirement_visits(640);
+    assert!(small <= 2, "visits at 64 nodes: {small}");
+    assert_eq!(large, small, "visits at 640 nodes: {large}, at 64: {small}");
 }

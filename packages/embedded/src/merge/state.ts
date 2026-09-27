@@ -982,8 +982,25 @@ export class State {
         const placement = placements.get(slot.node);
         return placement === undefined ? undefined : [placement];
       }
+      case "element":
+      case "sequenceRange":
+        return kind === "sequence" ? State.ordered(slot, own, own) : undefined;
+      case "textRange":
+        return kind === "text" ? State.ordered(slot, own, scoped(all, containerId)) : undefined;
+    }
+  }
+
+  /**
+   * The holders of an element or range slot, from one active container's operations alone: `own`
+   * those that render, `all` every one delivered, visible or not, which a text's topology keeps.
+   */
+  static ordered(
+    slot: Extract<Slot, { kind: "element" | "sequenceRange" | "textRange" }>,
+    own: readonly Located[],
+    all: readonly Located[],
+  ): readonly string[] | undefined {
+    switch (slot.kind) {
       case "element": {
-        if (kind !== "sequence") return undefined;
         const { elements, winners } = sequenceOrder(own);
         const winner = winners.get(slot.element);
         return winner !== undefined && elements.some(({ id }) => id === slot.element)
@@ -991,13 +1008,11 @@ export class State {
           : [];
       }
       case "sequenceRange": {
-        if (kind !== "sequence") return undefined;
         const { order, shown } = sequenceOrder(own);
         return between(order, shown, slot.from, slot.to);
       }
       case "textRange": {
-        if (kind !== "text") return undefined;
-        const topology = State.topology(scoped(all, containerId));
+        const topology = State.topology(all);
         const shown = State.#shown(topology, own);
         return between(
           topology.map(({ id }) => id),

@@ -263,13 +263,17 @@ impl Engine {
                     .map(|entry| entry.position_id)
                     .into_iter()
                     .collect(),
-                (crate::Slot::Node(node), super::KindState::Tree(tree)) => tree
-                    .entries()
-                    .into_iter()
-                    .find(|entry| entry.node_id == *node)
-                    .map(|entry| entry.position_id)
-                    .into_iter()
-                    .collect(),
+                (crate::Slot::Node(node), super::KindState::Tree(tree)) => {
+                    crate::author::parse_operation_text(node)
+                        .ok()
+                        .and_then(|raw| crate::OperationId::decode(&raw).ok())
+                        .map(crate::NodeId::from_operation)
+                        .and_then(|id| tree.view().get(&id))
+                        .filter(|entry| entry.node_id == *node)
+                        .map(|entry| entry.position_id.clone())
+                        .into_iter()
+                        .collect()
+                }
                 (
                     crate::Slot::Range {
                         text: false,
@@ -281,6 +285,9 @@ impl Engine {
                     let (start, end) = span(sequence.length(), from, to, |anchor, affinity| {
                         sequence.position_index(anchor, affinity)
                     })?;
+                    if end - start != requirement.members.len() {
+                        return Some(false);
+                    }
                     let (_, entries) = sequence.page(start, end - start);
                     return Some(
                         entries
@@ -300,6 +307,9 @@ impl Engine {
                     let (start, end) = span(text.length(), from, to, |anchor, affinity| {
                         text.position_index(anchor, affinity)
                     })?;
+                    if end - start != requirement.members.len() {
+                        return Some(false);
+                    }
                     let scalars: Option<Vec<String>> = (start..end)
                         .map(|index| text.scalar_at(index).map(|scalar| scalar.scalar_id))
                         .collect();

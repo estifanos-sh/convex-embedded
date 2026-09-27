@@ -735,16 +735,12 @@ describe("vector-editor workload", () => {
     );
     const small = costs[100] ?? fail();
     const large = costs[1_000] ?? fail();
-    for (const operation of ["nudge", "front", "regroup", "selection"]) {
+    for (const operation of ["nudge", "front", "regroup", "selection", "align"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);
       expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
       expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
     }
-    // A requirement is judged on the folded field (the requirement finding): pinned.
-    const [s, l] = [small.align ?? fail(), large.align ?? fail()];
-    expect(l.documentsWritten, "align").toBe(s.documentsWritten);
-    expect(l.bytesRead, "align").toBeLessThanOrEqual(s.bytesRead * 256);
   }, 1_800_000);
 });
 

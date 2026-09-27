@@ -526,19 +526,11 @@ describe("reservation/inventory workload", () => {
     );
     const small = costs[100] ?? fail();
     const large = costs[1_000] ?? fail();
-    const [s, l] = [small.restock ?? fail(), large.restock ?? fail()];
-    expect(l.documentsWritten, "restock").toBe(s.documentsWritten);
-    expect(l.documentsRead, "restock").toBeLessThanOrEqual(s.documentsRead + 2);
-    expect(l.bytesRead, "restock").toBeLessThanOrEqual(s.bytesRead + 1_024);
-    // Finding: a reservation and a cancellation carry requirements, and a requirement is judged
-    // on the folded field, its checkpoint and tail (the law admission-cost.ts states), so what
-    // they read follows the SKU count: 19 KB at 100 SKUs, 1.3 MB at 10k. What they write does
-    // not. The gate pins today's shape so a regression past it, or a fix under it, is seen.
-    for (const operation of ["reserve", "cancel"]) {
+    for (const operation of ["restock", "reserve", "cancel"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);
-      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 32);
-      expect(l.bytesRead, operation).toBeLessThanOrEqual(2_097_152);
+      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
+      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
     }
   }, 900_000);
 });

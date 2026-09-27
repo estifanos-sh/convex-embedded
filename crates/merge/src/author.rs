@@ -1297,7 +1297,7 @@ pub fn scalar_text(raw: &RawScalar) -> Option<String> {
     Some(format!("{}/{offset}", operation_text(&operation)))
 }
 
-fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeError> {
+pub(crate) fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeError> {
     let mut parts = value.split(':');
     let (Some(actor), Some(counter), Some(ordinal), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
