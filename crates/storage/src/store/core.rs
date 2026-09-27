@@ -579,6 +579,7 @@ impl Txn<'_> {
                 &[
                     Table::MergeManifest,
                     Table::MergeEffects,
+                    Table::MergeEffectsById,
                     Table::MergeCheckpoint,
                     Table::Replicas,
                 ],

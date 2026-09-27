@@ -944,14 +944,11 @@ impl Txn<'_> {
                         && head.change.op == RowChangeOp::Delete
                 });
             if confirmed_own_delete {
-                self.driver.execute(
-                    sql::merge_state::DELETE_LOCAL_FIELDS_ROW,
-                    vec![
-                        text_value(self.identity_key),
-                        text_value(&projection.table),
-                        text_value(mapping.local_id),
-                    ],
-                )?;
+                let identity = self.identity_key.read();
+                self.driver.keys(|keys| {
+                    keys.local_fields_delete(&identity, &projection.table, &mapping.local_id);
+                    Ok(())
+                })?;
             }
         }
         let projection = self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
@@ -1201,16 +1198,12 @@ impl Txn<'_> {
                     // predecessor would break the actor chain; the field's writer starts a
                     // fresh actor instead of reusing a counter the deployment has seen.
                     self.merge_writer_rotate(&FieldAt::new(table, row_id, field), manifest.epoch)?;
-                    self.driver.execute(
-                        sql::merge_state::REJECT_EFFECT,
-                        vec![
-                            text_value(self.identity_key),
-                            text_value(table),
-                            text_value(row_id),
-                            text_value(field),
-                            Value::from_i64(manifest.epoch),
-                            text_value(effect_id),
-                        ],
+                    self.merge_effect_status_write(
+                        &FieldAt::new(table, row_id, field),
+                        manifest.epoch,
+                        effect_id,
+                        crate::types::MergeEffectStatus::Rejected,
+                        None,
                     )?;
                     changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
                 }
@@ -2280,23 +2273,12 @@ impl Txn<'_> {
         if from_id == to_id {
             return Ok(());
         }
-        self.driver.execute(
-            sql::merge_state::REKEY_LOCAL_FIELDS,
-            vec![
-                text_value(to_id),
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(from_id),
-            ],
-        )?;
-        self.driver.execute(
-            sql::merge_state::DELETE_LOCAL_FIELDS_ROW,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(from_id),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.local_fields_rekey(&identity, table, from_id, to_id)?;
+            keys.local_fields_delete(&identity, table, from_id);
+            Ok(())
+        })
     }
 
     pub(super) fn deleted_local_id_for_server(

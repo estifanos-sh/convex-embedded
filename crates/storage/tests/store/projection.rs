@@ -235,25 +235,12 @@ fn every_edit_leaves_the_projection_equal_to_the_hydrated_read() {
 /// Rewrites every stored projection page's `q`s as `r`s: pages that still parse, but not as
 /// the digests that name them.
 fn corrupt_pages(store: &EmbeddedStore) -> Result<(), storage::StorageError> {
-    let pages = storage::testkit::rows(
-        store,
-        "SELECT \"identity_key\", \"table_name\", \"document_id\", \"field\", \"digest\", \"bytes\" FROM \"__embedded_merge_projection_pages\"",
-    )?;
-    for mut page in pages {
-        let Some(storage::testkit::Cell::Blob(bytes)) = page.pop() else {
-            continue;
-        };
-        let rewritten = bytes
-            .into_iter()
-            .map(|byte| if byte == b'q' { b'r' } else { byte })
-            .collect();
-        page.insert(0, storage::testkit::Cell::Blob(rewritten));
-        store.sql_execute_with(
-            "UPDATE \"__embedded_merge_projection_pages\" SET \"bytes\" = ? WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?",
-            page,
-        )?;
-    }
-    Ok(())
+    store.projection_pages_rewrite(&|bytes| {
+        bytes
+            .iter()
+            .map(|&byte| if byte == b'q' { b'r' } else { byte })
+            .collect()
+    })
 }
 
 #[test]
@@ -262,16 +249,14 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
     let tampers: [(Tamper, &str); 3] = [
         (
             |store| {
-                store.sql_execute("UPDATE \"__embedded_merge_projection_roots\" SET \"manifest_version\" = \"manifest_version\" - 1")
+                store.projection_roots_rewrite(&|version, layout| {
+                    (version - 1, layout.to_owned())
+                })
             },
             "a root of an older version",
         ),
         (
-            |store| {
-                store.sql_execute(
-                    "UPDATE \"__embedded_merge_projection_roots\" SET \"layout\" = 'retired'",
-                )
-            },
+            |store| store.projection_roots_rewrite(&|version, _| (version, "retired".to_owned())),
             "a root of another layout",
         ),
         (corrupt_pages, "a corrupt page"),
@@ -321,10 +306,7 @@ fn a_front_insert_rewrites_the_pages_it_touched() {
             splice(&store, index, 0, insert, false);
             written.push(PAGE_WRITES.with(Cell::get));
         }
-        let stored = store
-            .sql_count("SELECT COUNT(*) FROM \"__embedded_merge_projection_pages\"")
-            .expect("count")
-            .unwrap_or_default();
+        let stored = store.projection_pages_count().expect("count");
         // The rank rebuild this replaces rewrote every page from the edit's rank onward: for a
         // front insert, all `stored` of them.
         eprintln!(

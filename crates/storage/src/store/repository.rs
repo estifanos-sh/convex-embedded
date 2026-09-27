@@ -3,7 +3,7 @@ use super::{
     FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
     READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
-use crate::row::Row;
+use crate::keyspace::merge::Place;
 use crate::sql;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
@@ -16,49 +16,6 @@ fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
     }
 }
 
-/// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
-/// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
-pub(super) fn merge_manifest_from_row(
-    at: &FieldAt<'_>,
-    base: usize,
-    row: Row<'_>,
-) -> Result<crate::types::MergeFieldManifest, StorageError> {
-    let kind = crate::types::MergeFieldKind::decode(&row.text(base)?)
-        .ok_or_else(|| json_decode("merge manifest kind"))?;
-    let epoch = row.int(base + 1)?;
-    let version = row.int(base + 2)?;
-    let checkpoint_hash = row.optional_text(base + 6)?;
-    let checkpoint_cursor = row.optional_text(base + 7)?;
-    let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
-        (None, None) => None,
-        (Some(hash), cursor) => Some(crate::types::MergeCheckpointRef {
-            hash,
-            through_cursor: cursor,
-        }),
-        (None, Some(_)) => {
-            return Err(StorageError::Decode {
-                expected: "merge manifest checkpoint hash",
-                index: base + 7,
-                got: "cursor without hash".to_owned(),
-            });
-        }
-    };
-    let manifest = crate::types::MergeFieldManifest {
-        table: at.table.to_owned(),
-        row_id: at.row_id.to_owned(),
-        field: at.field.to_owned(),
-        kind,
-        epoch,
-        version,
-        frontier: row.blob(base + 3)?.to_vec(),
-        accepted_frontier: row.blob(base + 4)?.to_vec(),
-        accepted_cursor: row.optional_text(base + 5)?,
-        checkpoint,
-        held: row.int(base + 8)? != 0,
-    };
-    crate::types::MergeFieldManifest::decode(&manifest)?;
-    Ok(manifest)
-}
 
 impl Txn<'_> {
     /// The checkpoint a manifest references, verified to be the one it describes.
@@ -112,39 +69,12 @@ impl Txn<'_> {
         }) {
             self.merge_manifest_checkpoint(manifest)?;
         }
-        self.driver.execute(
-            sql::merge_state::WRITE_MANIFEST,
-            vec![
-                text_value(self.identity_key),
-                text_value(&manifest.table),
-                text_value(&manifest.row_id),
-                text_value(&manifest.field),
-                text_value(manifest.kind.as_wire()),
-                Value::from_i64(manifest.epoch),
-                Value::from_i64(manifest.version),
-                Value::Blob(manifest.frontier.clone()),
-                Value::Blob(manifest.accepted_frontier.clone()),
-                manifest
-                    .accepted_cursor
-                    .as_ref()
-                    .map_or(Value::Null, text_value),
-                manifest
-                    .checkpoint
-                    .as_ref()
-                    .map_or(Value::Null, |reference| text_value(&reference.hash)),
-                manifest
-                    .checkpoint
-                    .as_ref()
-                    .map_or(Value::Null, |reference| {
-                        reference
-                            .through_cursor
-                            .as_ref()
-                            .map_or(Value::Null, text_value)
-                    }),
-                Value::from_i64(millis(wall_ms()?)),
-                Value::from_i64(i64::from(manifest.held)),
-            ],
-        )?;
+        let identity = self.identity_key.read();
+        let updated = millis(wall_ms()?);
+        self.driver.keys(|keys| {
+            keys.manifest_write(&identity, manifest, updated);
+            Ok(())
+        })?;
         Ok(true)
     }
 
@@ -152,16 +82,14 @@ impl Txn<'_> {
         &self,
         at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
-        self.driver.run_row(
-            sql::merge_state::READ_MANIFEST,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-            ],
-            |row| merge_manifest_from_row(at, 0, row),
-        )
+        let identity = self.identity_key.read();
+        let manifest = self
+            .driver
+            .keys(|keys| keys.manifest_read(Place::new(&identity, at)))?;
+        if let Some(manifest) = &manifest {
+            crate::types::MergeFieldManifest::decode(manifest)?;
+        }
+        Ok(manifest)
     }
 
     /// Every manifest for one table's requested rows in one statement, keyed by row then field.
@@ -177,38 +105,35 @@ impl Txn<'_> {
         let selected: super::FxHashSet<&str> =
             fields.iter().map(|field| field.field.as_str()).collect();
         let mut manifests = super::MergeManifestIndex::default();
-        for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(text_value));
-            self.driver.run_rows(
-                &sql::merge_state::read_page_manifests(chunk.len()),
-                params,
-                |row| {
-                    let row_id = row.text(0)?;
-                    let field = row.text(1)?;
-                    if !selected.contains(field.as_str()) {
-                        return Ok(());
+        let identity = self.identity_key.read();
+        let mut sorted: Vec<&String> = row_ids.iter().collect();
+        sorted.sort();
+        sorted.dedup();
+        self.driver.keys(|keys| {
+            for row_id in sorted {
+                keys.manifests_row(&identity, table, row_id, &mut |field, manifest| {
+                    if selected.contains(field) {
+                        let manifest = manifest()?;
+                        crate::types::MergeFieldManifest::decode(&manifest)?;
+                        manifests
+                            .entry(row_id.clone())
+                            .or_default()
+                            .insert(field.to_owned(), manifest);
                     }
-                    let manifest =
-                        merge_manifest_from_row(&FieldAt::new(table, &row_id, &field), 2, row)?;
-                    manifests.entry(row_id).or_default().insert(field, manifest);
                     Ok(())
-                },
-            )?;
-        }
+                })?;
+            }
+            Ok(())
+        })?;
         Ok(manifests)
     }
 
     pub(super) fn merge_manifest_delete(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::merge_state::DELETE_MANIFEST,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.manifest_delete(Place::new(&identity, at));
+            Ok(())
+        })
     }
 
     pub(super) fn merge_checkpoint_write(
@@ -256,24 +181,11 @@ impl Txn<'_> {
                 }
             }
         }
-        self.driver.execute(
-            sql::merge_state::WRITE_CHECKPOINT,
-            vec![
-                text_value(self.identity_key),
-                text_value(&checkpoint.table),
-                text_value(&checkpoint.row_id),
-                text_value(&checkpoint.field),
-                Value::from_i64(checkpoint.epoch),
-                text_value(checkpoint.kind.as_wire()),
-                text_value(&checkpoint.hash),
-                checkpoint
-                    .through_cursor
-                    .as_ref()
-                    .map_or(Value::Null, text_value),
-                Value::Blob(checkpoint.bytes.clone()),
-                Value::from_i64(checkpoint.created_time),
-            ],
-        )?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.checkpoint_write(&identity, checkpoint);
+            Ok(())
+        })?;
         Ok(true)
     }
 
@@ -287,32 +199,14 @@ impl Txn<'_> {
                 "merge checkpoint epoch cannot be negative".to_owned(),
             ));
         }
-        self.driver.run_row(
-            sql::merge_state::READ_CHECKPOINT,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                Value::from_i64(epoch),
-            ],
-            |row| {
-                let checkpoint = crate::types::MergeCheckpoint {
-                    table: at.table.to_owned(),
-                    row_id: at.row_id.to_owned(),
-                    field: at.field.to_owned(),
-                    kind: crate::types::MergeFieldKind::decode(&row.text(0)?)
-                        .ok_or_else(|| json_decode("merge checkpoint kind"))?,
-                    epoch,
-                    hash: row.text(1)?,
-                    through_cursor: row.optional_text(2)?,
-                    bytes: row.blob(3)?.to_vec(),
-                    created_time: row.int(4)?,
-                };
-                crate::types::MergeCheckpoint::decode(&checkpoint)?;
-                Ok(checkpoint)
-            },
-        )
+        let identity = self.identity_key.read();
+        let checkpoint = self
+            .driver
+            .keys(|keys| keys.checkpoint_read(Place::new(&identity, at), epoch))?;
+        if let Some(checkpoint) = &checkpoint {
+            crate::types::MergeCheckpoint::decode(checkpoint)?;
+        }
+        Ok(checkpoint)
     }
 
     pub(super) fn merge_materialized_cursor_key(&self) -> Result<[u8; 32], StorageError> {
@@ -507,26 +401,22 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<std::collections::HashSet<String>, StorageError> {
         let mut ids = std::collections::HashSet::new();
-        self.driver.run_rows(
-            sql::merge_state::READ_PENDING_PAYLOADS,
-            vec![
-                text_value(self.identity_key.read()),
-                text_value(&manifest.table),
-                text_value(&manifest.row_id),
-                text_value(&manifest.field),
-                Value::from_i64(manifest.epoch),
-            ],
-            |row| {
-                let payload = row.blob(0)?;
-                let group = merge::decode_group(payload).map_err(|error| {
-                    StorageError::Unsatisfiable(format!(
-                        "pending CRDT effect is not a canonical group: {error:?}"
-                    ))
-                })?;
-                ids.insert(group.id);
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.effects_pending(
+                Place::new(&identity, &manifest.at()),
+                manifest.epoch,
+                &mut |payload| {
+                    let group = merge::decode_group(payload).map_err(|error| {
+                        StorageError::Unsatisfiable(format!(
+                            "pending CRDT effect is not a canonical group: {error:?}"
+                        ))
+                    })?;
+                    ids.insert(group.id);
+                    Ok(true)
+                },
+            )
+        })?;
         Ok(ids)
     }
 
@@ -583,19 +473,15 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
-        self.driver
-            .run_row(
-                sql::merge_state::HAS_PENDING,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&manifest.table),
-                    text_value(&manifest.row_id),
-                    text_value(&manifest.field),
-                    Value::from_i64(manifest.epoch),
-                ],
-                |_| Ok(true),
-            )
-            .map(|pending| pending.unwrap_or(false))
+        let identity = self.identity_key.read();
+        let mut pending = false;
+        self.driver.keys(|keys| {
+            keys.effects_pending(Place::new(&identity, &manifest.at()), manifest.epoch, &mut |_| {
+                pending = true;
+                Ok(false)
+            })
+        })?;
+        Ok(pending)
     }
 
     pub(super) fn merge_repository_value_for_manifest(

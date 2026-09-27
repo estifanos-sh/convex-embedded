@@ -1,3 +1,4 @@
+use crate::keyspace::merge::Place;
 use crate::keyspace::memberships::Range;
 use crate::types::RemoteMember;
 use crate::keyspace::ledger::MutationRow;
@@ -423,20 +424,22 @@ impl Txn<'_> {
         {
             return Ok(());
         }
-        self.driver.execute(
-            sql::merge_state::WRITE_LOCAL_FIELD,
-            vec![
-                text_value(&record.identity_key),
-                text_value(table_name),
-                text_value(json_str(value, "id")?.to_owned()),
-                text_value(field),
-                text_value(
-                    serde_json::to_string(json_value(value, "value")?)
-                        .map_err(|error| json_decode(&error.to_string()))?,
-                ),
-                Value::from_f64(0.0),
-            ],
-        )
+        let value_json = serde_json::to_string(json_value(value, "value")?)
+            .map_err(|error| json_decode(&error.to_string()))?;
+        let id = json_str(value, "id")?;
+        self.driver.keys(|keys| {
+            keys.local_field_write(
+                Place {
+                    identity: &record.identity_key,
+                    table: table_name,
+                    row: id,
+                    field,
+                },
+                &value_json,
+                0.0,
+            );
+            Ok(())
+        })
     }
 
     fn materialize_push_envelope(

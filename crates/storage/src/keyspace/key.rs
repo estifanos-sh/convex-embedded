@@ -173,6 +173,12 @@ impl<'a> Fields<'a> {
         String::from_utf8(self.bytes()?).map_err(|_| corrupt("a text key field"))
     }
 
+    /// The bytes not read yet.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        self.0
+    }
+
     /// Whether every field has been read.
     pub(crate) fn done(&self) -> bool {
         self.0.is_empty()

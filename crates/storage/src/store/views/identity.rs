@@ -104,11 +104,6 @@ impl Identity<'_> {
                 }
                 for sql in [
                     sql::bootstrap::CLEAR_ORIGIN,
-                    sql::merge_state::CLEAR_MANIFEST,
-                    sql::merge_state::CLEAR_CHANGE_VERSIONS,
-                    sql::merge_state::CLEAR_EFFECTS,
-                    sql::merge_state::CLEAR_CHECKPOINT,
-                    sql::merge_state::CLEAR_LOCAL_FIELDS,
                 ] {
                     txn.driver
                         .execute(sql, vec![text_value(txn.identity_key)])?;

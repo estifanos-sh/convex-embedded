@@ -1,42 +1,6 @@
 use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value, READ_CAP};
-use crate::row::Row;
-use crate::sql;
+use crate::keyspace::merge::Place;
 
-/// One effect row as `READ_EFFECTS` and `READ_EFFECT_BY_ID` select it.
-fn effect_record(
-    row: Row<'_>,
-    at: &FieldAt<'_>,
-    epoch: i64,
-) -> Result<crate::types::MergeEffectRecord, StorageError> {
-    let effect = crate::types::MergeEffectRecord {
-        effect_id: row.text(0)?,
-        actor_id: row.optional_text(1)?,
-        table: at.table.to_owned(),
-        row_id: at.row_id.to_owned(),
-        field: at.field.to_owned(),
-        kind: crate::types::MergeFieldKind::decode(&row.text(2)?)
-            .ok_or_else(|| json_decode("merge effect kind"))?,
-        epoch,
-        hash: row.text(3)?,
-        intent: row
-            .optional_text(4)?
-            .map(|intent| {
-                serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                    expected: "merge effect intent JSON",
-                    index: 4,
-                    got: error.to_string(),
-                })
-            })
-            .transpose()?,
-        status: crate::types::MergeEffectStatus::decode(&row.text(5)?)
-            .ok_or_else(|| json_decode("merge effect status"))?,
-        append_cursor: row.optional_text(6)?,
-        payload: row.blob(7)?.to_vec(),
-        created_time: row.int(8)?,
-    };
-    crate::types::MergeEffectRecord::decode(&effect)?;
-    Ok(effect)
-}
 
 impl Txn<'_> {
     pub(super) fn merge_effect_payload_read(
@@ -95,34 +59,9 @@ impl Txn<'_> {
         if effect.status == crate::types::MergeEffectStatus::Pending {
             self.merge_writer_state_persist(&effect.at(), effect.epoch, &effect.payload)?;
         }
-        let intent = effect
-            .intent
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.driver.execute(
-            sql::merge_state::WRITE_EFFECT,
-            vec![
-                text_value(self.identity_key),
-                text_value(&effect.table),
-                text_value(&effect.row_id),
-                text_value(&effect.field),
-                Value::from_i64(effect.epoch),
-                text_value(&effect.effect_id),
-                effect.actor_id.as_ref().map_or(Value::Null, text_value),
-                text_value(effect.kind.as_wire()),
-                text_value(&effect.hash),
-                intent.map_or(Value::Null, text_value),
-                text_value(effect.status.as_wire()),
-                effect
-                    .append_cursor
-                    .as_ref()
-                    .map_or(Value::Null, text_value),
-                Value::Blob(effect.payload.clone()),
-                Value::from_i64(effect.created_time),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.effect_insert(&identity, effect))
     }
 
     pub(super) fn merge_effect_copy(
@@ -168,18 +107,14 @@ impl Txn<'_> {
         epoch: i64,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        self.driver.run_row(
-            sql::merge_state::READ_EFFECT_BY_ID,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                Value::from_i64(epoch),
-                text_value(effect_id),
-            ],
-            |row| effect_record(row, at, epoch),
-        )
+        let identity = self.identity_key.read();
+        let effect = self
+            .driver
+            .keys(|keys| keys.effect_read(Place::new(&identity, at), epoch, effect_id))?;
+        if let Some(effect) = &effect {
+            crate::types::MergeEffectRecord::decode(effect)?;
+        }
+        Ok(effect)
     }
 
     /// The field's effects at `epoch` in append order, `limit` per page after `after`.
@@ -221,31 +156,23 @@ impl Txn<'_> {
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
-        let mut entries = Vec::with_capacity(limit.saturating_add(1));
-        self.driver.run_rows(
-            sql::merge_state::READ_EFFECTS,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                Value::from_i64(epoch),
-                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
-                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
-                text_value(after.map_or_else(String::new, |cursor| cursor.effect_id.clone())),
-                Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
-            ],
-            |row| {
-                let effect = effect_record(row, at, epoch)?;
-                if effect.kind != kind {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge effect repository kind does not match its manifest".to_owned(),
-                    ));
-                }
-                entries.push(effect);
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let mut entries = self.driver.keys(|keys| {
+            keys.effects_page(
+                Place::new(&identity, at),
+                epoch,
+                after.map(|cursor| (cursor.created_time, cursor.effect_id.as_str())),
+                limit.saturating_add(1),
+            )
+        })?;
+        for effect in &entries {
+            crate::types::MergeEffectRecord::decode(effect)?;
+            if effect.kind != kind {
+                return Err(StorageError::Unsatisfiable(
+                    "merge effect repository kind does not match its manifest".to_owned(),
+                ));
+            }
+        }
         let is_done = entries.len() <= limit;
         if !is_done {
             entries.pop();
@@ -285,17 +212,15 @@ impl Txn<'_> {
             ));
         }
         match existing.status {
-            crate::types::MergeEffectStatus::Pending => self.driver.execute(
-                sql::merge_state::ACCEPT_EFFECT,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(at.table),
-                    text_value(at.row_id),
-                    text_value(at.field),
-                    Value::from_i64(epoch),
-                    text_value(effect_id),
-                ],
-            ),
+            crate::types::MergeEffectStatus::Pending => self
+                .merge_effect_status_write(
+                    at,
+                    epoch,
+                    effect_id,
+                    crate::types::MergeEffectStatus::Accepted,
+                    None,
+                )
+                .map(|_| ()),
             crate::types::MergeEffectStatus::Accepted
             | crate::types::MergeEffectStatus::Applied => Ok(()),
             crate::types::MergeEffectStatus::Rejected => Err(StorageError::Unsatisfiable(
@@ -361,22 +286,12 @@ impl Txn<'_> {
                         | crate::types::MergeEffectStatus::Accepted
                 ) =>
             {
-                self.driver.execute(
-                    sql::merge_state::SETTLE_EFFECT,
-                    vec![
-                        text_value(
-                            crate::types::MergeEffectStatus::Applied
-                                .as_wire()
-                                .to_owned(),
-                        ),
-                        text_value(&incoming.cursor),
-                        text_value(self.identity_key),
-                        text_value(table),
-                        text_value(row_id),
-                        text_value(field),
-                        Value::from_i64(epoch),
-                        text_value(existing.effect_id),
-                    ],
+                self.merge_effect_status_write(
+                    &FieldAt::new(table, row_id, field),
+                    epoch,
+                    &existing.effect_id,
+                    crate::types::MergeEffectStatus::Applied,
+                    Some(&incoming.cursor),
                 )?;
             }
             Some(_) => {
@@ -386,5 +301,26 @@ impl Txn<'_> {
             }
         }
         Ok(applied)
+    }
+
+    /// Moves a pending or accepted effect to `status`; answers whether it moved.
+    pub(super) fn merge_effect_status_write(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        effect_id: &str,
+        status: crate::types::MergeEffectStatus,
+        cursor: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        use crate::types::MergeEffectStatus::{Accepted, Pending, Rejected};
+        let from: &[crate::types::MergeEffectStatus] = if matches!(status, Accepted | Rejected) {
+            &[Pending]
+        } else {
+            &[Pending, Accepted]
+        };
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.effect_settle(Place::new(&identity, at), epoch, effect_id, from, status, cursor)
+        })
     }
 }

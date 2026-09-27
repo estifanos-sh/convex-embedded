@@ -382,14 +382,25 @@ impl EmbeddedStore {
         self.driver.decoded()
     }
 
-    /// Runs `sql` in a read transaction, so a test can tamper with what the store holds.
-    pub fn sql_execute(&self, sql: &str) -> Result<(), StorageError> {
-        self.sql_execute_with(sql, Vec::new())
+    /// Rewrites every projection root's manifest version and layout, so a test can stale them.
+    pub fn projection_roots_rewrite(
+        &self,
+        rewrite: &dyn Fn(i64, &str) -> (i64, String),
+    ) -> Result<(), StorageError> {
+        self.read(|txn| txn.driver.keys(|keys| keys.projection_roots_rewrite(rewrite)))
     }
 
-    /// Runs `sql` with `params`, so a test can tamper with what the store holds.
-    pub fn sql_execute_with(&self, sql: &str, params: Vec<Value>) -> Result<(), StorageError> {
-        self.read(|txn| txn.driver.execute(sql, params))
+    /// Rewrites every projection page's bytes, so a test can corrupt them.
+    pub fn projection_pages_rewrite(
+        &self,
+        rewrite: &dyn Fn(&[u8]) -> Vec<u8>,
+    ) -> Result<(), StorageError> {
+        self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_rewrite(rewrite)))
+    }
+
+    /// How many projection pages the store holds.
+    pub fn projection_pages_count(&self) -> Result<usize, StorageError> {
+        self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_count()))
     }
 
     /// The first column of `sql`'s first row as an integer, read in a read transaction.

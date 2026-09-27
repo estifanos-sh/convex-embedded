@@ -1,3 +1,4 @@
+use crate::keyspace::merge::Place;
 use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
@@ -473,27 +474,29 @@ impl Txn<'_> {
         {
             return Ok(fields);
         }
-        for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(|id| text_value(*id)));
-            self.driver.run_rows(
-                &sql::merge_state::read_page_local_fields(chunk.len()),
-                params,
-                |row| {
-                    let local_id = row.text(0)?;
-                    let field = row.text(1)?;
-                    let value = serde_json::from_str(&row.text(2)?).map_err(|error| {
+        let identity = self.identity_key.read();
+        let mut sorted = local_ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        self.driver.keys(|keys| {
+            for local_id in sorted {
+                keys.local_fields(&identity, table, local_id, &mut |field, json| {
+                    let value = serde_json::from_str(json).map_err(|error| {
                         StorageError::Decode {
                             expected: "device field JSON",
                             index: 2,
                             got: error.to_string(),
                         }
                     })?;
-                    fields.entry(local_id).or_default().insert(field, value);
+                    fields
+                        .entry(local_id.to_owned())
+                        .or_default()
+                        .insert(field.to_owned(), value);
                     Ok(())
-                },
-            )?;
-        }
+                })?;
+            }
+            Ok(())
+        })?;
         Ok(fields)
     }
 
@@ -630,25 +633,18 @@ impl Txn<'_> {
             return Ok(serde_json::Map::new());
         }
         let mut fields = serde_json::Map::new();
-        self.driver.run_rows(
-            sql::merge_state::READ_LOCAL_FIELDS,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(id),
-            ],
-            |row| {
-                let field = row.text(0)?;
-                let value =
-                    serde_json::from_str(&row.text(1)?).map_err(|error| StorageError::Decode {
-                        expected: "device field JSON",
-                        index: 1,
-                        got: error.to_string(),
-                    })?;
-                fields.insert(field, value);
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.local_fields(&identity, table, id, &mut |field, json| {
+                let value = serde_json::from_str(json).map_err(|error| StorageError::Decode {
+                    expected: "device field JSON",
+                    index: 1,
+                    got: error.to_string(),
+                })?;
+                fields.insert(field.to_owned(), value);
                 Ok(())
-            },
-        )?;
+            })
+        })?;
         Ok(fields)
     }
 
@@ -746,31 +742,35 @@ impl Txn<'_> {
                     index: 0,
                     got: error.to_string(),
                 })?;
-            self.driver.execute(
-                sql::merge_state::WRITE_LOCAL_FIELD,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&write.table),
-                    text_value(&write.id),
-                    text_value(&write.field),
-                    text_value(value_json),
-                    Value::from_f64(logical_clock),
-                ],
-            )?;
+            let identity = self.identity_key.read();
+            self.driver.keys(|keys| {
+                keys.local_field_write(
+                    Place {
+                        identity: &identity,
+                        table: &write.table,
+                        row: &write.id,
+                        field: &write.field,
+                    },
+                    &value_json,
+                    logical_clock,
+                );
+                Ok(())
+            })?;
             if setup {
                 self.origin_local_field_write(&write.table, &write.id, &write.field, &write.value)?;
             }
         }
         for delete in &batch.local_field_deletes {
-            self.driver.execute(
-                sql::merge_state::DELETE_LOCAL_FIELD,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&delete.table),
-                    text_value(&delete.id),
-                    text_value(&delete.field),
-                ],
-            )?;
+            let identity = self.identity_key.read();
+            self.driver.keys(|keys| {
+                keys.local_field_delete(Place {
+                    identity: &identity,
+                    table: &delete.table,
+                    row: &delete.id,
+                    field: &delete.field,
+                });
+                Ok(())
+            })?;
             if setup {
                 self.origin_delete(
                     OriginKind::LocalField,
@@ -973,32 +973,29 @@ impl Txn<'_> {
         limit: usize,
     ) -> Result<crate::types::MergeManifestClear, StorageError> {
         let limit = limit.clamp(1, 256);
-        let start = after.cloned().unwrap_or(crate::types::MergeManifestCursor {
-            table: String::new(),
-            row_id: String::new(),
-            field: String::new(),
-        });
-        let mut keys = Vec::with_capacity(limit);
-        self.driver.run_rows(
-            sql::merge_state::READ_MANIFESTS_AFTER,
-            vec![
-                text_value(self.identity_key),
-                text_value(&start.table),
-                text_value(&start.table),
-                text_value(&start.row_id),
-                text_value(&start.row_id),
-                text_value(&start.field),
-                Value::from_i64(i64::try_from(limit).unwrap_or(256)),
-            ],
-            |row| {
-                keys.push(crate::types::MergeManifestCursor {
-                    table: row.text(0)?,
-                    row_id: row.text(1)?,
-                    field: row.text(2)?,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let keys: Vec<crate::types::MergeManifestCursor> = self
+            .driver
+            .keys(|keys| {
+                keys.manifests_after(
+                    &identity,
+                    after.map(|cursor| {
+                        (
+                            cursor.table.as_str(),
+                            cursor.row_id.as_str(),
+                            cursor.field.as_str(),
+                        )
+                    }),
+                    limit,
+                )
+            })?
+            .into_iter()
+            .map(|manifest| crate::types::MergeManifestCursor {
+                table: manifest.table,
+                row_id: manifest.row_id,
+                field: manifest.field,
+            })
+            .collect();
         let mut cleared = 0;
         for key in &keys {
             let at = FieldAt::new(&key.table, &key.row_id, &key.field);

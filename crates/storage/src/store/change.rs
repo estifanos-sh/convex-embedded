@@ -1,3 +1,4 @@
+use crate::keyspace::merge::{ChangeRecord, Place};
 use crate::cell::Value;
 use crate::sql;
 use sha2::{Digest, Sha256};
@@ -1017,17 +1018,11 @@ impl Txn<'_> {
             }
             let (after, _) = self.merge_repository_hydrate(manifest)?;
             self.merge_change_baseline_forget(at);
-            self.driver.execute(
-                sql::merge_state::WRITE_CHANGE_AFTER_IMAGE,
-                vec![
-                    Value::Blob(after.checkpoint_bytes()),
-                    text_value(self.identity_key),
-                    text_value(at.table),
-                    text_value(at.row_id),
-                    text_value(at.field),
-                    Value::from_i64(version),
-                ],
-            )?;
+            let identity = self.identity_key.read();
+            let image = after.checkpoint_bytes();
+            self.driver.keys(|keys| {
+                keys.change_after_image_write(Place::new(&identity, at), version, image)
+            })?;
             after
         };
         MergeChangeVersion::derive(
@@ -1084,31 +1079,23 @@ impl Txn<'_> {
         kind: crate::types::MergeFieldKind,
         change: &MergeChangeVersion,
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::merge_state::WRITE_CHANGE_VERSION,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                text_value(kind.as_wire()),
-                Value::from_i64(change.epoch),
-                Value::from_i64(change.version),
-                Value::Null,
-                Value::Blob(change.items_json.clone()),
-                Value::from_i64(i64::try_from(change.items.len()).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change item count exceeds storage".to_owned(),
-                    )
-                })?),
-                Value::from_i64(i64::try_from(change.encoded_item_bytes).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change byte count exceeds storage".to_owned(),
-                    )
-                })?),
-                Value::from_i64(i64::from(change.is_reset())),
-            ],
-        )?;
+        let record = ChangeRecord {
+            kind,
+            epoch: change.epoch,
+            version: change.version,
+            after_image: None,
+            items: change.items_json.clone(),
+            item_count: i64::try_from(change.items.len()).map_err(|_| {
+                StorageError::Unsatisfiable("merge change item count exceeds storage".to_owned())
+            })?,
+            item_bytes: i64::try_from(change.encoded_item_bytes).map_err(|_| {
+                StorageError::Unsatisfiable("merge change byte count exceeds storage".to_owned())
+            })?,
+            reset: change.is_reset(),
+        };
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.change_insert(Place::new(&identity, at), &record))?;
         // Trimming scans the retained window; a keystroke's version is small, so the window is
         // let run for a stride and cut back at once. A large version cuts it back immediately.
         if change.version % CHANGE_TRIM_STRIDE != 0 && change.encoded_item_bytes < CHANGE_TRIM_BYTES
@@ -1147,21 +1134,9 @@ impl Txn<'_> {
     }
 
     fn merge_change_baseline_scan(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
-        let mut active = false;
-        self.driver.run_rows(
-            sql::merge_state::READ_CHANGE_BASELINE,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-            ],
-            |_| {
-                active = true;
-                Ok(())
-            },
-        )?;
-        Ok(active)
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.change_baseline_has(Place::new(&identity, at)))
     }
 
     pub(super) fn merge_change_versions_read(
@@ -1170,59 +1145,24 @@ impl Txn<'_> {
         from_version: i64,
         limit: usize,
     ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
-        let mut versions = Vec::with_capacity(limit);
-        self.driver.run_rows(
-            sql::merge_state::READ_CHANGE_VERSIONS,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                Value::from_i64(from_version),
-                Value::from_i64(i64::try_from(limit).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change read limit exceeds storage".to_owned(),
-                    )
-                })?),
-            ],
-            |row| {
-                let item_count = usize::try_from(row.int(5)?).map_err(|_| {
-                    StorageError::Unsatisfiable("invalid merge change item count".to_owned())
-                })?;
-                let reset = row.int(6)?;
-                if reset != 0 && reset != 1 {
-                    return Err(StorageError::Unsatisfiable(
-                        "invalid merge change reset flag".to_owned(),
-                    ));
-                }
-                let after_image = match row.value(3) {
-                    Value::Null => None,
-                    Value::Blob(value) => Some(value.clone()),
-                    value => {
-                        return Err(StorageError::Decode {
-                            expected: "optional blob",
-                            index: 3,
-                            got: format!("{value:?}"),
-                        });
-                    }
-                };
-                versions.push(StoredMergeChangeVersion {
-                    kind: crate::types::MergeFieldKind::decode(&row.text(0)?).ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "invalid merge change container kind".to_owned(),
-                        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.changes_read(Place::new(&identity, at), from_version, limit))?
+            .into_iter()
+            .map(|change| {
+                Ok(StoredMergeChangeVersion {
+                    kind: change.kind,
+                    epoch: change.epoch,
+                    version: change.version,
+                    after_image: change.after_image,
+                    items_json: change.items,
+                    item_count: usize::try_from(change.item_count).map_err(|_| {
+                        StorageError::Unsatisfiable("invalid merge change item count".to_owned())
                     })?,
-                    epoch: row.int(1)?,
-                    version: row.int(2)?,
-                    after_image,
-                    items_json: row.blob(4)?.to_vec(),
-                    item_count,
-                    reset: reset == 1,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(versions)
+                    reset: change.reset,
+                })
+            })
+            .collect()
     }
 
     fn merge_change_versions_trim(
@@ -1234,40 +1174,34 @@ impl Txn<'_> {
             .saturating_sub(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX))
             .saturating_add(1)
             .max(0);
-        let mut retained = Vec::new();
-        self.driver.run_rows(
-            sql::merge_state::READ_CHANGE_RETENTION,
-            vec![
-                text_value(self.identity_key.read()),
-                text_value(at.table.to_owned()),
-                text_value(at.row_id.to_owned()),
-                text_value(at.field.to_owned()),
-                Value::from_i64(count_floor),
-                Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
-            ],
-            |row| {
-                let item_bytes = usize::try_from(row.int(1)?).map_err(|_| {
-                    StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
-                })?;
-                retained.push((row.int(0)?, item_bytes));
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let retained = self
+            .driver
+            .keys(|keys| {
+                keys.changes_retained(
+                    Place::new(&identity, at),
+                    count_floor,
+                    CHANGE_RETAINED_VERSION_LIMIT,
+                )
+            })?
+            .into_iter()
+            .map(|(version, item_bytes)| {
+                usize::try_from(item_bytes)
+                    .map(|item_bytes| (version, item_bytes))
+                    .map_err(|_| {
+                        StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if retained.is_empty() {
             return Ok(());
         }
         let floor = retained_floor(newest_version, &retained);
         self.merge_change_baseline_forget(at);
-        self.driver.execute(
-            sql::merge_state::DELETE_CHANGE_VERSIONS_BEFORE,
-            vec![
-                text_value(self.identity_key),
-                text_value(at.table),
-                text_value(at.row_id),
-                text_value(at.field),
-                Value::from_i64(floor),
-            ],
-        )
+        self.driver.keys(|keys| {
+            keys.changes_delete_before(Place::new(&identity, at), floor);
+            Ok(())
+        })
     }
 }
 

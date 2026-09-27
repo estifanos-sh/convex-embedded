@@ -53,16 +53,12 @@ impl Txn<'_> {
             if !descendants.contains(&group) {
                 continue;
             }
-            self.driver.execute(
-                sql::merge_state::REJECT_EFFECT,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(at.table),
-                    text_value(at.row_id),
-                    text_value(at.field),
-                    Value::from_i64(manifest.epoch),
-                    text_value(effect.effect_id),
-                ],
+            self.merge_effect_status_write(
+                at,
+                manifest.epoch,
+                &effect.effect_id,
+                crate::types::MergeEffectStatus::Rejected,
+                None,
             )?;
         }
         Ok(())

@@ -11,6 +11,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
+use crate::store::FieldAt;
 use crate::types::{
     MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
     MergeFieldKind, MergeFieldManifest,
@@ -23,6 +24,17 @@ pub(crate) struct Place<'a> {
     pub(crate) table: &'a str,
     pub(crate) row: &'a str,
     pub(crate) field: &'a str,
+}
+
+impl<'a> Place<'a> {
+    pub(crate) const fn new(identity: &'a str, at: &FieldAt<'a>) -> Self {
+        Self {
+            identity,
+            table: at.table,
+            row: at.row_id,
+            field: at.field,
+        }
+    }
 }
 
 /// A stored change version, as `store::change` reads it back.
@@ -463,6 +475,31 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Moves a held effect whose status is in `from` to `status`, replacing its append cursor
+    /// when `cursor` names one; answers whether it moved.
+    pub(crate) fn effect_settle(
+        &mut self,
+        place: Place<'_>,
+        epoch: i64,
+        effect_id: &str,
+        from: &[MergeEffectStatus],
+        status: MergeEffectStatus,
+        cursor: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let Some(mut effect) = self.effect_read(place, epoch, effect_id)? else {
+            return Ok(false);
+        };
+        if !from.contains(&effect.status) {
+            return Ok(false);
+        }
+        effect.status = status;
+        if let Some(cursor) = cursor {
+            effect.append_cursor = Some(cursor.to_owned());
+        }
+        self.effect_update(place.identity, &effect)?;
+        Ok(true)
+    }
+
     pub(crate) fn effect_read(
         &mut self,
         place: Place<'_>,
@@ -653,4 +690,3 @@ impl Keys<'_> {
     }
 }
 
-impl Fields<'_> {}

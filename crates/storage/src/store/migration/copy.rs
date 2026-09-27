@@ -365,36 +365,14 @@ impl Txn<'_> {
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::merge_state::READ_CHECKPOINTS_AFTER,
-            vec![
-                text_value(self.identity_key),
-                text_value(&cursor.table),
-                text_value(&cursor.table),
-                text_value(&cursor.row_id),
-                text_value(&cursor.row_id),
-                text_value(&cursor.field),
-                text_value(&cursor.field),
-                Value::from_i64(cursor.epoch),
-                Value::from_i64(256),
-            ],
-            |row| {
-                page.push(crate::types::MergeCheckpoint {
-                    table: row.text(0)?,
-                    row_id: row.text(1)?,
-                    field: row.text(2)?,
-                    epoch: row.int(3)?,
-                    kind: crate::types::MergeFieldKind::decode(&row.text(4)?)
-                        .ok_or_else(|| json_decode("merge checkpoint kind"))?,
-                    hash: row.text(5)?,
-                    through_cursor: row.optional_text(6)?,
-                    bytes: row.blob(7)?.to_vec(),
-                    created_time: row.int(8)?,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let page = self.driver.keys(|keys| {
+            keys.checkpoints_after(
+                &identity,
+                (&cursor.table, &cursor.row_id, &cursor.field, cursor.epoch),
+                256,
+            )
+        })?;
         for checkpoint in &page {
             crate::types::MergeCheckpoint::decode(checkpoint)?;
         }
@@ -405,46 +383,14 @@ impl Txn<'_> {
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::merge_state::READ_MANIFESTS_AFTER,
-            vec![
-                text_value(self.identity_key),
-                text_value(&cursor.table),
-                text_value(&cursor.table),
-                text_value(&cursor.row_id),
-                text_value(&cursor.row_id),
-                text_value(&cursor.field),
-                Value::from_i64(256),
-            ],
-            |row| {
-                let hash = row.optional_text(9)?;
-                let through_cursor = row.optional_text(10)?;
-                let checkpoint = match (hash, through_cursor) {
-                    (Some(hash), through_cursor) => Some(crate::types::MergeCheckpointRef {
-                        hash,
-                        through_cursor,
-                    }),
-                    (None, None) => None,
-                    (None, Some(_)) => return Err(json_decode("merge manifest checkpoint hash")),
-                };
-                page.push(crate::types::MergeFieldManifest {
-                    table: row.text(0)?,
-                    row_id: row.text(1)?,
-                    field: row.text(2)?,
-                    kind: crate::types::MergeFieldKind::decode(&row.text(3)?)
-                        .ok_or_else(|| json_decode("merge manifest kind"))?,
-                    epoch: row.int(4)?,
-                    version: row.int(5)?,
-                    frontier: row.blob(6)?.to_vec(),
-                    accepted_frontier: row.blob(7)?.to_vec(),
-                    accepted_cursor: row.optional_text(8)?,
-                    checkpoint,
-                    held: row.int(11)? != 0,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let page = self.driver.keys(|keys| {
+            keys.manifests_after(
+                &identity,
+                Some((&cursor.table, &cursor.row_id, &cursor.field)),
+                256,
+            )
+        })?;
         for manifest in &page {
             crate::types::MergeFieldManifest::decode(manifest)?;
         }
@@ -455,52 +401,20 @@ impl Txn<'_> {
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::merge_state::READ_EFFECTS_AFTER_GLOBAL,
-            vec![
-                text_value(self.identity_key),
-                text_value(&cursor.table),
-                text_value(&cursor.table),
-                text_value(&cursor.row_id),
-                text_value(&cursor.row_id),
-                text_value(&cursor.field),
-                text_value(&cursor.field),
-                Value::from_i64(cursor.epoch),
-                Value::from_i64(cursor.epoch),
-                text_value(&cursor.effect_id),
-                Value::from_i64(256),
-            ],
-            |row| {
-                page.push(crate::types::MergeEffectRecord {
-                    table: row.text(0)?,
-                    row_id: row.text(1)?,
-                    field: row.text(2)?,
-                    epoch: row.int(3)?,
-                    effect_id: row.text(4)?,
-                    actor_id: row.optional_text(5)?,
-                    kind: crate::types::MergeFieldKind::decode(&row.text(6)?)
-                        .ok_or_else(|| json_decode("merge effect kind"))?,
-                    hash: row.text(7)?,
-                    intent: row
-                        .optional_text(8)?
-                        .map(|intent| {
-                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                                expected: "merge effect intent JSON",
-                                index: 8,
-                                got: error.to_string(),
-                            })
-                        })
-                        .transpose()?,
-                    status: crate::types::MergeEffectStatus::decode(&row.text(9)?)
-                        .ok_or_else(|| json_decode("merge effect status"))?,
-                    append_cursor: row.optional_text(10)?,
-                    payload: row.blob(11)?.to_vec(),
-                    created_time: row.int(12)?,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let page = self.driver.keys(|keys| {
+            keys.effects_after(
+                &identity,
+                (
+                    &cursor.table,
+                    &cursor.row_id,
+                    &cursor.field,
+                    cursor.epoch,
+                    &cursor.effect_id,
+                ),
+                256,
+            )
+        })?;
         for effect in &page {
             crate::types::MergeEffectRecord::decode(effect)?;
         }
@@ -593,31 +507,23 @@ impl Txn<'_> {
         &self,
         after: &LocalFieldCursor,
     ) -> Result<Vec<LocalFieldCursor>, StorageError> {
-        let mut page = Vec::with_capacity(LOCAL_FIELD_PAGE);
-        self.driver.run_rows(
-            sql::merge_state::READ_LOCAL_FIELDS_AFTER,
-            vec![
-                text_value(&after.identity_key),
-                text_value(&after.identity_key),
-                text_value(&after.table),
-                text_value(&after.table),
-                text_value(&after.id),
-                text_value(&after.id),
-                text_value(&after.field),
-                Value::from_i64(sql::page_limit(LOCAL_FIELD_PAGE)?),
-            ],
-            |row| {
-                page.push(LocalFieldCursor {
-                    identity_key: row.text(0)?,
-                    table: row.text(1)?,
-                    id: row.text(2)?,
-                    field: row.text(3)?,
-                    value: row.text(4)?,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(page)
+        Ok(self
+            .driver
+            .keys(|keys| {
+                keys.local_fields_after(
+                    (&after.identity_key, &after.table, &after.id, &after.field),
+                    LOCAL_FIELD_PAGE,
+                )
+            })?
+            .into_iter()
+            .map(|field| LocalFieldCursor {
+                identity_key: field.identity,
+                table: field.table,
+                id: field.id,
+                field: field.field,
+                value: field.value,
+            })
+            .collect())
     }
 
     fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {

@@ -10,9 +10,9 @@
 
 use std::collections::HashMap;
 
-use super::{text_value, StorageError, Txn, Value};
+use super::{StorageError, Txn};
 use crate::field::{Located, MergeField, PageStore, TextRoot};
-use crate::sql;
+use crate::keyspace::merge::Place;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
 /// Which text of a field a projection serves.
@@ -70,13 +70,13 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
         }
     }
 
-    fn key(&self) -> Vec<Value> {
-        vec![
-            text_value(self.txn.identity_key),
-            text_value(&self.manifest.table),
-            text_value(&self.manifest.row_id),
-            text_value(&self.scope),
-        ]
+    fn place<'k>(&'k self, identity: &'k str) -> Place<'k> {
+        Place {
+            identity,
+            table: &self.manifest.table,
+            row: &self.manifest.row_id,
+            field: &self.scope,
+        }
     }
 }
 
@@ -87,14 +87,11 @@ impl PageStore for StoredPages<'_, '_> {
         }
         #[cfg(feature = "testkit")]
         PAGE_READS.with(|reads| reads.set(reads.get() + 1));
-        let mut params = self.key();
-        params.push(Value::Blob(digest.to_vec()));
+        let identity = self.txn.identity_key.read();
         let page = self
             .txn
             .driver
-            .run_row(sql::merge_state::READ_PROJECTION_PAGE, params, |row| {
-                Ok(row.blob(0)?.to_vec())
-            })
+            .keys(|keys| keys.projection_page_read(self.place(&identity), digest))
             .ok()
             .flatten();
         #[cfg(feature = "testkit")]
@@ -103,19 +100,15 @@ impl PageStore for StoredPages<'_, '_> {
     }
 
     fn locate(&self, insert: &str, offset: u16) -> Option<(String, usize)> {
-        let mut params = self.key();
-        params.push(text_value(insert));
-        params.push(Value::from_i64(i64::from(offset)));
+        let identity = self.txn.identity_key.read();
         self.txn
             .driver
-            .run_row(sql::merge_state::READ_PROJECTION_INDEX, params, |row| {
-                Ok((
-                    row.text(0)?,
-                    usize::try_from(row.int(1)?).unwrap_or(usize::MAX),
-                ))
+            .keys(|keys| {
+                keys.projection_index_locate(self.place(&identity), insert, i64::from(offset))
             })
             .ok()
             .flatten()
+            .map(|(label, leaf)| (label, usize::try_from(leaf).unwrap_or(usize::MAX)))
     }
 }
 
@@ -150,17 +143,18 @@ impl Txn<'_> {
         manifest: &MergeFieldManifest,
         text: Projected,
     ) -> Result<Option<StoredRoot>, StorageError> {
-        self.driver.run_row(
-            sql::merge_state::READ_PROJECTION_ROOT,
-            vec![
-                text_value(self.identity_key),
-                text_value(&manifest.table),
-                text_value(&manifest.row_id),
-                text_value(&manifest.field),
-                text_value(text.key()),
-            ],
-            |row| Ok((row.int(0)?, row.int(1)?, row.text(2)?, row.text(3)?)),
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.projection_root_read(
+                Place {
+                    identity: &identity,
+                    table: &manifest.table,
+                    row: &manifest.row_id,
+                    field: &manifest.field,
+                },
+                &text.key(),
+            )
+        })
     }
 
     /// The projection root of `manifest`'s text `text` at exactly its epoch, version and the
@@ -291,33 +285,26 @@ impl Txn<'_> {
             .unwrap_or_default();
         self.merge_projection_release(&store, released)?;
         self.merge_projection_index(&store, &located, full)?;
-        for (digest, bytes) in pages {
-            let mut params = store.key();
-            params.push(Value::Blob(digest.to_vec()));
-            params.push(Value::Blob(bytes));
-            self.driver
-                .execute(sql::merge_state::WRITE_PROJECTION_PAGE, params)?;
-        }
-        self.driver.execute(
-            sql::merge_state::WRITE_PROJECTION_ROOT,
-            vec![
-                text_value(self.identity_key),
-                text_value(&manifest.table),
-                text_value(&manifest.row_id),
-                text_value(&manifest.field),
-                text_value(text.key()),
-                Value::from_i64(manifest.epoch),
-                Value::from_i64(manifest.version),
-                text_value(layout()),
-                manifest
-                    .accepted_cursor
-                    .as_deref()
-                    .map_or(Value::Null, text_value),
-                text_value(&serde_json::to_string(&root).map_err(|error| {
-                    StorageError::Unsatisfiable(format!("projection root encoding: {error}"))
-                })?),
-            ],
-        )?;
+        let root = serde_json::to_string(&root).map_err(|error| {
+            StorageError::Unsatisfiable(format!("projection root encoding: {error}"))
+        })?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            for (digest, bytes) in pages {
+                keys.projection_page_write(store.place(&identity), &digest, bytes);
+            }
+            keys.projection_root_write(
+                Place {
+                    identity: &identity,
+                    table: &manifest.table,
+                    row: &manifest.row_id,
+                    field: &manifest.field,
+                },
+                &text.key(),
+                (manifest.epoch, manifest.version, layout(), &root),
+            );
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -327,13 +314,13 @@ impl Txn<'_> {
         store: &StoredPages<'_, '_>,
         released: Vec<[u8; 32]>,
     ) -> Result<(), StorageError> {
-        for digest in released {
-            let mut params = store.key();
-            params.push(Value::Blob(digest.to_vec()));
-            self.driver
-                .execute(sql::merge_state::DELETE_PROJECTION_PAGE, params)?;
-        }
-        Ok(())
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            for digest in released {
+                keys.projection_page_delete(store.place(&identity), &digest);
+            }
+            Ok(())
+        })
     }
 
     /// The insertion index follows the chunks: a full build replaces all of it, an update the
@@ -344,26 +331,26 @@ impl Txn<'_> {
         located: &Located,
         full: bool,
     ) -> Result<(), StorageError> {
-        if full {
-            self.driver
-                .execute(sql::merge_state::DELETE_PROJECTION_INDEX_FIELD, store.key())?;
-        } else {
-            for label in located.rebuilt.iter().chain(&located.dropped) {
-                let mut params = store.key();
-                params.push(text_value(label));
-                self.driver
-                    .execute(sql::merge_state::DELETE_PROJECTION_INDEX_LABEL, params)?;
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            let place = store.place(&identity);
+            if full {
+                keys.projection_index_clear(place);
+            } else {
+                for label in located.rebuilt.iter().chain(&located.dropped) {
+                    keys.projection_index_label_delete(place, label)?;
+                }
             }
-        }
-        for (label, insert, start, leaf) in &located.starts {
-            let mut params = store.key();
-            params.push(text_value(insert));
-            params.push(Value::from_i64(i64::from(*start)));
-            params.push(text_value(label));
-            params.push(Value::from_i64(i64::try_from(*leaf).unwrap_or(i64::MAX)));
-            self.driver
-                .execute(sql::merge_state::WRITE_PROJECTION_INDEX, params)?;
-        }
-        Ok(())
+            for (label, insert, start, leaf) in &located.starts {
+                keys.projection_index_write(
+                    place,
+                    insert,
+                    i64::from(*start),
+                    label,
+                    i64::try_from(*leaf).unwrap_or(i64::MAX),
+                );
+            }
+            Ok(())
+        })
     }
 }
