@@ -169,8 +169,7 @@ fn read(store: &EmbeddedStore, method: &str, args: &Value) -> Value {
         .merge()
         .materialized()
         .read(&FieldAt::new("issues", "row-1", "body"), request)
-        .expect("read")
-        .expect("field state");
+        .expect("read");
     serde_json::from_str(&answer.into_json()).expect("json")
 }
 

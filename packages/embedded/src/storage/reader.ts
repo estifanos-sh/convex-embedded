@@ -1,5 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
+import { storageError } from "../lib/error";
 import { commitTsPlaceholder } from "../runtime/value";
 import { Tag } from "./tag";
 
@@ -23,7 +24,7 @@ export class Reader {
   /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
   static reply<T>(bytes: Uint8Array, read: (input: Reader) => T): T {
     const input = new Reader(bytes);
-    if (input.tag(2) === 1) throw new Error(input.str());
+    if (input.tag(2) === 1) throw storageError(input.str());
     const value = read(input);
     input.finish();
     return value;

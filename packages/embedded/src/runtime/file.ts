@@ -1,3 +1,4 @@
+import { EmbeddedUnsupportedError } from "../lib/error";
 import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
@@ -25,7 +26,9 @@ export class FileReader {
 
   async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
     if (!this.service.file) {
-      throw new Error("Convex embedded runtime storage backend does not support file metadata.");
+      throw new EmbeddedUnsupportedError(
+        "Convex embedded runtime storage backend does not support file metadata.",
+      );
     }
     const metadata = await this.service.file.read(storageId);
     return metadata === undefined ? null : fileMetadata(metadata);
@@ -43,7 +46,7 @@ export class FileReader {
   }
 
   protected async blob(storageId: string): Promise<Blob | null> {
-    if (!this.service.blob) throw new Error(NO_FILES);
+    if (!this.service.blob) throw new EmbeddedUnsupportedError(NO_FILES);
     const bytes = await this.service.blob.read(storageId);
     if (!bytes) return null;
     const metadata = this.service.file ? await this.service.file.read(storageId) : undefined;
@@ -51,7 +54,7 @@ export class FileReader {
   }
 
   protected async write(blob: Blob, source?: string): Promise<string> {
-    if (!this.service.file) throw new Error(NO_FILES);
+    if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const storageId = localStorageId();
     const now = Math.trunc(getTimerTime());
@@ -87,12 +90,12 @@ export class FileWriter extends FileReader {
   }
 
   async delete(storageId: string): Promise<void> {
-    if (!this.service.file) throw new Error(NO_FILES);
+    if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     if ((await this.service.file.read(storageId)) === undefined) {
       throw new Error(`File ${storageId} not found`);
     }
     const apply = async (): Promise<void> => {
-      if (!this.service.file) throw new Error(NO_FILES);
+      if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
       const url = this.core.objects.get(storageId);
       if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
       this.core.objects.delete(storageId);

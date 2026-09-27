@@ -1,3 +1,4 @@
+import { EmbeddedUnsupportedError } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import type { Core } from "./core";
 import { Reader } from "./database";
@@ -66,7 +67,7 @@ export class Queries {
           }),
         get storage(): FileReader {
           if (fn.placement === "local") {
-            throw new Error("Local functions cannot access file storage.");
+            throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
           }
           return (storage ??= new FileReader(core));
         },

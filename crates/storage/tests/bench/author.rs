@@ -190,8 +190,7 @@ fn text_page(store: &EmbeddedStore, text: &Value, cursor: Option<&str>) -> Value
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     serde_json::from_str(&result.into_json()).expect("json")
 }
 

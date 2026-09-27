@@ -6,6 +6,9 @@
 //! or the failure's message. Every transport carries these bytes unchanged: the Node and Bun
 //! addons, the browser's WASM exports, and the mobile bridge.
 
+// A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod call;
 mod remote;
 #[cfg(not(target_arch = "wasm32"))]

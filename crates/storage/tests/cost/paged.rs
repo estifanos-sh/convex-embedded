@@ -192,8 +192,7 @@ fn text_bytes(store: &EmbeddedStore, text: &Value) -> usize {
                 )
                 .expect("request"),
             )
-            .expect("read")
-            .expect("field");
+            .expect("read");
         let page: Value = serde_json::from_str(&result.into_json()).expect("json");
         for run in page["page"].as_array().expect("runs") {
             let run = run["text"].as_str().expect("text");

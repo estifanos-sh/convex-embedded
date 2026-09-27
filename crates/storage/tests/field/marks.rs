@@ -187,8 +187,7 @@ fn basis(store: &EmbeddedStore, text: &Value, insert: &Value, offset: u16) -> St
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     let page: Value = serde_json::from_str(&result.into_json()).expect("json");
     page["basis"].as_str().expect("basis").to_owned()
 }

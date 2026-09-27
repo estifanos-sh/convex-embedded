@@ -240,8 +240,7 @@ async function device(
       })
       .then(
         () => "admitted",
-        (error: unknown) =>
-          code(error) ?? /refused (\w+)$/.exec(String(error))?.[1] ?? `untyped: ${String(error)}`,
+        (error: unknown) => code(error) ?? `untyped: ${String(error)}`,
       );
   } finally {
     await store.close();

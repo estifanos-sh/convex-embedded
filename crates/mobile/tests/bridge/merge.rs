@@ -1,5 +1,5 @@
 use binding::{
-    FieldRef, Manifest, MergeFieldDef, Placement, ReadAnswer, StoreCall, TableDef, Writer,
+    Failure, FieldRef, Manifest, MergeFieldDef, Placement, ReadAnswer, StoreCall, TableDef, Writer,
 };
 
 use crate::support::{schema, Store};
@@ -94,7 +94,7 @@ fn a_manifest_read_returns_its_frontiers_as_bytes_and_refuses_trailing_arguments
 }
 
 #[test]
-fn a_materialized_read_answers_an_absent_key_and_refuses_a_malformed_request() {
+fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_request_refuses() {
     let store = Store::open(&storage::testkit::Scratch::path(
         "mobile-merge-materialized-read.db",
     ));
@@ -119,21 +119,25 @@ fn a_materialized_read_answers_an_absent_key_and_refuses_a_malformed_request() {
             ),
         })
         .expect("setup");
-    let answers = store
-        .call(
-            &StoreCall::MergeFieldReadBatch {
-                field: body(),
-                requests: vec![serde_json::json!({
-                    "address": { "kind": "map", "ref": null },
-                    "method": "get",
-                    "args": { "key": "missing" },
-                })
-                .to_string()],
-            },
-            &mut |input| input.list(&mut ReadAnswer::decode),
-        )
-        .expect("merge.fieldReadBatch");
-    assert_eq!(answers, [ReadAnswer::Value { value: None }]);
+    let unheld = store.call(
+        &StoreCall::MergeFieldReadBatch {
+            field: body(),
+            requests: vec![serde_json::json!({
+                "address": { "kind": "map", "ref": null },
+                "method": "get",
+                "args": { "key": "missing" },
+            })
+            .to_string()],
+        },
+        &mut |input| input.list(&mut ReadAnswer::decode),
+    );
+    assert_eq!(
+        unheld,
+        Err(Failure(
+            "[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused targetNotLive"
+                .to_owned()
+        ))
+    );
 
     let malformed = store.call(
         &StoreCall::MergeFieldReadBatch {

@@ -1,0 +1,11 @@
+id: no-untyped-error
+valid:
+  - throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
+  - throw inadmissible("targetNotLive");
+  - 'throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });'
+  - throw storageError(message);
+invalid:
+  - throw new Error("Authorized merge field has no materialized state");
+  - return Promise.reject(new Error("`delayMs` must be a number"));
+  - throw new TypeError("expected a string");
+  - const error = new Error("The store answered a read batch with the wrong shape");

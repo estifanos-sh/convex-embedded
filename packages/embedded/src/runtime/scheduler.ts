@@ -77,7 +77,7 @@ export class Scheduler {
 
   async cancel(jobId: string): Promise<void> {
     const schedule = this.host.store.schedule;
-    if (!schedule) throw new Error(NO_SCHEDULER);
+    if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const apply = async () => {
       const job = await schedule.cancel(jobId, this.host.now());
       if (job) jobSpan(this.host.trace);
@@ -96,7 +96,7 @@ export class Scheduler {
     const { host, calls } = this;
     const { pending, pendingRows, scheduled } = this.options;
     const schedule = host.store.schedule;
-    if (!schedule) throw new Error(NO_SCHEDULER);
+    if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const now = host.now();
     const kind = await calls.kind(ref);
     if (kind === "action" && !host.remoteEnabled) {

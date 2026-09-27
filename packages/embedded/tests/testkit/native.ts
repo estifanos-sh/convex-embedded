@@ -18,7 +18,7 @@ type FieldDrawn = Partial<Omit<NativeMerge, "manifestRead">> & {
   manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
   fenceWrite?: NativeWal["fenceWrite"];
   /** One read answered at a time; the batch the port sends is answered request by request. */
-  fieldRead?: (at: FieldRef, requestJson: string) => Promise<string | null>;
+  fieldRead?: (at: FieldRef, requestJson: string) => Promise<string>;
 };
 
 let cached: ArtifactModule | undefined;
@@ -102,7 +102,7 @@ export function surface(partial: FieldDrawn): MergeFieldPort {
       Promise.all(
         requests.map(async (request) => {
           try {
-            return { kind: "value" as const, value: (await fieldRead(at, request)) ?? undefined };
+            return { kind: "value" as const, value: await fieldRead(at, request) };
           } catch (error) {
             return {
               kind: "error" as const,

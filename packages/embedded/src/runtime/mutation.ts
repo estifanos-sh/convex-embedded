@@ -1,6 +1,6 @@
 import { Value } from "./value";
 import { Failure } from "./failure";
-import { MutationRejectedError, storageError } from "../lib/error";
+import { EmbeddedUnsupportedError, MutationRejectedError, storageError } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -299,13 +299,13 @@ export class Mutations {
                   }),
             get scheduler(): Scheduler {
               if (fn.placement === "local") {
-                throw new Error("Local functions cannot schedule functions.");
+                throw new EmbeddedUnsupportedError("Local functions cannot schedule functions.");
               }
               return scheduler();
             },
             get storage(): FileWriter {
               if (fn.placement === "local") {
-                throw new Error("Local functions cannot access file storage.");
+                throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
               }
               return (storageService ??= new FileWriter(
                 core,

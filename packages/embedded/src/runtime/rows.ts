@@ -1,3 +1,4 @@
+import { EmbeddedUnsupportedError } from "../lib/error";
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
@@ -70,7 +71,9 @@ export class Rows {
     return core.queue(async () => {
       const service = fullStore(core.store);
       if (!service.clear) {
-        throw new Error("Convex embedded runtime storage backend does not support clearing data.");
+        throw new EmbeddedUnsupportedError(
+          "Convex embedded runtime storage backend does not support clearing data.",
+        );
       }
       const clear = service.clear.bind(service);
       const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];

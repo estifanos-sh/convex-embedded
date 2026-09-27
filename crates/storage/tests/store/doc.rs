@@ -927,8 +927,7 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         .merge()
         .materialized()
         .read(&FieldAt::new("notes", "n1", "body"), request)
-        .unwrap()
-        .is_some());
+        .is_ok());
     let manifest = store
         .merge()
         .manifest()
@@ -997,7 +996,7 @@ fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
     assert_eq!(serde_json::to_string(&value).unwrap(), "1758400000000.5159");
 }
 
-fn body_title(store: &EmbeddedStore) -> Result<Option<serde_json::Value>, StorageError> {
+fn body_title(store: &EmbeddedStore) -> Result<serde_json::Value, StorageError> {
     let request = MergeMaterializedReadRequest::from_json(
         r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
     )?;
@@ -1005,7 +1004,7 @@ fn body_title(store: &EmbeddedStore) -> Result<Option<serde_json::Value>, Storag
         .merge()
         .materialized()
         .read(&FieldAt::new("notes", "n1", "body"), request)
-        .map(|read| read.map(|result| serde_json::from_str(&result.into_json()).unwrap()))
+        .map(|result| serde_json::from_str(&result.into_json()).unwrap())
 }
 
 fn note_insert(store: &EmbeddedStore, mutation_id: &str) {
@@ -1109,7 +1108,7 @@ fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
         .unwrap();
     note_insert(&store, "create-n1");
 
-    assert_eq!(body_title(&store).unwrap(), Some(serde_json::Value::Null));
+    assert_eq!(body_title(&store).unwrap(), serde_json::Value::Null);
     assert!(store
         .merge()
         .change()
@@ -1146,10 +1145,7 @@ fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value(
     hosted_note(&reader);
     body_merge(&reader, update);
 
-    assert_eq!(
-        body_title(&reader).unwrap().expect("held")["value"]["value"],
-        "shipped"
-    );
+    assert_eq!(body_title(&reader).unwrap()["value"]["value"], "shipped");
 }
 
 #[test]
@@ -1191,7 +1187,7 @@ fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
         })
         .unwrap();
 
-    assert_eq!(body_title(&store).unwrap(), Some(serde_json::Value::Null));
+    assert_eq!(body_title(&store).unwrap(), serde_json::Value::Null);
     assert!(store
         .merge()
         .change()
@@ -1517,4 +1513,71 @@ fn a_rolled_back_first_write_assigns_no_ordinal() {
     store.setup(&schema).unwrap();
     assert_eq!(ids(&store, "a"), vec!["a1"]);
     assert_eq!(ids(&store, "b"), vec!["b1"]);
+}
+
+fn target_not_live(read: &Result<serde_json::Value, StorageError>) -> bool {
+    matches!(
+        read,
+        Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive))
+    )
+}
+
+#[test]
+fn a_field_of_a_row_this_store_never_held_reads_as_target_not_live() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_merge_unheld_read.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store
+        .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
+        .unwrap();
+
+    assert!(target_not_live(&body_title(&store)));
+}
+
+#[test]
+fn a_field_of_a_deleted_row_reads_as_target_not_live_though_its_history_is_kept() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_merge_deleted_read.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    hosted_note(&store);
+    let update = store
+        .merge()
+        .author()
+        .execute(body_request(), body_title_plan("shipped"))
+        .unwrap()
+        .update;
+    body_merge(&store, update);
+    assert_eq!(body_title(&store).unwrap()["value"]["value"], "shipped");
+
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                deletes: vec![DeleteIn {
+                    table: "notes".into(),
+                    id: "n1".into(),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+
+    assert!(target_not_live(&body_title(&store)));
+    assert!(store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
+        .unwrap()
+        .is_some());
 }

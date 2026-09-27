@@ -2884,7 +2884,7 @@ impl Materialization {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReadAnswer {
-    Value { value: Option<String> },
+    Value { value: String },
     Error { error: String },
 }
 
@@ -2893,9 +2893,7 @@ impl ReadAnswer {
         match self {
             Self::Value { value } => {
                 out.u64(0);
-                out.option(value.as_ref(), &mut |out, v0| {
-                    out.str(v0);
-                });
+                out.str(value);
             }
             Self::Error { error } => {
                 out.u64(1);
@@ -2907,7 +2905,7 @@ impl ReadAnswer {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Value {
-                value: input.option(&mut |input| input.str())?,
+                value: input.str()?,
             },
             _ => Self::Error {
                 error: input.str()?,
@@ -2919,9 +2917,7 @@ impl ReadAnswer {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         match tc.draw(gs::integers::<u64>().max_value(1)) {
             0 => Self::Value {
-                value: tc
-                    .draw(gs::booleans())
-                    .then(|| tc.draw(gs::text().max_size(12))),
+                value: tc.draw(gs::text().max_size(12)),
             },
             _ => Self::Error {
                 error: tc.draw(gs::text().max_size(12)),

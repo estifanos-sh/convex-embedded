@@ -24,6 +24,9 @@ import { nextUpdate, temporaryPath } from "../testkit/runtime";
 import { branded } from "../testkit/id";
 import { at, text } from "../testkit/value";
 
+const unsupported = (error: unknown): error is EmbeddedError =>
+  error instanceof EmbeddedError && error.code === "EMBEDDED_UNSUPPORTED";
+
 const schema: StoreSchema = {
   hash: "0".repeat(64),
   tables: [
@@ -64,7 +67,10 @@ test("device writer merges and stages local fields without touching the wire row
   expect(batch.localFieldDeletes).toEqual([]);
   await expect(
     writer.patch("documents", branded("documents", id), { title: "forbidden" }),
-  ).rejects.toThrow(/cannot write replicated field documents\.title/);
+  ).rejects.toSatisfy(
+    (error) =>
+      unsupported(error) && /cannot write replicated field documents\.title/.test(error.message),
+  );
   await expect(
     writer.patch("documents", branded("documents", id), { expanded: "not boolean" }),
   ).rejects.toThrow(/documents\.expanded/);
@@ -270,12 +276,8 @@ describe("device-only function modules", () => {
     };
     const runner = await localRunner({ "local/sync/files": () => Promise.resolve(module) });
 
-    await expect(runner.query(module.read, {})).rejects.toThrow(
-      "Local functions cannot access file storage.",
-    );
-    await expect(runner.mutation(module.write, {})).rejects.toThrow(
-      "Local functions cannot access file storage.",
-    );
+    await expect(runner.query(module.read, {})).rejects.toSatisfy(unsupported);
+    await expect(runner.mutation(module.write, {})).rejects.toSatisfy(unsupported);
   });
 
   test("reports the kind a registration actually has", async () => {

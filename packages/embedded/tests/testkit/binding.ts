@@ -946,9 +946,8 @@ export function drawMaterialization(tc: TestCase): Materialization {
 export function drawReadAnswer(tc: TestCase): ReadAnswer {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
     case 0: {
-      const $value = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-      const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value" };
-      if ($value !== undefined) result.value = $value;
+      const $value = tc.draw(TEXT);
+      const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value", value: $value };
       return result;
     }
     default: {

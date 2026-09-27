@@ -162,8 +162,7 @@ fn read(store: &EmbeddedStore, list: &Value, method: &str, args: &Value) -> Valu
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     serde_json::from_str(&result.into_json()).expect("json")
 }
 

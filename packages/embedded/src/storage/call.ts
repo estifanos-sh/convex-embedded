@@ -347,7 +347,7 @@ export interface Materialization {
   bytes: Uint8Array;
   hash: string;
 }
-export type ReadAnswer = { kind: "value"; value?: string } | { kind: "error"; error: string };
+export type ReadAnswer = { kind: "value"; value: string } | { kind: "error"; error: string };
 export interface Token {
   bytes: Uint8Array;
   key: string;
@@ -2208,11 +2208,7 @@ function writeReadAnswer(out: Writer, value: ReadAnswer): void {
   switch (value.kind) {
     case "value":
       out.u32(0);
-      if (value.value === undefined || value.value === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.str(value.value);
-      }
+      out.str(value.value);
       return;
     case "error":
       out.u32(1);
@@ -2223,9 +2219,8 @@ function writeReadAnswer(out: Writer, value: ReadAnswer): void {
 function readReadAnswer(input: Reader): ReadAnswer {
   switch (input.tag(2)) {
     case 0: {
-      const $value = input.bool() ? input.str() : undefined;
-      const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value" };
-      if ($value !== undefined) result.value = $value;
+      const $value = input.str();
+      const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value", value: $value };
       return result;
     }
     default: {

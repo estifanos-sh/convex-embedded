@@ -113,8 +113,7 @@ fn page(store: &EmbeddedStore, cursor: Option<&str>) -> Json {
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     serde_json::from_str(&result.into_json()).expect("json")
 }
 
@@ -411,8 +410,7 @@ fn get(store: &EmbeddedStore, id: &Json) -> Json {
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     serde_json::from_str(&result.into_json()).expect("json")
 }
 

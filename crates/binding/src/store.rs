@@ -1262,7 +1262,7 @@ impl Handler for EmbeddedStore {
             .into_iter()
             .map(|answer| match answer {
                 Ok(value) => ReadAnswer::Value {
-                    value: value.map(storage::MergeMaterializedReadResult::into_json),
+                    value: value.into_json(),
                 },
                 Err(error) => ReadAnswer::Error {
                     error: Failure::from(error).0,

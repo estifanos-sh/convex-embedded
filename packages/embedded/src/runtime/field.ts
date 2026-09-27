@@ -1,4 +1,9 @@
-import { reportListenerError } from "../lib/error";
+import {
+  EmbeddedClosedError,
+  EmbeddedError,
+  reportListenerError,
+  storageError,
+} from "../lib/error";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import type {
@@ -329,7 +334,10 @@ export class Field<
       });
       manifest = await port.manifest.read(at);
       if (refusal !== undefined && manifest !== undefined && !manifest.held) {
-        throw new Error(`Authorized merge field's history was refused by this device: ${refusal}`);
+        throw new EmbeddedError(
+          "EMBEDDED_REPLICATION",
+          `Authorized merge field's history was refused by this device: ${refusal}`,
+        );
       }
     }
     const field = new Field<S, K, RootSetMember>(port, address, apply, manifest, signals);
@@ -558,8 +566,7 @@ export class Field<
   ): Promise<wire.Result<S, Kind, M>> {
     this.#ready();
     const answer = await this.#queue(JSON.stringify(wire.request(request)));
-    if ("error" in answer) throw new Error(answer.error);
-    if (answer.value === null) throw new Error("Authorized merge field has no materialized state");
+    if ("error" in answer) throw storageError(answer.error);
     return wire.result(request, JSON.parse(answer.value));
   }
 
@@ -598,7 +605,7 @@ export class Field<
   }
 
   #ready(): void {
-    if (this.#closed) throw new Error("Field is closed");
+    if (this.#closed) throw new EmbeddedClosedError("Field is closed");
   }
 
   #update(patch: Partial<FieldStatus>): void {

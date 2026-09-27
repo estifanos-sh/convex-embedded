@@ -405,7 +405,7 @@ export class NativeMergeField implements MergeField {
   async read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]> {
     const answers = await this.merge.fieldReadBatch(this.at, requests);
     return answers.map((answer) =>
-      answer.kind === "error" ? { error: answer.error } : { value: answer.value ?? null },
+      answer.kind === "error" ? { error: answer.error } : { value: answer.value },
     );
   }
 

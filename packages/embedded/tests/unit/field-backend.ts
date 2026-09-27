@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 
+import { EmbeddedError } from "../../src/lib/error";
 import type { ContainerRef, FieldStatus } from "../../src/merge/binding";
 import type { ContainerKind } from "../../src/merge/operation";
 import { Field, type FieldSignals, type MergeFieldAddress } from "../../src/runtime/field";
@@ -18,6 +19,9 @@ function rowChange(id: string): Change {
   change.rows.set("documents", new Map([[id, undefined]]));
   return change;
 }
+
+const closed = (error: unknown) =>
+  error instanceof EmbeddedError && error.code === "EMBEDDED_CLOSED";
 
 const address = {
   table: "documents",
@@ -161,7 +165,7 @@ test("two concurrent flushes each fence and terminal close reports a failed fenc
   await second;
   await closingFailed;
   expect(backend.status.get().lifecycle).toBe("closed");
-  await expect(backend.flush()).rejects.toThrow("Field is closed");
+  await expect(backend.flush()).rejects.toSatisfy(closed);
 });
 
 test("close is terminal without claiming a storage durability fence", async () => {
@@ -177,7 +181,7 @@ test("close is terminal without claiming a storage durability fence", async () =
 
   await backend.close();
   expect(fence).not.toHaveBeenCalled();
-  await expect(backend.flush()).rejects.toThrow("Field is closed");
+  await expect(backend.flush()).rejects.toSatisfy(closed);
 });
 
 test("a field handle reads only through its containers, never a raw wire request", async () => {
@@ -536,15 +540,15 @@ test("native field close rejects new work while an existing publication drains",
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
   const closing = backend.close();
 
-  await expect(group(backend)).rejects.toThrow("Field is closed");
-  await expect(backend.root.get({ key: "" })).rejects.toThrow("Field is closed");
-  await expect(backend.flush()).rejects.toThrow("Field is closed");
+  await expect(group(backend)).rejects.toSatisfy(closed);
+  await expect(backend.root.get({ key: "" })).rejects.toSatisfy(closed);
+  await expect(backend.flush()).rejects.toSatisfy(closed);
   await expect(
     backend.group.visibility.assign({
       targetGroupId: { bytes: new Uint8Array([1]).buffer, key: "group" },
       visible: true,
     }),
-  ).rejects.toThrow("Field is closed");
+  ).rejects.toSatisfy(closed);
   expect(execute).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(0);
 
@@ -556,7 +560,7 @@ test("native field close rejects new work while an existing publication drains",
   await existing;
   await closing;
   expect(execute).toHaveBeenCalledTimes(1);
-  await expect(backend.flush()).rejects.toThrow("Field is closed");
+  await expect(backend.flush()).rejects.toSatisfy(closed);
 });
 
 test("native field status stays draft until its durable group settles", async () => {

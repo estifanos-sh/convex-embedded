@@ -380,7 +380,7 @@ impl Materialized<'_> {
         &self,
         at: &FieldAt<'_>,
         request: crate::MergeMaterializedReadRequest,
-    ) -> Result<Option<crate::MergeMaterializedReadResult>, StorageError> {
+    ) -> Result<crate::MergeMaterializedReadResult, StorageError> {
         self.read_batch(at, vec![request])?
             .pop()
             .unwrap_or_else(|| {
@@ -393,16 +393,19 @@ impl Materialized<'_> {
     /// Reads of one field answered together: the field is resolved and its engine found once,
     /// and each request then answers or fails on its own. A document is read a block at a time,
     /// and the resolution costs more than a block's read.
+    ///
+    /// A field with no live state here — its row is not held, or was deleted and only its
+    /// retained history remains, or an optional field was never set — refuses as
+    /// `targetNotLive`, the verdict an authoring into it gets.
     pub fn read_batch(
         &self,
         at: &FieldAt<'_>,
         requests: Vec<crate::MergeMaterializedReadRequest>,
-    ) -> Result<Vec<Result<Option<crate::MergeMaterializedReadResult>, StorageError>>, StorageError>
-    {
+    ) -> Result<Vec<Result<crate::MergeMaterializedReadResult, StorageError>>, StorageError> {
         self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| {
-                let absent = || (0..requests.len()).map(|_| Ok(None)).collect();
+                let not_live = || StorageError::Inadmissible(merge::Refusal::TargetNotLive);
                 let definition = txn.store().def(at.table)?;
                 let definition = definition
                     .merge_fields
@@ -415,16 +418,19 @@ impl Materialized<'_> {
                         ))
                     })?;
                 let manifest = if let Some(manifest) = txn.merge_manifest_read(at)? {
+                    if txn.merge_row_deleted(at)? && !txn.doc_has(at.table, at.row_id)? {
+                        return Err(not_live());
+                    }
                     manifest
                 } else {
                     if definition.optional {
-                        return Ok(absent());
+                        return Err(not_live());
                     }
                     let Some(stored) = txn.doc_data_read(at.table, at.row_id)? else {
-                        return Ok(absent());
+                        return Err(not_live());
                     };
                     if crate::data::Data::path(&stored, at.field).is_some() {
-                        return Ok(absent());
+                        return Err(not_live());
                     }
                     txn.ensure_merge_manifest_for(at, definition.kind)?
                 };
@@ -466,7 +472,7 @@ impl Materialized<'_> {
                         let answers = requests
                             .iter()
                             .cloned()
-                            .map(|request| reader.execute(request).map(Some))
+                            .map(|request| reader.execute(request))
                             .collect::<Result<Vec<_>, StorageError>>();
                         if let Ok(answers) = answers {
                             return Ok(answers.into_iter().map(Ok).collect());
@@ -483,7 +489,7 @@ impl Materialized<'_> {
                     );
                     Ok(requests
                         .into_iter()
-                        .map(|request| reader.execute(request).map(Some))
+                        .map(|request| reader.execute(request))
                         .collect())
                 })
             })

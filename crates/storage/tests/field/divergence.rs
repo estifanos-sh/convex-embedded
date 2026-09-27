@@ -287,7 +287,6 @@ fn list(store: &EmbeddedStore, row: &str) -> Value {
             )
             .unwrap(),
         )
-        .unwrap()
         .unwrap();
     let entry: Value = serde_json::from_str(&result.into_json()).unwrap();
     entry["value"]["id"].clone()

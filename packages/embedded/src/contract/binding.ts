@@ -330,7 +330,7 @@ export const BINDING_DECLARATION = {
     Materialization: {
       fields: { field: "str", kind: "MergeFieldKind", bytes: "bytes", hash: "str" },
     },
-    ReadAnswer: { tag: "kind", variants: { value: { value: "json?" }, error: { error: "str" } } },
+    ReadAnswer: { tag: "kind", variants: { value: { value: "json" }, error: { error: "str" } } },
     Token: { fields: { bytes: "bytes", key: "str" } },
     AuthorRequest: {
       fields: { table: "str", rowId: "str", field: "str", kind: "MergeFieldKind" },

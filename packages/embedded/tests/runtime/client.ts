@@ -254,7 +254,14 @@ const mergeModules = {
       return null;
     },
   }),
+  remove: mergeFunctions.mutation({
+    args: { id: v.id("documents") },
+    handler: (ctx, { id }) => ctx.db.delete("documents", id),
+  }),
 };
+const removeMergeDocument = makeFunctionReference<"mutation", { id: string }, null>(
+  "documents:remove",
+);
 const mergeBody = makeFunctionReference<"query", { id: string }, TextFieldCapability>(
   "documents:body",
 );
@@ -554,6 +561,56 @@ describe("current embedded client", () => {
     } finally {
       await client.close();
       rmSync(path, { force: true });
+    }
+  });
+
+  test("an authorized field names a row the device does not hold, or deleted: every read is targetNotLive", async () => {
+    const elsewhere = Scratch.path(`convex-embedded-unheld-source-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-unheld-${crypto.randomUUID()}.sqlite3`);
+    const source = new ConvexEmbeddedClient({
+      schema: mergeSchema,
+      modules: { documents: mergeModules },
+      path: elsewhere,
+      native: nativeModule(),
+    });
+    const client = new ConvexEmbeddedClient({
+      schema: mergeSchema,
+      modules: { documents: mergeModules },
+      path,
+      native: nativeModule(),
+    });
+    const targetNotLive = (error: unknown) =>
+      error instanceof ConvexError &&
+      error.data.code === "EMBEDDED_INADMISSIBLE" &&
+      error.data.refusal === "targetNotLive";
+    const page = { paginationOpts: { numItems: 8, cursor: null } };
+    try {
+      await source.open();
+      const unheld = await source.mutation(createMergeDocument, { body: "abc", title: "one" });
+      await client.open();
+      const foreign = await client.text({
+        mutation: mergeUpdateBody,
+        args: { id: unheld },
+        query: mergeBody,
+      });
+      await expect(foreign.root.list(page)).rejects.toSatisfy(targetNotLive);
+      await foreign.close();
+
+      const id = await client.mutation(createMergeDocument, { body: "abc", title: "two" });
+      const field = await client.text({
+        mutation: mergeUpdateBody,
+        args: { id },
+        query: mergeBody,
+      });
+      await expect(field.root.list(page)).resolves.toMatchObject({ page: [{ text: "abc" }] });
+      await client.mutation(removeMergeDocument, { id });
+      await expect(field.root.list(page)).rejects.toSatisfy(targetNotLive);
+      await field.close();
+    } finally {
+      await client.close();
+      await source.close();
+      rmSync(path, { force: true });
+      rmSync(elsewhere, { force: true });
     }
   });
 

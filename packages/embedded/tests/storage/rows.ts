@@ -228,6 +228,42 @@ describe("multi-row graph: row deletion against live references", () => {
   });
 });
 
+const targetNotLive = (error: unknown) =>
+  error instanceof ConvexError &&
+  error.data.code === "EMBEDDED_INADMISSIBLE" &&
+  error.data.refusal === "targetNotLive";
+
+describe("field reads: a row the device does not hold answers targetNotLive", () => {
+  test("a field opened on a row this device never held refuses every read", async () => {
+    const world = new World();
+    const a = await Device.open("unheld_a", world, ["n1"]);
+    const unheld = await Field.open<unknown, "map">(
+      native(a.store),
+      { table: "nodes", rowId: local("n9"), field: "links", kind: "doc" },
+      async () => undefined,
+    );
+    await expect(unheld.root.get({ key: "n1" })).rejects.toSatisfy(targetNotLive);
+    await expect(
+      unheld.root.list({ paginationOpts: { numItems: 8, cursor: null } }),
+    ).rejects.toSatisfy(targetNotLive);
+    await unheld.close();
+    await a.close();
+  });
+
+  test("a field whose row was deleted refuses every read, though its history is retained", async () => {
+    const world = new World();
+    const a = await Device.open("read_deleted_a", world, ["n1"]);
+    await a.field("n1").author(linkTo("n2"));
+    await expect(a.field("n1").root.get({ key: "n2" })).resolves.toMatchObject({ value: "edge" });
+    await a.remove("n1");
+    await expect(a.field("n1").root.get({ key: "n2" })).rejects.toSatisfy(targetNotLive);
+    await expect(
+      a.field("n1").root.list({ paginationOpts: { numItems: 8, cursor: null } }),
+    ).rejects.toSatisfy(targetNotLive);
+    await a.close();
+  });
+});
+
 async function effect(id: string, update: ArrayBuffer, effectId: string): Promise<MergeEffect> {
   const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);

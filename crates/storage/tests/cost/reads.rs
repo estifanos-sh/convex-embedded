@@ -155,8 +155,7 @@ fn read(written: &Written, address: &Value, method: &str, args: &Value) -> Value
             )
             .expect("request"),
         )
-        .expect("read")
-        .expect("field");
+        .expect("read");
     serde_json::from_str(&result.into_json()).expect("json")
 }
 

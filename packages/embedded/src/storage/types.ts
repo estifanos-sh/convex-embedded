@@ -408,7 +408,7 @@ export interface MergeFieldPort {
 export interface MergeSurface extends MergeReads, MergeFieldPort {}
 
 /** One materialized read's answer: the engine's own JSON result text, or why it refused. */
-export type MergeReadAnswer = { value: string | null } | { error: string };
+export type MergeReadAnswer = { value: string } | { error: string };
 
 /** One field's live engine: what a handle authors against and reads from. */
 export interface MergeField {

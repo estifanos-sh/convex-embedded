@@ -204,7 +204,6 @@ fn a_paged_field_past_every_inline_bound_reads_its_handle_and_bounded_pages() {
                 .expect("request"),
             )
             .expect("read")
-            .expect("field")
             .into_json(),
     )
     .expect("json");

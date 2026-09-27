@@ -10,6 +10,8 @@ import {
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 import { connectionError } from "../../src/runtime/connection";
+import { Reader } from "../../src/storage/reader";
+import { Writer } from "../../src/storage/writer";
 
 test("preserves typed embedded codes across the browser worker boundary", () => {
   const source = new EmbeddedError(
@@ -108,4 +110,16 @@ test("both a doubtful commit and an ended store ask the owner to reopen", () => 
   expect(storeReopen(new Error("[convex-embedded:EMBEDDED_STORE_ENDED] ended"))).toBe(true);
   expect(storeReopen(new Error("read failed: [convex-embedded:EMBEDDED_STORE_ENDED]"))).toBe(false);
   expect(storeReopen(new EmbeddedError("EMBEDDED_DESYNC"))).toBe(false);
+});
+
+test("every failure a binding call answers crosses as a typed error", () => {
+  const reply = (message: string) => () =>
+    Reader.reply(Writer.failure(new Error(message)), () => undefined);
+  expect(reply("invalid merge read request")).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_STORAGE", name: "ConvexEmbeddedError" }),
+  );
+  expect(
+    reply("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused targetNotLive"),
+  ).toThrow(ConvexError);
+  expect(reply("[convex-embedded:EMBEDDED_STORE_ENDED] ended")).toThrow(StoreEndedError);
 });

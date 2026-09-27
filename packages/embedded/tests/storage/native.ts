@@ -1,4 +1,5 @@
 import * as hegel from "@hegeldev/hegel";
+import { EmbeddedError } from "../../src/lib/error";
 import type { Value } from "convex/values";
 import { commitTsPlaceholder } from "../../src/runtime/value";
 
@@ -1285,7 +1286,7 @@ describe("native storage details", () => {
           [{ type: "sequenceInsert", address: list, after: null, value: reference }],
         ).bytes,
       ),
-    ).rejects.toThrow(/refused ownerNotUnique/);
+    ).rejects.toSatisfy((error) => refusalCode(error) === "ownerNotUnique");
     expect(await store.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual({
       list: [],
     });
@@ -1503,10 +1504,14 @@ describe("native storage details", () => {
 
     await doc.close();
     expect(doc.status.get().lifecycle).toBe("closed");
-    await expect(doc.root.get({ key: "title" })).rejects.toThrow("Field is closed");
+    await expect(doc.root.get({ key: "title" })).rejects.toSatisfy(
+      (error) => error instanceof EmbeddedError && error.code === "EMBEDDED_CLOSED",
+    );
     await expect(
       doc.change.list({ paginationOpts: { numItems: 1, cursor: null } }),
-    ).rejects.toThrow("Field is closed");
+    ).rejects.toSatisfy(
+      (error) => error instanceof EmbeddedError && error.code === "EMBEDDED_CLOSED",
+    );
     stopChanges();
     stopStatuses();
 
@@ -2825,7 +2830,7 @@ const devicePaths: readonly Path[] = [
       const admission = await merge(joined(attempt)).then(
         () => "admitted" as const,
         (error: unknown) => {
-          refusal = refusalCode(error) ?? /refused (\w+)$/.exec(String(error))?.[1];
+          refusal = refusalCode(error);
           return "refused" as const;
         },
       );
@@ -3092,7 +3097,7 @@ describe("inert operations", () => {
       const bytes = relineage(ladder(levels).bytes, lineage);
       const device = await merge(bytes.slice().buffer).then(
         () => "admitted",
-        (error: unknown) => /refused (\w+)/.exec(String(error))?.[1] ?? String(error),
+        (error: unknown) => refusalCode(error) ?? `untyped: ${String(error)}`,
       );
       const judged = new FieldEngine(0n, lineage).admit("doc", [
         first(Update.decode(bytes).frames),

@@ -75,7 +75,9 @@ function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
   const def = schema.get(table);
   if (!def) throw new Error(`unknown table: ${table}`);
   if (view === "replicated" && def.placement !== "replicated") {
-    throw new Error(`Replicated functions cannot access device table ${def.name}.`);
+    throw new EmbeddedUnsupportedError(
+      `Replicated functions cannot access device table ${def.name}.`,
+    );
   }
   return def;
 }
@@ -355,7 +357,9 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     id: string,
   ): Promise<Doc<DM, T> | null> {
     if (!this.store.file) {
-      throw new Error("Convex embedded runtime storage backend does not support file metadata.");
+      throw new EmbeddedUnsupportedError(
+        "Convex embedded runtime storage backend does not support file metadata.",
+      );
     }
     const metadata = await this.store.file.read(id);
     if (!metadata) return null;
@@ -450,7 +454,9 @@ export class Writer<DM extends GenericDataModel>
     }
     assertNoSystemFieldConflict("insert", fields);
     if (view === "device" && def.placement !== "device") {
-      throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
+      throw new EmbeddedUnsupportedError(
+        `Local functions cannot insert replicated table ${String(table)}.`,
+      );
     }
     assertMergeInitialValues(def, fields);
     const creationTime = this.store.clock.read();
@@ -523,7 +529,9 @@ export class Writer<DM extends GenericDataModel>
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
-      throw new Error(`Local functions cannot replace replicated table ${table}.`);
+      throw new EmbeddedUnsupportedError(
+        `Local functions cannot replace replicated table ${table}.`,
+      );
     }
     const restore = this.writes.revisionRestores.get(id);
     const allowedRestore =
@@ -541,7 +549,9 @@ export class Writer<DM extends GenericDataModel>
     const { view, writes } = this;
     const def = tableDef(this.schema, table, view);
     if (view === "device" && def.placement === "replicated") {
-      throw new Error(`Local functions cannot delete replicated table ${table}.`);
+      throw new EmbeddedUnsupportedError(
+        `Local functions cannot delete replicated table ${table}.`,
+      );
     }
     if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false);
@@ -625,7 +635,7 @@ export class Writer<DM extends GenericDataModel>
     kind?: MergeKind,
   ): TableDef {
     if (this.view === "device") {
-      throw new Error("Local functions cannot write replicated merge fields.");
+      throw new EmbeddedUnsupportedError("Local functions cannot write replicated merge fields.");
     }
     if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
     const def = tableDef(this.schema, table, this.view);
@@ -787,7 +797,9 @@ export class Writer<DM extends GenericDataModel>
     for (const [field, value] of Object.entries(partial)) {
       const declared = local.get(field);
       if (declared === undefined) {
-        throw new Error(`Local functions cannot write replicated field ${def.name}.${field}.`);
+        throw new EmbeddedUnsupportedError(
+          `Local functions cannot write replicated field ${def.name}.${field}.`,
+        );
       }
       // Absent only for a field the target dropped; a throw here fails a store that must open.
       if (value !== undefined && declared.validator !== undefined) {
