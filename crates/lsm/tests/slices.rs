@@ -19,13 +19,22 @@ fn options() -> Options {
     }
 }
 
+/// Four rows of a kibibyte each, drawn so segment blocks do not compress and each byte a commit
+/// appends stays a byte of every fold and merge.
 fn batch(commit: u32) -> Batch {
     let mut batch = Batch::new();
     for row in 0..4 {
-        batch.write(
-            format!("k{:08x}", (commit * 4 + row).wrapping_mul(2_654_435_761)).into_bytes(),
-            vec![b'v'; KIB],
-        );
+        let key = (commit * 4 + row).wrapping_mul(2_654_435_761);
+        let mut state = u64::from(key) | 1;
+        let value = (0..KIB)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect::<Vec<u8>>();
+        batch.write(format!("k{key:08x}").into_bytes(), value);
     }
     batch
 }

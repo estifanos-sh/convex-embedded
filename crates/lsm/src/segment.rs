@@ -1,19 +1,24 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][entries]` with an
-//! entry `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
+//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][size varint]` then
+//! the entries compressed by [`Codec`] into `size` bytes, or `size` 0 and the entries as they are
+//! when compression would not pay; the checksum covers what follows it. An entry is
+//! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per block; the value
 //! varint is 0 for a deletion and the value's length plus one otherwise. Then
-//! an index of every block's place, first key and last key, so a scan decodes only blocks holding
+//! an index of every block's size (as a varint: blocks lie end to end from the file's start),
+//! first key and last key, so a scan decodes only blocks holding
 //! a key in its range, each key as the length it shares with the key before it (the block before's
 //! last, or its own first) and the length of the rest as varints, then the rest; followed by the segment's range deletions
 //! `[count u32]` then `[lower length u32][lower][upper length u32][upper]` each, and a Bloom filter
-//! over every key it holds `[length u32][bits]`; then a footer
+//! over every key it holds `[length u32][bits]`, and the work its entries stand for `[work u64]`
+//! ([`Segment::work`]); then a footer
 //! `[index offset u64][index length u32][index checksum u32][magic u32]`.
 
 use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::cache::Cache;
+use crate::codec::Codec;
 use crate::filter::{self, Filter};
 use crate::frame::{length, take, varint, Entry, Item, Source};
 use crate::range::Ranges;
@@ -28,15 +33,16 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
 const FOOTER: usize = 20;
-const MAGIC: u32 = 0x4c53_4d33;
+const MAGIC: u32 = 0x4c53_4d34;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
     file: Arc<dyn File>,
     table: Table,
     cache: Arc<Cache>,
-    /// Bytes the file holds.
-    pub(crate) size: u64,
+    /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
+    /// it, whatever its blocks compress to, so which runs merge is a function of the entries.
+    pub(crate) work: u64,
 }
 
 /// A segment's table: its block index, range deletions and filter.
@@ -61,8 +67,15 @@ pub(crate) struct Builder {
     /// The key pushed last into the open block, which the next one shares its prefix with.
     last: Vec<u8>,
     hashes: Vec<u64>,
-    /// Bytes written when the file last synced.
-    synced: u64,
+    work: u64,
+    codec: Codec,
+    /// The open block as it is written: compressed, or whole when compression would not pay.
+    packed: Vec<u8>,
+    /// Entry bytes the blocks in `out` hold, and those written since the file last synced:
+    /// writes and syncs are paced by the entries, so a builder makes the same IO calls whatever
+    /// its blocks compress to.
+    buffered: usize,
+    unsynced: u64,
     /// The index table and footer once every entry is in, and how much of it is written.
     tail: Option<Tail>,
 }
@@ -74,7 +87,7 @@ struct Tail {
     filter: Filter,
 }
 
-/// Block bytes a builder writes between syncs, so the sync that finishes a large segment covers
+/// Entry bytes a builder writes between syncs, so the sync that finishes a large segment covers
 /// only its tail.
 const SYNC_EVERY: u64 = 8 * 1024 * 1024;
 
@@ -92,7 +105,11 @@ impl Builder {
             first: None,
             last: Vec::new(),
             hashes: Vec::new(),
-            synced: 0,
+            work: 0,
+            codec: Codec::default(),
+            packed: Vec::new(),
+            buffered: 0,
+            unsynced: 0,
             tail: None,
         })
     }
@@ -104,6 +121,7 @@ impl Builder {
     /// Appends an entry; entries come sorted and unique by key. Answers the bytes it adds.
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<usize, Error> {
         self.hashes.push(filter::hash(key));
+        self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
         if self.first.is_none() {
             self.first = Some(key.to_vec());
         }
@@ -140,19 +158,29 @@ impl Builder {
         let Some(first) = self.first.take() else {
             return Ok(());
         };
+        let packed = &mut self.packed;
+        packed.clear();
+        varint(packed, self.block.len());
+        self.codec.compress(&self.block, packed);
+        if packed.len() > self.block.len() {
+            packed.clear();
+            packed.push(0);
+            packed.extend_from_slice(&self.block);
+        }
         self.index.push(Place {
             first,
             last: self.last.clone(),
             at: self.at + self.out.len() as u64,
-            size: length(self.block.len() + 8),
+            size: length(packed.len() + 8),
         });
         self.out
-            .extend_from_slice(&length(self.block.len()).to_le_bytes());
+            .extend_from_slice(&length(packed.len()).to_le_bytes());
         self.out
-            .extend_from_slice(&crate::checksum::of(&self.block).to_le_bytes());
-        self.out.extend_from_slice(&self.block);
+            .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
+        self.out.extend_from_slice(packed);
+        self.buffered += self.block.len();
         self.block.clear();
-        if self.out.len() >= BLOCK * 4 {
+        if self.buffered >= BLOCK * 4 {
             self.flush()?;
         }
         Ok(())
@@ -162,9 +190,11 @@ impl Builder {
         self.file.write(self.at, &self.out)?;
         self.at += self.out.len() as u64;
         self.out.clear();
-        if self.at - self.synced >= SYNC_EVERY {
+        self.unsynced += self.buffered as u64;
+        self.buffered = 0;
+        if self.unsynced >= SYNC_EVERY {
             self.file.sync()?;
-            self.synced = self.at;
+            self.unsynced = 0;
         }
         Ok(())
     }
@@ -182,8 +212,7 @@ impl Builder {
             table.extend_from_slice(&length(self.index.len()).to_le_bytes());
             let mut previous: &[u8] = &[];
             for place in &self.index {
-                table.extend_from_slice(&place.at.to_le_bytes());
-                table.extend_from_slice(&place.size.to_le_bytes());
+                varint(&mut table, place.size as usize);
                 write_key(&mut table, previous, &place.first);
                 write_key(&mut table, &place.first, &place.last);
                 previous = &place.last;
@@ -197,6 +226,7 @@ impl Builder {
             }
             table.extend_from_slice(&length(filter.as_bytes().len()).to_le_bytes());
             table.extend_from_slice(filter.as_bytes());
+            table.extend_from_slice(&self.work.to_le_bytes());
             let mut bytes = Vec::with_capacity(table.len() + FOOTER);
             bytes.extend_from_slice(&table);
             bytes.extend_from_slice(&self.at.to_le_bytes());
@@ -236,7 +266,7 @@ impl Builder {
             .ok_or_else(|| Error::corrupt("segment", "finished before it was sealed"))?;
         Ok(Segment {
             id: self.id,
-            size: self.file.size()?,
+            work: self.work,
             file: self.file,
             table: Table {
                 index: self.index,
@@ -300,7 +330,7 @@ fn read_key(bytes: &[u8], at: &mut usize, base: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Block {
-    fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+    fn decode(mut bytes: Vec<u8>) -> Result<Self, Error> {
         let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
         let word = |at: usize| -> Result<u32, Error> {
             let field = bytes.get(at..at + 4).ok_or_else(|| corrupt("truncated"))?;
@@ -311,14 +341,25 @@ impl Block {
         let size = word(0)? as usize;
         let checksum = word(4)?;
         let end = 8usize.checked_add(size).ok_or_else(|| corrupt("size"))?;
-        let body = bytes.get(..end).ok_or_else(|| corrupt("truncated"))?;
-        if crate::checksum::of(&body[8..]) != checksum {
+        let body = bytes.get(8..end).ok_or_else(|| corrupt("truncated"))?;
+        if crate::checksum::of(body) != checksum {
             return Err(corrupt("checksum"));
         }
-        let mut slots = Vec::new();
-        let mut keys = Vec::with_capacity(size);
-        let mut previous = (0usize, 0usize);
         let mut at = 8;
+        let raw = read_varint(&bytes, &mut at).ok_or_else(|| corrupt("size"))?;
+        let bytes = if raw == 0 {
+            bytes.truncate(end);
+            bytes
+        } else {
+            let packed = &bytes[at..end];
+            at = 0;
+            Codec::decompress(packed, raw).ok_or_else(|| corrupt("compressed entries"))?
+        };
+        let end = bytes.len();
+        let body = bytes.as_slice();
+        let mut slots = Vec::new();
+        let mut keys = Vec::with_capacity(end - at);
+        let mut previous = (0usize, 0usize);
         while at < end {
             let shared = read_varint(body, &mut at).ok_or_else(|| corrupt("entry"))?;
             let suffix = read_varint(body, &mut at).ok_or_else(|| corrupt("entry"))?;
@@ -536,20 +577,12 @@ impl Segment {
         let mut rest = &table[4..];
         let mut index: Vec<Place> = Vec::with_capacity(count as usize);
         let mut previous: &[u8] = &[];
+        let mut at = 0;
         for _ in 0..count {
-            let at = u64::from_le_bytes(
-                rest.get(..8)
-                    .ok_or_else(|| corrupt("index"))?
-                    .try_into()
-                    .unwrap_or_default(),
-            );
-            let size = u32::from_le_bytes(
-                rest.get(8..12)
-                    .ok_or_else(|| corrupt("index"))?
-                    .try_into()
-                    .unwrap_or_default(),
-            );
-            let mut at_key = 12;
+            let mut at_key = 0;
+            let size = read_varint(rest, &mut at_key)
+                .and_then(|size| u32::try_from(size).ok())
+                .ok_or_else(|| corrupt("index"))?;
             let first = read_key(rest, &mut at_key, previous).ok_or_else(|| corrupt("index"))?;
             let last = read_key(rest, &mut at_key, &first).ok_or_else(|| corrupt("index"))?;
             let next = &rest[at_key..];
@@ -559,6 +592,7 @@ impl Segment {
                 at,
                 size,
             });
+            at += u64::from(size);
             previous = &index[index.len() - 1].last;
             rest = next;
         }
@@ -576,10 +610,16 @@ impl Segment {
             ranges.insert(lower.to_vec(), upper.to_vec());
             rest = next;
         }
-        let (bits, _) = take(rest)?;
+        let (bits, rest) = take(rest)?;
+        let entries = u64::from_le_bytes(
+            rest.get(..8)
+                .ok_or_else(|| corrupt("work"))?
+                .try_into()
+                .unwrap_or_default(),
+        );
         Ok(Self {
             id,
-            size,
+            work: entries,
             file,
             table: Table {
                 index,
@@ -588,6 +628,35 @@ impl Segment {
             },
             cache: Arc::clone(cache),
         })
+    }
+
+    /// Adds where this segment's bytes go to `into`, reading every block.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn stored(&self, into: &mut crate::engine::Stored) -> Result<(), Error> {
+        let table = &self.table;
+        let size = self.file.size()?;
+        into.segments += size;
+        into.filter += table.filter.as_bytes().len() as u64;
+        into.footer += FOOTER as u64;
+        let mut blocks = 0u64;
+        for place in &table.index {
+            let mut bytes = vec![0; place.size as usize];
+            self.file.read(place.at, &mut bytes)?;
+            blocks += u64::from(place.size);
+            into.blocks += 1;
+            let block = Block::decode(bytes)?;
+            for at in 0..block.len() {
+                into.entries += 1;
+                into.keys += block.key(at).len() as u64;
+                into.values += block.value(at).map_or(0, |value| value.len() as u64);
+            }
+            // A block stored whole keeps its header before its entries.
+            let whole = block.bytes.len() == place.size as usize;
+            into.decoded += (block.bytes.len() - if whole { 9 } else { 0 }) as u64;
+        }
+        into.block_bytes += blocks;
+        into.table += size - blocks - FOOTER as u64;
+        Ok(())
     }
 
     /// Keys deleted in this segment and anything older; its own entries are newer than them.

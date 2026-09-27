@@ -51,4 +51,32 @@ exclude_re = [
   # A pending batch shorter than the page is the index's end: reading on from its last key finds
   # an empty range, which ends the loop with the same visits, one seek later.
   'crates/storage/src/keyspace/merge.rs:.*replace < with > in Keys<._>::effects_pending',
+  # A run's work only chooses which segments merge (and paces the host's steps); a key's or value's
+  # length weighed otherwise, or another segment's work named, merges other runs, and the
+  # segment-count and rewrite bounds hold either way, as for the running total above.
+  'crates/lsm/src/engine.rs:.*replace < with <= in Engine::tier',
+  'crates/lsm/src/engine.rs:.*replace == with != in Engine::pending',
+  'crates/lsm/src/segment.rs:.*replace \+ with \* in Builder::push',
+  # The testkit report of where a store's bytes go, which no shipped artifact compiles; the
+  # space gate prints it.
+  '(Engine|Segment|Driver)::stored',
+  'crates/lsm/src/engine.rs:.*delete field log from struct Stored',
+  # When a builder hands its buffered blocks to the file and syncs them changes how many writes
+  # and syncs carry the same bytes, never the segment; its seal syncs the whole file.
+  'crates/lsm/src/segment.rs:.*in Builder::flush',
+  'crates/lsm/src/segment.rs:.*replace (>= with <|\* with [+/]) in Builder::close_block',
+  # A block exactly as long compressed as whole reads back either way.
+  'crates/lsm/src/segment.rs:.*replace > with >= in Builder::close_block',
+  # Equivalent codec mutants: resetting the hash heads every block finds the same matches (a head
+  # from an earlier block is empty either way); the token's nibbles hold disjoint bits, so `|` and
+  # `^` agree; a later match of equal length costs the same bytes; skipping the prefix check or
+  # the early stop at the input's end only searches more of the chain; no match can start in a
+  # match's last three bytes, so leaving them out of the chain finds the same; and a block is far shorter
+  # than the window, so only the window's edge (pinned in the codec's tests) is reachable.
+  'crates/lsm/src/codec.rs:.*delete ! in Codec::compress',
+  'crates/lsm/src/codec.rs:.*replace \| with \^ in Codec::sequence',
+  'crates/lsm/src/codec.rs:.*replace > with >= in Codec::longest',
+  'crates/lsm/src/codec.rs:.*replace \+ with [-*] in Codec::longest',
+  'crates/lsm/src/codec.rs:50:58: replace \+ with [-*] in Codec::compress',
+  'crates/lsm/src/codec.rs:.*replace (&& with \|\||> with (==|<|>=)) in Codec::longest',
 ]

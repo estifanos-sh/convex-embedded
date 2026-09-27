@@ -300,6 +300,11 @@ impl Driver {
     }
 
     #[cfg(feature = "testkit")]
+    pub(crate) fn stored(&self) -> Result<lsm::Stored, StorageError> {
+        self.engine.stored().map_err(engine)
+    }
+
+    #[cfg(feature = "testkit")]
     pub(crate) fn decoded(&self) -> usize {
         self.engine.decoded()
     }

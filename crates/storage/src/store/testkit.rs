@@ -362,6 +362,11 @@ impl EmbeddedStore {
         self.driver.work()
     }
 
+    /// Where the bytes of the store's engine files go.
+    pub fn stored(&self) -> Result<lsm::Stored, StorageError> {
+        self.driver.stored()
+    }
+
     /// Segment blocks the engine has decoded since the store opened.
     #[must_use]
     pub fn decoded(&self) -> usize {

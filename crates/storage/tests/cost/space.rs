@@ -1,6 +1,7 @@
 //! A device row is stored once: its document and its index entries, with no second copy for
-//! migration, which reads the source generation's documents. A Linear-shaped load stays within a
-//! small multiple of its JSON, and a one-field update appends one small log frame.
+//! migration, which reads the source generation's documents. A Linear-shaped load, its segment
+//! blocks compressed, is stored in under half its JSON, and a one-field update appends one small
+//! log frame.
 
 use crate::support;
 
@@ -8,27 +9,103 @@ use storage::{EmbeddedStore, StoreSchema, TableDef, TablePlacement, WriteBatch};
 use support::linear::{id, issue, load, schema, write, Random, ISSUES};
 use support::{device_options, log_bytes, stored_bytes};
 
+/// Where a store's bytes go: per file kind, per segment part, and per table the live keys and
+/// values, the documents keyspace split by table ordinal and into rows, order and index entries.
+fn report(store: &EmbeddedStore, path: &std::path::Path) -> String {
+    use std::fmt::Write as _;
+    let stored = store.stored().expect("stored");
+    let mut out = String::new();
+    writeln!(
+        out,
+        "files {} = log {} + segments {} + manifest {}",
+        stored_bytes(path),
+        log_bytes(path),
+        stored.segments,
+        stored_bytes(path) - log_bytes(path) - stored.segments
+    )
+    .expect("report");
+    writeln!(
+        out,
+        "segments {} = blocks {} ({} blocks, {} bytes decoded: keys {} values {} framing {}) + table {} (filter {}) + footers {}",
+        stored.segments,
+        stored.block_bytes,
+        stored.blocks,
+        stored.decoded,
+        stored.keys,
+        stored.values,
+        stored.decoded.saturating_sub(stored.keys + stored.values),
+        stored.table,
+        stored.filter,
+        stored.footer
+    ).expect("report");
+    writeln!(out, "entries {} live {}", stored.entries, stored.live).expect("report");
+    let mut tables: std::collections::BTreeMap<String, (u64, u64, u64)> =
+        std::collections::BTreeMap::new();
+    for (label, key, value) in store.entries().expect("entries") {
+        let label = if label == "space 0x10" {
+            let kind = match key.get(4) {
+                Some(0) => "rows",
+                Some(1) => "order",
+                _ => "index",
+            };
+            let index = if kind == "index" {
+                format!(" {}", key.get(5).copied().unwrap_or_default())
+            } else {
+                String::new()
+            };
+            format!(
+                "documents t{} {kind}{index}",
+                key.get(2).copied().unwrap_or_default()
+            )
+        } else {
+            label
+        };
+        let held = tables.entry(label).or_default();
+        held.0 += 1;
+        held.1 += key.len() as u64;
+        held.2 += value.len() as u64;
+    }
+    for (label, (count, keys, values)) in tables {
+        writeln!(
+            out,
+            "  {label:<28} {count:>8} entries  keys {keys:>10}  values {values:>10}"
+        )
+        .expect("report");
+    }
+    out
+}
+
+/// A Linear load at 1x and 10x, closed as the bench closes it: the bytes stored per byte of its
+/// rows' JSON stay flat, and below half of it, where the rows' JSON alone is the raw OPFS floor.
 #[test]
-fn a_linear_load_is_stored_within_its_json() {
-    let path = storage::testkit::Scratch::path("space.db");
-    let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("open");
-    store.setup(&schema()).expect("setup");
-    let app = load(&store, ISSUES);
-    store.wal().write().expect("checkpoint");
-    let origins = store.origin_count(2).expect("count");
-    let stored = stored_bytes(&path);
-    let hundredths = stored * 100 / app;
-    println!(
-        "SPACE Linear {ISSUES} issues: {stored} bytes stored for {app} bytes of JSON ({}.{:02}x), {origins} origin records",
-        hundredths / 100,
-        hundredths % 100
-    );
-    assert_eq!(origins, 0, "device rows were copied into the origin log");
-    // Binary values under their table's shape, rows keyed by id and names as ordinals hold it at
-    // 1.12x.
+fn a_linear_load_is_stored_in_under_half_its_json_at_any_size() {
+    let mut ratios = Vec::new();
+    for issues in [ISSUES / 10, ISSUES] {
+        let path = storage::testkit::Scratch::path("space.db");
+        let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("open");
+        store.setup(&schema()).expect("setup");
+        let app = load(&store, issues);
+        store.close().expect("close");
+        let store = EmbeddedStore::open(path.to_str().expect("utf-8"), "", "").expect("reopen");
+        let origins = store.origin_count(2).expect("count");
+        let stored = stored_bytes(&path);
+        let thousandths = stored * 1000 / app;
+        println!(
+            "SPACE Linear {issues} issues: {stored} bytes stored for {app} bytes of JSON (0.{thousandths:03}x), {origins} origin records\n{}",
+            report(&store, &path)
+        );
+        assert_eq!(origins, 0, "device rows were copied into the origin log");
+        assert!(
+            thousandths < 500,
+            "a Linear load of {issues} issues took {stored} bytes for {app} bytes of JSON"
+        );
+        ratios.push(thousandths);
+    }
     assert!(
-        hundredths <= 112,
-        "a Linear load of {ISSUES} issues took {stored} bytes for {app} bytes of JSON"
+        ratios[1] * 20 <= ratios[0] * 21,
+        "bytes stored per byte of JSON grew from 0.{:03}x to 0.{:03}x with ten times the rows",
+        ratios[0],
+        ratios[1]
     );
 }
 

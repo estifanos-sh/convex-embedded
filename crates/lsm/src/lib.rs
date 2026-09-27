@@ -8,6 +8,7 @@
 
 mod cache;
 mod checksum;
+mod codec;
 mod engine;
 mod error;
 mod filter;
@@ -24,6 +25,8 @@ mod segment;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+#[cfg(feature = "testkit")]
+pub use engine::Stored;
 pub use engine::{Batch, Engine, Memory, Options, Order, Row, Step, Transaction};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]

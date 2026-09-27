@@ -85,6 +85,26 @@ pub struct Memory {
     pub indexes: usize,
 }
 
+/// Where the bytes of an engine's files go: its logs, and its segments' blocks (as stored, and
+/// decoded: their entries' whole keys and values), tables (block index, range deletions and
+/// filter) and footers.
+#[cfg(feature = "testkit")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub log: u64,
+    pub segments: u64,
+    pub blocks: u64,
+    pub block_bytes: u64,
+    pub decoded: u64,
+    pub entries: u64,
+    pub live: u64,
+    pub keys: u64,
+    pub values: u64,
+    pub table: u64,
+    pub filter: u64,
+    pub footer: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Asc,
@@ -577,7 +597,7 @@ impl Engine {
                 .segments
                 .iter()
                 .find(|segment| segment.id == *id)
-                .map_or(0, |segment| segment.size)
+                .map_or(0, |segment| segment.work)
         };
         let merging = state
             .jobs
@@ -594,7 +614,7 @@ impl Engine {
         let planned = Self::tier(Self::free(state)).map_or(0, |run| {
             Self::free(state)[run]
                 .iter()
-                .map(|segment| segment.size)
+                .map(|segment| segment.work)
                 .sum()
         });
         folding + merging + planned
@@ -873,6 +893,31 @@ impl Engine {
         self.cache.blocks()
     }
 
+    /// Where the bytes of the engine's files go.
+    #[cfg(feature = "testkit")]
+    pub fn stored(&self) -> Result<Stored, Error> {
+        let state = self.state()?;
+        let mut stored = Stored {
+            log: state.log.size() + state.frozen.as_ref().map_or(0, |frozen| frozen.log.size()),
+            ..Stored::default()
+        };
+        for segment in &state.segments {
+            segment.stored(&mut stored)?;
+        }
+        drop(state);
+        let mut live = 0;
+        self.visit_over(
+            &Layer::default(),
+            Bound::Unbounded,
+            Bound::Unbounded,
+            Order::Asc,
+            usize::MAX,
+            &mut |_, _| live += 1,
+        )?;
+        stored.live = live;
+        Ok(stored)
+    }
+
     /// The files the engine keeps: its manifest, its current log, and the segments the manifest
     /// names.
     pub fn files(&self) -> Result<Vec<String>, Error> {
@@ -1107,20 +1152,20 @@ impl Engine {
         }
     }
 
-    /// The newest segments to merge: the longest newest run whose bytes reach half the next older
+    /// The newest segments to merge: the longest newest run whose work reaches half the next older
     /// segment's, when that is at least two. Afterwards every segment holds more than twice the
     /// bytes of all newer ones together, so a store keeps at most log3(bytes / fold) + 1 segments
     /// whatever the sizes of its folds, and rewrites each byte about as often. A run must only
     /// reach half: one that had to reach the whole would never merge a fold slightly smaller than
     /// the one before, and a store of shrinking folds would keep one segment per fold.
     fn tier(segments: &[Segment]) -> Option<std::ops::Range<usize>> {
-        let mut total = segments.first()?.size;
+        let mut total = segments.first()?.work;
         let mut end = 1;
         while let Some(older) = segments.get(end) {
-            if total.saturating_mul(2) < older.size {
+            if total.saturating_mul(2) < older.work {
                 break;
             }
-            total += older.size;
+            total += older.work;
             end += 1;
         }
         (end >= 2).then_some(0..end)
