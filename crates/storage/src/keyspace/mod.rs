@@ -5,6 +5,7 @@
 pub(crate) mod bootstrap;
 pub(crate) mod documents;
 pub(crate) mod key;
+pub(crate) mod ledger;
 pub(crate) mod marks;
 pub(crate) mod names;
 pub(crate) mod record;

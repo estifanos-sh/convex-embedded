@@ -46,10 +46,10 @@ impl File<'_> {
                 updated_time: now,
             };
             txn.atomic(|| {
-                txn.driver.execute(
-                    sql::ledger::DELETE_BLOB,
-                    vec![text_value(txn.identity_key), text_value(storage_id)],
-                )?;
+                txn.driver.keys(|keys| {
+                keys.blob_delete(&txn.identity_key.read(), storage_id);
+                Ok(())
+            })?;
                 txn.driver.execute(
                     sql::assets::DELETE_FILE,
                     vec![text_value(txn.identity_key), text_value(storage_id)],
@@ -87,14 +87,10 @@ impl File<'_> {
             };
 
             txn.atomic(|| {
-                txn.driver.execute(
-                    sql::ledger::WRITE_BLOB,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(&input.metadata.storage_id),
-                        Value::Blob(input.bytes.clone()),
-                    ],
-                )?;
+                txn.driver.keys(|keys| {
+                keys.blob_write(&txn.identity_key.read(), &input.metadata.storage_id, input.bytes.clone());
+                Ok(())
+            })?;
                 txn.file_meta_write(&input.metadata)?;
                 txn.id_write(&mapping)?;
                 txn.upload_write(&upload)?;

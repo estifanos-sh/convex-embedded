@@ -1,3 +1,4 @@
+use crate::keyspace::ledger::Outcome;
 use super::{
     hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
     merge_effect_reference_encode, merge_hydrated_field_key, origin_key, remote_cursor_key_encode,
@@ -767,14 +768,10 @@ impl Txn<'_> {
                 ));
             }
             let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
-            self.driver.execute(
-                sql::ledger::WRITE_BLOB,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&blob_key),
-                    Value::Blob(bytes),
-                ],
-            )?;
+            self.driver.keys(|keys| {
+                keys.blob_write(&self.identity_key.read(), &blob_key, bytes);
+                Ok(())
+            })?;
             snapshot.remove("bytes");
             snapshot.insert("blobKey".to_owned(), serde_json::Value::String(blob_key));
         }
@@ -836,13 +833,10 @@ impl Txn<'_> {
         }
         let blob_key = json_map_str(snapshot, "blobKey", "queued revision checkpoint blobKey")?;
         let expected_hash = json_map_str(snapshot, "hash", "queued revision checkpoint hash")?;
+        let identity = self.identity_key.read();
         let bytes = self
             .driver
-            .run_row(
-                sql::ledger::READ_BLOB,
-                vec![text_value(self.identity_key), text_value(blob_key)],
-                |row| Ok(row.blob(0)?.to_vec()),
-            )?
+            .keys(|keys| keys.blob_read(&identity, blob_key))?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("queued revision checkpoint blob is absent".to_owned())
             })?;
@@ -874,16 +868,20 @@ impl Txn<'_> {
                 targets,
                 projections,
             } => {
-                self.driver.execute(
-                    sql::ledger::REJECT_MUTATION,
-                    vec![
-                        text_value(MutationStatus::Rejected.as_str().to_owned()),
-                        text_value(rejection.code().to_owned()),
-                        text_value(self.identity_key),
-                        text_value(&settlement.mutation_id),
-                        text_value(MutationStatus::Committed.as_str().to_owned()),
-                    ],
-                )?;
+                let identity = self.identity_key.read();
+                self.driver.keys(|keys| {
+                    keys.mutation_settle(
+                        &identity,
+                        &settlement.mutation_id,
+                        &|status| status == MutationStatus::Committed,
+                        &Outcome {
+                            status: MutationStatus::Rejected,
+                            result: None,
+                            error: Some(rejection.code()),
+                            commit_seq: None,
+                        },
+                    )
+                })?;
                 self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
             }
         };
@@ -1026,10 +1024,10 @@ impl Txn<'_> {
             vec![text_value(self.identity_key), text_value(push_watermark)],
         )?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
-            self.driver.execute(
-                sql::ledger::DELETE_BLOB,
-                vec![text_value(self.identity_key), text_value(blob_key)],
-            )?;
+            self.driver.keys(|keys| {
+                keys.blob_delete(&self.identity_key.read(), &blob_key);
+                Ok(())
+            })?;
         }
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete(OriginKind::Mutation, op_id.as_bytes())?;
@@ -1898,14 +1896,10 @@ impl Txn<'_> {
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
         for blob in &pull.blobs {
-            self.driver.execute(
-                sql::ledger::WRITE_BLOB,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&blob.key),
-                    Value::Blob(blob.bytes.clone()),
-                ],
-            )?;
+            self.driver.keys(|keys| {
+                keys.blob_write(&self.identity_key.read(), &blob.key, blob.bytes.clone());
+                Ok(())
+            })?;
         }
 
         let result_changed = match &owning {

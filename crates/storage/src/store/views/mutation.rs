@@ -1,3 +1,4 @@
+use crate::keyspace::ledger::{MutationRow, Outcome};
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
@@ -15,35 +16,42 @@ impl Mutation<'_> {
             if let Some((name, args)) = txn.store().take_absent_mutation_call_for_fail(mutation_id)
             {
                 return txn.atomic(|| {
-                    txn.driver.execute(
-                        sql::ledger::WRITE_FAILED_MUTATION,
-                        vec![
-                            text_value(txn.identity_key),
-                            text_value(mutation_id),
-                            text_value(name),
-                            text_value(args),
-                            text_value(MutationStatus::Failed.as_str().to_owned()),
-                            Value::Null,
-                            text_value(error),
-                            Value::Null,
-                        ],
-                    )?;
+                    let identity = txn.identity_key.read();
+                    txn.driver.keys(|keys| {
+                        keys.mutation_insert(
+                            &identity,
+                            mutation_id,
+                            &MutationRow {
+                                name: &name,
+                                args: &args,
+                                status: MutationStatus::Failed,
+                                result: None,
+                                error: Some(error),
+                                commit_seq: None,
+                            },
+                        )
+                    })?;
                     txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
                 });
             }
             txn.store().clear_absent_mutation(mutation_id);
             txn.atomic(|| {
-                txn.driver.execute(
-                    sql::ledger::FAIL_MUTATION,
-                    vec![
-                        text_value(MutationStatus::Failed.as_str().to_owned()),
-                        text_value(error),
-                        text_value(txn.identity_key),
-                        text_value(mutation_id),
-                        text_value(MutationStatus::Committed.as_str().to_owned()),
-                        text_value(MutationStatus::Rejected.as_str().to_owned()),
-                    ],
-                )?;
+                let identity = txn.identity_key.read();
+                txn.driver.keys(|keys| {
+                    keys.mutation_settle(
+                        &identity,
+                        mutation_id,
+                        &|status| {
+                            !matches!(status, MutationStatus::Committed | MutationStatus::Rejected)
+                        },
+                        &Outcome {
+                            status: MutationStatus::Failed,
+                            result: None,
+                            error: Some(error),
+                            commit_seq: Some(None),
+                        },
+                    )
+                })?;
                 txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
             })
         })

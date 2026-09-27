@@ -1,6 +1,5 @@
 use super::scoped;
-use crate::sql;
-use crate::store::{text_value, DeleteResult, StorageError, Value};
+use crate::store::{DeleteResult, StorageError};
 
 scoped! { Ledger }
 
@@ -12,16 +11,13 @@ impl Ledger<'_> {
             if bound < 1 {
                 return Ok(DeleteResult::default());
             }
-            txn.driver.execute(
-                sql::ledger::DELETE_COMMITS,
-                vec![text_value(txn.identity_key), Value::from_i64(bound)],
-            )?;
-            let commits_deleted = txn.driver.changes();
-            txn.driver.execute(
-                sql::ledger::DELETE_MUTATIONS,
-                vec![text_value(txn.identity_key), Value::from_i64(bound)],
-            )?;
-            let mutations_deleted = txn.driver.changes();
+            let identity = txn.identity_key.read();
+            let (commits_deleted, mutations_deleted) = txn.driver.keys(|keys| {
+                Ok((
+                    keys.commits_delete(&identity, bound)?,
+                    keys.mutations_delete(&identity, bound)?,
+                ))
+            })?;
             Ok(DeleteResult {
                 commits_deleted,
                 mutations_deleted,

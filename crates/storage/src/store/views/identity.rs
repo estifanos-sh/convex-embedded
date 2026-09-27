@@ -104,9 +104,6 @@ impl Identity<'_> {
                 }
                 for sql in [
                     sql::bootstrap::CLEAR_ORIGIN,
-                    sql::ledger::CLEAR_COMMITS,
-                    sql::ledger::CLEAR_MUTATIONS,
-                    sql::ledger::CLEAR_BLOBS,
                     sql::revisions::CLEAR_REVS,
                     sql::revisions::CLEAR_DIRTY_HEADS,
                     sql::merge_state::CLEAR_MANIFEST,

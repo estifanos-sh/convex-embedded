@@ -624,11 +624,7 @@ impl Txn<'_> {
         identity_key: &str,
         key: &str,
     ) -> Result<Option<String>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::READ_META,
-            vec![text_value(identity_key), text_value(key)],
-            |row| row.text(0),
-        )
+        self.driver.keys(|keys| keys.meta_read(identity_key, key))
     }
 
     pub(super) fn write_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
@@ -641,10 +637,10 @@ impl Txn<'_> {
         key: &str,
         value: &str,
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::ledger::WRITE_META,
-            vec![text_value(identity_key), text_value(key), text_value(value)],
-        )
+        self.driver.keys(|keys| {
+            keys.meta_write(identity_key, key, value);
+            Ok(())
+        })
     }
 
     pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
@@ -760,14 +756,20 @@ impl Txn<'_> {
     }
 
     pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
+        let identity = self.identity_key.read();
         Ok(self
             .driver
             .run_row(
                 sql::ledger::MAX_COMMIT_SEQ,
-                vec![text_value(self.identity_key.read()); 4],
+                vec![text_value(&identity); 4],
                 |row| row.int(0),
             )?
-            .unwrap_or(0))
+            .unwrap_or(0)
+            .max(self.driver.keys(|keys| {
+                Ok(keys
+                    .commits_seq_high(&identity)?
+                    .max(keys.mutations_seq_high(&identity)?))
+            })?))
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {

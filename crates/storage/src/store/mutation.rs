@@ -1,6 +1,4 @@
-use super::{
-    sql, text_value, CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn,
-};
+use super::{CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn};
 
 impl EmbeddedStore {
     pub(super) fn remember_absent_mutation(&self, call: &MutationCall) -> Result<(), StorageError> {
@@ -52,39 +50,34 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::READ_MUTATION,
-            vec![text_value(self.identity_key), text_value(mutation_id)],
-            crate::types::MutationRecord::decode,
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.mutation_read(&identity, mutation_id))
     }
 
     pub(super) fn mutation_call(
         &self,
         mutation_id: &str,
     ) -> Result<Option<MutationCall>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::READ_MUTATION_CALL,
-            vec![text_value(self.identity_key), text_value(mutation_id)],
-            |row| {
-                Ok(MutationCall {
-                    mutation_id: mutation_id.to_owned(),
-                    name: row.text(0)?,
-                    args: row.text(1)?,
-                })
-            },
-        )
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(|keys| keys.mutation_call_read(&identity, mutation_id))?
+            .map(|(name, args)| MutationCall {
+                mutation_id: mutation_id.to_owned(),
+                name,
+                args,
+            }))
     }
 
     pub(super) fn ensure_mutation_call_matches(
         &self,
         call: &MutationCall,
     ) -> Result<(), StorageError> {
-        let existing = self.driver.run_row(
-            sql::ledger::READ_MUTATION_CALL,
-            vec![text_value(self.identity_key), text_value(&call.mutation_id)],
-            |row| Ok((row.text(0)?, row.text(1)?)),
-        )?;
+        let identity = self.identity_key.read();
+        let existing = self
+            .driver
+            .keys(|keys| keys.mutation_call_read(&identity, &call.mutation_id))?;
         let Some((existing_name, existing_args)) = existing else {
             return Err(StorageError::Decode {
                 expected: "mutation call",

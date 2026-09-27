@@ -1,7 +1,7 @@
 use super::{
-    sql, text_value, CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange,
-    StorageError, Txn, Value,
+    CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange, StorageError, Txn,
 };
+use crate::keyspace::ledger::{MutationRow, Outcome};
 
 impl Txn<'_> {
     pub(super) fn write_commit(
@@ -38,38 +38,39 @@ impl Txn<'_> {
         // A local or device commit is recorded by its commit-sequence high mark alone.
         let write_commit_row = options.source == CommitSource::Remote;
         if write_commit_row {
-            self.driver.execute(
-                sql::ledger::WRITE_COMMIT,
-                [
-                    text_value(self.identity_key),
-                    Value::from_i64(commit_seq),
-                    text_value(
-                        match options.source {
-                            CommitSource::Remote => "remote",
-                            CommitSource::Device => "device",
-                            CommitSource::Local => "local",
-                        }
-                        .to_owned(),
-                    ),
-                    options.mutation_id().map_or(Value::Null, text_value),
-                    text_value(changed_tables.join("\n")),
-                ],
-            )?;
+            let source = match options.source {
+                CommitSource::Remote => "remote",
+                CommitSource::Device => "device",
+                CommitSource::Local => "local",
+            };
+            let identity = self.identity_key.read();
+            self.driver.keys(|keys| {
+                keys.commit_write(
+                    &identity,
+                    commit_seq,
+                    source,
+                    options.mutation_id(),
+                    &changed_tables.join("\n"),
+                )
+            })?;
         }
         if let Some(mutation_id) = options.mutation_id() {
             if commit_existing_mutation {
-                self.driver.execute(
-                    sql::ledger::COMMIT_MUTATION,
-                    [
-                        text_value(MutationStatus::Committed.as_str().to_owned()),
-                        options.mutation_result().map_or(Value::Null, text_value),
-                        Value::from_i64(commit_seq),
-                        text_value(self.identity_key),
-                        text_value(mutation_id),
-                        text_value(MutationStatus::Accepted.as_str().to_owned()),
-                    ],
-                )?;
-                if self.driver.changes() == 0 {
+                let identity = self.identity_key.read();
+                let committed = self.driver.keys(|keys| {
+                    keys.mutation_settle(
+                        &identity,
+                        mutation_id,
+                        &|status| status == MutationStatus::Accepted,
+                        &Outcome {
+                            status: MutationStatus::Committed,
+                            result: options.mutation_result(),
+                            error: None,
+                            commit_seq: Some(Some(commit_seq)),
+                        },
+                    )
+                })?;
+                if !committed {
                     return Err(StorageError::Unsatisfiable(format!(
                         "mutation id {mutation_id} was not accepted when committed"
                     )));
@@ -80,18 +81,21 @@ impl Txn<'_> {
                         "mutation id {mutation_id} was committed before mutation_write"
                     ))
                 })?;
-                self.driver.execute(
-                    sql::ledger::WRITE_COMMITTED_MUTATION_OK,
-                    [
-                        text_value(self.identity_key),
-                        text_value(mutation_id),
-                        text_value(name),
-                        text_value(args),
-                        text_value(MutationStatus::Committed.as_str().to_owned()),
-                        options.mutation_result().map_or(Value::Null, text_value),
-                        Value::from_i64(commit_seq),
-                    ],
-                )?;
+                let identity = self.identity_key.read();
+                self.driver.keys(|keys| {
+                    keys.mutation_insert(
+                        &identity,
+                        mutation_id,
+                        &MutationRow {
+                            name: &name,
+                            args: &args,
+                            status: MutationStatus::Committed,
+                            result: options.mutation_result(),
+                            error: None,
+                            commit_seq: Some(commit_seq),
+                        },
+                    )
+                })?;
             }
         }
         Ok(CommitResult {

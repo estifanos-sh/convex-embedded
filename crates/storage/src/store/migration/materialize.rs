@@ -1,3 +1,5 @@
+use crate::keyspace::ledger::MutationRow;
+use crate::types::MutationStatus;
 use crate::keyspace::documents::{Doc, Stored};
 use crate::sql;
 use crate::store::{
@@ -746,48 +748,31 @@ impl Txn<'_> {
         let name = json_str(value, "name")?;
         let args = json_str(value, "args")?;
         let status = json_str(value, "status")?;
+        let mut row = MutationRow {
+            name,
+            args,
+            status: MutationStatus::Accepted,
+            result: None,
+            error: None,
+            commit_seq: None,
+        };
         match status {
-            "accepted" => self.driver.execute(
-                sql::ledger::WRITE_MUTATION,
-                vec![
-                    text_value(&record.identity_key),
-                    text_value(mutation_id),
-                    text_value(name),
-                    text_value(args),
-                    text_value(status),
-                ],
-            ),
+            "accepted" => {}
             "committed" => {
                 let commit_seq = json_i64(value, "commitSeq")?;
                 self.commit_seq_note(commit_seq);
-                self.driver.execute(
-                    sql::ledger::WRITE_COMMITTED_MUTATION_OK,
-                    vec![
-                        text_value(&record.identity_key),
-                        text_value(mutation_id),
-                        text_value(name),
-                        text_value(args),
-                        text_value(status),
-                        json_optional_str(value, "result")?.map_or(Value::Null, text_value),
-                        Value::from_i64(commit_seq),
-                    ],
-                )
+                row.status = MutationStatus::Committed;
+                row.result = json_optional_str(value, "result")?;
+                row.commit_seq = Some(commit_seq);
             }
-            "failed" => self.driver.execute(
-                sql::ledger::WRITE_FAILED_MUTATION,
-                vec![
-                    text_value(&record.identity_key),
-                    text_value(mutation_id),
-                    text_value(name),
-                    text_value(args),
-                    text_value(status),
-                    Value::Null,
-                    json_optional_str(value, "error")?.map_or(Value::Null, text_value),
-                    Value::Null,
-                ],
-            ),
-            _ => Err(json_decode("mutation status")),
+            "failed" => {
+                row.status = MutationStatus::Failed;
+                row.error = json_optional_str(value, "error")?;
+            }
+            _ => return Err(json_decode("mutation status")),
         }
+        self.driver
+            .keys(|keys| keys.mutation_insert(&record.identity_key, mutation_id, &row))
     }
 
     fn materialize_blob(
@@ -800,14 +785,10 @@ impl Txn<'_> {
         let bytes = self
             .origin_payload_read(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
-        self.driver.execute(
-            sql::ledger::WRITE_BLOB,
-            vec![
-                text_value(&record.identity_key),
-                text_value(storage_id),
-                Value::Blob(bytes),
-            ],
-        )?;
+        self.driver.keys(|keys| {
+                keys.blob_write(&record.identity_key, storage_id, bytes);
+                Ok(())
+            })?;
         self.file_meta_write(&FileMetadata {
             storage_id: storage_id.to_owned(),
             sha256: json_str(value, "sha256")?.to_owned(),
