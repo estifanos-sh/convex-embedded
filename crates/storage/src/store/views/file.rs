@@ -42,7 +42,7 @@ impl File<'_> {
                 let identity = txn.identity_key.read();
                 txn.driver.keys(|keys| {
                     keys.file_delete(&identity, storage_id);
-                    keys.upload_delete(&identity, storage_id);
+                    keys.upload_delete(&identity, storage_id)?;
                     Ok(())
                 })?;
                 txn.id_write(&deleted)?;

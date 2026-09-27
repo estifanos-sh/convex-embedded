@@ -2349,10 +2349,8 @@ impl Txn<'_> {
             cursor: cursor.map(str::to_owned),
             updated_time,
         };
-        self.driver.keys(|keys| {
-            keys.remote_write(identity, watermark, &row);
-            Ok(())
-        })
+        self.driver
+            .keys(|keys| keys.remote_write(identity, watermark, &row))
     }
 
     #[inline(never)]
@@ -2367,9 +2365,7 @@ impl Txn<'_> {
 
     pub(super) fn watermark_delete(&self, watermark: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
-            keys.remote_delete(&identity, watermark);
-            Ok(())
-        })
+        self.driver
+            .keys(|keys| keys.remote_delete(&identity, watermark))
     }
 }

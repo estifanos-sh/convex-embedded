@@ -6,7 +6,7 @@
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull.
 
-use super::key::{Fields, Key};
+use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -40,11 +40,13 @@ impl Watermark {
     }
 }
 
-/// A queued push envelope: its watermark, the envelope, and its commit sequence.
-pub(crate) struct Envelope {
-    pub(crate) watermark: String,
-    pub(crate) cursor: String,
-    pub(crate) commit_seq: i64,
+/// The watermarks of queued push envelopes start with this.
+const ENVELOPE: &str = crate::store::REMOTE_PUSH_ENVELOPE_PREFIX;
+
+#[cold]
+#[inline(never)]
+fn missing_envelope() -> StorageError {
+    StorageError::IncompatibleStore("a queued push envelope index names no envelope".to_owned())
 }
 
 #[cold]
@@ -92,91 +94,90 @@ impl Keys<'_> {
             .transpose()
     }
 
-    pub(crate) fn remote_write(&mut self, identity: &str, watermark: &str, row: &Watermark) {
-        let key = self.watermark_key(identity, watermark).into_bytes();
-        self.write(key, row.encode());
-    }
-
-    pub(crate) fn remote_delete(&mut self, identity: &str, watermark: &str) {
-        let key = self.watermark_key(identity, watermark).into_bytes();
-        self.delete(key);
-    }
-
-    /// Hands each watermark starting with `prefix` to `visit`, in watermark order.
-    fn remote_prefixed(
+    /// Writes a watermark; a queued push envelope's is indexed by its commit sequence.
+    pub(crate) fn remote_write(
         &mut self,
         identity: &str,
-        prefix: &str,
-        visit: &mut dyn FnMut(String, Watermark) -> Result<(), StorageError>,
+        watermark: &str,
+        row: &Watermark,
     ) -> Result<(), StorageError> {
-        let range = self
-            .table(Table::Remote)
-            .text(identity)
-            .fixed(prefix.as_bytes());
-        self.range(
-            &range,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields: Fields<'_>, value| {
-                let mut watermark = prefix.to_owned();
-                watermark.push_str(&fields.text()?);
-                visit(watermark, Watermark::decode(value)?)?;
-                Ok(true)
-            },
-        )
+        self.remote_delete(identity, watermark)?;
+        if row.cursor.is_some() && watermark.starts_with(ENVELOPE) {
+            let entry = self.envelope_key(identity, row.commit_seq, watermark);
+            self.write(entry, Vec::new());
+        }
+        let key = self.watermark_key(identity, watermark).into_bytes();
+        self.write(key, row.encode());
+        Ok(())
     }
 
-    /// Every watermark starting with `prefix` that holds a cursor, by commit sequence and then
-    /// watermark.
+    pub(crate) fn remote_delete(
+        &mut self,
+        identity: &str,
+        watermark: &str,
+    ) -> Result<(), StorageError> {
+        if watermark.starts_with(ENVELOPE) {
+            if let Some(held) = self.remote_read(identity, watermark)? {
+                let entry = self.envelope_key(identity, held.commit_seq, watermark);
+                self.delete(entry);
+            }
+        }
+        let key = self.watermark_key(identity, watermark).into_bytes();
+        self.delete(key);
+        Ok(())
+    }
+
+    fn envelope_key(&self, identity: &str, commit_seq: i64, watermark: &str) -> Vec<u8> {
+        self.table(Table::RemoteEnvelopes)
+            .text(identity)
+            .int(commit_seq)
+            .text(watermark)
+            .into_bytes()
+    }
+
+    /// The first `limit` queued push envelopes as stored, by commit sequence and then watermark.
     pub(crate) fn remote_envelopes(
         &mut self,
         identity: &str,
-        prefix: &str,
-    ) -> Result<Vec<Envelope>, StorageError> {
-        let mut out = Vec::new();
-        self.remote_prefixed(identity, prefix, &mut |watermark, row| {
-            if let Some(cursor) = row.cursor {
-                out.push(Envelope {
-                    watermark,
-                    cursor,
-                    commit_seq: row.commit_seq,
-                });
-            }
-            Ok(())
-        })?;
-        out.sort_by(|left, right| {
-            left.commit_seq
-                .cmp(&right.commit_seq)
-                .then_with(|| left.watermark.cmp(&right.watermark))
-        });
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        let mut entries = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                fields.int()?;
+                entries.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        let mut out = Vec::with_capacity(entries.len());
+        for watermark in entries {
+            let cursor = self
+                .remote_read(identity, &watermark)?
+                .and_then(|row| row.cursor)
+                .ok_or_else(missing_envelope)?;
+            out.push(cursor);
+        }
         Ok(out)
     }
 
-    /// How many watermarks starting with `prefix` hold a cursor.
-    pub(crate) fn remote_pending(
-        &mut self,
-        identity: &str,
-        prefix: &str,
-    ) -> Result<usize, StorageError> {
-        let mut count = 0;
-        self.remote_prefixed(identity, prefix, &mut |_, row| {
-            count += usize::from(row.cursor.is_some());
-            Ok(())
-        })?;
-        Ok(count)
+    /// How many push envelopes are queued.
+    pub(crate) fn remote_pending(&mut self, identity: &str) -> Result<usize, StorageError> {
+        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        self.count(&prefix)
     }
 
-    /// The highest commit sequence a watermark starting with `prefix` holds, or 0.
-    pub(crate) fn remote_seq_high(
-        &mut self,
-        identity: &str,
-        prefix: &str,
-    ) -> Result<i64, StorageError> {
+    /// The highest commit sequence a queued push envelope holds, or 0.
+    pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
+        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
         let mut high = 0;
-        self.remote_prefixed(identity, prefix, &mut |_, row| {
-            high = high.max(row.commit_seq);
-            Ok(())
+        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            high = fields.int()?;
+            Ok(false)
         })?;
         Ok(high)
     }

@@ -180,10 +180,9 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.remote_envelopes(&identity, REMOTE_PUSH_ENVELOPE_PREFIX))?
+            .keys(|keys| keys.remote_envelopes(&identity, num_items))?
             .into_iter()
-            .take(num_items)
-            .map(|envelope| read(self, &envelope.cursor))
+            .map(|envelope| read(self, &envelope))
             .collect()
     }
 }
@@ -277,9 +276,7 @@ impl Pending<'_> {
     pub fn read(&self) -> Result<RemotePending, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let mutations = txn
-                .driver
-                .keys(|keys| keys.remote_pending(&identity, REMOTE_PUSH_ENVELOPE_PREFIX))?;
+            let mutations = txn.driver.keys(|keys| keys.remote_pending(&identity))?;
             let uploads = txn.driver.keys(|keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,

@@ -51,9 +51,19 @@ impl Keys<'_> {
                 .text(identity)
                 .text(&mapping.table)
                 .text(convex_id)
+                .int(mapping.created_time)
                 .text(&mapping.local_id)
                 .into_bytes()
         })
+    }
+
+    fn mapping_order_key(&self, identity: &str, mapping: &IdMapping) -> Vec<u8> {
+        self.table(Table::IdMappingsByCreated)
+            .text(identity)
+            .text(&mapping.table)
+            .int(mapping.created_time)
+            .text(&mapping.local_id)
+            .into_bytes()
     }
 
     pub(crate) fn id_mapping_read(
@@ -80,6 +90,7 @@ impl Keys<'_> {
                 Table::IdMappingsByConvex,
                 &mapping.table,
                 convex_id,
+                usize::MAX,
             )? {
                 self.id_mapping_delete(identity, &held.table, &held.local_id)?;
             }
@@ -96,6 +107,8 @@ impl Keys<'_> {
         if let Some(entry) = self.mapping_index_key(identity, mapping) {
             self.write(entry, Vec::new());
         }
+        let order = self.mapping_order_key(identity, mapping);
+        self.write(order, Vec::new());
         Ok(())
     }
 
@@ -111,6 +124,8 @@ impl Keys<'_> {
         if let Some(entry) = self.mapping_index_key(identity, &held) {
             self.delete(entry);
         }
+        let order = self.mapping_order_key(identity, &held);
+        self.delete(order);
         let key = self.mapping_key(identity, table, local_id).into_bytes();
         self.delete(key);
         Ok(())
@@ -122,41 +137,27 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.key(Table::IdMappings, &[identity, table]);
-        let mut out = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                out.push(decode(table.to_owned(), fields.text()?, value)?);
-                Ok(true)
-            },
-        )?;
-        out.sort_by(|left, right| {
-            left.created_time
-                .cmp(&right.created_time)
-                .then_with(|| left.local_id.cmp(&right.local_id))
-        });
-        Ok(out)
+        let prefix = self.key(Table::IdMappingsByCreated, &[identity, table]);
+        self.id_mappings_indexed(identity, table, &prefix, usize::MAX)
     }
 
-    fn id_mappings_by_convex(
+    /// Up to `limit` of `table`'s mappings an index under `prefix` names, in its order: each
+    /// entry's last two fields are a creation time and a local id.
+    fn id_mappings_indexed(
         &mut self,
         identity: &str,
-        space: Table,
         table: &str,
-        convex_id: &str,
+        prefix: &Key,
+        limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.table(space).text(identity).text(table).text(convex_id);
         let mut local_ids = Vec::new();
         self.range(
-            &prefix,
+            prefix,
             None,
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |mut fields, _| {
+                fields.int()?;
                 local_ids.push(fields.text()?);
                 Ok(true)
             },
@@ -167,12 +168,19 @@ impl Keys<'_> {
                 out.push(mapping);
             }
         }
-        out.sort_by(|left, right| {
-            left.created_time
-                .cmp(&right.created_time)
-                .then_with(|| left.local_id.cmp(&right.local_id))
-        });
         Ok(out)
+    }
+
+    fn id_mappings_by_convex(
+        &mut self,
+        identity: &str,
+        space: Table,
+        table: &str,
+        convex_id: &str,
+        limit: usize,
+    ) -> Result<Vec<IdMapping>, StorageError> {
+        let prefix = self.key(space, &[identity, table, convex_id]);
+        self.id_mappings_indexed(identity, table, &prefix, limit)
     }
 
     /// The live mapping that names hosted id `convex_id`.
@@ -183,7 +191,7 @@ impl Keys<'_> {
         convex_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
         Ok(self
-            .id_mappings_by_convex(identity, Table::IdMappingsByConvex, table, convex_id)?
+            .id_mappings_by_convex(identity, Table::IdMappingsByConvex, table, convex_id, 1)?
             .into_iter()
             .next())
     }
@@ -195,6 +203,12 @@ impl Keys<'_> {
         table: &str,
         convex_id: &str,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        self.id_mappings_by_convex(identity, Table::IdMappingsDeletedByConvex, table, convex_id)
+        self.id_mappings_by_convex(
+            identity,
+            Table::IdMappingsDeletedByConvex,
+            table,
+            convex_id,
+            usize::MAX,
+        )
     }
 }

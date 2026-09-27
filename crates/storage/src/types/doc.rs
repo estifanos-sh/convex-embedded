@@ -15,8 +15,8 @@ pub enum ColValue {
     Text(String),
     Real(f64),
     Integer(i64),
-    /// A write-only marker. `EmbeddedStore::commit` replaces it before any SQL statement writes
-    /// a document or index key, so it must never reach a durable key encoder.
+    /// A write-only marker. `EmbeddedStore::commit` replaces it before it writes a document or
+    /// index key, so it must never reach a durable key encoder.
     PendingCommitTs,
     Bool(bool),
 }
@@ -25,8 +25,8 @@ impl ColValue {
     /// Encode this value into an order-preserving byte key: `memcmp` over two keys equals Convex
     /// `compareValues` over the two values. A leading tag byte = the Convex type ordinal
     /// (undefined < null < int64 < float64 < boolean < string), then an order-preserving payload.
-    /// User-extracted index columns store this key as a `BLOB`, so the `SQLite` B-tree is already in
-    /// exact Convex order — no JS reorder needed.
+    /// User-extracted index columns store this key as a byte field of the index key, so the
+    /// keyspace is already in exact Convex order — no JS reorder needed.
     ///
     /// Floats use the standard IEEE-754 big-endian total-order transform: exact for every finite
     /// value, ±0 (`-0` strictly below `+0`), ±Infinity, and any NaN a JS program can produce (all
@@ -100,7 +100,7 @@ impl ColValue {
 }
 
 /// The wire form of a tagged scalar. At most one of `text`/`real`/`int`/`bool`/`commitTs` may be
-/// set; `undef` marks a Convex `undefined`; all absent is SQL `null`. `crates/node` resolves the
+/// set; `undef` marks a Convex `undefined`; all absent is `null`. `crates/node` resolves the
 /// identical shape out of the napi object in `to_value`, so a change here is a change there.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,7 +201,7 @@ fn null_value() -> ColValue {
 }
 
 /// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
-/// order-preserving key from [`ColValue::encode_key`] as a `BLOB`, so they carry no affinity —
+/// order-preserving key from [`ColValue::encode_key`] as bytes, so they carry no type —
 /// any value type sorts correctly.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1080,7 +1080,7 @@ pub enum Order {
 
 /// A paged scan request. Mirrors the TS `ReadSpec`.
 ///
-/// Scans are total: every `(table, index, bounds, order)` compiles. Bounds the SQL layer cannot
+/// Scans are total: every `(table, index, bounds, order)` compiles. Bounds a key range cannot
 /// represent exactly are widened (worst case dropped), so a page may over-approximate — callers
 /// re-check exact order/bounds on the decoded documents.
 ///
@@ -1323,7 +1323,7 @@ impl<'a> LocalDocumentId<'a> {
     }
 }
 
-/// A table, column, or index name the SQL layer can interpolate verbatim.
+/// A table, column, or index name: a bare identifier that is never a keyword.
 #[derive(Clone, Copy)]
 pub(crate) struct Ident<'a>(&'a str);
 
@@ -1336,8 +1336,7 @@ impl std::ops::Deref for Ident<'_> {
 }
 
 impl<'a> Ident<'a> {
-    /// A bare identifier: no quoting needed and never a keyword, so the SQL layer can spell it
-    /// verbatim whether quoted or not.
+    /// A bare identifier, and never a keyword, so every host spells it verbatim.
     pub(crate) fn decode(name: &'a str) -> Result<Self, StorageError> {
         let bytes = name.as_bytes();
         let valid = !bytes.is_empty()
@@ -1346,14 +1345,14 @@ impl<'a> Ident<'a> {
             && bytes
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            && !SQL_KEYWORDS.contains(&name.to_ascii_lowercase().as_str());
+            && !KEYWORDS.contains(&name.to_ascii_lowercase().as_str());
         valid
             .then_some(Self(name))
             .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))
     }
 }
 
-const SQL_KEYWORDS: [&str; 30] = [
+const KEYWORDS: [&str; 30] = [
     "all", "and", "as", "by", "create", "delete", "drop", "exists", "from", "group", "if", "in",
     "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
     "select", "table", "unique", "update", "values", "where",

@@ -36,7 +36,7 @@ impl Upload<'_> {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver.keys(|keys| {
-                    keys.upload_delete(&identity, local_storage_id);
+                    keys.upload_delete(&identity, local_storage_id)?;
                     Ok(())
                 })?;
                 txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())

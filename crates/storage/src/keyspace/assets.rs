@@ -113,24 +113,91 @@ impl Keys<'_> {
         identity: &str,
         upload: &PendingUpload,
     ) -> Result<(), StorageError> {
-        let key = self.upload_key(identity, &upload.local_storage_id);
-        if self.read(&key)?.is_some() {
+        if self
+            .upload_read(identity, &upload.local_storage_id)?
+            .is_some()
+        {
             return Err(StorageError::Unsatisfiable(
                 "UNIQUE constraint failed: __embedded_uploads".to_owned(),
             ));
         }
+        self.upload_write(identity, upload)
+    }
+
+    fn upload_order_key(&self, identity: &str, created_time: i64, storage_id: &str) -> Vec<u8> {
+        self.table(Table::UploadsByCreated)
+            .text(identity)
+            .int(created_time)
+            .text(storage_id)
+            .into_bytes()
+    }
+
+    pub(crate) fn upload_write(
+        &mut self,
+        identity: &str,
+        upload: &PendingUpload,
+    ) -> Result<(), StorageError> {
+        self.upload_delete(identity, &upload.local_storage_id)?;
+        let entry = self.upload_order_key(identity, upload.created_time, &upload.local_storage_id);
+        self.write(entry, Vec::new());
+        let key = self.upload_key(identity, &upload.local_storage_id);
         self.write(key, upload_encode(upload));
         Ok(())
     }
 
-    pub(crate) fn upload_write(&mut self, identity: &str, upload: &PendingUpload) {
-        let key = self.upload_key(identity, &upload.local_storage_id);
-        self.write(key, upload_encode(upload));
+    pub(crate) fn upload_delete(
+        &mut self,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<(), StorageError> {
+        if let Some(held) = self.upload_read(identity, storage_id)? {
+            let entry = self.upload_order_key(identity, held.created_time, storage_id);
+            self.delete(entry);
+            let key = self.upload_key(identity, storage_id);
+            self.delete(key);
+        }
+        Ok(())
     }
 
-    pub(crate) fn upload_delete(&mut self, identity: &str, storage_id: &str) {
-        let key = self.upload_key(identity, storage_id);
-        self.delete(key);
+    /// Hands `identity`'s uploads to `visit` by creation time and then id, until it answers
+    /// `false`.
+    fn uploads_ordered(
+        &mut self,
+        identity: &str,
+        visit: &mut dyn FnMut(PendingUpload) -> bool,
+    ) -> Result<(), StorageError> {
+        let prefix = self.key(Table::UploadsByCreated, &[identity]);
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let mut ids = Vec::new();
+            let mut last = None;
+            self.range(
+                &prefix,
+                after.as_deref(),
+                lsm::Order::Asc,
+                64,
+                &mut |mut fields, _| {
+                    let created_time = fields.int()?;
+                    let id = fields.text()?;
+                    last = Some((created_time, id.clone()));
+                    ids.push(id);
+                    Ok(true)
+                },
+            )?;
+            for id in &ids {
+                if let Some(upload) = self.upload_read(identity, id)? {
+                    if !visit(upload) {
+                        return Ok(());
+                    }
+                }
+            }
+            match last {
+                Some((created_time, id)) if ids.len() == 64 => {
+                    after = Some(self.upload_order_key(identity, created_time, &id));
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Every upload of `identity`, by creation time and then id.
@@ -138,24 +205,29 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<PendingUpload>, StorageError> {
-        let prefix = self.key(Table::Uploads, &[identity]);
         let mut uploads = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                uploads.push(upload_decode(fields.text()?, value)?);
-                Ok(true)
-            },
-        )?;
-        uploads.sort_by(|a, b| {
-            a.created_time
-                .cmp(&b.created_time)
-                .then_with(|| a.local_storage_id.cmp(&b.local_storage_id))
-        });
+        self.uploads_ordered(identity, &mut |upload| {
+            uploads.push(upload);
+            true
+        })?;
         Ok(uploads)
+    }
+
+    /// The first upload of `identity`, by creation time and then id, that `select` admits.
+    pub(crate) fn upload_first(
+        &mut self,
+        identity: &str,
+        select: &dyn Fn(&PendingUpload) -> bool,
+    ) -> Result<Option<PendingUpload>, StorageError> {
+        let mut found = None;
+        self.uploads_ordered(identity, &mut |upload| {
+            if select(&upload) {
+                found = Some(upload);
+                return false;
+            }
+            true
+        })?;
+        Ok(found)
     }
 
     pub(crate) fn upload_count(&mut self, identity: &str) -> Result<usize, StorageError> {
@@ -181,7 +253,7 @@ impl Keys<'_> {
                 matches!(upload.lease, UploadLease::Claimed { owner: ref held, .. } if held == owner)
             });
         if claimed {
-            self.upload_delete(identity, storage_id);
+            self.upload_delete(identity, storage_id)?;
         }
         Ok(claimed)
     }

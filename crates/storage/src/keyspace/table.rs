@@ -51,7 +51,6 @@ pub(crate) enum Table {
     Memberships = 29,
     MembershipsByRow = 30,
     Results = 31,
-    ResultsByIdentity = 32,
     Replicas = 33,
     Files = 34,
     IdMappings = 35,
@@ -64,6 +63,9 @@ pub(crate) enum Table {
     Schedules = 42,
     SchedulesByState = 43,
     MergeEffectsById = 44,
+    RemoteEnvelopes = 45,
+    UploadsByCreated = 46,
+    IdMappingsByCreated = 47,
 }
 
 impl Table {
@@ -76,7 +78,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 35] = [
+    const GENERATION: [Self; 37] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -99,7 +101,6 @@ impl Table {
         Self::Memberships,
         Self::MembershipsByRow,
         Self::Results,
-        Self::ResultsByIdentity,
         Self::Replicas,
         Self::Files,
         Self::IdMappings,
@@ -112,6 +113,9 @@ impl Table {
         Self::Schedules,
         Self::SchedulesByState,
         Self::MergeEffectsById,
+        Self::RemoteEnvelopes,
+        Self::UploadsByCreated,
+        Self::IdMappingsByCreated,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

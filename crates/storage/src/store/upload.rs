@@ -15,13 +15,10 @@ impl Txn<'_> {
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
         let candidate = self.driver.keys(|keys| {
-            Ok(keys
-                .upload_list(&identity)?
-                .into_iter()
-                .find(|upload| match &upload.lease {
-                    UploadLease::Pending => true,
-                    UploadLease::Claimed { lease_until, .. } => *lease_until <= now_ms,
-                }))
+            keys.upload_first(&identity, &|upload| match &upload.lease {
+                UploadLease::Pending => true,
+                UploadLease::Claimed { lease_until, .. } => *lease_until <= now_ms,
+            })
         })?;
         let Some(candidate) = candidate else {
             return Ok(None);
@@ -32,7 +29,7 @@ impl Txn<'_> {
             ..candidate
         };
         self.driver.keys(|keys| {
-            keys.upload_write(&identity, &updated);
+            keys.upload_write(&identity, &updated)?;
             Ok(())
         })?;
         self.origin_upload_write(&updated)?;
@@ -58,7 +55,7 @@ impl Txn<'_> {
                 updated_time: now_ms,
                 ..upload
             };
-            keys.upload_write(&identity, &released);
+            keys.upload_write(&identity, &released)?;
             Ok(Some(released))
         })?;
         if let Some(current) = current {
@@ -88,7 +85,7 @@ impl Txn<'_> {
                 updated_time: now_ms,
                 ..upload
             };
-            keys.upload_write(&identity, &updated);
+            keys.upload_write(&identity, &updated)?;
             Ok(Some(updated))
         })?;
         if let Some(updated) = &updated {
