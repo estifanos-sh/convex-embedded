@@ -544,6 +544,7 @@ impl Txn<'_> {
                     Table::MergeManifest,
                     Table::MergeEffects,
                     Table::MergeEffectsById,
+                    Table::MergeEffectsPending,
                     Table::MergeCheckpoint,
                     Table::Replicas,
                 ],

@@ -17,6 +17,9 @@ pub(super) fn result_disclosed_rows(
 pub(super) fn result_disclosed_rows_from_paths(
     paths: &[u8],
 ) -> Result<FxHashSet<RemoteMember>, StorageError> {
+    if paths.is_empty() {
+        return Ok(FxHashSet::default());
+    }
     let decoded = result_paths_decode(paths)?;
     let mut owned = FxHashSet::default();
     for value in decoded.rows.iter().chain(decoded.members.iter()) {
@@ -113,17 +116,26 @@ impl Txn<'_> {
     }
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        if let Some(stored) = self.result_read(&entry.key)? {
+        let stored = self.result_read(&entry.key)?;
+        if let Some(stored) = &stored {
             if (stored.skeleton_hash.as_str(), stored.paths.as_slice())
                 == (entry.skeleton_hash.as_str(), entry.paths.as_slice())
             {
-                self.origin_remote_result_write(&stored)?;
+                self.origin_remote_result_write(stored)?;
                 return Ok(false);
             }
         }
+        let before = result_disclosed_rows(stored.as_ref())?;
+        let after = result_disclosed_rows_from_paths(&entry.paths)?;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.result_write(&identity, entry);
+            for member in before.difference(&after) {
+                keys.result_member_write(&identity, member, &entry.key, false);
+            }
+            for member in after.difference(&before) {
+                keys.result_member_write(&identity, member, &entry.key, true);
+            }
             Ok(())
         })?;
         self.origin_remote_result_write(entry)?;
@@ -131,28 +143,26 @@ impl Txn<'_> {
     }
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
+        let disclosed = result_disclosed_rows(self.result_read(key)?.as_ref())?;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.result_delete(&identity, key);
+            for member in &disclosed {
+                keys.result_member_write(&identity, member, key, false);
+            }
             Ok(())
         })?;
         self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
     }
 
-    pub(super) fn result_edges_read(
+    /// Whether a retained result other than `except` discloses `member`.
+    pub(super) fn result_member_disclosed(
         &self,
-        replacing_result_key: Option<&str>,
-    ) -> Result<FxHashSet<RemoteMember>, StorageError> {
-        let mut edges = FxHashSet::default();
+        member: &RemoteMember,
+        except: Option<&str>,
+    ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.result_paths(&identity, &mut |key, paths| {
-                if replacing_result_key != Some(key) {
-                    edges.extend(result_disclosed_rows_from_paths(paths)?);
-                }
-                Ok(())
-            })
-        })?;
-        Ok(edges)
+        self.driver
+            .keys(&mut |keys| keys.result_member_disclosed(&identity, member, except))
     }
 }

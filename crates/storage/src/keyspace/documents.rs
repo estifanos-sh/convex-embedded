@@ -785,6 +785,114 @@ impl Documents<'_, '_> {
         Ok(out)
     }
 
+    /// The documents a default-order scan bounded on `_id` finds, up to `limit`, in creation
+    /// order: the rows whose ids lie within `lower` and `upper` (each a text id) are read in id
+    /// order, then ordered by creation time and cut past the scan's cursor. A named id is its
+    /// text, so its range is exact; a minted id is its sixteen bytes, and a bound that is not one
+    /// narrows the minted ids only where the text order decides it, so `admits` keeps exactly the
+    /// ids the bound holds. The work is the rows within the bound, never the table.
+    pub(crate) fn scan_id_bounded(
+        &mut self,
+        scan: &Scan,
+        lower: Option<(&str, bool)>,
+        upper: Option<(&str, bool)>,
+        admits: &dyn Fn(&str) -> bool,
+        bodies: bool,
+    ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(Vec::new());
+        };
+        let rows = prefix.tag(ROWS);
+        let skip = rows.as_bytes().len();
+        let table = self.table;
+        let columns = [ID, CREATION_TIME];
+        let mut found = Vec::new();
+        for tag in [MINTED, NAMED] {
+            let base = rows.clone().tag(tag);
+            let Some((from, to)) = id_span(table, &base, tag, lower, upper) else {
+                continue;
+            };
+            let mut failed = None;
+            self.keys.visit(
+                as_slice(&from),
+                as_slice(&to),
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |key, value| {
+                    if failed.is_some() {
+                        return;
+                    }
+                    let read = hit(key, value, skip, table, &columns, Path::Ids).and_then(|hit| {
+                        let doc = if bodies {
+                            Some(Doc::decode(value)?)
+                        } else {
+                            None
+                        };
+                        Ok((hit, doc))
+                    });
+                    match read {
+                        Ok((hit, doc)) if admits(hit.id()) => found.push((hit, doc)),
+                        Ok(_) => {}
+                        Err(error) => failed = Some(error),
+                    }
+                },
+            )?;
+            if let Some(error) = failed {
+                return Err(error);
+            }
+        }
+        let order = |hit: &Hit| {
+            column(
+                Key::default().fixed(&time(hit.creation_time)),
+                table,
+                ID,
+                &ColValue::Text(hit.id().to_owned()),
+            )
+            .into_bytes()
+        };
+        let mut keyed: Vec<(Vec<u8>, Hit, Option<Doc>)> = found
+            .into_iter()
+            .map(|(hit, doc)| {
+                let hit = Hit {
+                    creation_time: hit.creation_time,
+                    columns: vec![
+                        ColValue::Real(hit.creation_time),
+                        ColValue::Text(hit.id().to_owned()),
+                    ],
+                    id_at: 1,
+                };
+                (order(&hit), hit, doc)
+            })
+            .collect();
+        keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        if scan.descending {
+            keyed.reverse();
+        }
+        let after = scan.after.as_ref().map(|after| {
+            after
+                .iter()
+                .zip([CREATION_TIME, ID])
+                .fold(Key::default(), |key, (value, name)| {
+                    column(key, table, name, value)
+                })
+                .into_bytes()
+        });
+        Ok(keyed
+            .into_iter()
+            .filter(|(key, _, _)| {
+                after.as_ref().is_none_or(|after| {
+                    if scan.descending {
+                        key < after
+                    } else {
+                        key > after
+                    }
+                })
+            })
+            .take(scan.limit)
+            .map(|(_, hit, doc)| (hit, doc))
+            .collect())
+    }
+
     /// Reads the document each hit names in one batched read, its keys in ascending order so
     /// neighbouring rows share their engine seeks. The keys share one buffer, so a row costs no
     /// allocation of its own here.
@@ -830,6 +938,81 @@ impl Documents<'_, '_> {
             None => Ok(()),
         }
     }
+}
+
+/// The keys a range reads from and to.
+type KeyRange = (Bound<Vec<u8>>, Bound<Vec<u8>>);
+
+/// The keys under `base`, the rows of ids tagged `tag`, that ids within `lower` and `upper` can
+/// hold; `None` when none can.
+fn id_span(
+    table: &str,
+    base: &Key,
+    tag: u8,
+    lower: Option<(&str, bool)>,
+    upper: Option<(&str, bool)>,
+) -> Option<KeyRange> {
+    let minted_prefix = format!("{table}|");
+    // Where a text bound falls among the minted ids: below them all, above them all, or among
+    // them (`None` when it is no minted id, and every minted id is kept on that side).
+    let among = |id: &str| -> Result<Option<[u8; 16]>, std::cmp::Ordering> {
+        if let Some(bytes) = minted(table, id) {
+            return Ok(Some(bytes));
+        }
+        if id.starts_with(&minted_prefix) {
+            return Ok(None);
+        }
+        Err(id.cmp(minted_prefix.as_str()))
+    };
+    let from = match lower {
+        None => Bound::Included(base.as_bytes().to_vec()),
+        Some((id, inclusive)) if tag == NAMED => {
+            let key = base.clone().text(id).into_bytes();
+            if inclusive {
+                Bound::Included(key)
+            } else {
+                Bound::Excluded(key)
+            }
+        }
+        Some((id, inclusive)) => match among(id) {
+            Ok(Some(bytes)) => {
+                let key = base.clone().fixed(&bytes).into_bytes();
+                if inclusive {
+                    Bound::Included(key)
+                } else {
+                    Bound::Excluded(key)
+                }
+            }
+            Ok(None) | Err(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => {
+                Bound::Included(base.as_bytes().to_vec())
+            }
+            Err(std::cmp::Ordering::Greater) => return None,
+        },
+    };
+    let to = match upper {
+        None => Bound::Excluded(base.end()),
+        Some((id, inclusive)) if tag == NAMED => {
+            let key = base.clone().text(id);
+            Bound::Excluded(if inclusive {
+                key.end()
+            } else {
+                key.into_bytes()
+            })
+        }
+        Some((id, inclusive)) => match among(id) {
+            Ok(Some(bytes)) => {
+                let key = base.clone().fixed(&bytes);
+                Bound::Excluded(if inclusive {
+                    key.end()
+                } else {
+                    key.into_bytes()
+                })
+            }
+            Ok(None) | Err(std::cmp::Ordering::Greater) => Bound::Excluded(base.end()),
+            Err(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => return None,
+        },
+    };
+    Some((from, to))
 }
 
 /// How many of a path's columns its keys hold: a row holds the id, and its value the creation

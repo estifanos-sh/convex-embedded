@@ -213,6 +213,13 @@ fn unread() -> StorageError {
     StorageError::Unsatisfiable("a page read without its documents".to_owned())
 }
 
+fn id_text(value: &ColValue) -> Option<&str> {
+    match value {
+        ColValue::Text(id) => Some(id),
+        _ => None,
+    }
+}
+
 /// Whether `id` lies within an id bound.
 fn id_admits(bound: &Bound, id: &str) -> bool {
     let id = ColValue::Text(id.to_owned()).encode_key();
@@ -252,17 +259,38 @@ pub(super) fn doc_scan_run(
     limit: usize,
     bodies: bool,
 ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
-    scan.limit = if filter.is_some() { usize::MAX } else { limit };
+    scan.limit = limit;
     let identity = txn.identity_key.read();
-    let mut hits = txn.driver.keys(&mut |keys| {
+    let Some(bounds) = filter else {
+        return txn.driver.keys(&mut |keys| {
+            keys.documents(&runtime.def.name, &identity, &runtime.layout)
+                .scan(&runtime.def, &scan, bodies)
+        });
+    };
+    let (lower, upper) = match bounds {
+        [Bound::Eq { value }] => (Some((value, true)), Some((value, true))),
+        [Bound::Range {
+            lower,
+            lower_inclusive,
+            upper,
+            upper_inclusive,
+        }] => (
+            lower.as_ref().map(|value| (value, *lower_inclusive)),
+            upper.as_ref().map(|value| (value, *upper_inclusive)),
+        ),
+        _ => (None, None),
+    };
+    let admits = |id: &str| bounds.iter().all(|bound| id_admits(bound, id));
+    txn.driver.keys(&mut |keys| {
         keys.documents(&runtime.def.name, &identity, &runtime.layout)
-            .scan(&runtime.def, &scan, bodies)
-    })?;
-    if let Some(bounds) = filter {
-        hits.retain(|(hit, _)| bounds.iter().all(|bound| id_admits(bound, hit.id())));
-        hits.truncate(limit);
-    }
-    Ok(hits)
+            .scan_id_bounded(
+                &scan,
+                lower.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
+                upper.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
+                &admits,
+                bodies,
+            )
+    })
 }
 
 // A restore carries the checkpoint it reinstates; the hash proves the bytes are the ones it named.

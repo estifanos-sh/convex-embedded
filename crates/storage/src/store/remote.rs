@@ -1401,15 +1401,10 @@ impl Txn<'_> {
         let mut projection_deleted = 0;
         let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
         exited.extend(released.iter().cloned());
-        let result_edges = if exited.is_empty() {
-            FxHashSet::default()
-        } else {
-            self.result_edges_read(*replacing_result_key)?
-        };
         for exited in &exited {
             if retained.contains(exited)
                 || self.membership_row_has_edge(exited)?
-                || result_edges.contains(exited)
+                || self.result_member_disclosed(exited, *replacing_result_key)?
             {
                 continue;
             }

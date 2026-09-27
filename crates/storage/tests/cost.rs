@@ -13,12 +13,16 @@ mod bounds;
 mod detail;
 #[path = "cost/dirty.rs"]
 mod dirty;
+#[path = "cost/edges.rs"]
+mod edges;
 #[path = "cost/ledger.rs"]
 mod ledger;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]
 mod memory;
+#[path = "cost/migration.rs"]
+mod migration;
 #[path = "cost/open.rs"]
 mod open;
 #[path = "cost/paged.rs"]

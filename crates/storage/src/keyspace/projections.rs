@@ -2,17 +2,15 @@
 //!
 //! - projections: `[Projections][identity][table][row]` → the row's head, with
 //!   `[ProjectionsByServer][identity][table][server id][row]` finding it by server id;
-//! - results: `[Results][identity][key]` → a retained query result.
+//! - results: `[Results][identity][key]` → a retained query result, with
+//!   `[ResultsByMember][identity][table][server id][key]` → empty for each row it discloses.
 
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{ResultEntry, RowHead};
-
-/// What a result-path read hands each retained result's key and paths to.
-pub(crate) type PathVisit<'v> = dyn FnMut(&str, &[u8]) -> Result<(), StorageError> + 'v;
+use crate::types::{RemoteMember, ResultEntry, RowHead};
 
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
@@ -218,28 +216,42 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Hands every retained result's key and disclosed paths to `visit`, in key order.
-    pub(crate) fn result_paths(
+    pub(crate) fn result_member_write(
         &mut self,
         identity: &str,
-        visit: &mut PathVisit<'_>,
-    ) -> Result<(), StorageError> {
-        let prefix = self.key(Table::Results, &[identity]);
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let key = fields.text()?;
-                let mut values = Values::new(value);
-                for _ in 0..4 {
-                    values.bytes()?;
-                }
-                values.bytes()?;
-                visit(&key, values.bytes()?)?;
-                Ok(true)
-            },
-        )
+        member: &RemoteMember,
+        key: &str,
+        held: bool,
+    ) {
+        let entry = self
+            .key(
+                Table::ResultsByMember,
+                &[identity, &member.table, &member.server_document_id, key],
+            )
+            .into_bytes();
+        if held {
+            self.write(entry, Vec::new());
+        } else {
+            self.delete(entry);
+        }
+    }
+
+    /// Whether a retained result other than `except` discloses `member`.
+    pub(crate) fn result_member_disclosed(
+        &mut self,
+        identity: &str,
+        member: &RemoteMember,
+        except: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let prefix = self.key(
+            Table::ResultsByMember,
+            &[identity, &member.table, &member.server_document_id],
+        );
+        let mut disclosed = false;
+        self.range(&prefix, None, lsm::Order::Asc, 2, &mut |mut fields, _| {
+            disclosed = except != Some(fields.text()?.as_str());
+            Ok(!disclosed)
+        })?;
+        Ok(disclosed)
     }
 }

@@ -5,8 +5,8 @@
 use crate::support;
 
 use storage::{
-    ColValue, DocWrite, EmbeddedStore, IndexDef, Order, ReadSpec, StoreSchema, TableDef,
-    TablePlacement,
+    Bound, ColValue, CountSpec, DocWrite, EmbeddedStore, IndexDef, Order, ReadSpec, StoreSchema,
+    TableDef, TablePlacement,
 };
 use support::{device_options, doc_writes};
 
@@ -289,4 +289,89 @@ fn a_point_read_answers_the_stored_row() {
         large_blocks <= small_blocks + small_blocks / 4,
         "point read allocations grow with the table: 1k={small_blocks} 10k={large_blocks}"
     );
+}
+
+const SPAN: usize = 20;
+
+/// A bound holding exactly `SPAN` of the table's ids, from the middle of their id order.
+fn span(rows: u32) -> Bound {
+    let mut ids: Vec<String> = (0..rows).map(scattered).collect();
+    ids.sort();
+    let from = ids.len() / 2;
+    Bound::Range {
+        lower: Some(ColValue::Text(ids[from].clone())),
+        lower_inclusive: true,
+        upper: Some(ColValue::Text(ids[from + SPAN - 1].clone())),
+        upper_inclusive: true,
+    }
+}
+
+/// Engine work of a default-order page of 5 bounded by `_id` to `SPAN` rows, of the page after
+/// it, and of counting those rows by the bound and by `by_id`.
+fn bounded(rows: u32) -> (u64, u64, u64, u64) {
+    let store = seeded(rows as usize);
+    let spec = ReadSpec {
+        table: "issues".to_owned(),
+        order: Order::Asc,
+        bounds: Some(vec![span(rows)]),
+        page_size: Some(5),
+        ..ReadSpec::default()
+    };
+    let before = store.work();
+    let first = store.doc().page().read(&spec).expect("first page");
+    let first_work = store.work() - before;
+    let ids = support::doc_ids(&first);
+    assert_eq!(ids.len(), 5);
+    let before = store.work();
+    let next = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            cursor: first.cursor,
+            ..spec
+        })
+        .expect("next page");
+    let next_work = store.work() - before;
+    let later = support::doc_ids(&next);
+    assert_eq!(later.len(), 5);
+    assert!(ids.iter().all(|id| !later.contains(id)));
+    let count = |index: Option<&str>| {
+        let before = store.work();
+        let counted = store
+            .doc()
+            .count()
+            .read(&CountSpec {
+                table: "issues".to_owned(),
+                index: index.map(str::to_owned),
+                bounds: Some(vec![span(rows)]),
+            })
+            .expect("count");
+        assert_eq!(counted, Some(i64::try_from(SPAN).expect("span")));
+        store.work() - before
+    };
+    (first_work, next_work, count(None), count(Some("by_id")))
+}
+
+/// Law: a default-order page bounded by `_id` reads the ids within the bound, never the table,
+/// and a count costs the rows it counts: the same work beside 10x the table.
+#[test]
+fn an_id_bounded_page_and_count_cost_the_rows_within_the_bound() {
+    let small = bounded(1_000);
+    let large = bounded(10_000);
+    println!(
+        "cost matrix: id-bounded default-order page work 1k={} 10k={}, resumed 1k={} 10k={}; \
+         count of {SPAN} by bound 1k={} 10k={}, by_id 1k={} 10k={}",
+        small.0, large.0, small.1, large.1, small.2, large.2, small.3, large.3
+    );
+    for (label, small, large) in [
+        ("first page", small.0, large.0),
+        ("resumed page", small.1, large.1),
+        ("bounded count", small.2, large.2),
+        ("by_id count", small.3, large.3),
+    ] {
+        assert!(
+            large <= small + 8 && large <= 2 * SPAN as u64 + 8,
+            "an id-bounded {label} grows with the table: 1k={small} 10k={large}"
+        );
+    }
 }

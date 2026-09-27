@@ -4,6 +4,8 @@
 //! - checkpoint: `[MergeCheckpoint]…[epoch]` → its kind, hash, cursor and bytes;
 //! - effects: `[MergeEffects]…[epoch][created time][effect id]` → the effect, in append order,
 //!   and `[MergeEffectsById]…[epoch][effect id]` → its created time, so an effect is found by id;
+//!   `[MergeEffectsPending]…[epoch][created time][effect id]` → empty, for each pending effect, so
+//!   the pending ones are found without reading the settled history;
 //! - change versions: `[MergeChangeVersions]…[version]` → the version's items and image.
 
 use super::key::Key;
@@ -444,6 +446,19 @@ impl Keys<'_> {
             .text(effect_id)
     }
 
+    fn effect_pending_key(
+        &self,
+        place: Place<'_>,
+        epoch: i64,
+        created_time: i64,
+        effect_id: &str,
+    ) -> Key {
+        self.field_key(Table::MergeEffectsPending, place)
+            .int(epoch)
+            .int(created_time)
+            .text(effect_id)
+    }
+
     fn effect_time(
         &mut self,
         place: Place<'_>,
@@ -485,29 +500,12 @@ impl Keys<'_> {
             .effect_key(place, effect.epoch, effect.created_time, &effect.effect_id)
             .into_bytes();
         self.write(key, effect_encode(effect)?);
-        Ok(())
-    }
-
-    /// Rewrites a held effect's status and append cursor.
-    pub(crate) fn effect_update(
-        &mut self,
-        identity: &str,
-        effect: &MergeEffectRecord,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .effect_key(
-                Place {
-                    identity,
-                    table: &effect.table,
-                    row: &effect.row_id,
-                    field: &effect.field,
-                },
-                effect.epoch,
-                effect.created_time,
-                &effect.effect_id,
-            )
-            .into_bytes();
-        self.write(key, effect_encode(effect)?);
+        if effect.status == MergeEffectStatus::Pending {
+            let pending = self
+                .effect_pending_key(place, effect.epoch, effect.created_time, &effect.effect_id)
+                .into_bytes();
+            self.write(pending, Vec::new());
+        }
         Ok(())
     }
 
@@ -528,11 +526,28 @@ impl Keys<'_> {
         if !from.contains(&effect.status) {
             return Ok(false);
         }
+        let pending = (
+            effect.status == MergeEffectStatus::Pending,
+            status == MergeEffectStatus::Pending,
+        );
         effect.status = status;
         if let Some(cursor) = cursor {
             effect.append_cursor = Some(cursor.to_owned());
         }
-        self.effect_update(place.identity, &effect)?;
+        let key = self
+            .effect_key(place, epoch, effect.created_time, effect_id)
+            .into_bytes();
+        self.write(key, effect_encode(&effect)?);
+        if pending.0 != pending.1 {
+            let key = self
+                .effect_pending_key(place, epoch, effect.created_time, effect_id)
+                .into_bytes();
+            if pending.1 {
+                self.write(key, Vec::new());
+            } else {
+                self.delete(key);
+            }
+        }
         Ok(true)
     }
 
@@ -577,25 +592,58 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// The payload of each of the field's pending effects at `epoch`, until `visit` answers
-    /// `false`.
+    /// The payload of each of the field's pending effects at `epoch`, in append order, until
+    /// `visit` answers `false`.
     pub(crate) fn effects_pending(
         &mut self,
         place: Place<'_>,
         epoch: i64,
         visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
     ) -> Result<(), StorageError> {
-        let prefix = self.field_key(Table::MergeEffects, place).int(epoch);
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| match effect_pending(value)? {
-                Some(payload) => visit(payload),
-                None => Ok(true),
-            },
-        )
+        const BATCH: usize = 64;
+        let index = self.field_key(Table::MergeEffectsPending, place).int(epoch);
+        let effects = self.field_key(Table::MergeEffects, place).int(epoch);
+        let mut after: Option<Vec<u8>> = None;
+        let mut outcome = Ok(true);
+        loop {
+            let mut batch = Vec::with_capacity(BATCH);
+            self.range(
+                &index,
+                after.as_deref(),
+                lsm::Order::Asc,
+                BATCH,
+                &mut |fields, _| {
+                    batch.push(fields.rest().to_vec());
+                    Ok(true)
+                },
+            )?;
+            for rest in &batch {
+                let mut key = effects.as_bytes().to_vec();
+                key.extend_from_slice(rest);
+                let held = self.read_with(&key, &mut |value| {
+                    outcome = match effect_pending(value) {
+                        Ok(Some(payload)) => visit(payload),
+                        Ok(None) => Err(invalid("pending merge effect status")),
+                        Err(error) => Err(error),
+                    };
+                })?;
+                if !held {
+                    return Err(invalid("pending merge effect"));
+                }
+                if !matches!(outcome, Ok(true)) {
+                    return outcome.map(|_| ());
+                }
+            }
+            let Some(last) = batch.last() else {
+                return Ok(());
+            };
+            if batch.len() < BATCH {
+                return Ok(());
+            }
+            let mut resume = index.as_bytes().to_vec();
+            resume.extend_from_slice(last);
+            after = Some(resume);
+        }
     }
 
     /// Up to `limit` of `identity`'s effects in (table, row, field, epoch, id) order, strictly

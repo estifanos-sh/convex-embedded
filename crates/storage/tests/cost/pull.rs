@@ -270,3 +270,127 @@ fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_its_checkpoint_holds() 
         "a keystroke grows with the checkpoint: 100={small} 1k={medium} 10k={large} allocations"
     );
 }
+
+/// `count` groups authored on the pulled row of a store that pulled it with no history.
+fn pulled_history(count: usize) -> Vec<RemoteMergeEffect> {
+    let source = open(&format!("pull-merge-pending-source-{count}.db"));
+    source
+        .remote()
+        .page()
+        .write(&page(None, Vec::new()))
+        .expect("the row");
+    let local_id = source
+        .id()
+        .local()
+        .read("issues", SERVER_ID)
+        .expect("mapping")
+        .expect("the pulled row");
+    (0..count)
+        .map(|index| {
+            let effect = keystroke_on(&source, &local_id, index);
+            RemoteMergeEffect {
+                effect_id: effect.effect_id,
+                cursor: format!("cursor:{index:08}"),
+                payload: effect.payload,
+                hash: effect.hash,
+            }
+        })
+        .collect()
+}
+
+fn keystroke_on(store: &EmbeddedStore, local_id: &str, index: usize) -> MergeWireOp {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: local_id.to_owned(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::TextSplice {
+                        index: i64::try_from(index).expect("index"),
+                        delete: 0,
+                        insert: "y".into(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("keystroke")
+        .merge_ops
+        .into_iter()
+        .next()
+        .expect("one merge op")
+}
+
+/// Engine work of asking whether a pulled field holding `size` groups has pending work, and of
+/// pulling one more group onto it, which excludes the pending groups from the accepted frontier.
+fn pending(size: usize) -> (u64, u64) {
+    let mut effects = pulled_history(size + 1);
+    let last = effects.pop().expect("one more group");
+    let store = open(&format!("pull-merge-pending-{size}.db"));
+    store
+        .remote()
+        .page()
+        .write(&page(None, Vec::new()))
+        .expect("the row");
+    for chunk in effects.chunks(100) {
+        store
+            .remote()
+            .page()
+            .write(&page(None, chunk.to_vec()))
+            .expect("effect page");
+    }
+    let local_id = store
+        .id()
+        .local()
+        .read("issues", SERVER_ID)
+        .expect("mapping")
+        .expect("the pulled row");
+    let before = store.work();
+    assert!(!store
+        .merge()
+        .field(FieldAt::new("issues", &local_id, "body"))
+        .has_pending()
+        .expect("has pending"));
+    let asked = store.work() - before;
+    let before = store.work();
+    store
+        .remote()
+        .page()
+        .write(&page(None, vec![last]))
+        .expect("one more group");
+    (asked, store.work() - before)
+}
+
+/// Law: a field's pending groups are found without reading its accepted ones: asking whether it
+/// has any costs the same beside 10x the accepted history, and pulling a group onto it reads none
+/// of that history.
+#[test]
+fn a_field_s_pending_groups_cost_what_is_pending_not_its_history() {
+    let small = pending(200);
+    let large = pending(2_000);
+    println!(
+        "cost matrix: pending groups beside history, has_pending 200={} 2000={}, one pulled \
+         group 200={} 2000={}",
+        small.0, large.0, small.1, large.1
+    );
+    assert!(
+        large.0 <= small.0 + 4,
+        "asking whether a field has pending groups reads its history: 200={} 2000={}",
+        small.0,
+        large.0
+    );
+    // The page renders the field's text into its row, which grows with the text; reading the
+    // pending groups through the whole history grew it by a key per group.
+    assert!(
+        large.1 <= small.1 + 1_800 / 16,
+        "pulling one group reads the field's whole history: 200={} 2000={}",
+        small.1,
+        large.1
+    );
+}

@@ -56,3 +56,17 @@ fn result_delete_removes_one_entry() {
     assert!(store.result().read("key-b").unwrap().is_some());
     store.result().delete("absent").unwrap();
 }
+
+/// A result that discloses no rows carries empty paths; it writes, reads back and deletes.
+#[test]
+fn a_result_with_empty_paths_writes_reads_back_and_deletes() {
+    let store = open("result_empty_paths.db");
+    let written = ResultEntry {
+        paths: Vec::new(),
+        ..entry("key-empty", "hash-empty", 1.0)
+    };
+    assert!(store.result().write(&written).unwrap());
+    assert_eq!(store.result().read("key-empty").unwrap(), Some(written));
+    store.result().delete("key-empty").unwrap();
+    assert_eq!(store.result().read("key-empty").unwrap(), None);
+}

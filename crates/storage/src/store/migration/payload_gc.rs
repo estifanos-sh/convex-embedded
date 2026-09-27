@@ -58,11 +58,16 @@ impl Txn<'_> {
             self.origin_reachable_mark(&page.hashes)?;
             cursor = page.cursor;
         }
-        while self
-            .driver
-            .keys(&mut |keys| keys.origin_unreachable_delete(512))?
-            > 0
-        {}
+        let mut after = None;
+        loop {
+            let (_, resume) = self
+                .driver
+                .keys(&mut |keys| keys.origin_unreachable_delete(after.as_deref(), 512))?;
+            if resume.is_none() {
+                break;
+            }
+            after = resume;
+        }
         self.origin_reachable_reset(false)
     }
 
@@ -229,27 +234,28 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.origin_references(&cursor.0, cursor.1 != 0, 512))
     }
 
+    /// Deletes the unreachable payloads among the next 512, resuming after the last payload the
+    /// previous step read, so each step reads only its own slice.
     fn origin_payload_cleanup_delete_step(&self) -> Result<MigrationStep, StorageError> {
+        let after = self.bootstrap_read(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?;
         let deleted = self.atomic(|| {
-            self.driver
-                .keys(&mut |keys| keys.origin_unreachable_delete(512))
-        })?;
-        if deleted > 0 {
-            return Ok(MigrationStep {
-                done: false,
-                records: deleted,
-            });
-        }
-        self.atomic(|| {
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
-                b"complete",
-            )?;
-            self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
+            let (deleted, resume) = self
+                .driver
+                .keys(&mut |keys| keys.origin_unreachable_delete(after.as_deref(), 512))?;
+            if let Some(key) = &resume {
+                self.write_bootstrap(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY, key)?;
+            } else {
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                    b"complete",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?;
+            }
+            Ok(deleted)
         })?;
         Ok(MigrationStep {
             done: false,
-            records: 0,
+            records: deleted,
         })
     }
 }

@@ -4,6 +4,9 @@
 //! - payloads: `[OriginPayload][hash]` → the bytes a record names by hash;
 //! - reachable: `[OriginReachable][hash]` → empty, the hashes a payload sweep has marked, with
 //!   the empty hash as the mark that a sweep began.
+//!
+//! A record's kind follows its identity in the key, so the records of one kind are one range per
+//! identity.
 
 use std::ops::Bound;
 
@@ -122,29 +125,49 @@ impl Keys<'_> {
     }
 
     /// Deletes up to `limit` of `generation`'s records of `kind`, or of every kind; answers how
-    /// many.
+    /// many. A kind is read under each identity in turn, one seek finding each identity, so the
+    /// records of other kinds are never read.
     pub(crate) fn origin_delete_page(
         &mut self,
         generation: i64,
         kind: Option<i64>,
         limit: usize,
     ) -> Result<usize, StorageError> {
-        let prefix = self.origin_generation(generation);
         let mut doomed = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let identity = fields.text()?;
-                let held = fields.int()?;
-                if kind.is_none_or(|kind| kind == held) {
-                    doomed.push((identity, held, fields.bytes()?));
+        match kind {
+            None => {
+                let prefix = self.origin_generation(generation);
+                self.range(
+                    &prefix,
+                    None,
+                    lsm::Order::Asc,
+                    limit,
+                    &mut |mut fields, _| {
+                        doomed.push((fields.text()?, fields.int()?, fields.bytes()?));
+                        Ok(true)
+                    },
+                )?;
+            }
+            Some(kind) => {
+                for identity in self.origin_identities(generation)? {
+                    let prefix = self.origin_generation(generation).text(&identity).int(kind);
+                    let left = limit - doomed.len();
+                    self.range(
+                        &prefix,
+                        None,
+                        lsm::Order::Asc,
+                        left,
+                        &mut |mut fields, _| {
+                            doomed.push((identity.clone(), kind, fields.bytes()?));
+                            Ok(true)
+                        },
+                    )?;
+                    if doomed.len() == limit {
+                        break;
+                    }
                 }
-                Ok(doomed.len() < limit)
-            },
-        )?;
+            }
+        }
         for (identity, held, record_key) in &doomed {
             self.origin_delete(generation, identity, *held, record_key);
         }
@@ -157,20 +180,38 @@ impl Keys<'_> {
         generation: i64,
         kind: i64,
     ) -> Result<bool, StorageError> {
-        let prefix = self.origin_generation(generation);
-        let mut held = false;
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                fields.text()?;
-                held = fields.int()? == kind;
-                Ok(!held)
-            },
-        )?;
-        Ok(held)
+        for identity in self.origin_identities(generation)? {
+            let prefix = self.origin_generation(generation).text(&identity).int(kind);
+            if self.held(&prefix)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The identities holding a record in `generation`, one seek each.
+    fn origin_identities(&mut self, generation: i64) -> Result<Vec<String>, StorageError> {
+        let scope = self.origin_generation(generation);
+        let end = scope.end();
+        let mut from = scope.as_bytes().to_vec();
+        let mut identities = Vec::new();
+        loop {
+            let mut found = None;
+            self.visit(
+                Bound::Included(&from),
+                Bound::Excluded(&end),
+                lsm::Order::Asc,
+                1,
+                &mut |key, _| {
+                    found = Some(Fields::new(key, scope.as_bytes().len()).text());
+                },
+            )?;
+            let Some(identity) = found.transpose()? else {
+                return Ok(identities);
+            };
+            from = scope.clone().text(&identity).end();
+            identities.push(identity);
+        }
     }
 
     /// Deletes every record `identity` holds, in every generation: one seek finds each
@@ -299,45 +340,46 @@ impl Keys<'_> {
         Ok(self.read(key.as_bytes())?.is_some())
     }
 
-    /// Deletes up to `limit` payloads no mark reaches; answers how many.
+    /// Deletes each payload no mark reaches among up to `limit` payloads after the payload key
+    /// `after`; answers how many it deleted, and the key to resume after while payloads remain.
     pub(crate) fn origin_unreachable_delete(
         &mut self,
+        after: Option<&[u8]>,
         limit: usize,
-    ) -> Result<usize, StorageError> {
-        let hashes = self.origin_unreachable(limit)?;
-        for hash in &hashes {
-            let key = self.table(Table::OriginPayload).bytes(hash).into_bytes();
-            self.delete(key);
-        }
-        Ok(hashes.len())
-    }
-
-    /// Up to `limit` payload hashes no mark reaches.
-    pub(crate) fn origin_unreachable(
-        &mut self,
-        limit: usize,
-    ) -> Result<Vec<Vec<u8>>, StorageError> {
+    ) -> Result<(usize, Option<Vec<u8>>), StorageError> {
         let prefix = self.table(Table::OriginPayload);
         let mut hashes = Vec::new();
+        let mut last = None;
         self.range(
             &prefix,
-            None,
+            after,
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |mut fields, _| {
                 hashes.push(fields.bytes()?);
                 Ok(true)
             },
         )?;
-        let mut out = Vec::new();
-        for hash in hashes {
-            if out.len() == limit {
-                break;
-            }
-            if !self.origin_reachable_has(&hash)? {
-                out.push(hash);
+        if hashes.len() == limit {
+            last = hashes
+                .last()
+                .map(|hash| prefix.clone().bytes(hash).into_bytes());
+        }
+        let marks: Vec<Vec<u8>> = hashes
+            .iter()
+            .map(|hash| self.table(Table::OriginReachable).bytes(hash).into_bytes())
+            .collect();
+        let keys: Vec<&[u8]> = marks.iter().map(Vec::as_slice).collect();
+        let mut reached = vec![false; hashes.len()];
+        self.read_many(&keys, &mut |at, _| reached[at] = true)?;
+        let mut deleted = 0;
+        for (hash, reached) in hashes.iter().zip(reached) {
+            if !reached {
+                let key = prefix.clone().bytes(hash).into_bytes();
+                self.delete(key);
+                deleted += 1;
             }
         }
-        Ok(out)
+        Ok((deleted, last))
     }
 }
