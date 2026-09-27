@@ -83,6 +83,10 @@ struct Model {
     inbox_epoch: i64,
     delivered: Option<Vec<String>>,
     offline: bool,
+    /// A write that commits just after the next re-run reads its pages, before the inbox
+    /// subscription runs again: it dirties a page the re-run cleaned, so the inbox lists again
+    /// what it listed before the re-run.
+    racing: Option<(String, Row)>,
     counters: Counters,
 }
 
@@ -262,7 +266,8 @@ impl Model {
                 self.counters.reruns += 1;
                 let ids = request["pageIds"].as_array().unwrap().clone();
                 self.counters.rerun_pages += ids.len();
-                ids.iter()
+                let answers: Vec<JsonValue> = ids
+                    .iter()
                     .flat_map(|id| {
                         let id = id.as_str().unwrap();
                         if self.pages.contains_key(id) {
@@ -271,7 +276,11 @@ impl Model {
                             vec![json!({ "pageId": id, "closed": true })]
                         }
                     })
-                    .collect()
+                    .collect();
+                if let Some((id, row)) = self.racing.take() {
+                    self.write(&id, Some(row));
+                }
+                answers
             }
             Some("close") => {
                 self.counters.closes += 1;
@@ -794,6 +803,42 @@ fn one_change_re_runs_its_one_page_once_whatever_the_replica_holds() {
     let small = tail(4);
     let large = tail(40);
     assert_eq!(small, (1, 1, 2, 1));
+    assert_eq!(small, large);
+}
+
+fn raced(groups: u8) -> (usize, usize, usize) {
+    let mut device = holding(&format!("rows-raced-{groups}.db"), groups);
+    let group = groups / 2;
+    let target = device.page_of(group);
+    let row = device.model().pages[&target].members[0].0.clone();
+    device.model().counters = Counters::default();
+    device.model().racing = Some((
+        row.clone(),
+        Row {
+            group,
+            title: "raced".to_owned(),
+        },
+    ));
+    device.model().write(
+        &row,
+        Some(Row {
+            group,
+            title: "renamed".to_owned(),
+        }),
+    );
+    let tick = device.settle();
+    assert_eq!(device.held(&target)[&row].title, "raced");
+    let counters = &device.model().counters;
+    (counters.reruns, counters.rerun_pages, tick.rows_applied)
+}
+
+/// A page dirtied again after its re-run read it, before the inbox subscription ran again, is
+/// listed by an inbox result equal to the one the re-run took up; the lane re-runs it once more.
+#[test]
+fn a_page_dirtied_during_its_re_run_is_re_run_again() {
+    let small = raced(4);
+    let large = raced(40);
+    assert_eq!(small, (2, 2, 2));
     assert_eq!(small, large);
 }
 

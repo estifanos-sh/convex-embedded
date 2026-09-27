@@ -67,7 +67,9 @@ pub enum InboxState {
     Closed,
     Open {
         subscriber_id: SubscriberId,
-        /// The inbox result whose pages this lane last took up.
+        /// The inbox result whose pages this lane last took up, forgotten by each page mutation:
+        /// Convex sends no result that equals the last, so a page dirtied again after its re-run
+        /// read it is listed by a result equal to this one.
         observed: Option<FunctionResult>,
         /// The newest commit this lane's own page mutations answered at. An inbox result from
         /// before it may still list the pages they cleaned, so none is acted on until the results
@@ -680,8 +682,12 @@ impl RowsLane {
             let (result, tick) = session
                 .mutation(pushes, protocol::page_function()?, args)
                 .await?;
-            if let InboxState::Open { fence, .. } = &mut self.inbox {
+            if let InboxState::Open {
+                observed, fence, ..
+            } = &mut self.inbox
+            {
                 *fence = session.base.max_observed_timestamp();
+                *observed = None;
             }
             let FunctionResult::Value(value) = result else {
                 return Err(function_result_error(PAGE_ENDPOINT, &result));
