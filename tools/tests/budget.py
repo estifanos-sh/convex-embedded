@@ -91,16 +91,21 @@ def test_contending_processes_never_exceed_the_slots(env: dict[str, str], tmp_pa
 def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> None:
     budget = Budget.open(env)
     holders = [Contender(env, "slot", tmp_path / "never.jsonl").held() for _ in range(2)]
-    assert sorted(h.pid for h in budget.holders()) == sorted(h.pid for h in holders)
+    assert sorted(h.pid for h in budget.holders(Shell(tmp_path, env))) == sorted(
+        h.pid for h in holders
+    )
     holders[0].kill()
     log = tmp_path / "log.txt"
     log.write_text("")
     with budget.acquire(Shell(tmp_path, env, log)) as leased:
         assert Lease.decode(leased.env) == Lease(CORES)
-        assert {h.pid for h in budget.holders()} == {os.getpid(), holders[1].pid}
+        assert {h.pid for h in budget.holders(Shell(tmp_path, env))} == {
+            os.getpid(),
+            holders[1].pid,
+        }
     assert log.read_text() == "", "it waited for a slot the killed holder had freed"
     holders[1].kill()
-    assert budget.holders() == []
+    assert budget.holders(Shell(tmp_path, env)) == []
 
 
 def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_path: Path) -> None:
@@ -112,7 +117,7 @@ def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_p
     def share() -> None:
         with Budget.open(env).acquire(Shell(tmp_path, env, log), "mutants", slots=SLOTS) as leased:
             seen["lease"] = Lease.decode(leased.env)
-            seen["holders"] = len(Budget.open(env).holders())
+            seen["holders"] = len(Budget.open(env).holders(Shell(tmp_path, env)))
             with Budget.open(env).acquire(leased) as nested:
                 seen["nested"] = nested is leased
 
@@ -176,10 +181,10 @@ def test_a_share_leaves_the_other_slots_to_other_lanes(env: dict[str, str], tmp_
     with budget.acquire(Shell(tmp_path, wide), "mutants", slots=share) as leased:
         assert Lease.decode(leased.env) == Lease(share * CORES)
         others = [Contender(wide, "slot", tmp_path / "others.jsonl").held() for _ in range(share)]
-        assert len(budget.holders()) == 2 * share
+        assert len(budget.holders(Shell(tmp_path, env))) == 2 * share
         for other in others:
             other.release()
-        assert len(budget.holders()) == share
+        assert len(budget.holders(Shell(tmp_path, env))) == share
     with budget.acquire(Shell(tmp_path, wide), "everything", slots=99) as leased:
         assert Lease.decode(leased.env) == Lease(2 * share * CORES)
 
@@ -192,7 +197,7 @@ def test_an_exclusive_hold_keeps_every_slot_and_token_from_other_work(
     record = tmp_path / "others.jsonl"
     with budget.exclusive(Shell(tmp_path, env), "bench") as quiet:
         assert Lease.decode(quiet.env) == Lease(SLOTS * CORES)
-        assert len(budget.holders()) == SLOTS
+        assert len(budget.holders(Shell(tmp_path, env))) == SLOTS
         with budget.acquire(quiet) as nested:
             assert nested is quiet
         others = [Contender(env, kind, record) for kind in ("slot", "compile")]
@@ -216,7 +221,7 @@ def test_an_exclusive_hold_waits_for_a_running_build_token(
             entered.set()
 
     thread = Contender.thread(bench)
-    Contender.until(lambda: len(Budget.open(env).holders()) == SLOTS, thread)
+    Contender.until(lambda: len(Budget.open(env).holders(Shell(tmp_path, env))) == SLOTS, thread)
     assert not entered.is_set()
     build.release()
     Contender.joined(thread)
@@ -241,7 +246,7 @@ def test_an_exclusive_hold_refuses_while_a_build_keeps_a_token_past_its_patience
     assert "bench waits for 1 of 2 jobserver tokens" in said
     assert f"pid {build.pid}" in said
     build.release()
-    assert len(Budget.open(env).holders()) == 0
+    assert len(Budget.open(env).holders(Shell(tmp_path, env))) == 0
 
 
 def test_an_exclusive_hold_takes_back_every_token_a_killed_build_took(
@@ -268,3 +273,47 @@ def test_an_exclusive_hold_records_how_quiet_the_machine_was(
     assert quiet is not None
     assert (quiet.tokens, quiet.start, quiet.end) == (TOKENS, TOKENS, TOKENS)
     assert all(str(os.getpid()) not in other for other in quiet.others)
+
+
+def test_a_slot_names_the_process_holding_it_not_a_dead_one_its_file_records(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """A slot's descriptor can outlive the process that took it, in a child that inherited it."""
+    holder = Contender(env, "slot", tmp_path / "held.jsonl").held()
+    shell = Shell(tmp_path, env)
+    budget = Budget.open(env)
+    [recorded] = budget.holders(shell)
+    exited = subprocess.Popen([shutil.which("true") or "/usr/bin/true"])
+    exited.wait()
+    path = budget.directory / f"slot-{recorded.slot}.lock"
+    path.write_text(json.dumps({"pid": exited.pid, "lane": "gone", "command": "old", "since": 1}))
+
+    [seen] = budget.holders(shell)
+
+    assert (seen.pid, seen.lane) == (holder.pid, "unknown holder")
+    assert f"pid {exited.pid} exited" in seen.command
+    holder.release()
+    assert budget.holders(shell) == []
+
+
+def test_a_share_names_itself_on_each_slot_it_holds_while_it_waits_for_the_rest(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    shell = Shell(tmp_path, env)
+    budget = Budget.open(env)
+    before = Contender(env, "slot", tmp_path / "before.jsonl").held()
+    holder = Contender(env, "slot", tmp_path / "held.jsonl").held()
+    before.release()
+
+    def share() -> None:
+        with Budget.open(env).acquire(shell, "bench", slots=SLOTS):
+            pass
+
+    thread = Contender.thread(share)
+    Contender.until(lambda: len(budget.holders(shell)) == SLOTS, thread)
+    seen = {h.pid: h.lane for h in budget.holders(shell)}
+    holder.release()
+    Contender.joined(thread)
+    assert seen == {holder.pid: tmp_path.name, os.getpid(): tmp_path.name}

@@ -5,9 +5,13 @@ import json
 import os
 from typing import TYPE_CHECKING, Literal, overload
 
+from tool.core.error import MissingError
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
+
+    from tool.core.shell import Shell
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +64,29 @@ class Lock:
             if isinstance(fields, dict):
                 return fields
         return {}
+
+    @classmethod
+    def owners(cls, shell: Shell, paths: list[Path]) -> dict[str, list[tuple[int, str]]]:
+        """Return, by file name, each process with one of `paths` open, and its command name.
+
+        What a holder wrote names the process that took the lock, but its descriptor can outlive
+        it in a child that inherited it; the open descriptors name who holds it now.
+        """
+        try:
+            listed = shell.capture("lsof", "-F", "pcn", "--", *paths).stdout
+        except MissingError:
+            return {}
+        found: dict[str, list[tuple[int, str]]] = {}
+        pid, command = 0, "?"
+        for line in listed.splitlines():
+            field, value = line[:1], line[1:]
+            if field == "p":
+                pid, command = int(value), "?"
+            elif field == "c":
+                command = value
+            elif field == "n":
+                found.setdefault(value.rsplit("/", 1)[-1], []).append((pid, command))
+        return found
 
     def close(self) -> None:
         os.close(self.descriptor)

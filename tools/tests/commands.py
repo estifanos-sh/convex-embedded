@@ -11,6 +11,8 @@ from tool.core.commands import Commands
 from tool.core.session import Session
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tool.core.command import Command
 
 # The width a summary may take so `tool --help` lists it on one line of an 80-column terminal,
@@ -136,7 +138,10 @@ def test_running_one_command_imports_only_that_command() -> None:
 def test_off_a_terminal_the_header_spends_no_process(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    # A held slot costs `lsof` to name its holder; this measures the header alone.
+    monkeypatch.setenv("CONVEX_EMBEDDED_BUDGET_DIR", str(tmp_path))
     spawned: list[object] = []
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **_: spawned.append(args))
     with pytest.raises(SystemExit) as exited:

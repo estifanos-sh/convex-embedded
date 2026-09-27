@@ -186,7 +186,7 @@ def test_validation_holds_no_slot_between_its_steps(
     held: list[int] = []
 
     def probe(shell: Shell) -> None:
-        held.append(len(Budget.open(shell.env).holders()))
+        held.append(len(Budget.open(shell.env).holders(shell)))
 
     monkeypatch.setattr(Validate, "full", lambda _: {"probe": probe})
     shell = Shell(tmp_path, env)

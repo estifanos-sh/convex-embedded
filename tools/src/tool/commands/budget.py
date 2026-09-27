@@ -29,7 +29,7 @@ class Status(Command):
     @Command.line
     def run(self) -> None:
         budget = Budget.open(self.shell.env)
-        holders = budget.holders()
+        holders = budget.holders(self.shell)
         self.output.table(self.overview(budget, holders))
         if holders:
             self.output.result()

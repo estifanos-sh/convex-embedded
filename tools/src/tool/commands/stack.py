@@ -74,8 +74,9 @@ class Stack(Command):
             typer.Argument(
                 metavar="LANE-OR-REV...",
                 help=(
-                    "In stacking order: a jj workspace name (its working-copy change) or a "
-                    "revision. A commit other work builds on is copied, never moved."
+                    "In stacking order: a lane (its `rift/<lane>` bookmark, else its non-empty "
+                    "working copy) or a revision. A commit other work builds on is copied, never "
+                    "moved."
                 ),
             ),
         ],
@@ -111,9 +112,41 @@ class Stack(Command):
         )
 
     def revset(self, revision: str) -> str:
-        """Return the revset a workspace name or a revision names."""
+        """Return the revset a lane or a revision names.
+
+        A lane's work is its `rift/<lane>` bookmark: a finished lane's working copy may since
+        have moved on, empty, to wherever the lane went next.
+        """
+        bookmark = f'bookmarks(exact:"rift/{revision}")'
         workspaces = self.shell.read("jj", "workspace", "list", "-T", 'name ++ "\\n"').split()
-        return f"{revision}@" if revision in workspaces else revision
+        if self.listed(bookmark):
+            copy = f"{revision}@"
+            if revision in workspaces and self.listed(f"({copy} ~ ::{bookmark}) ~ empty()"):
+                self.output.warning(
+                    f"stack: {copy} holds work rift/{revision} lacks; stacking the bookmark",
+                )
+            return bookmark
+        if revision not in workspaces:
+            return revision
+        if not self.listed(f"{revision}@ ~ empty()"):
+            raise RefusalError(
+                action=f"stack lane {revision}",
+                reason=f"it has no bookmark rift/{revision}, and {revision}@ is empty",
+                fix=f"`jj bookmark set rift/{revision} -r <its work>`, or name the revision",
+            )
+        return f"{revision}@"
+
+    def listed(self, revset: str) -> list[str]:
+        """Return the commit ids `revset` names, none when it names what jj does not know."""
+        return self.shell.read(
+            "jj",
+            "log",
+            "-r",
+            f"present({revset})",
+            "--no-graph",
+            "-T",
+            'commit_id ++ "\\n"',
+        ).split()
 
     def commit(self, revset: str) -> str:
         """Return the commit id of the one commit `revset` names."""
@@ -220,22 +253,34 @@ class Stack(Command):
                 self.fates.append((node.change, "moved", "", node.title))
         top = self.change(placed[revision])
         # A free original an earlier stack already copied has nothing left building on it.
-        spent = [node.change for node in nodes if node.commit in stacked and not node.held]
-        if spent:
-            self.shell.run("jj", "abandon", "--quiet", *spent)
-            self.fates += [
-                (node.change, "abandoned", "the stack holds a copy", node.title)
-                for node in nodes
-                if node.change in spent
-            ]
+        spent = [node for node in nodes if node.commit in stacked and not node.held]
+        abandoned = set(self.abandon([node.commit for node in spent]))
+        self.fates += [
+            (node.change, "abandoned", "the stack holds a copy", node.title)
+            for node in spent
+            if node.commit in abandoned
+        ]
         return top
+
+    def abandon(self, commits: list[str]) -> list[str]:
+        """Abandon those of `commits` that are still visible; return them.
+
+        `jj abandon a b` fails whole when one of them is gone.
+        """
+        # A hidden commit still resolves by its id, so only the visible ones are kept.
+        named = "|".join(f"present({commit})" for commit in commits)
+        visible = self.listed(f"({named}) & ::visible_heads()") if commits else []
+        if visible:
+            self.shell.run("jj", "abandon", "--quiet", *visible)
+        return visible
 
     def stacked(self, nodes: list[Node], revision: str, destination: str) -> dict[str, str]:
         """Map the leading commits of the move to the copies of them an earlier stack made.
 
-        A copy has its original's description and patch, ignoring line numbers and context. It
-        sits either in `destination`'s ancestry, or above it when that stack stopped at a hand
-        conflict; each commit's copy must sit on its parent's copy.
+        A copy sits either in `destination`'s ancestry, or above it when that stack stopped at a
+        hand conflict; each commit's copy must sit on its parent's copy. It is recognised by
+        `copy` among the commits with its title; one with the title that is not a copy is
+        reported, and the commit is stacked again.
         """
         listed = self.shell.read(
             "jj",
@@ -244,53 +289,85 @@ class Stack(Command):
             f"((::({destination}) | ({destination})::) ~ ::({revision})) ~ root()",
             "--no-graph",
             "-T",
-            'commit_id ++ " " ++ parents.map(|p| p.commit_id()).join(",") ++ " "'
-            ' ++ json(description) ++ "\\n"',
+            'commit_id ++ " " ++ change_id ++ " " ++ parents.map(|p| p.commit_id()).join(",")'
+            ' ++ " " ++ json(description.first_line()) ++ "\\n"',
         )
-        described: dict[str, list[tuple[str, set[str]]]] = {}
+        titled: dict[str, list[tuple[str, str, set[str]]]] = {}
         for line in listed.splitlines():
-            commit, parents, text = line.split(" ", 2)
-            described.setdefault(json.loads(text), []).append((commit, set(parents.split(","))))
-        above = set(
-            self.shell.read(
-                "jj",
-                "log",
-                "-r",
-                f"({destination}):: ~ ({destination})",
-                "--no-graph",
-                "-T",
-                'commit_id ++ "\\n"',
-            ).split(),
-        )
+            commit, change, parents, title = line.split(" ", 3)
+            titled.setdefault(json.loads(title), []).append(
+                (commit, change, set(parents.split(","))),
+            )
+        above = set(self.listed(f"({destination}):: ~ ({destination})"))
         stacked: dict[str, str] = {}
         for node in nodes:
             inside = set(node.parents) & {n.commit for n in nodes}
             if not set(stacked).issuperset(inside):
                 break
-            patch = self.patch(node.commit)
             wanted = {stacked[parent] for parent in inside}
+            placed = [
+                (commit, change)
+                for commit, change, parents in titled.get(node.title, [])
+                if commit not in above or wanted <= parents or not wanted
+            ]
             match = next(
-                (
-                    commit
-                    for commit, parents in described.get(self.description(node.commit), [])
-                    if self.patch(commit) == patch
-                    and (commit not in above or wanted <= parents or not wanted)
-                ),
+                (commit for commit, change in placed if self.copy(node, commit, change)),
                 None,
             )
             if match is None:
+                for commit, _ in placed:
+                    self.output.warning(
+                        f"stack: {commit[:12]} is a near match for {node.commit[:12]} "
+                        f"({node.title}): the title agrees, the patch does not; stacking it again",
+                    )
                 break
             stacked[node.commit] = match if match in above else destination
         return stacked
+
+    def copy(self, node: Node, commit: str, change: str) -> bool:
+        """Whether `commit` is a copy of `node`, however an integration has amended it since.
+
+        It is, when it is a version of the same change or was rewritten from `node` (`jj evolog`
+        records a duplicate's original), or when it has `node`'s description and every line
+        `node` changes outside the generated files: a fixup squashed into it, or its contracts
+        regenerated, adds or rewrites lines of its own.
+        """
+        if change == node.change:
+            return True
+        evolved = self.shell.read(
+            "jj",
+            "evolog",
+            "-r",
+            commit,
+            "--no-graph",
+            "-T",
+            'commit.commit_id() ++ "\\n"',
+        ).split()
+        if node.commit in evolved:
+            return True
+        return self.description(commit) == self.description(node.commit) and self.patch(
+            node.commit,
+        ) <= self.patch(commit)
 
     def description(self, commit: str) -> str:
         found = self.shell.read("jj", "log", "-r", commit, "--no-graph", "-T", "json(description)")
         return json.loads(found)
 
-    def patch(self, commit: str) -> str:
-        """Return what `commit` changes, without the line numbers and context a base moves."""
+    def patch(self, commit: str) -> set[str]:
+        """Return what `commit` changes outside the generated files, as a set of lines.
+
+        Line numbers and context, which a base moves, are left out.
+        """
         diff = self.shell.read("jj", "diff", "--git", "--color", "never", "-r", commit)
-        return "\n".join(line for line in diff.splitlines() if line.startswith(self.PATCH))
+        lines: set[str] = set()
+        generated = False
+        for line in diff.splitlines():
+            if line.startswith("diff --git "):
+                path = line.removeprefix("diff --git a/").split(" b/", 1)[0]
+                generated = Conflicts.GENERATED.match(path) is not None
+            if not generated and line.startswith(self.PATCH):
+                lines.add(line)
+        return lines
 
     def duplicate(self, commit: str, onto: list[str]) -> str:
         """Copy `commit` onto `onto`; return the copy's change id."""

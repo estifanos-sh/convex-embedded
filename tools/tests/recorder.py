@@ -56,7 +56,7 @@ class Recorder(Shell):
         meter: Meter | None = None,
     ) -> int:
         merged = self.merge(self.env, env or {})
-        self.held.append(len(Budget.open(merged).holders()))
+        self.held.append(len(Budget.open(merged).holders(self)))
         self.calls.append(([str(arg) for arg in args], merged))
         status = self.statuses.pop(0)
         default = {Mutants.SURVIVED: {"missed": [NAME]}, Mutants.TIMED_OUT: {"timeout": [NAME]}}

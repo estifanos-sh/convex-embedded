@@ -8,7 +8,7 @@ while it collects them, and a one-slot step takes the gate shared only while it 
 """
 
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import sys
@@ -20,7 +20,7 @@ from tool.core.jobserver import Jobserver
 from tool.core.lock import Lock
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from contextlib import ExitStack
 
     from tool.core.shell import Shell
@@ -65,6 +65,30 @@ class Holder:
             str(fields.get("command", "?")),
             float(since) if isinstance(since, int | float) else 0.0,
         )
+
+    def verified(self, owners: Sequence[tuple[int, str]]) -> Holder:
+        """Return this holder as the processes with its slot open confirm or correct it.
+
+        With no process listed (no `lsof`, or one it cannot see), a live recorded pid stands.
+        """
+        alive = self.pid > 0 and self.running(self.pid)
+        if alive and (not owners or any(pid == self.pid for pid, _ in owners)):
+            return self
+        reason = f"recorded pid {self.pid} " + ("no longer holds it" if alive else "exited")
+        if not owners:
+            return replace(self, lane="unknown holder", command=reason)
+        pid, command = owners[0]
+        return replace(self, pid=pid, lane="unknown holder", command=f"{command}; {reason}")
+
+    @staticmethod
+    def running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +139,7 @@ class Budget:
             if said:
                 return
             said.append(True)
-            held = self.held()
+            held = self.held(shell)
             waits.enter_context(
                 shell.waiting(f"budget: {what} waits for {held or 'a step taking every slot'}"),
             )
@@ -134,17 +158,33 @@ class Budget:
         finally:
             lock.close()
 
-    def _one(self, wait: Callable[[], None]) -> dict[int, Lock]:
+    def _take(self, slot: int, record: Mapping[str, object]) -> Lock | None:
+        """Take `slot` if it is free, and name its holder at once.
+
+        A step collecting several slots holds each for as long as it waits for the rest; until it
+        writes its own, a slot's file still names whoever held it last.
+        """
+        lock = Lock.open(self._path(slot), block=False)
+        if lock is not None:
+            lock.write({"slot": slot, **record, "since": time.time()})
+        return lock
+
+    def _one(self, wait: Callable[[], None], record: Mapping[str, object]) -> dict[int, Lock]:
         while True:
             with self._gate(wait, shared=True):
                 for slot in range(self.slots):
-                    lock = Lock.open(self._path(slot), block=False)
+                    lock = self._take(slot, record)
                     if lock is not None:
                         return {slot: lock}
             wait()
             time.sleep(POLL)
 
-    def _many(self, wait: Callable[[], None], count: int) -> dict[int, Lock]:
+    def _many(
+        self,
+        wait: Callable[[], None],
+        count: int,
+        record: Mapping[str, object],
+    ) -> dict[int, Lock]:
         """Collect `count` slots, keeping each as it frees until all are held."""
         locks: dict[int, Lock] = {}
         try:
@@ -153,7 +193,7 @@ class Budget:
                     for slot in range(self.slots):
                         if slot in locks or len(locks) == count:
                             continue
-                        lock = Lock.open(self._path(slot), block=False)
+                        lock = self._take(slot, record)
                         if lock is not None:
                             locks[slot] = lock
                     if len(locks) == count:
@@ -178,20 +218,15 @@ class Budget:
             yield shell
             return
         count = self.granted(slots)
+        record = {
+            "pid": os.getpid(),
+            "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
+            "command": shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
+        }
         with contextlib.ExitStack() as waits:
             wait = self._waiting(shell, what, waits)
-            locks = self._one(wait) if count == 1 else self._many(wait, count)
+            locks = self._one(wait, record) if count == 1 else self._many(wait, count, record)
         try:
-            for slot, lock in locks.items():
-                lock.write(
-                    {
-                        "slot": slot,
-                        "pid": os.getpid(),
-                        "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
-                        "command": shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
-                        "since": time.time(),
-                    },
-                )
             cores = str(self.cores * len(locks))
             yield shell.with_env({LEASE: cores, "NEXTEST_TEST_THREADS": cores})
         finally:
@@ -227,10 +262,10 @@ class Budget:
         ):
             yield quiet
 
-    def held(self) -> str:
+    def held(self, shell: Shell) -> str:
         """Name each process holding slots once, with how many it holds."""
         counts: dict[tuple[int, str, str], int] = {}
-        for holder in self.holders():
+        for holder in self.holders(shell):
             key = (holder.pid, holder.lane, holder.command)
             counts[key] = counts.get(key, 0) + 1
         return "; ".join(
@@ -238,10 +273,16 @@ class Budget:
             for (pid, lane, command), count in counts.items()
         )
 
-    def holders(self) -> list[Holder]:
-        """Return the slots held right now, read from the slots whose lock is taken."""
-        return [
+    def holders(self, shell: Shell) -> list[Holder]:
+        """Return the slots held right now, each by the process whose descriptor holds it."""
+        recorded = [
             Holder.decode(slot, fields)
             for slot in range(self.slots)
             if (fields := Lock.holder(self._path(slot))) is not None
+        ]
+        if not recorded:
+            return []
+        owners = Lock.owners(shell, [self._path(holder.slot) for holder in recorded])
+        return [
+            holder.verified(owners.get(self._path(holder.slot).name, ())) for holder in recorded
         ]

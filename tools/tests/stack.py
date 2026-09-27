@@ -4,6 +4,7 @@ import pytest
 from repo import Repo
 
 from tool.commands.stack import Stack
+from tool.core.error import RefusalError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.table import Table
@@ -83,16 +84,45 @@ def test_lanes_stack_in_order_and_a_lane_workspace_moves_with_its_change(repo: R
     trunk = repo.commit("trunk")
     first = repo.commit("first", trunk)
     second = repo.commit("second", trunk)
-    repo.workspace("one", first)
-    repo.workspace("two", second)
+    one = repo.lane("one", first)
+    two = repo.lane("two", second)
     target = repo.commit("target", trunk)
     repo.jj("new", "--quiet", target)
 
     repo.stack("one", "two", onto=target)
 
-    assert repo.described(f"{target}..two@") == ["first", "", "second", ""]
+    assert repo.described(f"{target}..two@") == ["first", "one", "second", "two"]
     assert repo.field(first, "change_id") == first
-    assert repo.field(second, "change_id") == second
+    assert repo.field("two@", "change_id") == two
+    assert repo.field("one@", "change_id") == one
+
+
+def test_a_lane_names_its_bookmark_not_the_empty_working_copy_left_on_main(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    work = repo.commit("work", trunk)
+    repo.jj("bookmark", "set", "rift/perf", "-r", work)
+    target = repo.commit("target", trunk)
+    parked = repo.workspace("perf", target)
+    repo.jj("new", "--quiet", target)
+
+    repo.stack("perf", onto=target)
+
+    assert repo.parents(work) == ["target"]
+    assert repo.field(work, "change_id") == work
+    assert repo.field("perf@", "change_id") == parked
+    assert repo.parents("perf@") == ["target"]
+
+
+def test_a_lane_with_no_bookmark_and_an_empty_working_copy_is_refused(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    repo.commit("work", trunk)
+    repo.workspace("perf", trunk)
+    before = repo.field("all()", "commit_id")
+
+    with pytest.raises(RefusalError, match=r"rift/perf.*perf@|perf@.*rift/perf"):
+        repo.stack("perf", onto=trunk)
+
+    assert repo.field("all()", "commit_id") == before
 
 
 def test_a_revision_already_on_the_destination_moves_nothing(repo: Repo) -> None:
@@ -183,3 +213,80 @@ def test_a_paragraph_long_title_is_cut_to_the_width_of_a_plain_table(
     [row] = [line for line in capsys.readouterr().out.splitlines() if "lane: a first" in line]
     assert len(row) == Table.WIDTH
     assert row.endswith("…")
+
+
+def _copied(repo: Repo) -> tuple[str, str, str]:
+    """Stack a lane whose base another workspace builds on; return trunk, target and the copy."""
+    trunk = repo.commit("trunk")
+    first = repo.commit("first", trunk)
+    repo.workspace("other", first)
+    target = repo.commit("target", trunk)
+    repo.jj("new", "--quiet", target)
+    repo.stack(first, onto=target)
+    copy = repo.field(f'{target}+ & description(glob:"first*")', "change_id")
+    return first, target, copy
+
+
+def test_a_copy_amended_after_it_landed_is_still_recognised(
+    repo: Repo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first, target, copy = _copied(repo)
+    repo.jj("new", "--quiet", copy)
+    (repo.root / "mutants.toml").write_text("exclude = []\n")
+    repo.jj("squash", "--quiet")
+    top = repo.field(f"heads({target}::)", "change_id")
+    capsys.readouterr()
+
+    repo.stack(first, onto=top)
+
+    assert repo.described(f'{target}:: & description(glob:"first*")') == ["first"]
+    assert "near match" not in capsys.readouterr().err
+
+
+def test_a_landed_commit_with_more_and_regenerated_files_is_recognised(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    first = repo.commit("first", trunk)
+    (repo.root / "tools").mkdir()
+    (repo.root / "tools" / "size.json").write_text('{"lane": 1}\n')
+    repo.workspace("other", first)
+    target = repo.commit("target", trunk)
+    landed = repo.commit("first", target)
+    (repo.root / "tools").mkdir()
+    (repo.root / "tools" / "size.json").write_text('{"landed": 2}\n')
+    (repo.root / "mutants.toml").write_text("exclude = []\n")
+    repo.jj("new", "--quiet", landed)
+
+    repo.stack(first, onto=landed)
+
+    assert repo.described(f'{target}:: & description(glob:"first*")') == ["first"]
+
+
+def test_a_landed_commit_with_the_title_and_another_patch_is_warned_about(
+    repo: Repo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trunk = repo.commit("trunk")
+    first = repo.commit("first", trunk)
+    repo.workspace("other", first)
+    target = repo.commit("target", trunk)
+    landed = repo.commit("elsewhere", target)
+    repo.jj("describe", "--quiet", "-r", landed, "-m", "first")
+    repo.jj("new", "--quiet", landed)
+
+    repo.stack(first, onto=landed)
+
+    assert repo.described(f'{target}:: & description(glob:"first*")') == ["first", "first"]
+    assert "near match" in capsys.readouterr().err
+
+
+def test_abandoning_originals_skips_one_already_gone(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    kept = repo.commit("kept", trunk)
+    gone = repo.commit("gone", trunk)
+    commits = [repo.field(rev, "commit_id") for rev in (kept, gone)]
+    repo.jj("abandon", "--quiet", gone)
+    command = Stack(Workspace(repo.root), Shell(repo.root, repo.env), Output())
+
+    assert command.abandon(commits) == commits[:1]
+    assert repo.described("all() ~ root() ~ @") == ["trunk"]

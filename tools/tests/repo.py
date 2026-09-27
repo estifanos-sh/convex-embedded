@@ -54,6 +54,15 @@ class Repo:
         )
         return self.field(f"{name}@", "change_id")
 
+    def lane(self, name: str, parent: str) -> str:
+        """Add a lane workspace on `parent` whose working copy writes `name`."""
+        change = self.workspace(name, parent)
+        where = self.root.parent / name
+        self.jj("describe", "--quiet", "-m", name, cwd=where)
+        (where / name).write_text(name)
+        self.jj("status", cwd=where)
+        return change
+
     def field(self, revset: str, name: str) -> str:
         return self.jj("log", "-r", revset, "--no-graph", "-T", name).strip()
 
