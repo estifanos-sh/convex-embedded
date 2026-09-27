@@ -2,7 +2,9 @@
 //! group through its field's writer, actor turns, reopened drivers, and a socket that loses
 //! requests or responses and reconnects. The deployment settles a mutation id once and answers every retry with that
 //! settlement, refuses a group whose actor it saw rejected (`actorChain`), and answers a replica
-//! restored from an older copy with `EMBEDDED_REPLAY_RECLAIMED` below its reclaimed sequence.
+//! restored from an older copy with `EMBEDDED_REPLAY_RECLAIMED` below its reclaimed sequence. It
+//! speaks the page protocol only as far as a replica with no scope does: it collects the pages of
+//! a replica the device left.
 //!
 //! The lane pass is derandomized; `HEGEL_SOAK` draws from `HEGEL_SEED` with `HEGEL_CASES` cases
 //! and keeps failures in `HEGEL_DB`.
@@ -53,6 +55,8 @@ struct Hosted {
     refused: BTreeSet<String>,
     reclaimed: Option<(String, i64)>,
     faults: VecDeque<Fault>,
+    /// Every replica whose pages an `embedded:page` removal asked the deployment to collect.
+    removed: Vec<String>,
     /// Every replay the deployment received, by mutation id and replica id, in order.
     received: Vec<(String, String)>,
     events: VecDeque<TransportEvent>,
@@ -71,6 +75,7 @@ impl Hosted {
             refused: BTreeSet::new(),
             reclaimed: None,
             faults,
+            removed: Vec::new(),
             received: Vec::new(),
             events: VecDeque::new(),
             version: StateVersion::initial(),
@@ -102,6 +107,18 @@ impl Hosted {
             Value::Int64(value) => value,
             other => panic!("expected an int64, got {other:?}"),
         }
+    }
+
+    /// The deployment's answer to an `embedded:page` request. No history subscribes, so the
+    /// replica holds no page and the only request is the removal of a replica it left.
+    fn page(&mut self, request: &serde_json::Value) -> FunctionResult {
+        assert_eq!(
+            request["kind"], "remove",
+            "a replica with no scope sent {request}"
+        );
+        self.removed
+            .push(request["replicaId"].as_str().unwrap().to_owned());
+        FunctionResult::Value(Value::try_from(serde_json::json!({ "pages": [] })).unwrap())
     }
 
     /// The deployment's answer to one replay: the settlement it already recorded for the id, or
@@ -256,7 +273,9 @@ impl RemoteTransport for Deployment {
                 hosted.advance(Some(new_version));
             }
             ClientMessage::Mutation {
-                request_id, args, ..
+                request_id,
+                args,
+                udf_path,
             } => {
                 let args = serde_json::from_str::<serde_json::Value>(args.get()).unwrap();
                 let request = args[0]
@@ -270,9 +289,13 @@ impl RemoteTransport for Deployment {
                         .push_back(TransportEvent::Closed("lost request".to_owned()));
                     return future::ready(Ok(())).boxed();
                 }
-                let result = request.map_or(FunctionResult::Value(Value::Null), |request| {
-                    hosted.answer(request)
-                });
+                let result = if udf_path.get() == storage::WIRE_ENDPOINT_PAGE {
+                    hosted.page(&args[0]["request"])
+                } else {
+                    request.map_or(FunctionResult::Value(Value::Null), |request| {
+                        hosted.answer(request)
+                    })
+                };
                 if matches!(fault, Fault::LoseResponse) {
                     hosted
                         .events
@@ -547,6 +570,7 @@ impl History {
             self.turn();
             let store = self.store();
             if store.remote().envelope().list(1).unwrap().is_empty()
+                && store.remote().retired().list(1).unwrap().is_empty()
                 && self.driver().pushes.inflight.is_empty()
             {
                 return;
@@ -835,6 +859,10 @@ fn a_reclaimed_replay_rotates_the_replica_and_pushes_the_rest() {
             .collect::<Vec<_>>();
         let Some((restored, through)) = hosted.reclaimed.clone() else {
             assert!(reclaimed.is_empty());
+            assert!(
+                hosted.removed.is_empty(),
+                "a replica never reclaimed was retired"
+            );
             assert!(hosted
                 .received
                 .iter()
@@ -842,6 +870,15 @@ fn a_reclaimed_replay_rotates_the_replica_and_pushes_the_rest() {
             return;
         };
         assert_ne!(replica, restored, "the replica kept its reclaimed id");
+        assert!(
+            hosted.removed.contains(&restored),
+            "the rotated replica never asked the deployment to collect its reclaimed pages"
+        );
+        assert!(
+            hosted.removed.iter().all(|removed| *removed == restored),
+            "a removal named a replica other than the reclaimed one: {:?}",
+            hosted.removed
+        );
         assert_eq!(
             reclaimed
                 .iter()
