@@ -88,13 +88,13 @@ class Validate(Command):
         ".config/",
     )
     INPUTS: ClassVar[dict[str, tuple[str, ...]]] = {
-        **dict.fromkeys(("rust", "clippy", "native"), RUST),
+        **dict.fromkeys(("rust", "fmt", "clippy", "native"), RUST),
         **dict.fromkeys(
             ("wasm", "wasm-testkit"),
             (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
         ),
         **dict.fromkeys(
-            ("contract", "fmt", "check", "shape", "py", "dead", "size", *LANES, *BROWSER, "smoke"),
+            ("contract", "check", "shape", "py", "dead", "size", *LANES, *BROWSER, "smoke"),
             (),
         ),
     }
@@ -103,7 +103,8 @@ class Validate(Command):
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
-    CHANGED = ("contract", "check", "affected", "mutants")
+    # Nothing waits on anything else: the lane already generated, and mutants assume green tests.
+    CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
     # The last lines of a failed step's log its failure block shows.
     TAIL = 15
     summary = "Run every step as a graph; skip steps whose inputs passed."
@@ -130,8 +131,8 @@ class Validate(Command):
             typer.Option(
                 "--changed",
                 help=(
-                    "A lane's definition of done instead: the contract check, vp check, the Rust "
-                    "tests the change affects, and cargo-mutants over the change."
+                    "A lane's definition of done instead: the contract check, rustfmt, vp check, "
+                    "clippy, the Rust tests the change affects, and cargo-mutants over the change."
                 ),
             ),
         ] = False,
@@ -192,7 +193,7 @@ class Validate(Command):
             scaled = dev and step in self.CERTIFIED
             return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
 
-        cache = None if changed else (Verdicts(self.workspace.scratch / "validate/cache"), key)
+        cache = (Verdicts(self.workspace.scratch / "validate/cache"), key)
         # The development loop runs the limits certifications at a tenth of their size.
         shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
         report.run(
@@ -265,12 +266,12 @@ class Validate(Command):
 
     def changed(self) -> dict[str, Body]:
         workspace = self.workspace
-        return {
-            "contract": lambda shell: Check(workspace, shell, self.output).contract(),
-            "check": lambda shell: Check(workspace, shell, self.output).vp(),
+        bodies: dict[str, Body] = {
+            **self.full(),
             "affected": lambda shell: Validate(workspace, shell, self.output).affected(),
             "mutants": lambda shell: Mutants(workspace, shell, self.output).diff(),
         }
+        return {step: bodies[step] for step in self.CHANGED}
 
     def project(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).project(name)
