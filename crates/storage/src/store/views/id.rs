@@ -29,17 +29,9 @@ impl Id<'_> {
     pub fn list(&self, table: &str) -> Result<Vec<IdMapping>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
-            let mut out = Vec::new();
             txn.store().validate_id_mapping_table(table)?;
-            txn.driver.run_rows(
-                sql::replication::READ_ID_MAPPINGS,
-                vec![text_value(txn.identity_key), text_value(table)],
-                |row| {
-                    out.push(crate::types::IdMapping::decode(row)?);
-                    Ok(())
-                },
-            )?;
-            Ok(out)
+            let identity = txn.identity_key.read();
+            txn.driver.keys(|keys| keys.id_mappings(&identity, table))
         })
     }
 
@@ -48,14 +40,9 @@ impl Id<'_> {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.atomic(|| {
-                txn.driver.execute(
-                    sql::replication::DELETE_ID_MAPPING,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(table),
-                        text_value(local_id),
-                    ],
-                )?;
+                let identity = txn.identity_key.read();
+                txn.driver
+                    .keys(|keys| keys.id_mapping_delete(&identity, table, local_id))?;
                 txn.origin_delete(
                     OriginKind::IdMapping,
                     &origin_key(&[table.as_bytes(), local_id.as_bytes()]),

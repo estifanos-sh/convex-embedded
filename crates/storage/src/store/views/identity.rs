@@ -112,13 +112,7 @@ impl Identity<'_> {
                     sql::merge_state::CLEAR_CHECKPOINT,
                     sql::merge_state::CLEAR_LOCAL_FIELDS,
                     sql::projections::CLEAR_PROJECTIONS,
-                    sql::projections::CLEAR_MEMBERSHIPS,
                     sql::projections::CLEAR_RESULTS,
-                    sql::replication::CLEAR_REPLICAS,
-                    sql::replication::CLEAR_ID_MAPPINGS,
-                    sql::replication::CLEAR_REMOTE,
-                    sql::replication::CLEAR_REMOTE_PAGE_RECEIPTS,
-                    sql::replication::CLEAR_REMOTE_PAGE_ATTEMPTS,
                 ] {
                     txn.driver
                         .execute(sql, vec![text_value(txn.identity_key)])?;

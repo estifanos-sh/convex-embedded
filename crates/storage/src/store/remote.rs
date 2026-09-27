@@ -1,3 +1,5 @@
+use crate::keyspace::remote::Watermark;
+use crate::keyspace::memberships::Range;
 use crate::keyspace::ledger::Outcome;
 use super::{
     hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
@@ -729,15 +731,11 @@ impl Txn<'_> {
                 index: 0,
                 got: error.to_string(),
             })?;
-        self.driver.execute(
-            sql::replication::WRITE_REMOTE_CURSOR,
-            vec![
-                text_value(self.identity_key),
-                text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                Value::from_i64(result.commit_seq),
-                text_value(&envelope_json),
-                Value::from_i64(now_ms),
-            ],
+        self.watermark_write(
+            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
+            result.commit_seq,
+            Some(&envelope_json),
+            now_ms,
         )?;
         self.origin_write(
             OriginKind::PushEnvelope,
@@ -894,12 +892,8 @@ impl Txn<'_> {
     ) -> Result<i64, StorageError> {
         let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", settlement.mutation_id);
         let commit_seq = self
-            .driver
-            .run_row(
-                sql::replication::READ_REMOTE_COMMIT_SEQ,
-                vec![text_value(self.identity_key), text_value(watermark)],
-                |row| row.int(0),
-            )?
+            .watermark_read(&watermark)?
+            .map(|row| row.commit_seq)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "push envelope {} must exist before settlement",
@@ -1007,22 +1001,14 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         let revision_blob_keys = self
-            .driver
-            .run_row(
-                sql::replication::READ_REMOTE_CURSOR,
-                vec![text_value(self.identity_key), text_value(&push_watermark)],
-                |row| row.optional_text(0),
-            )?
-            .flatten()
+            .watermark_read(&push_watermark)?
+            .and_then(|row| row.cursor)
             .map(|json| revision_checkpoint_blob_keys(&json))
             .transpose()?;
         for write in merge {
             self.merge_effect_settle(write)?;
         }
-        self.driver.execute(
-            sql::replication::DELETE_REMOTE_CURSOR,
-            vec![text_value(self.identity_key), text_value(push_watermark)],
-        )?;
+        self.watermark_delete(&push_watermark)?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
             self.driver.keys(|keys| {
                 keys.blob_delete(&self.identity_key.read(), &blob_key);
@@ -1173,16 +1159,8 @@ impl Txn<'_> {
 
     pub(super) fn merge_reject_envelope(&self, mutation_id: &str) -> Result<(), StorageError> {
         let payload = self
-            .driver
-            .run_row(
-                sql::replication::READ_REMOTE_CURSOR,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                ],
-                |row| row.optional_text(0),
-            )?
-            .flatten()
+            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
+            .and_then(|row| row.cursor)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
             })?;
@@ -1394,15 +1372,11 @@ impl Txn<'_> {
 
         self.remote_subscription_state_digest_move(subscription, &entered, &exited)?;
         for member in &exited {
-            self.driver.execute(
-                sql::projections::DELETE_MEMBERSHIP,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(subscription),
-                    text_value(&member.table),
-                    text_value(&member.server_document_id),
-                ],
-            )?;
+            let identity = self.identity_key.read();
+            self.driver.keys(|keys| {
+                keys.membership_delete(&identity, subscription, member);
+                Ok(())
+            })?;
             self.origin_delete(
                 OriginKind::RemoteMembership,
                 &origin_key(&[
@@ -1412,19 +1386,13 @@ impl Txn<'_> {
                 ]),
             )?;
         }
-        for chunk in entered.chunks(256) {
-            let mut params = Vec::with_capacity(chunk.len() * 4);
-            for member in chunk {
-                params.extend([
-                    text_value(self.identity_key),
-                    text_value(subscription),
-                    text_value(&member.table),
-                    text_value(&member.server_document_id),
-                ]);
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            for member in &entered {
+                keys.membership_write(&identity, subscription, member, Range::default());
             }
-            self.driver
-                .execute(&sql::projections::write_memberships(chunk.len()), params)?;
-        }
+            Ok(())
+        })?;
         self.origin_remote_memberships_write(subscription, &entered)?;
         let current = Arc::new(current);
         self.subscription_state_write(self.membership_cache_key(subscription), &mut |state| {
@@ -1476,18 +1444,12 @@ impl Txn<'_> {
         {
             return Ok(Arc::clone(members));
         }
-        let mut members = FxHashSet::default();
-        self.driver.run_rows(
-            sql::projections::READ_MEMBERSHIP,
-            vec![text_value(self.identity_key), text_value(subscription)],
-            |row| {
-                members.insert(RemoteMember {
-                    table: row.text(0)?,
-                    server_document_id: row.text(1)?,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let members = self
+            .driver
+            .keys(|keys| keys.memberships(&identity, subscription))?
+            .into_iter()
+            .collect::<FxHashSet<_>>();
         let members = Arc::new(members);
         self.subscription_state_write(key, &mut |state| state.members = Some(Arc::clone(&members)));
         Ok(members)
@@ -1517,18 +1479,18 @@ impl Txn<'_> {
         &self,
         member: &RemoteMember,
     ) -> Result<bool, StorageError> {
-        Ok(self
+        let identity = self.identity_key.read();
+        Ok(!self
             .driver
-            .run_row(
-                sql::projections::MEMBERSHIP_HAS_ROW,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(&member.table),
-                    text_value(&member.server_document_id),
-                ],
-                |_| Ok(()),
-            )?
-            .is_some())
+            .keys(|keys| {
+                keys.membership_row_subscriptions(
+                    &identity,
+                    &member.table,
+                    &member.server_document_id,
+                    1,
+                )
+            })?
+            .is_empty())
     }
 
     pub(super) fn remote_subscription_state_hash(
@@ -1549,18 +1511,10 @@ impl Txn<'_> {
         {
             return Ok(cached.finish());
         }
-        let mut members = Vec::new();
-        self.driver.run_rows(
-            sql::projections::READ_MEMBERSHIP,
-            vec![text_value(self.identity_key), text_value(subscription)],
-            |row| {
-                members.push(RemoteMember {
-                    table: row.text(0)?,
-                    server_document_id: row.text(1)?,
-                });
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let members = self
+            .driver
+            .keys(|keys| keys.memberships(&identity, subscription))?;
         let digest = self.remote_members_projection_digest(
             members,
             &format!("remote subscription {subscription}"),
@@ -1907,15 +1861,11 @@ impl Txn<'_> {
             _ => None,
         };
 
-        self.driver.execute(
-            sql::replication::WRITE_REMOTE_CURSOR,
-            vec![
-                text_value(self.identity_key),
-                text_value(remote_cursor_key_encode(&pull.subscription)),
-                Value::from_i64(0),
-                pull.cursor.clone().map_or(Value::Null, text_value),
-                Value::from_i64(pull.received_time),
-            ],
+        self.watermark_write(
+            &remote_cursor_key_encode(&pull.subscription),
+            0,
+            pull.cursor.as_deref(),
+            pull.received_time,
         )?;
         self.origin_remote_cursor_write(
             &pull.subscription,
@@ -2166,19 +2116,15 @@ impl Txn<'_> {
         state: &RowHead,
         previous: Option<&RowHead>,
     ) -> Result<(), StorageError> {
-        let mut subscriptions = Vec::new();
-        self.driver.run_rows(
-            sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW,
-            vec![
-                text_value(self.identity_key),
-                text_value(&state.table),
-                text_value(&state.server_document_id),
-            ],
-            |row| {
-                subscriptions.push(row.text(0)?);
-                Ok(())
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let subscriptions = self.driver.keys(|keys| {
+            keys.membership_row_subscriptions(
+                &identity,
+                &state.table,
+                &state.server_document_id,
+                usize::MAX,
+            )
+        })?;
         self.driver.execute(
             sql::projections::WRITE_PROJECTION,
             vec![
@@ -2308,27 +2254,15 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
+        let identity = self.identity_key.read();
         Ok(self
             .driver
-            .run_row(
-                sql::replication::READ_ID_MAPPING_BY_CONVEX_ID,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(table),
-                    text_value(server_document_id),
-                ],
-                |row| {
-                    let mapping = crate::types::IdMapping::decode(row)?;
-                    if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
-                        && mapping.local_id != server_document_id
-                    {
-                        Ok(Some(mapping.local_id))
-                    } else {
-                        Ok(None)
-                    }
-                },
-            )?
-            .flatten())
+            .keys(|keys| keys.id_mapping_by_convex(&identity, table, server_document_id))?
+            .filter(|mapping| {
+                crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
+                    && mapping.local_id != server_document_id
+            })
+            .map(|mapping| mapping.local_id))
     }
 
     pub(super) fn projection_map_remote_id(
@@ -2372,14 +2306,9 @@ impl Txn<'_> {
         for stale_document_id in &stale_document_ids {
             self.merge_lineage_rekey(table, stale_document_id, &local_id)?;
             self.rekey_local_fields(table, stale_document_id, &local_id)?;
-            self.driver.execute(
-                sql::replication::DELETE_ID_MAPPING,
-                vec![
-                    text_value(self.identity_key),
-                    text_value(table),
-                    text_value(stale_document_id),
-                ],
-            )?;
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(|keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
         }
         let mapping = match mapped_local_id.as_deref() {
             Some(mapped) if mapped == local_id && mapped_is_deleted => IdMappingContent::Deleted {
@@ -2435,26 +2364,16 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
-        let mut local_id = None;
-        self.driver.run_rows(
-            sql::replication::READ_DELETED_ID_MAPPINGS_BY_CONVEX_ID,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(server_document_id),
-            ],
-            |row| {
-                let mapping = crate::types::IdMapping::decode(row)?;
-                if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(|keys| keys.id_mappings_deleted_by_convex(&identity, table, server_document_id))?
+            .into_iter()
+            .find(|mapping| {
+                crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                     && mapping.local_id != server_document_id
-                    && local_id.is_none()
-                {
-                    local_id = Some(mapping.local_id);
-                }
-                Ok(())
-            },
-        )?;
-        Ok(local_id)
+            })
+            .map(|mapping| mapping.local_id))
     }
 }
 
@@ -2467,4 +2386,54 @@ fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     hash.update(server_document_id.as_bytes());
     let digest = hash.finalize();
     format!("{table}|{}", hex(&digest[..16]))
+}
+
+impl Txn<'_> {
+    pub(super) fn watermark_write(
+        &self,
+        watermark: &str,
+        commit_seq: i64,
+        cursor: Option<&str>,
+        updated_time: i64,
+    ) -> Result<(), StorageError> {
+        self.watermark_write_for_identity(
+            &self.identity_key.read(),
+            watermark,
+            commit_seq,
+            cursor,
+            updated_time,
+        )
+    }
+
+    pub(super) fn watermark_write_for_identity(
+        &self,
+        identity: &str,
+        watermark: &str,
+        commit_seq: i64,
+        cursor: Option<&str>,
+        updated_time: i64,
+    ) -> Result<(), StorageError> {
+        let row = Watermark {
+            commit_seq,
+            cursor: cursor.map(str::to_owned),
+            updated_time,
+        };
+        self.driver.keys(|keys| {
+            keys.remote_write(identity, watermark, &row);
+            Ok(())
+        })
+    }
+
+    pub(super) fn watermark_read(&self, watermark: &str) -> Result<Option<Watermark>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| keys.remote_read(&identity, watermark))
+    }
+
+    pub(super) fn watermark_delete(&self, watermark: &str) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.remote_delete(&identity, watermark);
+            Ok(())
+        })
+    }
 }

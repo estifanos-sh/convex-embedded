@@ -1,0 +1,191 @@
+//! Id mappings between local and hosted ids: `[IdMappings][identity][table][local id]` → the
+//! hosted id, state and times. A hosted id a live mapping holds is indexed under
+//! `[IdMappingsByConvex][identity][table][hosted id][local id]`, where at most one live mapping
+//! names a hosted id: writing another replaces it. A deleted mapping's hosted id is indexed under
+//! `[IdMappingsDeletedByConvex]` the same way.
+
+use super::key::Key;
+use super::record::{Record, Values};
+use super::table::Table;
+use super::Keys;
+use crate::error::StorageError;
+use crate::types::{IdMapping, IdMappingContent};
+
+fn decode(table: String, local_id: String, bytes: &[u8]) -> Result<IdMapping, StorageError> {
+    let mut values = Values::new(bytes);
+    let convex_id = values.opt_text()?;
+    let state = values.text()?;
+    let mapping = IdMappingContent::decode(&state, convex_id).ok_or(StorageError::Decode {
+        expected: "id mapping state",
+        index: 3,
+        got: state,
+    })?;
+    Ok(IdMapping {
+        table,
+        local_id,
+        mapping,
+        created_time: values.int()?,
+        updated_time: values.int()?,
+    })
+}
+
+/// The index a mapping's hosted id is kept in, if any.
+fn index(mapping: &IdMapping) -> Option<(Table, &str)> {
+    match &mapping.mapping {
+        IdMappingContent::Local => None,
+        IdMappingContent::Mapped { convex_id } => Some((Table::IdMappingsByConvex, convex_id)),
+        IdMappingContent::Deleted { convex_id } => convex_id
+            .as_deref()
+            .map(|convex_id| (Table::IdMappingsDeletedByConvex, convex_id)),
+    }
+}
+
+impl Keys<'_> {
+    fn mapping_key(&self, identity: &str, table: &str, local_id: &str) -> Key {
+        self.table(Table::IdMappings)
+            .text(identity)
+            .text(table)
+            .text(local_id)
+    }
+
+    fn mapping_index_key(&self, identity: &str, mapping: &IdMapping) -> Option<Vec<u8>> {
+        index(mapping).map(|(space, convex_id)| {
+            self.table(space)
+                .text(identity)
+                .text(&mapping.table)
+                .text(convex_id)
+                .text(&mapping.local_id)
+                .into_bytes()
+        })
+    }
+
+    pub(crate) fn id_mapping_read(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        let key = self.mapping_key(identity, table, local_id);
+        self.read(key.as_bytes())?
+            .map(|bytes| decode(table.to_owned(), local_id.to_owned(), &bytes))
+            .transpose()
+    }
+
+    pub(crate) fn id_mapping_write(
+        &mut self,
+        identity: &str,
+        mapping: &IdMapping,
+    ) -> Result<(), StorageError> {
+        self.id_mapping_delete(identity, &mapping.table, &mapping.local_id)?;
+        if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
+            for held in self.id_mappings_by_convex(
+                identity,
+                Table::IdMappingsByConvex,
+                &mapping.table,
+                convex_id,
+            )? {
+                self.id_mapping_delete(identity, &held.table, &held.local_id)?;
+            }
+        }
+        let key = self
+            .mapping_key(identity, &mapping.table, &mapping.local_id)
+            .into_bytes();
+        let record = Record::default()
+            .opt_text(mapping.convex_id())
+            .text(mapping.mapping.as_str())
+            .int(mapping.created_time)
+            .int(mapping.updated_time);
+        self.write(key, record.into_bytes());
+        if let Some(entry) = self.mapping_index_key(identity, mapping) {
+            self.write(entry, Vec::new());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn id_mapping_delete(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        let Some(held) = self.id_mapping_read(identity, table, local_id)? else {
+            return Ok(());
+        };
+        if let Some(entry) = self.mapping_index_key(identity, &held) {
+            self.delete(entry);
+        }
+        let key = self.mapping_key(identity, table, local_id).into_bytes();
+        self.delete(key);
+        Ok(())
+    }
+
+    /// `table`'s mappings by creation time and local id.
+    pub(crate) fn id_mappings(
+        &mut self,
+        identity: &str,
+        table: &str,
+    ) -> Result<Vec<IdMapping>, StorageError> {
+        let prefix = self.table(Table::IdMappings).text(identity).text(table);
+        let mut out = Vec::new();
+        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
+            out.push(decode(table.to_owned(), fields.text()?, value)?);
+            Ok(true)
+        })?;
+        out.sort_by(|left, right| {
+            (left.created_time, &left.local_id).cmp(&(right.created_time, &right.local_id))
+        });
+        Ok(out)
+    }
+
+    fn id_mappings_by_convex(
+        &mut self,
+        identity: &str,
+        space: Table,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Vec<IdMapping>, StorageError> {
+        let prefix = self
+            .table(space)
+            .text(identity)
+            .text(table)
+            .text(convex_id);
+        let mut local_ids = Vec::new();
+        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
+            local_ids.push(fields.text()?);
+            Ok(true)
+        })?;
+        let mut out = Vec::with_capacity(local_ids.len());
+        for local_id in local_ids {
+            if let Some(mapping) = self.id_mapping_read(identity, table, &local_id)? {
+                out.push(mapping);
+            }
+        }
+        out.sort_by(|left, right| {
+            (left.created_time, &left.local_id).cmp(&(right.created_time, &right.local_id))
+        });
+        Ok(out)
+    }
+
+    /// The live mapping that names hosted id `convex_id`.
+    pub(crate) fn id_mapping_by_convex(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        Ok(self
+            .id_mappings_by_convex(identity, Table::IdMappingsByConvex, table, convex_id)?
+            .into_iter()
+            .next())
+    }
+
+    /// The deleted mappings that name hosted id `convex_id`, by creation time and local id.
+    pub(crate) fn id_mappings_deleted_by_convex(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Vec<IdMapping>, StorageError> {
+        self.id_mappings_by_convex(identity, Table::IdMappingsDeletedByConvex, table, convex_id)
+    }
+}

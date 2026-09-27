@@ -511,20 +511,16 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::replication::READ_REPLICAS_AFTER,
-            vec![text_value(identity_key), Value::from_i64(256)],
-            |row| {
-                let replica_id = replica_id_decode(row.blob(1)?)?;
-                page.push(CandidateReplica {
-                    identity_key: row.text(0)?,
-                    replica_id,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(page)
+        self.driver
+            .keys(|keys| keys.replicas_after(identity_key, 256))?
+            .into_iter()
+            .map(|(identity_key, replica_id)| {
+                Ok(CandidateReplica {
+                    identity_key,
+                    replica_id: replica_id_decode(&replica_id)?,
+                })
+            })
+            .collect()
     }
 
     /// Copies one page of the source generation's device fields into the candidate's origin log,

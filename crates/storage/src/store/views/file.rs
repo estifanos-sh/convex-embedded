@@ -20,15 +20,7 @@ impl File<'_> {
     pub fn delete(&self, storage_id: &str) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let now = millis(wall_ms()?);
-            let existing = txn.driver.run_row(
-                sql::replication::READ_ID_MAPPING,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value("_storage"),
-                    text_value(storage_id),
-                ],
-                crate::types::IdMapping::decode,
-            )?;
+            let existing = txn.id_read("_storage", storage_id)?;
             let deleted = IdMapping {
                 table: "_storage".to_owned(),
                 local_id: storage_id.to_owned(),

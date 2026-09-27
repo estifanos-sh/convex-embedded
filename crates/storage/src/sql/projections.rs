@@ -47,9 +47,6 @@ NOT NULL, \"range_lower\" TEXT, \"range_upper\" TEXT, \"range_order\" TEXT, PRIM
 pub(crate) const CREATE_MEMBERSHIPS_ROW_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS \"ix__embedded_memberships__row\" ON \"__embedded_memberships\" \
 (\"identity_key\", \"table_name\", \"server_document_id\")";
-pub(crate) const READ_MEMBERSHIP: &str = "\
-SELECT \"table_name\", \"server_document_id\" FROM \"__embedded_memberships\" WHERE \
-\"identity_key\" = ? AND \"subscription\" = ?";
 pub(crate) fn write_memberships(count: usize) -> String {
     let values = values("(?, ?, ?, ?, NULL, NULL, NULL)", count);
     format!(
@@ -58,24 +55,6 @@ INSERT INTO __embedded_memberships (identity_key, subscription, table_name, \
 server_document_id, range_lower, range_upper, range_order) VALUES {values}"
     )
 }
-pub(crate) const READ_SUBSCRIPTIONS: &str =
-    "SELECT DISTINCT \"subscription\" FROM \"__embedded_memberships\" WHERE \"identity_key\" = ?";
-pub(crate) const WRITE_MEMBERSHIP: &str = "\
-REPLACE INTO \"__embedded_memberships\" (\"identity_key\", \"subscription\", \"table_name\", \
-\"server_document_id\", \"range_lower\", \"range_upper\", \"range_order\") VALUES (?, ?, ?, \
-?, ?, ?, ?)";
-pub(crate) const DELETE_MEMBERSHIP: &str = "\
-DELETE FROM \"__embedded_memberships\" WHERE \"identity_key\" = ? AND \"subscription\" = ? AND \
-\"table_name\" = ? AND \"server_document_id\" = ?";
-pub(crate) const MEMBERSHIP_HAS_ROW: &str = "\
-SELECT 1 FROM \"__embedded_memberships\" INDEXED BY ix__embedded_memberships__row WHERE \
-\"identity_key\" = ? AND \"table_name\" = ? AND \"server_document_id\" = ?";
-pub(crate) const CLEAR_MEMBERSHIPS: &str =
-    "DELETE FROM \"__embedded_memberships\" WHERE \"identity_key\" = ?";
-pub(crate) const READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW: &str = "\
-SELECT \"subscription\" FROM \"__embedded_memberships\" INDEXED BY \
-ix__embedded_memberships__row WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
-\"server_document_id\" = ?";
 pub(crate) const CREATE_RESULTS: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_results\" ( \"key\" TEXT NOT NULL, \"function\" TEXT \
 NOT NULL, \"args\" TEXT NOT NULL, \"identity\" TEXT NOT NULL, \"schemahash\" TEXT NOT NULL, \

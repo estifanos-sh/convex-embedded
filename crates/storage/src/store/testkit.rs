@@ -153,15 +153,11 @@ pub fn envelope_write(
     store.read(|txn| {
         txn.atomic(|| {
             txn.commit_seq_note(ordinal);
-            txn.driver.execute(
-                crate::sql::replication::WRITE_REMOTE_CURSOR,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
-                    Value::from_i64(ordinal),
-                    text_value(envelope_json),
-                    Value::from_i64(now_ms),
-                ],
+            txn.watermark_write(
+                &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}"),
+                ordinal,
+                Some(envelope_json),
+                now_ms,
             )?;
             txn.origin_write(
                 OriginKind::PushEnvelope,

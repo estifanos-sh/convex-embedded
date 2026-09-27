@@ -55,11 +55,12 @@ pub(crate) enum Table {
     RemotePageAttempts = 41,
     Schedules = 42,
     SchedulesByState = 43,
+    MergeEffectsById = 44,
 }
 
 impl Table {
     /// Every table a generation holds.
-    const GENERATION: [Self; 34] = [
+    const GENERATION: [Self; 35] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -94,6 +95,7 @@ impl Table {
         Self::RemotePageAttempts,
         Self::Schedules,
         Self::SchedulesByState,
+        Self::MergeEffectsById,
     ];
 
     const fn frozen(self) -> bool {

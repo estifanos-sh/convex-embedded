@@ -196,11 +196,7 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.run_row(
-            sql::replication::READ_REPLICA,
-            vec![text_value(identity_key)],
-            |row| Ok(row.blob(0)?.to_vec()),
-        )
+        self.driver.keys(|keys| keys.replica_read(identity_key))
     }
 
     pub(super) fn read_replica(&self) -> Result<Option<Vec<u8>>, StorageError> {
@@ -212,10 +208,10 @@ impl Txn<'_> {
         identity_key: &str,
         replica_id: [u8; 16],
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::replication::WRITE_REPLICA,
-            vec![text_value(identity_key), Value::Blob(replica_id.to_vec())],
-        )
+        self.driver.keys(|keys| {
+            keys.replica_write(identity_key, &replica_id);
+            Ok(())
+        })
     }
 
     pub(super) fn ensure_replica_for_identity(

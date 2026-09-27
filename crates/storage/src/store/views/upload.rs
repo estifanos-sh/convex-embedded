@@ -61,15 +61,7 @@ impl Upload<'_> {
             }
 
             txn.atomic(|| {
-                let existing = txn.driver.run_row(
-                    sql::replication::READ_ID_MAPPING,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value("_storage"),
-                        text_value(local_storage_id),
-                    ],
-                    crate::types::IdMapping::decode,
-                )?;
+                let existing = txn.id_read("_storage", local_storage_id)?;
                 let identity = txn.identity_key.read();
                 let completed = txn
                     .driver

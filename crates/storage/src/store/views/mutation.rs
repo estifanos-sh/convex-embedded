@@ -62,15 +62,8 @@ impl Mutation<'_> {
     pub fn disposition(&self, mutation_id: &str) -> Result<Disposition, StorageError> {
         self.store.read(|txn| {
             let envelope = txn
-                .driver
-                .run_row(
-                    sql::replication::READ_REMOTE_PUSH_ENVELOPE,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                    ],
-                    |row| Ok((row.int(0)?, row.optional_text(1)?)),
-                )?
+                .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
+                .map(|row| (row.commit_seq, row.cursor))
                 .map(|(commit_seq, stored)| {
                     let stored = stored.ok_or_else(|| {
                         StorageError::IncompatibleStore(format!(

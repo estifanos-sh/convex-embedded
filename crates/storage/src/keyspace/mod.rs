@@ -7,9 +7,14 @@ pub(crate) mod bootstrap;
 pub(crate) mod documents;
 pub(crate) mod key;
 pub(crate) mod ledger;
+pub(crate) mod mappings;
 pub(crate) mod marks;
+pub(crate) mod memberships;
+pub(crate) mod merge;
 pub(crate) mod names;
 pub(crate) mod record;
+pub(crate) mod remote;
+pub(crate) mod replicas;
 pub(crate) mod schedules;
 pub(crate) mod table;
 

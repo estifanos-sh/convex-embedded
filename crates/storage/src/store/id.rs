@@ -1,5 +1,4 @@
-use super::{text_value, EmbeddedStore, IdMapping, StorageError, Txn, Value};
-use crate::sql;
+use super::{EmbeddedStore, IdMapping, StorageError, Txn};
 
 impl EmbeddedStore {
     pub(super) fn validate_id_mapping_table(&self, table: &str) -> Result<(), StorageError> {
@@ -12,18 +11,9 @@ impl EmbeddedStore {
 
 impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::replication::WRITE_ID_MAPPING,
-            vec![
-                text_value(self.identity_key),
-                text_value(&mapping.table),
-                text_value(&mapping.local_id),
-                mapping.convex_id().map_or(Value::Null, text_value),
-                text_value(mapping.mapping.as_str()),
-                Value::from_i64(mapping.created_time),
-                Value::from_i64(mapping.updated_time),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.id_mapping_write(&identity, mapping))
     }
 
     pub(super) fn id_read(
@@ -31,14 +21,8 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
-        self.driver.run_row(
-            sql::replication::READ_ID_MAPPING,
-            vec![
-                text_value(self.identity_key),
-                text_value(table),
-                text_value(local_id),
-            ],
-            crate::types::IdMapping::decode,
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.id_mapping_read(&identity, table, local_id))
     }
 }

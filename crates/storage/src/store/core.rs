@@ -768,7 +768,8 @@ impl Txn<'_> {
             .max(self.driver.keys(|keys| {
                 Ok(keys
                     .commits_seq_high(&identity)?
-                    .max(keys.mutations_seq_high(&identity)?))
+                    .max(keys.mutations_seq_high(&identity)?)
+                    .max(keys.remote_seq_high(&identity, super::REMOTE_PUSH_ENVELOPE_PREFIX)?))
             })?))
     }
 

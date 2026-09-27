@@ -1,3 +1,5 @@
+use crate::keyspace::memberships::Range;
+use crate::types::RemoteMember;
 use crate::keyspace::ledger::MutationRow;
 use crate::types::MutationStatus;
 use crate::keyspace::documents::{Doc, Stored};
@@ -514,19 +516,15 @@ impl Txn<'_> {
                 local_inserts.contains(document_id),
             )?;
         }
-        self.driver.execute(
-            sql::replication::WRITE_REMOTE_CURSOR,
-            vec![
-                text_value(&record.identity_key),
-                text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                Value::from_i64(commit_seq),
-                text_value(
-                    std::str::from_utf8(&record.payload)
-                        .map_err(|error| json_decode(&error.to_string()))?
-                        .to_owned(),
-                ),
-                Value::from_i64(json_optional_i64(value, "nowMs")?.unwrap_or(0)),
-            ],
+        self.watermark_write_for_identity(
+            &record.identity_key,
+            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
+            commit_seq,
+            Some(
+                std::str::from_utf8(&record.payload)
+                    .map_err(|error| json_decode(&error.to_string()))?,
+            ),
+            json_optional_i64(value, "nowMs")?.unwrap_or(0),
         )
     }
 
@@ -622,18 +620,20 @@ impl Txn<'_> {
                 "remote membership {table_name}:{server_id} has no carried projection"
             )));
         }
-        self.driver.execute(
-            sql::projections::WRITE_MEMBERSHIP,
-            vec![
-                text_value(&record.identity_key),
-                text_value(json_str(value, "subscription")?.to_owned()),
-                text_value(table_name),
-                text_value(server_id),
-                json_optional_str(value, "rangeLower")?.map_or(Value::Null, text_value),
-                json_optional_str(value, "rangeUpper")?.map_or(Value::Null, text_value),
-                json_optional_str(value, "rangeOrder")?.map_or(Value::Null, text_value),
-            ],
-        )?;
+        let member = RemoteMember {
+            table: table_name.to_owned(),
+            server_document_id: server_id.to_owned(),
+        };
+        let range = Range {
+            lower: json_optional_str(value, "rangeLower")?,
+            upper: json_optional_str(value, "rangeUpper")?,
+            order: json_optional_str(value, "rangeOrder")?,
+        };
+        let subscription = json_str(value, "subscription")?;
+        self.driver.keys(|keys| {
+            keys.membership_write(&record.identity_key, subscription, &member, range);
+            Ok(())
+        })?;
         self.remote_subscription_state_cache_invalidate(json_str(value, "subscription")?);
         self.membership_cache_clear();
         Ok(())
@@ -707,15 +707,12 @@ impl Txn<'_> {
                 )));
             }
         }
-        self.driver.execute(
-            sql::replication::WRITE_REMOTE_CURSOR,
-            vec![
-                text_value(&record.identity_key),
-                text_value(remote_cursor_key_encode(subscription)),
-                Value::from_i64(0),
-                json_optional_str(value, "cursor")?.map_or(Value::Null, text_value),
-                Value::from_i64(json_i64(value, "updatedTime")?),
-            ],
+        self.watermark_write_for_identity(
+            &record.identity_key,
+            &remote_cursor_key_encode(subscription),
+            0,
+            json_optional_str(value, "cursor")?,
+            json_i64(value, "updatedTime")?,
         )
     }
 

@@ -38,15 +38,10 @@ impl Remote<'_> {
     #[doc(hidden)]
     pub fn consumed_seq(&self) -> Result<i64, StorageError> {
         self.store.read(|txn| {
-            let first = txn.driver.run_row(
-                sql::replication::READ_REMOTE_PUSH_ENVELOPES,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-                ],
-                |row| txn.hydrate_push_envelope(&row.text(1)?),
-            )?;
+            let first = txn
+                .push_envelopes(1, Txn::hydrate_push_envelope)?
+                .into_iter()
+                .next();
             match first {
                 Some(envelope) => {
                     let commit_seq = serde_json::from_str::<serde_json::Value>(&envelope)
@@ -69,16 +64,9 @@ impl Remote<'_> {
 impl Cursor<'_> {
     pub fn read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
-            txn.driver
-                .run_row(
-                    sql::replication::READ_REMOTE_CURSOR,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(remote_cursor_key_encode(subscription)),
-                    ],
-                    |row| row.optional_text(0),
-                )
-                .map(Option::flatten)
+            Ok(txn
+                .watermark_read(&remote_cursor_key_encode(subscription))?
+                .and_then(|row| row.cursor))
         })
     }
 }
@@ -86,17 +74,9 @@ impl Cursor<'_> {
 impl Subscription<'_> {
     pub fn list(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| {
-            let mut subscriptions = Vec::new();
-            txn.driver.run_rows(
-                sql::projections::READ_SUBSCRIPTIONS,
-                vec![text_value(txn.identity_key)],
-                |row| {
-                    subscriptions.push(row.text(0)?);
-                    Ok(())
-                },
-            )?;
-            subscriptions.sort();
-            Ok(subscriptions)
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(|keys| keys.membership_subscriptions(&identity))
         })
     }
 
@@ -119,22 +99,9 @@ impl Subscription<'_> {
                     now_ms,
                     &mut projection,
                 )?;
-                txn.driver.execute(
-                    sql::replication::DELETE_REMOTE_CURSOR,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(remote_cursor_key_encode(subscription)),
-                    ],
-                )?;
+                txn.watermark_delete(&remote_cursor_key_encode(subscription))?;
                 txn.origin_delete(OriginKind::RemoteCursor, subscription.as_bytes())?;
-                txn.driver.execute(
-                    sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
-                    vec![text_value(txn.identity_key), text_value(subscription)],
-                )?;
-                txn.driver.execute(
-                    sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
-                    vec![text_value(txn.identity_key), text_value(subscription)],
-                )?;
+                txn.page_forget(subscription)?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted,
@@ -152,22 +119,10 @@ impl Subscription<'_> {
 impl Member<'_> {
     pub fn list(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
         self.store.read(|txn| {
-            let mut members = Vec::new();
-            txn.driver.run_rows(
-                sql::projections::READ_MEMBERSHIP,
-                vec![text_value(txn.identity_key), text_value(subscription)],
-                |row| {
-                    members.push(RemoteMember {
-                        table: row.text(0)?,
-                        server_document_id: row.text(1)?,
-                    });
-                    Ok(())
-                },
-            )?;
-            members.sort_by(|left, right| {
-                (&left.table, &left.server_document_id)
-                    .cmp(&(&right.table, &right.server_document_id))
-            });
+            let identity = txn.identity_key.read();
+            let members = txn
+                .driver
+                .keys(|keys| keys.memberships(&identity, subscription))?;
             Ok(members)
         })
     }
@@ -181,19 +136,24 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
+    fn page_forget(&self, subscription: &str) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.page_receipt_delete(&identity, subscription);
+            keys.page_attempt_delete(&identity, subscription);
+            Ok(())
+        })
+    }
+
     fn page_receipt_read(
         &self,
         subscription: &str,
     ) -> Result<Option<RemotePageReceipt>, StorageError> {
-        let receipt = self.driver.run_row(
-            sql::replication::READ_REMOTE_PAGE_RECEIPT,
-            vec![text_value(self.identity_key), text_value(subscription)],
-            |row| {
-                Ok(RemotePageReceipt {
-                    page_id: row.text(0)?,
-                })
-            },
-        )?;
+        let identity = self.identity_key.read();
+        let receipt = self
+            .driver
+            .keys(|keys| keys.page_receipt_read(&identity, subscription))?
+            .map(|page_id| RemotePageReceipt { page_id });
         if let Some(receipt) = &receipt {
             receipt.decode().map_err(|_| {
                 StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
@@ -206,11 +166,9 @@ impl Txn<'_> {
         &self,
         subscription: &str,
     ) -> Result<Option<RemotePageAttempt>, StorageError> {
-        self.driver.run_row(
-            sql::replication::READ_REMOTE_PAGE_ATTEMPT,
-            vec![text_value(self.identity_key), text_value(subscription)],
-            RemotePageAttempt::decode_row,
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.page_attempt_read(&identity, subscription))
     }
 
     /// The oldest `num_items` queued push envelopes, each passed through `read` as stored.
@@ -222,24 +180,13 @@ impl Txn<'_> {
         if num_items == 0 {
             return Ok(Vec::new());
         }
-        let mut envelopes = Vec::with_capacity(num_items);
-        self.driver.run_rows_until(
-            sql::replication::READ_REMOTE_PUSH_ENVELOPES,
-            vec![
-                text_value(self.identity_key),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-            ],
-            |row| {
-                envelopes.push(read(self, &row.text(1)?)?);
-                Ok(if envelopes.len() == num_items {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            },
-        )?;
-        Ok(envelopes)
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.remote_envelopes(&identity, REMOTE_PUSH_ENVELOPE_PREFIX))?
+            .into_iter()
+            .take(num_items)
+            .map(|envelope| read(self, &envelope.cursor))
+            .collect()
     }
 }
 
@@ -259,13 +206,10 @@ impl Replay<'_> {
             ));
         }
         let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}");
-        let commit_seq = txn
-            .driver
-            .run_row(
-                sql::replication::READ_REMOTE_COMMIT_SEQ,
-                vec![text_value(txn.identity_key), text_value(&watermark)],
-                |row| row.int(0),
-            )?
+        let stored = txn.watermark_read(&watermark)?;
+        let commit_seq = stored
+            .as_ref()
+            .map(|row| row.commit_seq)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "push envelope {mutation_id} must exist before replay rotation"
@@ -276,14 +220,8 @@ impl Replay<'_> {
                 "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
             )));
         }
-        let envelope_json = txn
-            .driver
-            .run_row(
-                sql::replication::READ_REMOTE_CURSOR,
-                vec![text_value(txn.identity_key), text_value(&watermark)],
-                |row| row.optional_text(0),
-            )?
-            .flatten()
+        let envelope_json = stored
+            .and_then(|row| row.cursor)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "push envelope {mutation_id} has no replay payload"
@@ -326,16 +264,7 @@ impl Replay<'_> {
             got: error.to_string(),
         })?;
         txn.atomic(|| {
-            txn.driver.execute(
-                sql::replication::WRITE_REMOTE_CURSOR,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(watermark),
-                    Value::from_i64(commit_seq),
-                    text_value(&encoded),
-                    Value::from_i64(now_ms),
-                ],
-            )?;
+            txn.watermark_write(&watermark, commit_seq, Some(&encoded), now_ms)?;
             txn.origin_write(
                 OriginKind::PushEnvelope,
                 mutation_id.as_bytes(),
@@ -349,21 +278,10 @@ impl Replay<'_> {
 impl Pending<'_> {
     pub fn read(&self) -> Result<RemotePending, StorageError> {
         self.store.read(|txn| {
-            let range = |start: &str, end: &str| {
-                txn.driver
-                    .run_row(
-                        sql::replication::READ_REMOTE_PENDING,
-                        vec![
-                            text_value(txn.identity_key),
-                            text_value(start),
-                            text_value(end),
-                        ],
-                        |row| row.int(0),
-                    )
-                    .map(count)
-            };
-            let mutations = range(REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END)?;
             let identity = txn.identity_key.read();
+            let mutations = txn
+                .driver
+                .keys(|keys| keys.remote_pending(&identity, REMOTE_PUSH_ENVELOPE_PREFIX))?;
             let uploads = txn.driver.keys(|keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,
@@ -476,23 +394,13 @@ impl RemotePage<'_> {
                 }
                 let result = txn.remote_page_write(pull)?;
                 if let Some(receipt) = receipt {
-                    txn.driver.execute(
-                        sql::replication::WRITE_REMOTE_PAGE_RECEIPT,
-                        vec![
-                            text_value(txn.identity_key),
-                            text_value(&pull.subscription),
-                            text_value(&receipt.page_id),
-                        ],
-                    )?;
+                    let identity = txn.identity_key.read();
+                    txn.driver.keys(|keys| {
+                        keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id);
+                        Ok(())
+                    })?;
                 } else {
-                    txn.driver.execute(
-                        sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
-                        vec![text_value(txn.identity_key), text_value(&pull.subscription)],
-                    )?;
-                    txn.driver.execute(
-                        sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
-                        vec![text_value(txn.identity_key), text_value(&pull.subscription)],
-                    )?;
+                    txn.page_forget(&pull.subscription)?;
                 }
                 Ok(result)
             })?;
@@ -537,20 +445,10 @@ impl PageAttempt<'_> {
             StorageError::Unsatisfiable("remote page attempt list size is out of range".to_owned())
         })?;
         self.store.read(|txn| {
-            let mut attempts = Vec::new();
-            txn.driver.run_rows(
-                sql::replication::READ_REMOTE_PAGE_ATTEMPTS,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(after),
-                    Value::from_i64(limit),
-                ],
-                |row| {
-                    attempts.push(RemotePageAttempt::decode_row(row)?);
-                    Ok(())
-                },
-            )?;
-            Ok(attempts)
+            let identity = txn.identity_key.read();
+            let limit = usize::try_from(limit).unwrap_or(0);
+            txn.driver
+                .keys(|keys| keys.page_attempts(&identity, Some(after), limit))
         })
     }
 
@@ -603,19 +501,17 @@ impl PageAttempt<'_> {
                     ready_to_repull: false,
                 };
                 attempt.decode()?;
-                txn.driver.execute(
-                    sql::replication::WRITE_REMOTE_PAGE_ATTEMPT,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(subscription),
-                        text_value(page_id),
-                        attempt
-                            .previous_page_id
-                            .as_deref()
-                            .map_or(Value::Null, text_value),
-                        Value::Blob(attempt.opened_by.to_vec()),
-                    ],
-                )?;
+                let identity = txn.identity_key.read();
+                txn.driver.keys(|keys| {
+                    keys.page_attempt_write(
+                        &identity,
+                        &RemotePageAttempt {
+                            ready_to_repull: false,
+                            ..attempt.clone()
+                        },
+                    );
+                    Ok(())
+                })?;
                 Ok(attempt)
             })
         })
@@ -648,21 +544,23 @@ impl PageAttempt<'_> {
                             .to_owned(),
                     ));
                 };
-                if resolution == RemotePageAttemptResolution::Applied {
-                    txn.driver.execute(
-                        sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
-                        vec![text_value(txn.identity_key), text_value(subscription)],
-                    )?;
-                } else {
-                    txn.driver.execute(
-                        sql::replication::READY_REMOTE_PAGE_ATTEMPT,
-                        vec![
-                            Value::Blob(txn.store().open_id.to_vec()),
-                            text_value(txn.identity_key),
-                            text_value(subscription),
-                        ],
-                    )?;
-                }
+                let identity = txn.identity_key.read();
+                let open_id = txn.store().open_id;
+                txn.driver.keys(|keys| {
+                    if resolution == RemotePageAttemptResolution::Applied {
+                        keys.page_attempt_delete(&identity, subscription);
+                    } else if let Some(held) = keys.page_attempt_read(&identity, subscription)? {
+                        keys.page_attempt_write(
+                            &identity,
+                            &RemotePageAttempt {
+                                opened_by: open_id,
+                                ready_to_repull: true,
+                                ..held
+                            },
+                        );
+                    }
+                    Ok(())
+                })?;
                 Ok(Some(resolution))
             })
         })
@@ -672,12 +570,9 @@ impl PageAttempt<'_> {
 impl UnresolvedAttempt<'_> {
     pub fn read(&self) -> Result<Option<RemotePageAttempt>, StorageError> {
         self.store.read(|txn| {
-            let attempt = txn.driver.run_row(
-                sql::replication::READ_UNRESOLVED_REMOTE_PAGE_ATTEMPT,
-                vec![text_value(txn.identity_key)],
-                RemotePageAttempt::decode_row,
-            )?;
-            Ok(attempt)
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(|keys| keys.page_attempt_unresolved(&identity))
         })
     }
 }
