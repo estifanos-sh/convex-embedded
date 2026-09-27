@@ -127,6 +127,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return frame.group.operations.length + 1;
   }
 
+  /**
+   * What a frame's operations ask of the arena's order beyond one entry each: the scalars its text
+   * retractions and marks name, and the runs its insertions place.
+   */
+  static work(this: void, frame: Frame): number {
+    return frame.group.operations.reduce((total, operation) => total + Order.work(operation), 0);
+  }
+
   /** The causal page: the clock's leaves in actor order beside the root they digest to. */
   static causal(clock: ArrayBuffer): { digest: string; bytes: ArrayBuffer } {
     const parsed = record(JSON.parse(decoder.decode(clock)));

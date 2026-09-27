@@ -263,7 +263,8 @@ class Index {
 
   /**
    * Every sequence and text container's rendered items as the index's order reads them, beside
-   * what `State` walks from the same frames, for the containers the frames hold.
+   * what `State` walks from the same frames, for the containers the frames hold, and every active
+   * text's rendered text beside what `State` materializes.
    */
   async ordered(kind: Kind, frames: readonly Frame[]) {
     const state = new State(
@@ -284,6 +285,7 @@ class Index {
       }
     }
     const index = new Order(new Lookup(this.root, this.#values.read), this.#order.read);
+    const materialized = state.materialize(frames.map(({ group }) => group.id));
     const out: { container: string; index: unknown; state: unknown }[] = [];
     for (const [container, range] of containers) {
       const slot = {
@@ -303,6 +305,28 @@ class Index {
         container,
         index: await index.holders(container, slot, walked?.length ?? 0),
         state: walked,
+      });
+      // An active text's rendered text and scalars, whole and in a window, as the projection
+      // reads them.
+      const text = materialized.text(container);
+      if (text === undefined) continue;
+      const length = await index.length(container);
+      const scalars = Array.from(text.text);
+      const [from, count] = [Math.floor(length / 3), Math.ceil(length / 3)];
+      out.push({
+        container,
+        index: {
+          length,
+          text: await index.text(container, 0, length),
+          scalars: await index.scalars(container, 0, length),
+          window: await index.text(container, from, count),
+        },
+        state: {
+          length: text.scalars.length,
+          text: text.text,
+          scalars: text.scalars,
+          window: scalars.slice(from, from + count).join(""),
+        },
       });
     }
     return out;

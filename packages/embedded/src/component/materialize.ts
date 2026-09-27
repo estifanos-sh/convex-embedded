@@ -1,7 +1,8 @@
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields } from "./merge/field";
-import type { QueryCtx } from "./server";
+import { Projection } from "./merge/projection";
+import type { Doc, QueryCtx } from "./server";
 import {
   MAX_MATERIALIZE_FIELDS,
   MAX_MATERIALIZE_ROWS,
@@ -14,8 +15,23 @@ import { hostedError } from "../lib/error";
 export class Materialize {
   readonly #fields: Fields;
 
-  constructor(ctx: QueryCtx) {
+  constructor(private readonly ctx: QueryCtx) {
     this.#fields = new Fields(ctx);
+  }
+
+  /**
+   * One field's value and what reading it spent of the row budget. A text reads its projection
+   * and the unfolded tail, so it costs its rendered text; any other kind, or a text the projection
+   * cannot answer, folds.
+   */
+  async #read(field: Doc<"fields">) {
+    const projection = field.kind === "text" ? await Projection.open(this.ctx, field) : undefined;
+    const value = await projection?.value();
+    if (projection !== undefined && value !== undefined) {
+      return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
+    }
+    const folded = await this.#fields.fold(field);
+    return { value: folded.engine.materialize(field.kind), tail: folded.tail, bytes: folded.bytes };
   }
 
   async read(rows: readonly { table: string; rowId: string; fields: readonly string[] }[]) {
@@ -53,7 +69,7 @@ export class Materialize {
         if (held === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "merge materialization row has too many fields.");
         const fields = held.filter((field) => !field.detached && request.fields.has(field.field));
-        const folded = await Promise.all(fields.map((field) => this.#fields.fold(field)));
+        const folded = await Promise.all(fields.map((field) => this.#read(field)));
         return { request, fields, folded };
       }),
     );
@@ -72,9 +88,8 @@ export class Materialize {
             "merge materialization exhausted its row budget across the requested fields; materialize fewer fields per read.",
           );
         }
-        const value = entry.engine.materialize(field.kind);
-        if (!fits(value)) throw inadmissible("limitExceeded");
-        values[field.field] = value;
+        if (!fits(entry.value)) throw inadmissible("limitExceeded");
+        values[field.field] = entry.value;
       }
       return { table: request.table, rowId: request.rowId, values };
     });

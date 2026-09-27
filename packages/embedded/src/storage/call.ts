@@ -3988,7 +3988,7 @@ export class HostCalls {
         });
       }
       default:
-        throw new Error("binding message: expected a declared host operation");
+        return input.refuse("a declared host operation");
     }
   }
 }

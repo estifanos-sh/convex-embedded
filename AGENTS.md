@@ -392,6 +392,15 @@ bounded tail and the update's earlier frames: it reads a values leaf per identit
 one page per level, never the container's size or history. A field whose checkpoint is smaller
 than a walk reads is judged by folding it.
 
+A text run keeps the text of its rendered scalars, and an insertion is cut into runs of at most
+`CHUNK` scalars at fixed offsets, so a leaf holds a bounded share of the text. That order is the
+text's projection (`Projection`): a hosted job's splice and a device's splice intent read the
+scalar they anchor after and the ones they remove from it, and a hosted value read reads the pages
+holding what renders, each with the tail applied on top; neither folds the field. A group whose
+order work (the scalars its retractions and marks name, the runs its insertions place) reaches
+`FOLD_GROUP_OPERATIONS` schedules a fold and is folded even alone, so the tail a read applies
+stays bounded by the fold cadence in that work too.
+
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group
 any of its contexts names is in the snapshot. A snapshot is carried by whoever created the

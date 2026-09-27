@@ -204,50 +204,9 @@ const saturate = (value: number): bigint => {
   return exact > MAX_I64 ? MAX_I64 : exact < MIN_I64 ? MIN_I64 : exact;
 };
 
-type Intent = Record<string, unknown> & { readonly op?: unknown };
+export type Intent = Record<string, unknown> & { readonly op?: unknown };
 /** What a push asks the field to admit: the intent an actor declared for a group of `kind`. */
 export type Request = { kind: MergeKind; actorId: string; intent: Intent };
-
-/**
- * A text splice as the causal edit it has to become.
- *
- * The index is resolved against the text as the field currently reads it, and what is authored is
- * "after this scalar" and "retract these scalars" — which is what makes the edit mean the same
- * thing on a peer whose indexes have since moved, and what makes it re-derivable here.
- */
-const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperation[] | null => {
-  const index = intent["index"];
-  const remove = intent["delete"];
-  const insert = intent["insert"];
-  if (typeof index !== "number" || typeof remove !== "number" || typeof insert !== "string") {
-    return null;
-  }
-  if (!Number.isInteger(index) || !Number.isInteger(remove) || index < 0 || remove < 0) return null;
-  if (index > scalars.length || index + remove > scalars.length) return null;
-  const operations: AuthoredOperation[] = [];
-  if (remove > 0) {
-    const retracted = scalars
-      .slice(index, index + remove)
-      .flatMap((scalar) => decodeScalarText(scalar) ?? [])
-      // The encoder writes a retraction's identities ascending and refuses a repeat, so the
-      // derivation has to name them the same way to be comparable with what arrived.
-      .sort(compareBytes);
-    if (retracted.length !== remove) return null;
-    operations.push({ type: "textRetract", address: null, scalarIds: retracted });
-  }
-  if (insert.length > 0) {
-    const before = index === 0 ? undefined : scalars[index - 1];
-    const anchor = before === undefined ? null : decodeScalarText(before);
-    if (anchor === undefined) return null;
-    operations.push({
-      type: "textInsert",
-      address: null,
-      after: anchor,
-      text: encoder.encode(insert),
-    });
-  }
-  return operations;
-};
 
 /**
  * What verification concludes about one pushed group.
@@ -895,10 +854,65 @@ export class FieldEngine implements History {
     const stateless = FieldEngine.stateless(kind, { ...intent, seed: undefined });
     if (stateless !== undefined) return stateless;
     if (kind === "text" && intent.op === "splice") {
-      const root = this.#held.size === 0 ? undefined : this.materialized("text").text(ROOT);
-      return textSplice(root?.scalars ?? [], intent);
+      const scalars =
+        this.#held.size === 0 ? [] : (this.materialized("text").text(ROOT)?.scalars ?? []);
+      return await FieldEngine.splice(
+        scalars.length,
+        async (from, count) => scalars.slice(from, from + count),
+        intent,
+      );
     }
     return null;
+  }
+
+  /**
+   * A text splice as the causal edit it has to become, against a text rendering `length` scalars
+   * that `read` spells as `op/offset`.
+   *
+   * The index is resolved against the text as the field currently reads it, and what is authored is
+   * "after this scalar" and "retract these scalars" — which is what makes the edit mean the same
+   * thing on a peer whose indexes have since moved, and what makes it re-derivable here. It reads
+   * only the scalar it anchors after and the ones it removes.
+   */
+  static async splice(
+    length: number,
+    read: (from: number, count: number) => Promise<readonly string[]>,
+    intent: Intent,
+  ): Promise<AuthoredOperation[] | null> {
+    const index = intent["index"];
+    const remove = intent["delete"];
+    const insert = intent["insert"];
+    if (typeof index !== "number" || typeof remove !== "number" || typeof insert !== "string") {
+      return null;
+    }
+    if (!Number.isInteger(index) || !Number.isInteger(remove) || index < 0 || remove < 0)
+      return null;
+    if (index > length || index + remove > length) return null;
+    const from = index === 0 || insert.length === 0 ? index : index - 1;
+    const window = await read(from, index + remove - from);
+    const operations: AuthoredOperation[] = [];
+    if (remove > 0) {
+      const retracted = window
+        .slice(index - from)
+        .flatMap((scalar) => decodeScalarText(scalar) ?? [])
+        // The encoder writes a retraction's identities ascending and refuses a repeat, so the
+        // derivation has to name them the same way to be comparable with what arrived.
+        .sort(compareBytes);
+      if (retracted.length !== remove) return null;
+      operations.push({ type: "textRetract", address: null, scalarIds: retracted });
+    }
+    if (insert.length > 0) {
+      const before = index === 0 ? undefined : window[0];
+      const anchor = before === undefined ? null : decodeScalarText(before);
+      if (anchor === undefined) return null;
+      operations.push({
+        type: "textInsert",
+        address: null,
+        after: anchor,
+        text: encoder.encode(insert),
+      });
+    }
+    return operations;
   }
 }
 

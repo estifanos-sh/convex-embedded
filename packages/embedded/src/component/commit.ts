@@ -14,7 +14,10 @@ import { Slots } from "./merge/slots";
 import { fits } from "../merge/limits";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
-import { FOLD_OPERATIONS, Fields } from "./merge/field";
+import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields, type Tail } from "./merge/field";
+import { Arena } from "./merge/arena";
+import { Projection } from "./merge/projection";
+import type { AuthoredOperation } from "../merge/operation";
 import type {
   authorRequestValidator,
   authoredValidator,
@@ -38,25 +41,22 @@ type Witnesses = Extract<
   { kind: "ready" }
 >["witnesses"];
 
-/**
- * A group placed at a multiple of this height, or carrying this share of a fold's budget in
- * operations, asks the deployment to fold the field: one writer's unfolded tail stays under the
- * budget without a push reading what another push or the fold writes.
- */
-export const FOLD_EVERY_HEIGHT = 32n;
-export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;
 
-/** The groups an effect's payload carries, or none when it does not decode. */
-const groupIds = (payload: ArrayBuffer): readonly string[] => {
+/** The frames an effect's payload carries, or none when it does not decode. */
+const groupFrames = (payload: ArrayBuffer): readonly Frame[] => {
   try {
-    return Update.decode(new Uint8Array(payload)).frames.map((frame) => frame.group.id);
+    return Update.decode(new Uint8Array(payload)).frames;
   } catch {
     return [];
   }
 };
+
+/** The groups an effect's payload carries, or none when it does not decode. */
+const groupIds = (payload: ArrayBuffer): readonly string[] =>
+  groupFrames(payload).map((frame) => frame.group.id);
 
 /**
  * One replicated mutation's push: its settlement recorded against the replica's ledger, its
@@ -241,7 +241,7 @@ export class Commit {
       const { group } = Frame.decode(new Uint8Array(prior.bytes));
       return { groupId: group.id, actorId, counter: group.counter, applied: false };
     }
-    let authored: Frame | undefined;
+    let authored: { frame: Frame; operations?: readonly AuthoredOperation[] } | undefined;
     try {
       authored = await this.#authored(found, at, epoch, actorId, request);
     } catch (error) {
@@ -249,7 +249,7 @@ export class Commit {
       throw error;
     }
     if (authored === undefined) throw inadmissible("intentMismatch");
-    const payload = authored.bytes.slice().buffer;
+    const payload = authored.frame.bytes.slice().buffer;
     const written = await this.#write(
       {
         effectId,
@@ -266,6 +266,7 @@ export class Commit {
       [],
       found,
       new Set(),
+      authored.operations,
     );
     if (written.fold) {
       await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
@@ -273,14 +274,16 @@ export class Commit {
         epoch: written.field.epoch,
       });
     }
-    const { group } = authored;
+    const { group } = authored.frame;
     return { groupId: group.id, actorId, counter: group.counter, applied: true };
   }
 
   /**
-   * The group a job's intent authors. A count or set intent authors the same operations whatever
-   * the field holds, so it stands on the field's stored clock and never reads its history; a
-   * splice reads the text it edits, from the folded field.
+   * The group a job's intent authors, and the operations it carries when they were derived without
+   * folding. A count or set intent authors the same operations whatever the field holds, and a
+   * splice reads only the scalars it names from the field's text projection, so either stands on
+   * the field's stored clock and never reads its history; the field is folded only where the
+   * projection cannot answer.
    */
   async #authored(
     found: Field | null,
@@ -288,28 +291,53 @@ export class Commit {
     epoch: number,
     actorId: string,
     request: AuthorRequest,
-  ): Promise<Frame | undefined> {
+  ): Promise<{ frame: Frame; operations?: readonly AuthoredOperation[] } | undefined> {
     const actor = unhex(actorId);
     const stateless = FieldEngine.stateless(request.kind, request.intent);
-    const clock =
-      stateless === undefined || stateless === null || found === null
-        ? undefined
-        : await this.#fields.clock(found);
     if (stateless === null || stateless?.length === 0) return undefined;
-    if (stateless !== undefined && clock !== undefined && found !== null) {
-      const held = clock.context.leaves.find((leaf) => hex(leaf.actor) === actorId);
-      return FieldEngine.frame(
-        clock,
-        unhex(await this.#fields.canonical(found)),
-        actor,
-        held === undefined ? 0n : held.counter + 1n,
-        stateless,
-      );
+    if (found !== null) {
+      const tail = await this.#fields.tail(found);
+      const operations =
+        stateless ?? (await this.#spliced(found, request.kind, request.intent, tail));
+      if (operations === null || operations?.length === 0) return undefined;
+      const clock = operations === undefined ? undefined : await this.#fields.clock(found, tail);
+      if (operations !== undefined && clock !== undefined) {
+        const held = clock.context.leaves.find((leaf) => hex(leaf.actor) === actorId);
+        const frame = FieldEngine.frame(
+          clock,
+          unhex(await this.#fields.canonical(found)),
+          actor,
+          held === undefined ? 0n : held.counter + 1n,
+          operations,
+        );
+        return { frame, operations };
+      }
     }
     const engine = found
       ? (await this.#fields.fold(found)).engine
       : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
-    return await engine.author(request.kind, actor, request.intent);
+    const frame = await engine.author(request.kind, actor, request.intent);
+    return frame === undefined ? undefined : { frame };
+  }
+
+  /**
+   * The operations a splice intent authors against the field's text projection: `null` for an
+   * intent that authors nothing, `undefined` for any other intent or where the projection cannot
+   * answer, which the folded field then does.
+   */
+  async #spliced(
+    field: Field,
+    kind: MergeEffect["kind"],
+    intent: MergeEffect["intent"] | AuthorRequest["intent"],
+    tail?: Tail,
+  ): Promise<AuthoredOperation[] | null | undefined> {
+    if (
+      kind !== "text" ||
+      intent.op !== "splice" ||
+      ("seed" in intent && intent.seed !== undefined)
+    )
+      return undefined;
+    return await (await Projection.open(this.ctx, field, tail))?.splice(intent);
   }
 
   #bounds(request: Request): void {
@@ -451,6 +479,7 @@ export class Commit {
     targets: readonly Target[],
     found: Field | null,
     following: ReadonlySet<string>,
+    derived?: readonly AuthoredOperation[],
   ): Promise<{ fold: boolean; field: Field }> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
@@ -506,7 +535,7 @@ export class Commit {
     const [, prior, placement] = await Promise.all([
       this.#fields.lineage(effect, field.epoch, settlement),
       this.#effects.read(field, effect.effectId),
-      this.#place(field, effect, targets, following).then(
+      this.#place(field, effect, targets, following, derived).then(
         (groups) => ({ groups }),
         (error: unknown) => ({ error }),
       ),
@@ -536,11 +565,14 @@ export class Commit {
     if (slots === "unrecorded")
       await this.ctx.db.patch("fields", field._id, { slotsEpoch: undefined });
     else await slots?.write(this.ctx);
+    const work = new Map(
+      groupFrames(effect.payload).map((frame) => [frame.group.id, Arena.work(frame)]),
+    );
     return {
       fold: placement.groups.some(
         (group) =>
           group.height % FOLD_EVERY_HEIGHT === 0n ||
-          group.known.operations.length >= FOLD_GROUP_OPERATIONS,
+          (work.get(group.groupId) ?? group.known.operations.length) >= FOLD_GROUP_OPERATIONS,
       ),
       field,
     };
@@ -557,6 +589,7 @@ export class Commit {
     effect: MergeEffect,
     targets: readonly Target[],
     following: ReadonlySet<string>,
+    derived?: readonly AuthoredOperation[],
   ): Promise<readonly Placed[]> {
     if (effect.intent.op !== "merge") {
       const stateless = FieldEngine.stateless(effect.kind, effect.intent);
@@ -581,6 +614,12 @@ export class Commit {
         }
         return await this.#admit(field, effect.kind, [frame], targets, following);
       }
+      const spliced =
+        effect.actorId === SEED_ACTOR
+          ? undefined
+          : (derived ?? (await this.#spliced(field, effect.kind, effect.intent)));
+      const carried = spliced ? await this.#carried(field, effect, spliced, following) : undefined;
+      if (carried !== undefined) return carried;
       const initialize = effect.intent.op === "initialize";
       // A seeded or initializing intent stands only on an empty field, which one row answers.
       if (
@@ -625,6 +664,33 @@ export class Commit {
       throw inadmissible("actorMismatch");
     }
     return await this.#admit(field, effect.kind, frames, targets, following);
+  }
+
+  /**
+   * A group placed by the rows it names when its bytes carry exactly `operations`, as the folded
+   * field would place it; `undefined` for anything else, which the folded field then judges, so
+   * every refusal keeps the code the fold gives it.
+   */
+  async #carried(
+    field: Field,
+    effect: MergeEffect,
+    operations: readonly AuthoredOperation[],
+    following: ReadonlySet<string>,
+  ): Promise<readonly Placed[] | undefined> {
+    let frame: Frame;
+    try {
+      frame = Frame.decode(new Uint8Array(effect.payload));
+    } catch {
+      return undefined;
+    }
+    if (frame.group.actorId !== effect.actorId || !FieldEngine.carries(operations, frame)) {
+      return undefined;
+    }
+    const judged = new Admission(
+      await Rows.open(this.ctx, field, await this.#fields.canonical(field), [frame]),
+      rootKind(effect.kind),
+    ).judge([frame], following);
+    return "placed" in judged ? judged.placed : undefined;
   }
 
   async #admit(

@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS } from "../../src/component/commit";
+import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS } from "../../src/component/merge/field";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { Order } from "../../src/component/merge/order";
 import { WALKED } from "../../src/component/merge/slots";

@@ -2,6 +2,7 @@ import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract
 import { Clock } from "../../merge/clock";
 import { Checkpoint as Frames, type Frame, Update } from "../../merge/frame";
 import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
+import { Refusal } from "../../merge/refusal";
 import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
@@ -25,6 +26,13 @@ const MIN_FOLD_TAIL_EFFECTS = 4;
  * cost a fold pays grows with its slice, so this bounds each execution whatever the tail holds.
  */
 export const FOLD_OPERATIONS = 512;
+/**
+ * A group placed at a multiple of this height, or whose work reaches this share of a fold's
+ * budget, asks the deployment to fold the field: one writer's unfolded tail stays under the
+ * budget without a push reading what another push or the fold writes.
+ */
+export const FOLD_EVERY_HEIGHT = 32n;
+export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
 /** The tail bytes one fold execution reads, beside its operations. */
 const FOLD_BYTES = 2 * 1024 * 1024;
 
@@ -35,6 +43,16 @@ type Settlement = {
   mutationId: string;
   inserts: readonly { ordinal: number; table: string; id: string }[];
 };
+
+/** A field's newest checkpoint and the frames its tail placed since, with their heights. */
+export interface Tail {
+  readonly checkpoint: Checkpoint | undefined;
+  readonly frames: readonly Frame[];
+  readonly heights: ReadonlyMap<string, bigint>;
+  /** The tail's effects and their bytes, as a read's budget counts them. */
+  readonly effects: number;
+  readonly bytes: number;
+}
 
 /**
  * The collaborative fields of the application's rows, one row per field and epoch, with the
@@ -128,20 +146,22 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The field's clock without its history: the one its checkpoint stores, carried over the groups
-   * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
-   * checkpoint's frames releases.
+   * The field's newest checkpoint and the frames its tail placed since, in delivery order, each
+   * with the height it was placed at: what a fold would append, read without the checkpoint's
+   * bytes.
    */
-  async clock(field: Field): Promise<Clock | undefined> {
+  async tail(field: Field): Promise<Tail> {
     const checkpoint = await this.checkpoint(field);
     const after = checkpoint?.throughCursor;
     const tail = await new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1);
     if (tail.length > MAX_SOURCE_EFFECTS) {
       throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
     }
-    if (checkpoint === undefined && tail.length === 0) return new Clock(BigInt(field.epoch));
+    const bytes = tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
+    if (bytes > MAX_SOURCE_BYTES)
+      throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
     const through = tail.at(-1)?.appendCursor;
-    const { frames } = await this.#appended(
+    const { frames, heights } = await this.#appended(
       field,
       after,
       typeof through === "bigint" ? through : undefined,
@@ -150,6 +170,23 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         frames: Update.decode(new Uint8Array(effect.bytes)).frames,
       })),
     );
+    return {
+      checkpoint,
+      frames,
+      heights,
+      bytes,
+      effects: tail.length,
+    };
+  }
+
+  /**
+   * The field's clock without its history: the one its checkpoint stores, carried over the groups
+   * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
+   * checkpoint's frames releases.
+   */
+  async clock(field: Field, tail?: Tail): Promise<Clock | undefined> {
+    const { checkpoint, frames } = tail ?? (await this.tail(field));
+    if (checkpoint === undefined && frames.length === 0) return new Clock(BigInt(field.epoch));
     const stored = Clock.extend(
       checkpoint?.clock,
       frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
@@ -177,8 +214,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const checkpoint = await this.checkpoint(field);
     const after = checkpoint?.throughCursor;
     const effects = new Effects(this.ctx);
-    // A tail too short to fold is skipped before a byte of it is decoded.
-    if ((await effects.tail(field, after, MIN_FOLD_TAIL_EFFECTS)).length < MIN_FOLD_TAIL_EFFECTS) {
+    // A tail too short to fold is skipped, unless what it names is work enough that a read
+    // applying it would spend what folding it does.
+    const head = await effects.tail(field, after, MIN_FOLD_TAIL_EFFECTS);
+    if (
+      head.length < MIN_FOLD_TAIL_EFFECTS &&
+      head.reduce((total, effect) => total + Fields.#work(effect.bytes), 0) < FOLD_GROUP_OPERATIONS
+    ) {
       return null;
     }
     const tail: { effectId: string; frames: readonly Frame[] }[] = [];
@@ -254,6 +296,18 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       supersedes: checkpoint?._id ?? null,
       more,
     };
+  }
+
+  /** The order work an effect's frames carry; none for bytes that do not decode, as before. */
+  static #work(bytes: ArrayBuffer): number {
+    let frames: readonly Frame[];
+    try {
+      frames = Update.decode(new Uint8Array(bytes)).frames;
+    } catch (error) {
+      if (error instanceof Refusal) return 0;
+      throw error;
+    }
+    return frames.reduce((total, frame) => total + Arena.work(frame), 0);
   }
 
   /**

@@ -16,6 +16,7 @@ import { hex, hostedActor, hostedWriter, unhex } from "../../src/merge/identity"
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 import { frame } from "../testkit/merge/requirement";
+import { Typist, grow } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -389,4 +390,61 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
       expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
     },
   );
+
+  // Read cost laws: a splice reads the scalar it anchors after and the ones it removes from the
+  // text's projection, and the unfolded tail; ten times the history and the text may add an order
+  // page on the path, never what the history holds.
+  test("a job's text splice authors from the text's projection, in reads flat within a log factor at 1x and 10x history and text, as the folded field would", async () => {
+    const job = async (history: number) => {
+      const host = new Host();
+      const typist = new Typist(fields.text);
+      // Past the last fold due, 24 groups stay in the unfolded tail at both sizes.
+      await grow(host, typist, history + 24);
+      const intent = {
+        op: "splice",
+        index: Math.floor(typist.length / 2),
+        delete: 2,
+        insert: "yz",
+      } as const;
+      const hosted = unhex(await hostedWriter(fields.text, 0));
+      const expected = await host.convex.run(async (ctx) => {
+        const field = await ctx.db.get(await host.fieldIdIn(ctx, fields.text));
+        if (field === null) throw new Error("field missing");
+        const engine = (await new Fields(ctx).fold(field)).engine;
+        return hex((await engine.author("text", hosted, intent))?.bytes ?? new Uint8Array());
+      });
+      const authored = await host.measure((ctx) =>
+        ctx.runMutation(api.protocol.author, {
+          ...fields.text,
+          kind: "text",
+          action: "measured",
+          intent,
+        }),
+      );
+      expect(authored.result.applied).toBe(true);
+      const bytes = await host.convex.run(async (ctx) => {
+        const effect = await ctx.db
+          .query("effects")
+          .withIndex("by_actorid", (q) => q.eq("actorId", hex(hosted)))
+          .order("desc")
+          .first();
+        return hex(new Uint8Array(effect?.bytes ?? new ArrayBuffer(0)));
+      });
+      expect(bytes).toBe(expected);
+      const text = "a".repeat(typist.length);
+      const value = await host.convex.run(async (ctx) => {
+        const field = await ctx.db.get(await host.fieldIdIn(ctx, fields.text));
+        if (field === null) throw new Error("field missing");
+        return (await new Fields(ctx).fold(field)).engine.materialize("text");
+      });
+      expect(value).toBe(`${text.slice(0, intent.index)}yz${text.slice(intent.index + 2)}`);
+      return authored.cost;
+    };
+    const small = await job(480);
+    const large = await job(4_800);
+    console.log(JSON.stringify({ kind: "text", small, large }));
+    const factor = Math.log(4_800) / Math.log(480);
+    expect(large.documentsRead).toBeLessThanOrEqual(Math.ceil(small.documentsRead * factor));
+    expect(large.bytesRead).toBeLessThanOrEqual(Math.ceil(small.bytesRead * factor));
+  });
 });

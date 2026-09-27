@@ -5,9 +5,10 @@ import { api, internal } from "../../src/component/_generated/api";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
-import { compareBytes, unhex } from "../../src/merge/identity";
+import { unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
+import { Typist, grow, groupId } from "../testkit/typist";
 
 const configured = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
   .split(",")
@@ -17,94 +18,6 @@ const configured = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
 const heights = configured.length > 0 ? configured : [128];
 const report: Array<{ name: string; height: number; ms: number } & Cost> = [];
 vi.setConfig({ testTimeout: 1_800_000 });
-
-const encoder = new TextEncoder();
-const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
-  const out = new Uint8Array(24);
-  out.set(actor);
-  new DataView(out.buffer).setBigUint64(16, counter, false);
-  return out;
-};
-
-const scalarId = (group: Uint8Array, ordinal: number, offset: number): Uint8Array => {
-  const out = new Uint8Array(27);
-  out.set(group);
-  out[24] = ordinal;
-  out[25] = (offset >> 8) & 0xff;
-  out[26] = offset & 0xff;
-  return out;
-};
-
-/** One device typing into one text field, authoring each splice as the canonical group a client would. */
-class Typist {
-  readonly actorId = "aabbccddeeff00112233445566778899";
-  readonly #actor = unhex(this.actorId);
-  #counter = 0n;
-  readonly #clock = new Clock(0n);
-  readonly #scalars: Uint8Array[] = [];
-  #effects = 0;
-
-  constructor(readonly at: Address) {}
-
-  async splice(index: number, remove: number, insert: string, as: "splice" | "merge") {
-    const operations: AuthoredOperation[] = [];
-    const group = groupId(this.#actor, this.#counter);
-    if (remove > 0) {
-      const scalarIds = this.#scalars.slice(index, index + remove).sort(compareBytes);
-      operations.push({ type: "textRetract", address: null, scalarIds });
-    }
-    const inserted = Array.from(insert);
-    if (inserted.length > 0) {
-      const before = this.#scalars[index - 1];
-      operations.push({
-        type: "textInsert",
-        address: null,
-        after: before ?? null,
-        text: encoder.encode(insert),
-      });
-    }
-    const frame = new Frame(
-      {
-        groupId: group,
-        epoch: 0n,
-        authorContextRoot: unhex(this.#clock.root),
-        authorContext: this.#clock.context.leaves,
-      },
-      operations,
-    );
-    const payload = frame.bytes.slice().buffer;
-    this.#effects += 1;
-    const hash = await bytesHash(payload);
-    const effect: MergeEffect = {
-      effectId: `${this.at.rowId}/${this.at.field}:${this.#effects}`,
-      actorId: this.actorId,
-      ...this.at,
-      kind: "text",
-      paged: false,
-      payload,
-      hash,
-      intent:
-        as === "merge"
-          ? { op: "merge", updateHash: hash }
-          : { op: "splice", index, delete: remove, insert },
-    };
-    const ordinal = remove > 0 ? 1 : 0;
-    const commit = () => {
-      this.#clock.advance(frame.group, frame.root, frame.context);
-      this.#counter += 1n;
-      this.#scalars.splice(
-        index,
-        remove,
-        ...inserted.map((_, offset) => scalarId(group, ordinal, offset)),
-      );
-    };
-    return { effect, commit };
-  }
-
-  get length() {
-    return this.#scalars.length;
-  }
-}
 
 /** One device adding to a count or a set field, authoring each add as the group a client would. */
 class Adder {
@@ -162,20 +75,6 @@ class Adder {
 
 function record(name: string, height: number, sample: { cost: Cost; ms: number }) {
   report.push({ name, height, ...sample.cost, ms: Math.round(sample.ms) });
-}
-
-async function grow(host: Host, typist: Typist, count: number) {
-  for (let remaining = count; remaining > 0; remaining -= 16) {
-    const effects: MergeEffect[] = [];
-    for (let index = 0; index < Math.min(16, remaining); index += 1) {
-      const step = await typist.splice(typist.length, 0, "a", "merge");
-      effects.push(step.effect);
-      step.commit();
-    }
-    const pushed = await host.push(effects);
-    expect(pushed.result.outcome).toBe("applied");
-    await host.folds();
-  }
 }
 
 test("hosted cost by retained history", async () => {
@@ -288,11 +187,9 @@ test("a keystroke anchored in a paste reads what the paste names, never its text
   expect(large).toBeLessThan(small + 8_000);
 });
 
-// Read cost laws: the hosted value read costs the visible text, never the history behind it.
-// Materialize folds the whole checkpoint and tail and rebuilds every scalar ever inserted, so it is
-// open until it reads the arena's persisted projection (the C2 lane's values index); `test.fails`
-// keeps the gate counted and flips red the moment the law holds, to be made a plain `test`.
-test.fails("materializing a text costs its visible text, not ten times the history behind it", async () => {
+// Read cost laws: the hosted value read costs the visible text, never the history behind it. A text
+// reads the rendered text its checkpoint's order keeps, and the unfolded tail.
+test("materializing a text costs its visible text, not ten times the history behind it", async () => {
   const at: Address = { table: "documents", rowId: "documents:history", field: "body" };
   const costs: Cost[] = [];
   for (const history of [256, 2_560]) {
@@ -354,3 +251,25 @@ test.each(["count", "set"] as const)(
     expect(large).toBeLessThan(small * 2);
   },
 );
+
+test("a text splice intent push reads what it names, flat within a log factor at 1x and 10x history and text", async () => {
+  const at: Address = { table: "documents", rowId: "documents:splice", field: "body" };
+  const costs: Cost[] = [];
+  for (const history of [480, 4_800]) {
+    const host = new Host();
+    const typist = new Typist(at);
+    // Past the last fold due, 24 groups stay in the unfolded tail at both sizes.
+    await grow(host, typist, history + 24);
+    const step = await typist.splice(Math.floor(typist.length / 2), 2, "yz", "splice");
+    const pushed = await host.push([step.effect]);
+    expect(pushed.result.outcome).toBe("applied");
+    step.commit();
+    record("push.splice.history", history, pushed);
+    costs.push(pushed.cost);
+  }
+  const [small, large] = costs;
+  if (small === undefined || large === undefined) throw new Error("samples missing");
+  const factor = Math.log(4_800) / Math.log(480);
+  expect(large.documentsRead).toBeLessThanOrEqual(Math.ceil(small.documentsRead * factor));
+  expect(large.bytesRead).toBeLessThanOrEqual(Math.ceil(small.bytesRead * factor));
+});

@@ -19,6 +19,11 @@ const FANOUT = 5;
 const START = "^";
 /** Bytes of an item's hash that key the pages it starts; two that collide are a finding. */
 const NAME = 6;
+/**
+ * Scalars one text item holds at most: an insertion is cut into items at every multiple of this
+ * from its start, so a leaf holds a bounded share of the text however long one insertion is.
+ */
+const CHUNK = 256;
 
 /** A priority as the order keeps it: the height its group was placed at, and its operation. */
 type Stamp = readonly [string, string];
@@ -29,6 +34,8 @@ interface Run {
   end: number;
   /** Retracted offsets, as sorted disjoint `[from, to)` spans. */
   hidden: [number, number][];
+  /** The rendered scalars, in offset order. */
+  text: string;
 }
 
 /** One item of a container's walk: a sequence placement, or a run of one text insertion. */
@@ -111,6 +118,18 @@ const scalarOf = (scalar: string): { op: string; offset: number } => {
   return { op: scalar.slice(0, slash), offset };
 };
 
+/** The offset of a run's `index`th rendered scalar. */
+const offsetOf = (run: Run, index: number) => {
+  let offset = run.start;
+  let remaining = index;
+  for (const [from, to] of run.hidden) {
+    if (offset + remaining < from) break;
+    remaining -= from - offset;
+    offset = to;
+  }
+  return offset + remaining;
+};
+
 /** Rendered offsets among the first `count` of a run's offsets from its start. */
 const shownBefore = (run: Run, count: number) => {
   const end = run.start + count;
@@ -128,6 +147,7 @@ const runItem = (
   start: number,
   end: number,
   hidden: [number, number][],
+  text: string,
 ): Item => {
   const items = end - start;
   return {
@@ -135,7 +155,7 @@ const runItem = (
     height,
     items,
     shown: items - hidden.reduce((total, [from, to]) => total + to - from, 0),
-    run: { op, start, end, hidden },
+    run: { op, start, end, hidden, text },
   };
 };
 
@@ -143,8 +163,10 @@ const runItem = (
  * The walk order of every sequence and text container, as the arena keeps it: each container's
  * placements and text runs, in the order `State` walks them, paged by rank. A placement lands
  * where `State`'s walk puts it: after its anchor, before the first item whose priority is lower
- * (every item between descends from a sibling that outranks it). A text run splits only where a
- * later insertion anchors inside it.
+ * (every item between descends from a sibling that outranks it). A text insertion is cut into
+ * runs of at most `CHUNK` scalars at fixed offsets, and a run splits where a later insertion
+ * anchors inside it; each run keeps the text of its rendered scalars, so a range of the rendered
+ * text reads the pages on the paths to it and nothing hidden or elsewhere.
  *
  * Pages form a B-tree over rank whose shape is a function of the item set alone: an item whose
  * identity hashes to level `k` starts a page at every level below `k`, so a page holds about
@@ -173,6 +195,23 @@ export class Order {
         return true;
       default:
         return false;
+    }
+  }
+
+  /**
+   * The order units `operation` touches: a scalar its retraction or mark names, or a run its
+   * insertion places; one for any other operation.
+   */
+  static work(this: void, operation: Operation): number {
+    switch (operation.type) {
+      case "textInsert":
+        return Math.max(1, Math.ceil(Array.from(operation.text).length / CHUNK));
+      case "textRetract":
+      case "textMarkAssign":
+      case "textMarkRetract":
+        return Math.max(1, operation.scalarIds.length);
+      default:
+        return 1;
     }
   }
 
@@ -228,7 +267,7 @@ export class Order {
               ? item.element === undefined
                 ? [item.id, item.height, item.shown]
                 : [item.id, item.height, item.shown, item.element]
-              : [item.id, item.height, item.run.end, item.run.hidden],
+              : [item.id, item.height, item.run.end, item.run.hidden, item.run.text],
           )
         : page.children.map(({ key, digest, total, shown, lowest: least }) =>
             least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
@@ -274,10 +313,11 @@ export class Order {
         });
         continue;
       }
-      const [id, height, third, fourth, ...rest] = fields;
+      const [id, height, third, fourth, fifth, ...rest] = fields;
       if (rest.length > 0) throw malformed();
       const name = text(id);
       if (!name.includes("/")) {
+        if (fifth !== undefined) throw malformed();
         const shown = count(third);
         if (shown > 1) throw malformed();
         page.items.push({
@@ -296,7 +336,11 @@ export class Order {
         const [from, to]: unknown[] = span;
         return [count(from), count(to)];
       });
-      page.items.push(runItem(op, text(height), start, count(third), hidden));
+      const item = runItem(op, text(height), start, count(third), hidden, text(fifth));
+      if (item.items <= 0 || Array.from(item.run?.text ?? "").length !== item.shown) {
+        throw malformed();
+      }
+      page.items.push(item);
     }
     return page;
   }
@@ -647,33 +691,75 @@ export class Order {
     return (await search(top, 0)) ?? Order.#sum(top).total;
   }
 
-  /** The `index`th rendered item's identity: a placement, or a scalar `op/offset`. */
-  async #nth(container: string, index: number): Promise<string> {
-    let page = await this.#topPage(container);
-    let remaining = index;
-    while (page !== undefined && page.level > 0) {
-      const child = page.children.find((each) => {
-        if (remaining < each.shown) return true;
-        remaining -= each.shown;
-        return false;
-      });
-      page = child === undefined ? undefined : await this.#child(page, child);
-    }
-    for (const item of page?.items ?? []) {
-      if (remaining >= item.shown) {
-        remaining -= item.shown;
-        continue;
+  /**
+   * The rendered items of `container` from the `from`th on, `count` of them, as spans of the items
+   * holding them: each item's rendered units past `skip`, `take` of them. Only the pages on the
+   * paths to those items are read.
+   */
+  async #rendered(
+    container: string,
+    from: number,
+    count: number,
+  ): Promise<{ item: Item; skip: number; take: number }[]> {
+    const out: { item: Item; skip: number; take: number }[] = [];
+    let skip = from;
+    let left = count;
+    const visit = async (page: Page): Promise<void> => {
+      if (page.level === 0) {
+        for (const item of page.items) {
+          if (left === 0) return;
+          if (item.shown <= skip) {
+            skip -= item.shown;
+            continue;
+          }
+          const take = Math.min(item.shown - skip, left);
+          out.push({ item, skip, take });
+          skip = 0;
+          left -= take;
+        }
+        return;
       }
-      if (item.run === undefined) return item.id;
-      let offset = item.run.start;
-      for (const [from, to] of item.run.hidden) {
-        if (offset + remaining < from) break;
-        remaining -= from - offset;
-        offset = to;
+      for (const child of page.children) {
+        if (left === 0) return;
+        if (child.shown <= skip) {
+          skip -= child.shown;
+          continue;
+        }
+        await visit(await this.#child(page, child));
       }
-      return `${item.run.op}/${offset + remaining}`;
-    }
-    throw new Unindexable(`order has no rendered item ${index}`);
+    };
+    const top = await this.#topPage(container);
+    if (count > 0 && top !== undefined) await visit(top);
+    if (left > 0) throw new Unindexable(`order of ${container} renders fewer than ${from + count}`);
+    return out;
+  }
+
+  /** How many items `container` renders: scalars for a text. */
+  async length(container: string): Promise<number> {
+    const top = await this.#topPage(container);
+    return top === undefined ? 0 : Order.#sum(top).shown;
+  }
+
+  /** The identities of the rendered items `from` onward, `count` of them: scalars as `op/offset`. */
+  async scalars(container: string, from: number, count: number): Promise<string[]> {
+    return (await this.#rendered(container, from, count)).flatMap(({ item, skip, take }) => {
+      const { run } = item;
+      if (run === undefined) return [item.id];
+      return Array.from({ length: take }, (_, at) => `${run.op}/${offsetOf(run, skip + at)}`);
+    });
+  }
+
+  /** The rendered text of `container` from its `from`th scalar on, `count` of them. */
+  async text(container: string, from: number, count: number): Promise<string> {
+    return (await this.#rendered(container, from, count))
+      .map(({ item: { run }, skip, take }) =>
+        run === undefined
+          ? ""
+          : Array.from(run.text)
+              .slice(skip, skip + take)
+              .join(""),
+      )
+      .join("");
   }
 
   /**
@@ -751,6 +837,8 @@ export class Order {
     if (!split || offset + 1 >= run.end) return { ...found, offset };
     const cut = offset + 1;
     const { items: rank } = await this.#before(found.page, found.at);
+    const scalars = Array.from(run.text);
+    const kept = shownBefore(run, cut - run.start);
     const tail = runItem(
       op,
       item.height,
@@ -759,8 +847,10 @@ export class Order {
       run.hidden.flatMap(([from, to]): [number, number][] =>
         Math.max(from, cut) < to ? [[Math.max(from, cut), to]] : [],
       ),
+      scalars.slice(kept).join(""),
     );
     run.end = cut;
+    run.text = scalars.slice(0, kept).join("");
     run.hidden = run.hidden.flatMap(([from, to]): [number, number][] =>
       from < Math.min(to, cut) ? [[from, Math.min(to, cut)]] : [],
     );
@@ -833,7 +923,8 @@ export class Order {
       }
       case "textInsert": {
         const container = operation.containerId;
-        const length = Array.from(operation.text).length;
+        const scalars = Array.from(operation.text);
+        const { length } = scalars;
         if (length === 0) return;
         let after = 0;
         if (operation.afterScalarId !== null) {
@@ -843,9 +934,19 @@ export class Order {
           after = (await this.#before(anchor.page, anchor.at)).items + (item?.items ?? 0);
         }
         const at = await this.#firstBelow(container, after, stamp);
-        this.#setRuns(operation.id, length, [[0, ""]]);
+        const starts: [number, string][] = [];
+        for (let start = 0; start < length; start += CHUNK) starts.push([start, ""]);
+        this.#setRuns(operation.id, length, starts);
         this.#fresh.add(operation.id);
-        await this.#insert(container, at, runItem(operation.id, stamp[0], 0, length, []));
+        for (const [start] of starts) {
+          const end = Math.min(length, start + CHUNK);
+          const chunk = scalars.slice(start, end).join("");
+          await this.#insert(
+            container,
+            at + start,
+            runItem(operation.id, stamp[0], start, end, [], chunk),
+          );
+        }
         return;
       }
       case "textRetract": {
@@ -857,6 +958,9 @@ export class Order {
           if (found === undefined || item === undefined || run === undefined) continue;
           const { offset } = found;
           if (run.hidden.some(([from, to]) => offset >= from && offset < to)) continue;
+          const scalars = Array.from(run.text);
+          scalars.splice(shownBefore(run, offset - run.start), 1);
+          run.text = scalars.join("");
           const merged: [number, number][] = [];
           for (const span of [...run.hidden, [offset, offset + 1] as [number, number]].toSorted(
             (left, right) => left[0] - right[0],
@@ -929,10 +1033,7 @@ export class Order {
     const end = await cut(slot.to);
     if (start === undefined || end === undefined || start.items > end.items) return undefined;
     if (end.shown - start.shown !== members) return "other";
-    const out: string[] = [];
-    for (let index = 0; index < members; index += 1)
-      out.push(await this.#nth(container, start.shown + index));
-    return out;
+    return await this.scalars(container, start.shown, members);
   }
 
   /**
