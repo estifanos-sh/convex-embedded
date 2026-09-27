@@ -28,7 +28,8 @@ fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
     );
 }
 
-/// A replicated query the deployment refuses settles under the replication residual.
+/// A replicated query the deployment refuses is refused on that query under the replication
+/// residual, and never as the pull lane's own failure.
 #[test]
 fn a_permanent_pull_function_failure_settles_under_the_replication_residual() {
     let mut model = seeded(1, 1);
@@ -37,12 +38,17 @@ fn a_permanent_pull_function_failure_settles_under_the_replication_residual() {
 
     let tick = device.hold(0, 1);
 
+    assert_eq!(
+        (tick.pull_diagnostics, tick.pull_error.as_deref()),
+        (0, None)
+    );
     assert!(
-        tick.pull_error
-            .as_deref()
-            .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
+        refused(&tick)
+            .iter()
+            .all(|error| error.starts_with("EMBEDDED_REPLICATION: "))
+            && refused(&tick).len() == 1,
         "{:?}",
-        tick.pull_error,
+        tick.refusals,
     );
 }
 

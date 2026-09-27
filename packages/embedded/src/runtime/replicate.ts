@@ -24,8 +24,8 @@ interface ReplicationOptions {
 
 /**
  * The pull loop against one remote surface. A local commit or a remote wake schedules a pull; a
- * pull that fails backs off exponentially until one succeeds, and a refused subscription backs
- * off only on the tick that reports it.
+ * pull that fails backs off exponentially until one succeeds, and a pull diagnostic backs off
+ * only on the tick that reports it. A refused query is reported on its own watch, never here.
  */
 export class Replication {
   /** `idle` waits for a wake or a timer; `pull` has one in flight; `stopped` is terminal. */
@@ -40,7 +40,7 @@ export class Replication {
   private turn: Promise<void> | undefined;
   private attempt = 0;
   private errors = 0;
-  private refusal: EmbeddedReplicationConnectionState | undefined;
+  private diagnostic: EmbeddedReplicationConnectionState | undefined;
   private reported: EmbeddedReplicationConnectionState = { status: "starting" };
   private readonly scopeWrite: RemoteSurface["scope"]["write"];
   private readonly hookedWrite: RemoteSurface["scope"]["write"];
@@ -120,16 +120,17 @@ export class Replication {
   }
 
   private failed(error: unknown): EmbeddedReplicationConnectionState {
-    return errorMessage(error).includes("remote command channel closed") && this.refusal
-      ? this.refusal
+    return errorMessage(error).includes("remote command channel closed") && this.diagnostic
+      ? this.diagnostic
       : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
   }
 
-  // The pull error sticks while any subscription stays refused; every tick in between reports it.
+  // A pull diagnostic holds the connection in error until a tick reports none. A query the
+  // deployment or the replica refused is not one: it reaches that query's watchers alone.
   private settle(tick: RemoteTick): void {
-    if (tick.pullDiagnostics === 0 && tick.pending?.refused === 0) this.refusal = undefined;
+    if (tick.pullDiagnostics === 0) this.diagnostic = undefined;
     if (tick.pullDiagnostics > 0) {
-      this.refusal = {
+      this.diagnostic = {
         status: "error",
         error: connectionError(
           tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
@@ -138,7 +139,7 @@ export class Replication {
       };
     }
     consumeRemoteTick(tick, this.runner);
-    if (this.refusal) this.frame(this.refusal, tick);
+    if (this.diagnostic) this.frame(this.diagnostic, tick);
     else if (tick.connected === false) this.frame({ status: "offline" }, tick);
     else if (
       tick.connected === true ||
@@ -205,10 +206,10 @@ export class Replication {
         tickEvents(tick, live);
         if (this.state !== "stopped") this.settle(tick);
         const delay = this.woken ? 0 : undefined;
-        // A refusal is reported on the tick it happens and then held by the driver, which pulls
+        // A diagnostic is reported on the tick it happens and then held by the driver, which pulls
         // everything else as before. Only the reporting tick backs off; a loop that kept backing
-        // off for a held refusal would starve every other subscription of its results.
-        if (tick.pullDiagnostics > 0 && this.refusal) {
+        // off for a held diagnostic would starve every other subscription of its results.
+        if (tick.pullDiagnostics > 0 && this.diagnostic) {
           if (progress) this.progress = true;
           this.errors += 1;
           const retryDelay = this.backoff();
@@ -320,6 +321,9 @@ function tickAttributes(tick: RemoteTick): Attributes {
 }
 
 function tickEvents(tick: RemoteTick, live: Live): void {
+  for (const refusal of tick.refusals) {
+    live.event("refused", { result: refusal.resultCacheKey, cause: refusal.message });
+  }
   for (const reroot of tick.retainedRevisions) {
     live.event("conflict", { table: reroot.table, id: reroot.id, rev: reroot.revId });
   }

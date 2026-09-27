@@ -7,6 +7,7 @@ import type {
   ScheduledFunctionKind,
   StoreSchema,
   TableDef,
+  RemoteQueryRefusal,
 } from "../storage/types";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
@@ -89,7 +90,7 @@ export interface Runner {
   /** The store's merge port; `field.open` composes it with the store's changes. */
   readonly merge?: MergeFieldPort;
   invalidate(changedTables: string[], source: CommitSource): void;
-  rerun(keys: string[]): void;
+  rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
@@ -352,8 +353,8 @@ export class LocalRunner implements Runner {
     this.watches.invalidate(Change.wholesale(changedTables), source);
   }
 
-  rerun(keys: string[]): void {
-    void this.watches.rerunResults(keys);
+  rerun(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): void {
+    void this.watches.rerunResults(keys, refusals);
   }
 
   watch(

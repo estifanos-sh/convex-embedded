@@ -80,7 +80,8 @@ pub use store::NativeStore;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
 pub use sync::AuthenticationToken;
 pub use tick::{
-    RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
+    QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemotePending, RemoteTick,
 };
 pub use transport::{
     ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,

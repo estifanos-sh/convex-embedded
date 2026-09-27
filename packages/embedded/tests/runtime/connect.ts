@@ -171,7 +171,7 @@ describe("the replication loop frames its own lifecycle", () => {
     loop.stop();
   });
 
-  test("a pull diagnostic survives reconnects while a subscription stays refused", () => {
+  test("a pull diagnostic holds until a tick reports none, however many queries stay refused", () => {
     const { loop, last } = framedLoop();
     const refused = { ...EMPTY, refused: 1 };
     const failed = {
@@ -186,17 +186,28 @@ describe("the replication loop frames its own lifecycle", () => {
     });
     expect(last()).toEqual(failed);
     loop.tick({ ...emptyRemoteTick(), pending: refused, connected: false });
+    expect(last()).toEqual({ status: "offline" });
     loop.tick({ ...emptyRemoteTick(), pending: refused, connected: true, pullSnapshots: 1 });
-    expect(last()).toEqual(failed);
-    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true });
     expect(last()).toEqual({ status: "online", sync: "idle" });
     loop.stop();
   });
 
-  // The driver reports a refusal once and then holds it out of the owed scope. A loop that kept
-  // backing off for it would starve every other subscription, and the browser watchdog would read
-  // that starvation as a wedged instance.
-  test("a held refusal backs off only the tick that reports it", async () => {
+  test("a query's refusal never moves the connection", () => {
+    const { loop, last } = framedLoop();
+    loop.tick({
+      ...emptyRemoteTick(),
+      connected: true,
+      pending: { ...EMPTY, refused: 1 },
+      refusals: [{ resultCacheKey: "result", message: "EMBEDDED_REPLICATION: refused" }],
+    });
+    expect(last()).toEqual({ status: "online", sync: "idle" });
+    loop.stop();
+  });
+
+  // The driver reports a pull diagnostic once and then holds it. A loop that kept backing off for
+  // it would starve every other subscription, and the browser watchdog would read that
+  // starvation as a wedged instance.
+  test("a held pull diagnostic backs off only the tick that reports it", async () => {
     vi.useFakeTimers();
     const runner = new FrameRunner();
     const { trace } = runner;

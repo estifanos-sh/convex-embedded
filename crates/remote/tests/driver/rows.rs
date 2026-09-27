@@ -461,7 +461,7 @@ const STEPS: [Step; 20] = [
 ];
 
 /// A group revoked and the epoch rotated in one breath, while a later page of the group may be
-/// held: its first page reopens refused, so the later page is orphaned.
+/// held: its first page reopens refused, so the later page opens alone, refused too.
 fn cut(device: &mut Device, tc: &hegel::TestCase, group: u8) {
     let laters = device
         .scope
@@ -613,10 +613,10 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             .values()
             .map(|page| page.scope.clone())
             .collect::<BTreeSet<_>>();
-        let wanted = wanted(&mut device, &scopes);
         assert_eq!(
-            scopes, wanted,
-            "every held query has a page, and only those; a later page without one continues no held page"
+            scopes,
+            wanted(&device),
+            "every held query has a page, and only those"
         );
         for entry in device.scope.clone() {
             let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
@@ -678,33 +678,14 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
     .run();
 }
 
-/// The scope entries the device should hold pages for: each first page, and each later page
-/// whose cursor continues a page of its own query the device holds.
-fn wanted(device: &mut Device, scopes: &BTreeSet<String>) -> BTreeSet<String> {
-    let ends = device
-        .driver()
-        .rows
-        .pages
-        .values()
-        .filter_map(|page| {
-            let skeleton = &page.result.as_ref()?.skeleton;
-            let cursor = skeleton["continueCursor"].as_str()?;
-            (skeleton["isDone"] == JsonValue::Bool(false))
-                .then(|| (page.args["group"].to_string(), cursor.to_owned()))
-        })
-        .collect::<BTreeSet<_>>();
-    let mut wanted = BTreeSet::new();
-    for entry in &device.scope {
-        let key = remote::driver::testkit::remote_subscription_key(entry).unwrap();
-        let cursor = entry.pull_args["paginationOpts"]["cursor"].as_str();
-        let group = entry.pull_args["group"].to_string();
-        if scopes.contains(&key)
-            || cursor.is_none_or(|cursor| ends.contains(&(group, cursor.to_owned())))
-        {
-            wanted.insert(key);
-        }
-    }
-    wanted
+/// The scope entries the device should hold pages for: every one, since a later page opens after
+/// the page it continues or alone from its cursor.
+fn wanted(device: &Device) -> BTreeSet<String> {
+    device
+        .scope
+        .iter()
+        .map(|entry| remote::driver::testkit::remote_subscription_key(entry).unwrap())
+        .collect()
 }
 
 /// A query read page by page: each later page starts where the page it continues ends, so the
@@ -1167,41 +1148,108 @@ fn a_paginated_query_read_page_by_page_holds_its_rows_in_order() {
     assert_eq!(device.driver().read_pending().unwrap().scope, 0);
 }
 
+/// The scope entry for the page of `group` past the row a local cursor names, `items` rows long.
+fn local(group: u8, items: usize, row: &str) -> RemoteSubscription {
+    RemoteSubscription {
+        pull_fn: FUNCTION.to_owned(),
+        pull_args: serde_json::json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
+        result_cache_key: format!("result:{group}:{items}:local:{row}"),
+        cursor: Some(RemoteCursor {
+            path: "/paginationOpts/cursor".to_owned(),
+            boundary: serde_json::json!({ "rowId": row, "values": [] }),
+        }),
+    }
+}
+
 /// A later page named by its local cursor's boundary row opens after the held page whose last
-/// row that is; one whose cursor continues no held page opens nothing and is reported once.
+/// row that is; one whose hosted cursor continues no held page opens alone from it; one whose
+/// cursor names no row is orphaned, refused on its own query once and never on the connection.
 #[test]
-fn a_later_page_opens_after_the_page_its_cursor_continues_or_waits_reported() {
+fn a_later_page_opens_after_its_page_alone_from_its_cursor_or_refused_on_its_query() {
     let mut device = Device::new("rows-paginated-local.db", seeded(1, 8));
     let first = subscription(0, 3);
     device.watch(first.clone());
-    let local = RemoteSubscription {
-        pull_fn: FUNCTION.to_owned(),
-        pull_args: serde_json::json!({ "group": 0, "paginationOpts": { "numItems": 3, "cursor": null } }),
-        result_cache_key: "result:local".to_owned(),
-        cursor: Some(RemoteCursor {
-            path: "/paginationOpts/cursor".to_owned(),
-            boundary: serde_json::json!({ "rowId": "r002000", "values": [] }),
-        }),
-    };
-    device.watch(local.clone());
+    let next = local(0, 3, "r002000");
+    device.watch(next.clone());
     assert_eq!(
-        read(&mut device, &[first, local]),
+        read(&mut device, &[first, next]),
         group_rows(&device, 0)[..6].to_vec()
     );
+    assert_eq!(device.model().counters.lone, 0);
     let tick = device.watch(later(0, 3, "r999000"));
+    let (opens, lone) = {
+        let model = device.model();
+        (model.counters.opens, model.counters.lone)
+    };
     assert_eq!(
-        (tick.pull_diagnostics, device.model().counters.opens),
-        (1, 2)
+        (tick.pull_diagnostics, tick.refusals.len(), opens, lone),
+        (0, 0, 3, 1)
     );
-    assert_eq!(device.settle().pull_diagnostics, 0, "reported once");
+    let mut nameless = local(0, 3, "r003000");
+    nameless.cursor = Some(RemoteCursor {
+        path: "/paginationOpts/cursor".to_owned(),
+        boundary: serde_json::json!({ "values": [] }),
+    });
+    let tick = device.watch(nameless.clone());
+    assert_eq!(
+        tick.pull_diagnostics, 0,
+        "a query's refusal is not the pull lane's"
+    );
+    assert_eq!(
+        tick.refusals
+            .iter()
+            .map(|refusal| (refusal.result_cache_key.clone(), refusal.message.is_some()))
+            .collect::<Vec<_>>(),
+        vec![(nameless.result_cache_key, true)]
+    );
+    assert!(device.settle().refusals.is_empty(), "reported once");
     let pending = device.driver().read_pending().unwrap();
     assert_eq!((pending.scope, pending.refused), (0, 1));
 }
 
+/// A later page whose local cursor names a row no held page ends at opens alone past that row,
+/// with no page of its query held: it holds exactly the rows after it, and stays a full re-run.
+#[test]
+fn a_lone_local_cursor_opens_the_rows_past_its_row_with_no_first_page_held() {
+    let mut device = Device::new("rows-lone-local.db", seeded(1, 12));
+    let rows = group_rows(&device, 0);
+    let entry = local(0, 4, &rows[5]);
+    let tick = device.watch(entry.clone());
+    assert!(tick.refusals.is_empty());
+    assert_eq!(retained(&mut device, &entry), rows[6..10].to_vec());
+    let model = device.model();
+    assert_eq!((model.counters.opens, model.counters.lone), (1, 1));
+    drop(model);
+    device.model().write(&rows[7], None);
+    device.settle();
+    assert_eq!(
+        retained(&mut device, &entry),
+        [&rows[6], &rows[8], &rows[9]].map(String::clone).to_vec(),
+        "the page ends where it first ended, and a row that left it leaves"
+    );
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!((pending.scope, pending.refused), (0, 0));
+}
+
+/// A later page whose hosted cursor continues no page the replica holds, as a cursor handed over
+/// from elsewhere does, opens alone from that cursor and holds the rows past it.
+#[test]
+fn a_lone_hosted_cursor_opens_the_rows_past_it_with_no_first_page_held() {
+    let mut device = Device::new("rows-lone-hosted.db", seeded(1, 12));
+    let rows = group_rows(&device, 0);
+    let entry = later(0, 3, &rows[3]);
+    let tick = device.watch(entry.clone());
+    assert!(tick.refusals.is_empty());
+    assert_eq!(retained(&mut device, &entry), rows[4..7].to_vec());
+    let model = device.model();
+    assert_eq!((model.counters.opens, model.counters.lone), (1, 1));
+    drop(model);
+}
+
 /// A device holding `group 0`'s first page of one row and the later page past it, `bulk + 3`
 /// rows long, whose group is revoked and whose epoch rotates while it is offline: at the next
-/// settle its first page reopens refused, so the later page continues no held page. Returns the
-/// later entry and the rows its retained result names.
+/// settle its first page reopens refused, so the later page continues no held page and opens
+/// alone, refused too. Returns the later entry and the rows its retained result names.
 fn orphaning(name: &str, bulk: u32) -> (Device, RemoteSubscription, Vec<String>) {
     let mut device = Device::new(name, seeded(2, 4));
     device.hold(0, 1);
@@ -1228,14 +1276,24 @@ fn orphaning(name: &str, bulk: u32) -> (Device, RemoteSubscription, Vec<String>)
     (device, entry, named)
 }
 
-/// An orphaned later page is a refused one: its retained result is cleared, it is reported once
-/// and counted refused, and its rows leave the store, since no held page returns them. Once its
-/// first page is held again it opens after it.
+/// A later page whose first page reopens refused opens alone from its cursor, and is refused on
+/// its own query: its retained result is cleared, the refusal is reported once on that query and
+/// never as a pull diagnostic, it is counted refused, and its rows leave the store, since no held
+/// page returns them. Once its group is granted again it answers its rows, and the refusal ends.
 #[test]
-fn an_orphaned_later_page_releases_its_rows_and_opens_once_its_page_is_held() {
+fn a_later_page_refused_alone_releases_its_rows_and_answers_once_granted() {
     let (mut device, entry, named) = orphaning("rows-orphan.db", 18);
     let tick = device.settle();
-    assert!(tick.pull_diagnostics >= 1, "the orphan is reported");
+    assert_eq!(
+        tick.pull_diagnostics, 0,
+        "a query's refusal is not the pull lane's"
+    );
+    assert!(
+        tick.refusals.iter().any(|refusal| {
+            refusal.result_cache_key == entry.result_cache_key && refusal.message.is_some()
+        }),
+        "the later page's refusal is reported on it"
+    );
     assert_eq!(retained(&mut device, &entry), Vec::<String>::new());
     let store = device.driver().db();
     for id in &named {
@@ -1247,10 +1305,16 @@ fn an_orphaned_later_page_releases_its_rows_and_opens_once_its_page_is_held() {
     }
     let pending = device.driver().read_pending().unwrap();
     assert_eq!((pending.scope, pending.refused), (0, 2));
-    assert_eq!(device.settle().pull_diagnostics, 0, "reported once");
+    assert!(device.settle().refusals.is_empty(), "reported once");
 
     device.model().access(0, true);
-    device.settle();
+    let tick = device.settle();
+    assert!(
+        tick.refusals.iter().any(|refusal| {
+            refusal.result_cache_key == entry.result_cache_key && refusal.message.is_none()
+        }),
+        "the refusal ends"
+    );
     let past = group_rows(&device, 0)
         .into_iter()
         .filter(|id| id.as_str() > "r000000")
@@ -1297,7 +1361,7 @@ fn a_later_page_waits_unreported_while_its_first_page_is_pending() {
     assert_eq!((pending.scope, pending.refused), (0, 0));
 }
 
-/// Store work and allocations of the settle that orphans a later page of `bulk + 3` rows and
+/// Store work and allocations of the settle that refuses a later page of `bulk + 3` rows and
 /// releases them.
 fn orphan_cost(bulk: u32) -> (u64, u64) {
     let (mut device, _, named) = orphaning(&format!("rows-orphan-cost-{bulk}.db"), bulk);
@@ -1311,19 +1375,19 @@ fn orphan_cost(bulk: u32) -> (u64, u64) {
     (work, usage.blocks)
 }
 
-/// Releasing an orphaned later page's rows costs its rows: store work and allocations grow no
+/// Releasing a refused later page's rows costs its rows: store work and allocations grow no
 /// faster than the rows it named, at 1x and 10x.
 #[test]
-fn releasing_an_orphan_s_rows_costs_its_rows() {
+fn releasing_a_refused_later_page_s_rows_costs_its_rows() {
     let (work_1, blocks_1) = orphan_cost(60);
     let (work_10, blocks_10) = orphan_cost(600);
     println!(
-        "cost matrix: releasing an orphaned later page, 63/603 rows: work {work_1}/{work_10}, \
+        "cost matrix: releasing a refused later page, 63/603 rows: work {work_1}/{work_10}, \
          allocations {blocks_1}/{blocks_10}"
     );
     assert!(
         work_10 <= work_1 * 11 && blocks_10 <= blocks_1 * 11,
-        "releasing an orphan grows faster than its rows: work {work_1}/{work_10}, allocations \
+        "releasing a refused later page grows faster than its rows: work {work_1}/{work_10}, allocations \
          {blocks_1}/{blocks_10}"
     );
 }

@@ -30,6 +30,14 @@ export class Reads {
     this.#add({ topic: bytes(IndexKey.topic([table, null, id])), table, lo: EMPTY, hi: EMPTY });
   }
 
+  /** The fields of `index` a key past `range`'s equality prefix holds, in key order. */
+  fields(table: string, index: string, range: Range): string[] {
+    const declared = this.indexes.get(table)?.get(index);
+    if (declared === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
+    return IndexKey.fields(declared).slice(range.equal.length);
+  }
+
   /** A range read of `index` bounded by `range`, or the part of it a paginated read covered. */
   range(table: string, index: string, range: Range, paged?: Paged): void {
     const declared = this.indexes.get(table)?.get(index);

@@ -3454,6 +3454,38 @@ impl Reroot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct QueryRefusal {
+    pub result_cache_key: String,
+    pub message: Option<String>,
+}
+
+impl QueryRefusal {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.result_cache_key);
+        out.option(self.message.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            result_cache_key: input.str()?,
+            message: input.option(&mut |input| input.str())?,
+        })
+    }
+
+    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+    pub fn draw(tc: &hegel::TestCase) -> Self {
+        Self {
+            result_cache_key: tc.draw(gs::text().max_size(12)),
+            message: tc
+                .draw(gs::booleans())
+                .then(|| tc.draw(gs::text().max_size(12))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cause {
     pub code: Option<String>,
     pub message: String,
@@ -3671,6 +3703,7 @@ pub struct Tick {
     pub pull_error: Option<String>,
     pub push_error: Option<String>,
     pub changed_results: Vec<String>,
+    pub refusals: Vec<QueryRefusal>,
     pub pending: Option<Pending>,
 }
 
@@ -3722,6 +3755,9 @@ impl Tick {
         out.list(&self.changed_results, &mut |out, v0| {
             out.str(v0);
         });
+        out.list(&self.refusals, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.option(self.pending.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
@@ -3761,6 +3797,7 @@ impl Tick {
             pull_error: input.option(&mut |input| input.str())?,
             push_error: input.option(&mut |input| input.str())?,
             changed_results: input.list(&mut |input| input.str())?,
+            refusals: input.list(&mut |input| QueryRefusal::decode(input))?,
             pending: input.option(&mut |input| Pending::decode(input))?,
         })
     }
@@ -3809,6 +3846,9 @@ impl Tick {
                 .then(|| tc.draw(gs::text().max_size(12))),
             changed_results: (0..tc.draw(count()))
                 .map(|_| tc.draw(gs::text().max_size(12)))
+                .collect(),
+            refusals: (0..tc.draw(count()))
+                .map(|_| QueryRefusal::draw(tc))
                 .collect(),
             pending: tc.draw(gs::booleans()).then(|| Pending::draw(tc)),
         }
@@ -5426,6 +5466,10 @@ fn read_upload(reply: &[u8]) -> Result<String, Failure> {
 #[cfg(feature = "testkit")]
 mod calls {
     #![expect(clippy::too_many_lines, reason = "one arm per declared operation")]
+    #![expect(
+        clippy::large_enum_variant,
+        reason = "a host call carries a whole tick, drawn and compared singly"
+    )]
 
     #[cfg(not(target_arch = "wasm32"))]
     use super::{count, gs};
@@ -6663,6 +6707,7 @@ macro_rules! types {
             PendingUpload,
             RemoteOptions,
             Reroot,
+            QueryRefusal,
             Cause,
             Outcome,
             Settlement,

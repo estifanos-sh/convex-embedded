@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 
+import { SEEK_BOUND } from "../../src/server/hosted";
 import { PAGE_BATCH, PAGE_ROWS } from "../../src/server/page";
 import { App, REPLICA, type PageResult } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
@@ -58,6 +59,28 @@ async function open(
     ...(after === undefined ? {} : { after }),
   });
   return { page: only(answered.pages), cost };
+}
+
+/**
+ * The page of `team`'s issues past `rowId` as a device's local cursor names it: the row's id and
+ * the index values it read, without its creation time.
+ */
+async function boundary(app: App, team: string, rowId: string, numItems: number) {
+  const { answered, cost } = await app.page("u", {
+    kind: "open",
+    functionName: "app:issues",
+    args: { team, paginationOpts: { numItems, cursor: null } },
+    boundary: {
+      rowId,
+      values: [
+        { field: "team", value: team },
+        { field: "_id", value: rowId },
+      ],
+    },
+  });
+  const [page] = answered.pages;
+  if (page === undefined) throw new Error("expected a page");
+  return { page, answered, cost };
 }
 
 /** Every page of a team's issues, each opened after the one it continues. */
@@ -125,11 +148,10 @@ describe("embedded:page", () => {
     expect(issues(changed)).toBe(9);
   });
 
-  test("a page past the first opens only after the page it continues, and starts where it ended", async () => {
+  test("a page past the first opens after the page it continues, and starts where it ended", async () => {
     const app = new App();
     await seed(app, ["a"], 100);
     const { page: first } = await open(app, "a");
-    await expect(open(app, "a", first.continueCursor)).rejects.toThrow(/opens after/);
     const { page: second } = await open(app, "a", first.continueCursor, first.pageId);
     const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
     const one = held.find((page) => page._id === first.pageId);
@@ -138,6 +160,84 @@ describe("embedded:page", () => {
     expect(hex(two?.hi ?? new ArrayBuffer(0))).toBe("ff");
     expect(issues(first) + issues(second)).toBe(100);
   });
+
+  test("a lone hosted cursor opens the rows past it, its coverage from the range's start", async () => {
+    const app = new App();
+    await seed(app, ["a"], 100);
+    const { page: first } = await open(app, "a");
+    const { page: lone } = await open(app, "a", first.continueCursor);
+    const rows = await ordered(app, "a");
+    expect(lone.members.filter((member) => member.table === "issues").map((m) => m.rowId)).toEqual(
+      rows.slice(PAGE_ROWS),
+    );
+    const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+    const page = held.find((each) => each._id === lone.pageId);
+    expect(page?.cursor).toBe(first.continueCursor);
+    expect(hex(page?.lo ?? new ArrayBuffer(1))).toBe("");
+  });
+
+  test("a lone local boundary opens exactly the rows past its row, its coverage from that row", async () => {
+    const app = new App();
+    await seed(app, ["a", "b"], 100);
+    const { page: first } = await open(app, "a");
+    const rows = await ordered(app, "a");
+    const { page } = await boundary(app, "a", rows[PAGE_ROWS - 1] ?? "", PAGE_ROWS);
+    expect(page.members.filter((member) => member.table === "issues").map((m) => m.rowId)).toEqual(
+      rows.slice(PAGE_ROWS),
+    );
+    const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+    const one = held.find((each) => each._id === first.pageId);
+    const two = held.find((each) => each._id === page.pageId);
+    expect(two?.cursor).not.toBeNull();
+    expect(hex(two?.lo ?? new ArrayBuffer(1))).toBe(hex(one?.hi ?? new ArrayBuffer(2)));
+    await app.write("u", { op: "add", count: 2 });
+    await app.fan();
+    const chain = [page.pageId];
+    await drain(app, chain);
+    expect(await tiled(app, chain)).toEqual((await ordered(app, "a")).slice(PAGE_ROWS));
+  });
+
+  test("a local boundary whose row left stands before every row holding its values: it repeats, never skips", async () => {
+    const app = new App();
+    await seed(app, ["a"], 10);
+    const rows = await ordered(app, "a");
+    await app.write("u", { op: "remove", id: rows[4] });
+    const { page } = await boundary(app, "a", rows[4] ?? "", PAGE_ROWS);
+    expect(page.members.filter((member) => member.table === "issues").map((m) => m.rowId)).toEqual(
+      rows.filter((_, index) => index !== 4),
+    );
+  });
+
+  test("a local boundary past what one open reads to find it answers the page refused", async () => {
+    const app = new App();
+    await seed(app, ["a"], SEEK_BOUND + 10);
+    const rows = await ordered(app, "a");
+    const { page } = await boundary(app, "a", rows[SEEK_BOUND + 5] ?? "", 1);
+    expect(page.refused).toMatch(/boundary lies past/);
+  }, 120_000);
+
+  test("a local boundary tiles exactly the rows past it: 200 and 2,000 rows read and write the same per row", async () => {
+    const perRow: Array<{ read: number; written: number }> = [];
+    for (const rows of [200, 2_000]) {
+      const app = new App();
+      await seed(app, ["a"], 100 + rows);
+      const ids = await ordered(app, "a");
+      const { answered, cost } = await boundary(app, "a", ids[99] ?? "", rows);
+      const chain = answered.pages.map((page) => page.pageId);
+      const costs = [cost, ...(await drain(app, chain))];
+      expect(await tiled(app, chain)).toEqual(ids.slice(100));
+      for (const each of costs) {
+        expect(each.documentsRead).toBeLessThanOrEqual(OPEN_BOUND);
+        expect(each.documentsWritten).toBeLessThanOrEqual(OPEN_BOUND);
+      }
+      const read = costs.reduce((sum, each) => sum + each.documentsRead, 0);
+      const written = costs.reduce((sum, each) => sum + each.documentsWritten, 0);
+      perRow.push({ read: read / rows, written: written / rows });
+    }
+    const [small, large] = perRow;
+    expect(large?.read ?? Infinity).toBeLessThanOrEqual((small?.read ?? 0) + 0.1);
+    expect(large?.written ?? Infinity).toBeLessThanOrEqual((small?.written ?? 0) + 0.1);
+  }, 600_000);
 
   test("a handler that throws answers the page refused and keeps the holders it read before the throw", async () => {
     const app = new App();

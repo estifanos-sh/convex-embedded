@@ -89,7 +89,7 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
-      pageArgs: "sha256:405563b59d76ed7a868918c93c8626ac74d2337be5cbb64245a8ca19dce4bcf4",
+      pageArgs: "sha256:b1d7bc8bd3ac13b3d468889c5f0c3001f8e071774434fd4c4578555b9327ea0d",
       pullArgs: "sha256:59824fbe8411c70a61c20a5c8f5a19fd43bd1c9f1eb46a23d07f940f3658075a",
       pushArgs: "sha256:e340662acf18c5d30939e25009c1700d99b2c67a7ec491fbef078dca139d0370",
       uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",

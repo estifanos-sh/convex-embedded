@@ -427,6 +427,10 @@ export interface Reroot {
   id: string;
   revId: string;
 }
+export interface QueryRefusal {
+  resultCacheKey: string;
+  message?: string;
+}
 export interface Cause {
   code?: string;
   message: string;
@@ -483,6 +487,7 @@ export interface Tick {
   pullError?: string;
   pushError?: string;
   changedResults: string[];
+  refusals: QueryRefusal[];
   pending?: Pending;
 }
 export interface HostRequest {
@@ -2500,6 +2505,21 @@ function readReroot(input: Reader): Reroot {
   const result: Reroot = { table: $table, id: $id, revId: $revId };
   return result;
 }
+function writeQueryRefusal(out: Writer, value: QueryRefusal): void {
+  out.str(value.resultCacheKey);
+  if (value.message === undefined || value.message === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.message);
+  }
+}
+function readQueryRefusal(input: Reader): QueryRefusal {
+  const $resultCacheKey = input.str();
+  const $message = input.bool() ? input.str() : undefined;
+  const result: QueryRefusal = { resultCacheKey: $resultCacheKey };
+  if ($message !== undefined) result.message = $message;
+  return result;
+}
 function writeCause(out: Writer, value: Cause): void {
   if (value.code === undefined || value.code === null) out.byte(0);
   else {
@@ -2666,6 +2686,10 @@ function writeTick(out: Writer, value: Tick): void {
   for (const v0 of value.changedResults) {
     out.str(v0);
   }
+  out.count(value.refusals.length);
+  for (const v0 of value.refusals) {
+    writeQueryRefusal(out, v0);
+  }
   if (value.pending === undefined || value.pending === null) out.byte(0);
   else {
     out.byte(1);
@@ -2705,6 +2729,7 @@ function readTick(input: Reader): Tick {
   const $pullError = input.bool() ? input.str() : undefined;
   const $pushError = input.bool() ? input.str() : undefined;
   const $changedResults = input.list(() => input.str());
+  const $refusals = input.list(() => readQueryRefusal(input));
   const $pending = input.bool() ? readPending(input) : undefined;
   const result: Tick = {
     changedTables: $changedTables,
@@ -2736,6 +2761,7 @@ function readTick(input: Reader): Tick {
     pageWriteMs: $pageWriteMs,
     hostedWaitMs: $hostedWaitMs,
     changedResults: $changedResults,
+    refusals: $refusals,
   };
   if ($connected !== undefined) result.connected = $connected;
   if ($pullError !== undefined) result.pullError = $pullError;
@@ -4061,6 +4087,7 @@ export interface Types {
   PendingUpload: PendingUpload;
   RemoteOptions: RemoteOptions;
   Reroot: Reroot;
+  QueryRefusal: QueryRefusal;
   Cause: Cause;
   Outcome: Outcome;
   Settlement: Settlement;
@@ -4226,6 +4253,7 @@ const CODECS: Codecs = {
   PendingUpload: [writePendingUpload, readPendingUpload],
   RemoteOptions: [writeRemoteOptions, readRemoteOptions],
   Reroot: [writeReroot, readReroot],
+  QueryRefusal: [writeQueryRefusal, readQueryRefusal],
   Cause: [writeCause, readCause],
   Outcome: [writeOutcome, readOutcome],
   Settlement: [writeSettlement, readSettlement],

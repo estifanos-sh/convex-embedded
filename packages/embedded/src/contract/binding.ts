@@ -391,6 +391,7 @@ export const BINDING_DECLARATION = {
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
+    QueryRefusal: { fields: { resultCacheKey: "str", message: "str?" } },
     Cause: { fields: { code: "str?", message: "str" } },
     Outcome: { values: ["applied", "conflict", "rejected"] },
     Settlement: {
@@ -449,6 +450,7 @@ export const BINDING_DECLARATION = {
         pullError: "str?",
         pushError: "str?",
         changedResults: "str[]",
+        refusals: "QueryRefusal[]",
         pending: "Pending?",
       },
     },

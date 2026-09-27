@@ -1,5 +1,5 @@
 import { nextUpdate, settled, until } from "../testkit/runtime";
-import { emptyRemoteTick } from "../testkit/fake/remote";
+import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import {
   entry,
   type Member,
@@ -21,6 +21,8 @@ import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
+import type { EmbeddedReplicationConnectionState } from "../../src/runtime/connection";
+import { Replication } from "../../src/runtime/replicate";
 import { branded, hostedId, hostedIdNamed, localIdForKey } from "../testkit/id";
 import { at, pluck, text } from "../testkit/value";
 import { hashValue as resultCacheKey } from "../../src/lib/hash";
@@ -344,6 +346,67 @@ async function inlineIdProbe(): Promise<{
     updates,
   };
 }
+
+describe("a refused query is its own watch's, never the connection's", () => {
+  const EMPTY = { inflight: 0, mutations: 0, refused: 1, scope: 0, settlements: 0, uploads: 0 };
+
+  test("a refused page leaves replication online and answers its refusal on that query alone", async () => {
+    const store = new CacheStore();
+    const r = runner(store);
+    const frames: EmbeddedReplicationConnectionState[] = [];
+    const loop = new Replication(
+      new FakeRemote(),
+      r,
+      async () => undefined,
+      (frame) => {
+        if (frame.replication) frames.push(frame.replication);
+      },
+      { paused: () => true },
+    );
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "cache:agg",
+      { channel: "live" },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    const others: unknown[] = [];
+    const offOther = r.watch("cache:list", { channel: "live" }, (value) => others.push(value));
+    try {
+      expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
+      await nextUpdate(others, 0);
+      const key = await firstResultKey(store);
+      const cause = "EMBEDDED_REPLICATION: embedded:page refused: not a member";
+      loop.tick({
+        ...emptyRemoteTick(),
+        connected: true,
+        pending: EMPTY,
+        refusals: [{ resultCacheKey: key, message: cause }],
+      });
+      expect(frames.at(-1)).toEqual({ status: "online", sync: "idle" });
+      const refusal = await nextUpdate(errors, 0);
+      expect(refusal).toBeInstanceOf(EmbeddedError);
+      expect(refusal).toMatchObject({ code: "EMBEDDED_REPLICATION", message: cause });
+      await settled(r.trace, () => r.invalidate(["messages"], "remote"));
+      expect(errors.length).toBeGreaterThan(1);
+      expect(updates).toHaveLength(1);
+      expect(others).toHaveLength(1);
+
+      loop.tick({
+        ...emptyRemoteTick(),
+        pending: { ...EMPTY, refused: 0 },
+        refusals: [{ resultCacheKey: key }],
+      });
+      expect(await nextUpdate(updates, 1)).toEqual({ total: 0, label: "local" });
+      expect(frames.every((frame) => frame.status !== "error")).toBe(true);
+    } finally {
+      off();
+      offOther();
+      await loop.stop();
+    }
+  });
+});
 
 describe("retained-result cache read path", () => {
   test("a membership-free result change re-emits the new value through the real tick path", async () => {

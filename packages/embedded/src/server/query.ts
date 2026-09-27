@@ -27,7 +27,7 @@ import { decodeCapability, type MergeFieldCapability } from "../schema/document"
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture, memberKey } from "./capture";
-import { readValidator } from "../component/pages";
+import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Embedded } from "./define";
@@ -57,6 +57,8 @@ export type FunctionManifest = Record<
   >
 >;
 type QueryTransport = Infer<typeof transportValidator>;
+export type Boundary = Infer<typeof boundaryValidator>;
+export type Start = Infer<typeof startValidator>;
 
 type QueryTransportResult = Infer<typeof transportResultValidator>;
 export type QueryRow = Infer<typeof trackedRowValidator>;
@@ -84,7 +86,12 @@ const transportValidator = v.object({
   stack: v.array(v.string()),
   /** A page's run: a handler that throws answers the reads it made before the throw. */
   page: v.optional(v.boolean()),
+  /** Where the run's first paginated read starts, when no hosted cursor names it. */
+  boundary: v.optional(boundaryValidator),
 });
+
+/** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
+const startValidator = v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
 
 const trackedRowValidator = v.object({
   table: v.string(),
@@ -114,6 +121,7 @@ const transportResultValidator = v.union(
     result: v.any(),
     rows: v.array(trackedRowValidator),
     reads: v.array(readValidator),
+    start: v.optional(startValidator),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -184,6 +192,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           undefined,
           transport !== undefined,
         );
+        capture.seek = transport?.boundary;
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture,
@@ -194,7 +203,15 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
               ? undefined
               : async (reference, args) => {
                   const nested = transportResult(
-                    await runQuery(ctx, reference, withTransport(args, { ...transport, stack })),
+                    await runQuery(
+                      ctx,
+                      reference,
+                      withTransport(args, {
+                        installation: transport.installation,
+                        stack,
+                        ...(transport.page === undefined ? {} : { page: transport.page }),
+                      }),
+                    ),
                   );
                   if (nested === undefined || nested.embeddedResult === "ineligible") {
                     throw ineligibleQuery(
@@ -233,6 +250,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           result,
           rows,
           reads: capture.reads?.list() ?? [],
+          ...(capture.start === undefined ? {} : { start: capture.start }),
         };
       },
     });
@@ -270,13 +288,19 @@ export async function invokeQueryCapture(
   args: unknown,
   limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
   page = false,
-): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[]; refused?: string }> {
+  boundary?: Boundary,
+): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[]; refused?: string; start?: Start }> {
   const installation = componentIdentity(component);
   const result = transportResult(
     await runQuery(
       ctx,
       makeFunctionReference<"query">(functionName),
-      withTransport(args, { installation, stack: [], ...(page ? { page } : {}) }),
+      withTransport(args, {
+        installation,
+        stack: [],
+        ...(page ? { page } : {}),
+        ...(boundary === undefined ? {} : { boundary }),
+      }),
       limits,
     ),
   );
@@ -292,7 +316,12 @@ export async function invokeQueryCapture(
   if (result.embeddedResult === "refused") {
     return { result: null, rows: [], reads: result.reads, refused: result.message };
   }
-  return { result: result.result, rows: result.rows, reads: result.reads };
+  return {
+    result: result.result,
+    rows: result.rows,
+    reads: result.reads,
+    ...(result.start === undefined ? {} : { start: result.start }),
+  };
 }
 
 function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {

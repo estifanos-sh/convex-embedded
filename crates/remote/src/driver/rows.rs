@@ -21,7 +21,7 @@ use crate::{
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, SubscriberId, Timestamp},
-    RemoteError, RemoteResult, RemoteTick,
+    QueryRefusal, RemoteError, RemoteResult, RemoteTick,
 };
 
 const PAGE_ENDPOINT: &str = "embedded:page";
@@ -105,11 +105,12 @@ impl HeldPage {
 }
 
 /// Where a scope entry's first page opens: at its query's start, after the held page its cursor
-/// continues (with the hosted cursor in its arguments), or not yet, while no held page ends where
-/// it starts.
+/// continues (with the hosted cursor in its arguments), alone from its hosted cursor or its local
+/// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
 enum Start {
     First,
     After { page_id: String, args: JsonValue },
+    Lone { args: JsonValue, boundary: Option<JsonValue> },
     Orphan,
 }
 
@@ -143,6 +144,11 @@ struct Standing {
 impl Standing {
     fn waiting(self) -> bool {
         self.back.is_none() && !self.landed
+    }
+
+    /// Whether its query is refused on its own watch.
+    fn refuses(self) -> bool {
+        self.back.is_some()
     }
 
     /// Whether it may open a page.
@@ -195,8 +201,8 @@ pub struct RowsLane {
     pendings: BTreeSet<(String, String)>,
     /// Whether the scope was ever written, so a restored page no entry names is released.
     scoped: bool,
-    /// Whether the scope took on an entry no page can serve since the turn last reported one.
-    refusing: bool,
+    /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
+    refusals: BTreeMap<String, Option<String>>,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
     ends: BTreeSet<(String, String)>,
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
@@ -318,6 +324,9 @@ impl RowsLane {
         let after = *standing;
         let changed = before.landed != after.landed || before.back != after.back;
         self.count(Some(before), Some(after));
+        if before.refuses() && !after.refuses() {
+            self.refusals.insert(key.to_owned(), None);
+        }
         if matches!(mark, Mark::Failed) && on {
             self.opening.remove(key);
         }
@@ -371,7 +380,16 @@ impl RowsLane {
             self.count(None, Some(standing));
             self.standings.insert(key.clone(), standing);
             if !standing.opens() {
-                self.refusing = true;
+                self.refusals.insert(
+                    key.clone(),
+                    Some(
+                        RemoteError::InvalidConfig(
+                            "a replicated query's page size is not a whole number of at least 1"
+                                .to_owned(),
+                        )
+                        .describe(),
+                    ),
+                );
             } else if self.entry_pages(key).next().is_none() {
                 self.opening.insert(key.clone());
             }
@@ -438,7 +456,10 @@ impl RowsLane {
             };
             let key = format!("{function}\0{row}");
             let Some((page_id, hosted)) = Self::marked(&self.lasts, &key).find_map(asked) else {
-                return Start::Orphan;
+                return Start::Lone {
+                    args: subscription.pull_args.clone(),
+                    boundary: Some(cursor.boundary.clone()),
+                };
             };
             let mut args = subscription.pull_args.clone();
             let Some(slot) = args.pointer_mut(&cursor.path) else {
@@ -461,7 +482,10 @@ impl RowsLane {
                 page_id,
                 args: subscription.pull_args.clone(),
             },
-            None => Start::Orphan,
+            None => Start::Lone {
+                args: subscription.pull_args.clone(),
+                boundary: None,
+            },
         }
     }
 
@@ -661,10 +685,14 @@ impl RowsLane {
         self.waiting = 0;
         self.refused = 0;
         for (key, standing) in &mut self.standings {
+            let before = *standing;
             *standing = Standing {
                 landed: false,
                 back: standing.back.filter(|back| *back == Mark::Invalid),
             };
+            if before.refuses() && !standing.refuses() {
+                self.refusals.insert(key.clone(), None);
+            }
             if standing.opens() {
                 self.waiting += 1;
                 self.opening.insert(key.clone());
@@ -735,7 +763,24 @@ impl RowsLane {
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
     ) -> Step<'a, RemoteTick> {
-        Box::pin(self.reconcile(session, pushes, pulls))
+        Box::pin(async move {
+            let mut tick = self.reconcile(session, pushes, pulls).await?;
+            tick.refusals.extend(self.reported(pulls));
+            Ok(tick)
+        })
+    }
+
+    /// The refusals begun or ended since last reported, by the retained result their query answers.
+    fn reported(&mut self, pulls: &PullLane) -> Vec<QueryRefusal> {
+        std::mem::take(&mut self.refusals)
+            .into_iter()
+            .filter_map(|(key, message)| {
+                Some(QueryRefusal {
+                    result_cache_key: pulls.scope.get(&key)?.result_cache_key.clone(),
+                    message,
+                })
+            })
+            .collect()
     }
 
     async fn reconcile(
@@ -748,15 +793,6 @@ impl RowsLane {
         self.restore(session, pulls)?;
         self.reopening = false;
         tick.merge(self.retire(session, pushes).await?);
-        if std::mem::take(&mut self.refusing) {
-            tick.pull_diagnostics += 1;
-            tick.pull_error = Some(
-                RemoteError::InvalidConfig(
-                    "a replicated query's page size is not a whole number of at least 1".to_owned(),
-                )
-                .describe(),
-            );
-        }
         let leaving = self.plan();
         tick.merge(self.close_all(session, pushes, pulls, leaving).await?);
         if self.pages.is_empty() && pulls.scope.is_empty() {
@@ -835,7 +871,10 @@ impl RowsLane {
     }
 
     /// Opens each entry that holds no page, a later page once the page it continues is held, in
-    /// rounds while a round opens one; what no held page continues stays orphaned, reported once.
+    /// rounds while a round opens one. Once a round opens none, a later page whose cursor still
+    /// continues no held page opens alone from its cursor, unless a pending page of its query may
+    /// yet hold the page it continues; one whose cursor names nothing it could start from stays
+    /// orphaned, refused on its own query once.
     fn open_all<'a>(
         &'a mut self,
         session: &'a mut Session,
@@ -852,73 +891,112 @@ impl RowsLane {
                 let asked = opening.len();
                 let mut keys = opening.into_iter();
                 while let Some(key) = keys.next() {
-                    self.visit();
-                    let Some(subscription) = pulls.scope.get(&key).cloned() else {
+                    let Some(subscription) = self.openable(pulls, &key) else {
                         continue;
                     };
-                    if self.entry_pages(&key).next().is_some()
-                        || !self.standings.get(&key).is_some_and(|standing| standing.opens())
+                    let start = self.start(&subscription);
+                    if matches!(start, Start::Lone { .. } | Start::Orphan) {
+                        waiting.push(key);
+                        continue;
+                    }
+                    if let Err(error) = self
+                        .begin(session, pushes, pulls, &mut tick, &key, subscription, start)
+                        .await
                     {
+                        self.opening.insert(key);
+                        self.opening.extend(keys);
+                        self.opening.extend(waiting);
+                        return Err(error);
+                    }
+                }
+                if !waiting.is_empty() && waiting.len() < asked {
+                    opening = waiting;
+                    continue;
+                }
+                let mut keys = waiting.into_iter();
+                while let Some(key) = keys.next() {
+                    let Some(subscription) = self.openable(pulls, &key) else {
+                        continue;
+                    };
+                    if self.awaits(&subscription) {
+                        self.orphans.insert(key);
                         continue;
                     }
-                    let (after, args) = match self.start(&subscription) {
-                        Start::First => (None, subscription.pull_args.clone()),
-                        Start::After { page_id, args } => (Some(page_id), args),
-                        Start::Orphan => {
-                            waiting.push(key);
-                            continue;
-                        }
+                    let start = self.start(&subscription);
+                    let begun = if matches!(start, Start::Orphan) {
+                        self.abandoned(session, pulls, &key)
+                    } else {
+                        self.begin(session, pushes, pulls, &mut tick, &key, subscription, start)
+                            .await
                     };
-                    let function = subscription.pull_fn;
-                    let opened = self.open(session, pushes, pulls, key.clone(), function, args, after);
-                    match opened.await {
-                        Ok(opened) => tick.merge(opened),
-                        Err(error) => {
-                            self.opening.insert(key);
-                            self.opening.extend(keys);
-                            self.opening.extend(waiting);
-                            return Err(error);
-                        }
+                    if let Err(error) = begun {
+                        self.opening.insert(key);
+                        self.opening.extend(keys);
+                        return Err(error);
                     }
                 }
-                if waiting.is_empty() || waiting.len() == asked {
-                    let mut fresh = false;
-                    let mut keys = waiting.into_iter();
-                    while let Some(key) = keys.next() {
-                        if pulls
-                            .scope
-                            .get(&key)
-                            .is_some_and(|subscription| self.awaits(subscription))
-                        {
-                            self.orphans.insert(key);
-                            continue;
-                        }
-                        if self.mark(&key, Mark::Orphaned, true) {
-                            fresh = true;
-                            if let Err(error) = Self::orphan(session, pulls, &key) {
-                                self.mark(&key, Mark::Orphaned, false);
-                                self.opening.insert(key);
-                                self.opening.extend(keys);
-                                return Err(error);
-                            }
-                        }
-                        self.orphans.insert(key);
-                    }
-                    if fresh {
-                        tick.pull_diagnostics += 1;
-                        tick.pull_error = Some(
-                            RemoteError::Protocol(
-                                "a later page's cursor continues no page the replica holds"
-                                    .to_owned(),
-                            )
-                            .describe(),
-                        );
-                    }
-                    return Ok(tick);
-                }
-                opening = waiting;
+                return Ok(tick);
             }
         })
+    }
+
+    /// The scope entry `key` names, when it holds no page and may open one.
+    fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
+        self.visit();
+        let subscription = pulls.scope.get(key)?;
+        (self.entry_pages(key).next().is_none()
+            && self.standings.get(key).is_some_and(|standing| standing.opens()))
+        .then(|| subscription.clone())
+    }
+
+    /// Opens `key`'s first page where `start` puts it.
+    #[expect(clippy::too_many_arguments, reason = "one open's parts, each owned")]
+    async fn begin(
+        &mut self,
+        session: &mut Session,
+        pushes: &mut PushLane,
+        pulls: &mut PullLane,
+        tick: &mut RemoteTick,
+        key: &str,
+        subscription: RemoteSubscription,
+        start: Start,
+    ) -> RemoteResult<()> {
+        let (after, args, boundary) = match start {
+            Start::First | Start::Orphan => (None, subscription.pull_args, None),
+            Start::After { page_id, args } => (Some(page_id), args, None),
+            Start::Lone { args, boundary } => (None, args, boundary),
+        };
+        let held = HeldPage {
+            function: subscription.pull_fn,
+            args,
+            scope: key.to_owned(),
+            position: String::new(),
+            result: None,
+        };
+        tick.merge(self.open(session, pushes, pulls, held, after, boundary).await?);
+        Ok(())
+    }
+
+    /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
+    /// its own query the first time, and releases the rows its retained result alone named.
+    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &str) -> RemoteResult<()> {
+        if self.mark(key, Mark::Orphaned, true) {
+            if let Err(error) = Self::orphan(session, pulls, key) {
+                self.mark(key, Mark::Orphaned, false);
+                return Err(error);
+            }
+            self.refusals.insert(
+                key.to_owned(),
+                Some(
+                    RemoteError::Protocol(
+                        "a later page's cursor names no row or page it continues".to_owned(),
+                    )
+                    .describe(),
+                ),
+            );
+        }
+        self.orphans.insert(key.to_owned());
+        Ok(())
     }
 
     /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
@@ -944,26 +1022,18 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Opens the first page of a scope entry, after the page it continues, and stages its rows.
-    #[expect(clippy::too_many_arguments, reason = "one request's parts, each owned")]
+    /// Opens the first page of a scope entry, after the page it continues or past its boundary,
+    /// and stages its rows.
     fn open<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
-        scope: String,
-        function: String,
-        args: JsonValue,
+        held: HeldPage,
         after: Option<String>,
+        boundary: Option<JsonValue>,
     ) -> Step<'a, RemoteTick> {
-        let held = HeldPage {
-            function,
-            args,
-            scope,
-            position: String::new(),
-            result: None,
-        };
-        Box::pin(self.opened(session, pushes, pulls, held, after))
+        Box::pin(self.opened(session, pushes, pulls, held, after, boundary))
     }
 
     async fn opened(
@@ -973,6 +1043,7 @@ impl RowsLane {
         pulls: &mut PullLane,
         held: HeldPage,
         after: Option<String>,
+        boundary: Option<JsonValue>,
     ) -> RemoteResult<RemoteTick> {
         let key = held.scope.clone();
         let key = key.as_str();
@@ -980,6 +1051,7 @@ impl RowsLane {
             function: held.function.clone(),
             args: held.args.clone(),
             after,
+            boundary,
         };
         let (answers, mut tick) = self.request(session, pushes, request).await?;
         let mut owned = Vec::with_capacity(answers.len());
@@ -1040,6 +1112,7 @@ impl RowsLane {
             if self.rebased || self.reopening {
                 tick.merge(self.sync(session, pushes, pulls).await?);
             }
+            tick.refusals.extend(self.reported(pulls));
             Ok(tick)
         })
     }
@@ -1238,7 +1311,7 @@ impl RowsLane {
         index: usize,
         error: RemoteError,
     ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+        let tick = RemoteTick::default();
         let Some((answer, held)) = answers.get(index) else {
             return Err(error);
         };
@@ -1287,8 +1360,7 @@ impl RowsLane {
         }
         self.stale.remove(&scope);
         if self.mark(&scope, Mark::Failed, true) {
-            tick.pull_diagnostics += 1;
-            tick.pull_error = Some(error.describe());
+            self.refusals.insert(scope, Some(error.describe()));
         }
         Ok(tick)
     }
@@ -1320,10 +1392,14 @@ impl RowsLane {
                     page_id, refused, ..
                 } => {
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
-                        tick.pull_diagnostics += 1;
-                        tick.pull_error = Some(
-                            RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
+                        self.refusals.insert(
+                            held.scope.clone(),
+                            Some(
+                                RemoteError::Protocol(format!(
+                                    "{PAGE_ENDPOINT} refused: {refused}"
+                                ))
                                 .describe(),
+                            ),
                         );
                     }
                     held.result = Some(pull::PullResult {

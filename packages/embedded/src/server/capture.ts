@@ -23,7 +23,7 @@ import { inadmissible } from "../merge/inadmissible";
 import { IndexKey } from "./key";
 import { Reads } from "./reads";
 import type { Embedded } from "./define";
-import type { QueryMergeDisclosure, QueryRow } from "./query";
+import type { Boundary, QueryMergeDisclosure, QueryRow, Start } from "./query";
 import type { RevisionExpectation } from "./revision";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -64,6 +64,10 @@ export class Capture implements HostedWriter {
   private hostedOnly = false;
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
+  /** The boundary the run's first paginated read without a cursor starts past, until it does. */
+  seek: Boundary | undefined;
+  /** The hosted cursor that boundary resolved to. */
+  start: Start | undefined;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
@@ -105,7 +109,7 @@ export class Capture implements HostedWriter {
 
   query(table: string): ProjectedQuery {
     assertReplicatedTable(this.installation.tableNames, table);
-    return new ProjectedQuery(this, table, this.real.query(table));
+    return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {

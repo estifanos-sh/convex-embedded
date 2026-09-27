@@ -10,6 +10,7 @@ import type {
 export function emptyRemoteTick(): RemoteTick {
   return {
     changedResults: [],
+    refusals: [],
     changedTables: [],
     pullAttempted: 0,
     pullChangesApplied: 0,

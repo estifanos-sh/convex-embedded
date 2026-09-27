@@ -8,18 +8,21 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import type { PageInput } from "../component/pages";
+import { boundaryValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
 import { memberKey } from "./capture";
 import type { Embedded } from "./define";
+import { SEEK_BOUND } from "./hosted";
 import {
   assertReplicated,
   completeQueryRows,
   invokeQueryCapture,
   pageRowsValidator,
+  type Boundary,
   type QueryRow,
+  type Start,
 } from "./query";
 import type { Read } from "./reads";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
@@ -38,6 +41,12 @@ export const PAGE_LIMITS = {
   databaseQueries: 512,
   documentsRead: 2_048,
 };
+/** What the run that seeks a device's boundary may read: the rows before it, then one page. */
+const SEEK_LIMITS = {
+  bytesRead: 8 * 1_024 * 1_024,
+  databaseQueries: 512,
+  documentsRead: SEEK_BOUND + 2 * PAGE_ROWS,
+};
 
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
 
@@ -49,6 +58,8 @@ const pageRequestValidator = v.union(
     args: v.any(),
     /** The page this one continues, when its pagination cursor is not the first. */
     after: v.optional(v.string()),
+    /** Where a page past the first starts when its cursor was minted on a device, not here. */
+    boundary: v.optional(boundaryValidator),
   }),
   v.object({ kind: v.literal("rerun"), ...scope, pageIds: v.array(v.string()) }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
@@ -95,6 +106,8 @@ interface Span {
   /** The boundary a page after the first starts past: its predecessor's `edge`. */
   near: ArrayBuffer | undefined;
   end: { endCursor: string; far: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
+  /** A device's boundary the span starts past, while no run has resolved it to `cursor`. */
+  boundary?: Boundary;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -108,6 +121,8 @@ interface Run {
   isDone: boolean;
   /** The handler's error, when it threw. */
   refused?: string;
+  /** Where the span's boundary resolved to, when the run resolved one. */
+  start?: Start;
 }
 
 /**
@@ -192,25 +207,25 @@ export class Page {
     }
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
-    if (cursor !== null) {
-      const [before] =
-        request.after === undefined
-          ? [null]
-          : await ctx.runQuery(this.installation.component.rows.read, {
-              ...scope,
-              pageIds: [request.after],
-            });
-      const edge = before?.endCursor === cursor ? before.edge : undefined;
-      if (edge === undefined || edge === null) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "An embedded page past the first opens after the page it continues.",
-        );
+    if (cursor !== null && request.after !== undefined) {
+      const [before] = await ctx.runQuery(this.installation.component.rows.read, {
+        ...scope,
+        pageIds: [request.after],
+      });
+      if (before?.endCursor === cursor && typeof before.edge === "object") {
+        near = before.edge ?? undefined;
+        order = before.order;
       }
-      near = edge;
-      order = before?.order;
     }
-    const span: Span = { query: request.functionName, args, cursor, order, near, end: undefined };
+    const span: Span = {
+      query: request.functionName,
+      args,
+      cursor,
+      order,
+      near,
+      end: undefined,
+      ...(cursor === null && request.boundary !== undefined ? { boundary: request.boundary } : {}),
+    };
     const pieces = await this.tile(
       ctx,
       span,
@@ -255,11 +270,12 @@ export class Page {
     let left = rows;
     let last: Run | undefined;
     for (;;) {
-      const run = await this.run(
-        ctx,
-        at,
-        left === undefined ? PAGE_ROWS : Math.min(left, PAGE_ROWS),
-      );
+      const numItems = left === undefined ? PAGE_ROWS : Math.min(left, PAGE_ROWS);
+      let run = await this.run(ctx, at, numItems);
+      if (run.start !== undefined) {
+        at = Page.resolved(at, run.start);
+        run = await this.run(ctx, at, numItems);
+      }
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -352,6 +368,7 @@ export class Page {
       query: page.query,
       args,
       cursor: page.cursor,
+      ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
       order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
@@ -412,13 +429,15 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { result, rows, reads, refused } = await invokeQueryCapture(
+    const seeking = span.cursor === null ? span.boundary : undefined;
+    const { result, rows, reads, refused, start } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
       args,
-      PAGE_LIMITS,
+      seeking === undefined ? PAGE_LIMITS : SEEK_LIMITS,
       true,
+      seeking,
     );
     const answered = record(result);
     const continueCursor =
@@ -453,7 +472,14 @@ export class Page {
       continueCursor,
       isDone,
       ...(refused === undefined ? {} : { refused }),
+      ...(start === undefined ? {} : { start }),
     };
+  }
+
+  /** `span` starting where its boundary resolved: past the boundary, and read on by cursor. */
+  private static resolved(span: Span, start: Start): Span {
+    const { boundary: _resolved, ...rest } = span;
+    return { ...rest, cursor: start.cursor, near: start.cursor === null ? undefined : start.near };
   }
 
   private async piece(span: Span, run: Run, endCursor: string | null): Promise<PageInput> {
@@ -461,6 +487,7 @@ export class Page {
       query: span.query,
       args: span.args,
       cursor: span.cursor,
+      ...(span.boundary === undefined ? {} : { boundary: span.boundary }),
       endCursor,
       ...(run.paged !== undefined
         ? { order: run.paged.order, lo: run.paged.lo, hi: run.paged.hi, edge: run.paged.edge }
@@ -480,6 +507,7 @@ export class Page {
       query: span.query,
       args: span.args,
       cursor: span.cursor,
+      ...(span.boundary === undefined ? {} : { boundary: span.boundary }),
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
       ...(rows === undefined ? {} : { rows }),

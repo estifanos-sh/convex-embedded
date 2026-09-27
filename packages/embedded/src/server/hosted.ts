@@ -9,13 +9,21 @@ import type {
 } from "convex/server";
 import { hostedError } from "../lib/error";
 
+import { jsonToConvex, type JSONValue } from "convex/values";
+
+import { canonicalJson } from "../lib/hash";
 import { assertReplicatedIndex } from "../schema/define";
+import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
+import { IndexKey } from "./key";
+import type { Boundary } from "./query";
 import { Range } from "./range";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
+/** Rows a seek reads before it refuses: a boundary past them is not resolved in one run. */
+export const SEEK_BOUND = 4_096;
 const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
 
 /**
@@ -51,6 +59,8 @@ export class ProjectedQuery implements HostedQuery {
     private readonly capture: Capture,
     private readonly table: string,
     private inner: HostedQuery,
+    /** Builds `inner` afresh: a Convex query reads once, and a seek reads the range again. */
+    private make: () => HostedQuery,
     private readonly source: Source = {
       index: "by_creation_time",
       range: Range.record(undefined),
@@ -60,33 +70,41 @@ export class ProjectedQuery implements HostedQuery {
   ) {}
 
   fullTableScan(): Query<GenericTableInfo> {
-    return this.next(this.inner.fullTableScan());
+    return this.next((query) => query.fullTableScan());
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
-    return this.next(this.inner.withIndex(...args), { index: args[0], range });
+    return this.next((query) => query.withIndex(...args), { index: args[0], range });
   }
 
   withSearchIndex(
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    return this.next(this.inner.withSearchIndex(...args));
+    return this.next((query) => query.withSearchIndex(...args));
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
-    return this.next(this.inner.order(order), { order });
+    return this.next((query) => query.order(order), { order });
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
     this.inner = this.inner.filter(predicate);
+    const make = this.make;
+    // Hosted queries narrow through one object; `filter` keeps the query's own type.
+    this.make = () => make().filter(predicate) as HostedQuery;
     this.source.filtered = true;
     return this;
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
+    const boundary = options.cursor === null ? this.capture.seek : undefined;
+    if (boundary !== undefined) {
+      this.capture.seek = undefined;
+      return await this.seek(boundary);
+    }
     const page = await this.inner.paginate(options);
     const { index, range, order, filtered } = this.source;
     this.capture.reads?.range(this.table, index, range, {
@@ -145,14 +163,83 @@ export class ProjectedQuery implements HostedQuery {
     this.capture.reads?.range(this.table, this.source.index, this.source.range);
   }
 
+  /**
+   * Resolves `boundary` to the hosted cursor just past it in this query's order, answering an
+   * empty page that ends there: a Convex cursor names a position only in the query that minted
+   * it, and a function paginates once, so the run that seeks reads no page of its own. The rows
+   * before the boundary are counted once, in order; a boundary past `SEEK_BOUND` of them is
+   * refused.
+   *
+   * A boundary row that still holds the values the cursor read stands at its exact key. One the
+   * deployment no longer has there (deleted, or moved by a write) stands before every row holding
+   * the values it named, since the key's creation time is the device's: its page may repeat a
+   * row the page before it returned, and never skips one.
+   */
+  private async seek(boundary: Boundary): Promise<PaginationResult<GenericDocument>> {
+    const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
+    if (fields === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary seeks only a page's read.");
+    const asc = this.source.order === "asc";
+    const { key, exact } = await this.bound(fields, boundary);
+    const near = asc ? key : exact ? IndexKey.below(key) : IndexKey.above(key);
+    let before = 0;
+    for await (const row of this.make()) {
+      const order = IndexKey.compare(
+        IndexKey.encode(fields.map((field) => fieldValue(row, field))),
+        near,
+      );
+      if (asc ? order > 0 : order <= 0) break;
+      before += 1;
+      if (before > SEEK_BOUND) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `An embedded page's boundary lies past the ${SEEK_BOUND} rows one open reads to find it.`,
+        );
+      }
+    }
+    const cut = before === 0 ? null : await this.inner.paginate({ cursor: null, numItems: before });
+    this.capture.start = { cursor: cut?.continueCursor ?? null, near: near.slice().buffer };
+    return { page: [], isDone: cut?.isDone ?? false, continueCursor: cut?.continueCursor ?? "" };
+  }
+
+  /** The key `boundary` names past the range's equality prefix, and whether it is a row's own. */
+  private async bound(
+    fields: readonly string[],
+    boundary: Boundary,
+  ): Promise<{ key: Uint8Array; exact: boolean }> {
+    const named = new Map<string, unknown>(
+      boundary.values.map((entry) => [
+        entry.field,
+        "value" in entry ? jsonToConvex(entry.value as JSONValue) : undefined,
+      ]),
+    );
+    const id = this.capture.normalizeId(this.table, boundary.rowId);
+    const row = id === null ? null : await this.capture.row(this.table, id);
+    if (
+      row !== null &&
+      boundary.values.every(
+        ({ field }) => canonicalJson(fieldValue(row, field)) === canonicalJson(named.get(field)),
+      )
+    ) {
+      return { key: IndexKey.encode(fields.map((field) => fieldValue(row, field))), exact: true };
+    }
+    const known = fields.findIndex((field) => !named.has(field));
+    const prefix = known === -1 ? fields : fields.slice(0, known);
+    return { key: IndexKey.encode(prefix.map((field) => named.get(field))), exact: false };
+  }
+
   // Hosted queries narrow through one object; the projected one keeps its projection.
   private next(
-    inner: Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>,
+    step: (query: HostedQuery) => Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>,
     source: Partial<Source> = {},
   ): ProjectedQuery {
-    return new ProjectedQuery(this.capture, this.table, inner as HostedQuery, {
-      ...this.source,
-      ...source,
-    });
+    const make = this.make;
+    return new ProjectedQuery(
+      this.capture,
+      this.table,
+      step(this.inner) as HostedQuery,
+      () => step(make()) as HostedQuery,
+      { ...this.source, ...source },
+    );
   }
 }

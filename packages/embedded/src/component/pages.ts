@@ -31,6 +31,17 @@ export const readValidator = v.object({
   ),
 });
 
+/** The row a local pagination cursor stands after: its id and the index values it read there. */
+export const boundaryValidator = v.object({
+  rowId: v.string(),
+  values: v.array(
+    v.union(
+      v.object({ field: v.string(), value: v.any() }),
+      v.object({ field: v.string(), missing: v.literal(true) }),
+    ),
+  ),
+});
+
 const memberValidator = v.object({ table: v.string(), id: v.string(), hash: v.string() });
 
 const pageFields = {
@@ -44,6 +55,8 @@ const pageFields = {
   edge: v.optional(v.union(v.bytes(), v.null())),
   /** The rows a pending open still owes past `cursor`, which its re-run reads by count. */
   rows: v.optional(v.number()),
+  /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
+  boundary: v.optional(boundaryValidator),
   members: v.array(memberValidator),
   dirty: v.boolean(),
 };

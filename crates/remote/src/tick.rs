@@ -190,6 +190,17 @@ impl Serialize for RemoteMutationSettlement {
     }
 }
 
+/// A replicated query refused on its own, or cleared of its refusal: reported on that query's
+/// watch, never as the connection's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryRefusal {
+    pub result_cache_key: String,
+    /// Why it is refused, or `None` once it answers again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +275,8 @@ pub struct RemoteTick {
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
     /// with no member/projection row — so the runtime reruns them by key, bypassing table invalidation.
     pub changed_results: Vec<String>,
+    /// Replicated queries whose refusal this tick began or ended, the latest per query last.
+    pub refusals: Vec<QueryRefusal>,
     /// Authoritative durable and actor-owned work remaining after this turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<RemotePending>,
@@ -285,6 +298,7 @@ impl RemoteTick {
             || self.pull_snapshots > 0
             || self.pull_diagnostics > 0
             || !self.changed_results.is_empty()
+            || !self.refusals.is_empty()
             || self.reconnected
             || self.store_writes > 0
     }
@@ -300,6 +314,7 @@ impl RemoteTick {
                 self.changed_results.push(key);
             }
         }
+        self.refusals.extend(other.refusals);
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {
             self.connected = other.connected;
@@ -344,7 +359,9 @@ impl RemoteTick {
 
 #[cfg(test)]
 mod tests {
-    use super::{RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick};
+    use super::{
+        QueryRefusal, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
+    };
 
     #[test]
     fn pending_is_empty_only_when_every_lane_is_clear() {
@@ -395,6 +412,24 @@ mod tests {
             ..RemoteTick::default()
         }
         .has_observable_progress());
+    }
+
+    #[test]
+    fn a_refusal_only_tick_is_observable_and_merges_in_order() {
+        let refusal = |message: Option<&str>| QueryRefusal {
+            result_cache_key: "result".to_owned(),
+            message: message.map(str::to_owned),
+        };
+        let mut tick = RemoteTick {
+            refusals: vec![refusal(Some("refused"))],
+            ..RemoteTick::default()
+        };
+        assert!(tick.has_observable_progress());
+        tick.merge(RemoteTick {
+            refusals: vec![refusal(None)],
+            ..RemoteTick::default()
+        });
+        assert_eq!(tick.refusals, [refusal(Some("refused")), refusal(None)]);
     }
 
     #[test]

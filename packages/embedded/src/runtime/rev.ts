@@ -10,7 +10,9 @@ export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
   }
   const changedTables = remoteTickTables(tick);
   if (changedTables.length) runner.invalidate(changedTables, "remote");
-  if (tick.changedResults.length) runner.rerun(tick.changedResults);
+  if (tick.changedResults.length || tick.refusals.length) {
+    runner.rerun(tick.changedResults, tick.refusals);
+  }
 }
 
 export function remoteTickTables(tick: RemoteTick): string[] {
@@ -31,6 +33,7 @@ export function remoteTickChangesStore(tick: RemoteTick): boolean {
     tick.pushed > 0 ||
     tick.settlements.length > 0 ||
     tick.changedResults.length > 0 ||
+    tick.refusals.length > 0 ||
     tick.retainedRevisions.length > 0
   );
 }

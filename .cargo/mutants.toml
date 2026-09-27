@@ -10,6 +10,7 @@ exclude_globs = [
   "crates/storage/src/contract.rs",
   "crates/binding/src/call.rs",
   "crates/mobile/src/dispatch.rs",
+  "crates/binding/src/call.rs",
   "**/_generated/**",
   "**/contract/generated.*",
   "**/*_tests.rs",

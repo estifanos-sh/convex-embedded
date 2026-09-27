@@ -67,6 +67,8 @@ pub(crate) struct Counters {
     pub(crate) query_adds: usize,
     pub(crate) inbox_results: usize,
     pub(crate) opens: usize,
+    /// Opens of a later page no held page continues: from its hosted cursor or boundary row.
+    pub(crate) lone: usize,
     pub(crate) closes: usize,
     pub(crate) reruns: usize,
     pub(crate) rerun_pages: usize,
@@ -352,16 +354,22 @@ impl Model {
                 let group = whole(&args["group"]).map_or(0, |group| u8::try_from(group).unwrap());
                 let items = whole(&args["paginationOpts"]["numItems"])
                     .map_or(usize::MAX, |items| usize::try_from(items).unwrap());
-                let cursor = args["paginationOpts"]["cursor"].as_str().map(str::to_owned);
-                if cursor.is_some() {
-                    let before = request["after"]
-                        .as_str()
-                        .and_then(|after| self.pages.get(after));
+                let hosted = args["paginationOpts"]["cursor"].as_str().map(str::to_owned);
+                let boundary = request["boundary"]["rowId"].as_str().map(str::to_owned);
+                assert!(
+                    hosted.is_none() || boundary.is_none(),
+                    "a page starts at a hosted cursor or a boundary row, not both"
+                );
+                if let Some(after) = request["after"].as_str() {
                     assert!(
-                        before.is_some_and(|before| before.through == cursor),
-                        "a page past the first opens after the page it continues"
+                        hosted.is_some()
+                            && self.pages.get(after).map(|before| &before.through) == Some(&hosted),
+                        "a page opens after the page its cursor continues"
                     );
+                } else if hosted.is_some() || boundary.is_some() {
+                    self.counters.lone += 1;
                 }
+                let cursor = hosted.or(boundary);
                 let mut page = Page {
                     group,
                     after: cursor,
@@ -702,6 +710,14 @@ impl RemoteTransport for Deployment {
     }
 }
 
+/// The messages of the query refusals `tick` began, in the order it reported them.
+pub(crate) fn refused(tick: &RemoteTick) -> Vec<&str> {
+    tick.refusals
+        .iter()
+        .filter_map(|refusal| refusal.message.as_deref())
+        .collect()
+}
+
 /// The scope entry for the first page of `group`, `items` rows long.
 pub(crate) fn subscription(group: u8, items: usize) -> RemoteSubscription {
     RemoteSubscription {
@@ -891,6 +907,7 @@ impl Device {
             settled.pull_snapshots += tick.pull_snapshots;
             settled.pull_diagnostics += tick.pull_diagnostics;
             settled.pull_error = settled.pull_error.or(tick.pull_error);
+            settled.refusals.extend(tick.refusals);
             settled.pending = tick.pending;
             if self.settled() {
                 return settled;

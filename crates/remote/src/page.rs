@@ -107,6 +107,8 @@ pub enum PageRequest {
         function: String,
         args: JsonValue,
         after: Option<String>,
+        /// The row a local cursor stands after, for a later page no held page continues.
+        boundary: Option<JsonValue>,
     },
     Rerun {
         page_ids: Vec<String>,
@@ -134,6 +136,7 @@ impl PageRequest {
                 function,
                 args,
                 after,
+                boundary,
             } => {
                 request.insert(
                     "functionName".to_owned(),
@@ -142,6 +145,9 @@ impl PageRequest {
                 request.insert("args".to_owned(), args.clone());
                 if let Some(after) = after {
                     request.insert("after".to_owned(), JsonValue::from(after.as_str()));
+                }
+                if let Some(boundary) = boundary {
+                    request.insert("boundary".to_owned(), boundary.clone());
                 }
                 "open"
             }

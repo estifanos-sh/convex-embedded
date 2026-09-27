@@ -169,7 +169,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:bbbf21bd22a883ea514276c4eaf6aa76d386b766da9a0cd2516ad7f5bab37cfb";
+                  contractId: "sha256:71b043512144fb2750567aafd3f7a03ac72bcbca11750305cd84c626111e5e94";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -244,7 +244,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:bbbf21bd22a883ea514276c4eaf6aa76d386b766da9a0cd2516ad7f5bab37cfb";
+                  contractId: "sha256:71b043512144fb2750567aafd3f7a03ac72bcbca11750305cd84c626111e5e94";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -558,7 +558,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:bbbf21bd22a883ea514276c4eaf6aa76d386b766da9a0cd2516ad7f5bab37cfb";
+            contractId: "sha256:71b043512144fb2750567aafd3f7a03ac72bcbca11750305cd84c626111e5e94";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -829,6 +829,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           _creationTime: number;
           _id: string;
           args: any;
+          boundary?: {
+            rowId: string;
+            values: Array<
+              { field: string; value: any } | { field: string; missing: true }
+            >;
+          };
           cursor: string | null;
           dirty: boolean;
           edge?: ArrayBuffer | null;
@@ -868,6 +874,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           pages: Array<{
             args: any;
+            boundary?: {
+              rowId: string;
+              values: Array<
+                { field: string; value: any } | { field: string; missing: true }
+              >;
+            };
             cursor: string | null;
             dirty: boolean;
             edge?: ArrayBuffer | null;

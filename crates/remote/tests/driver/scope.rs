@@ -268,7 +268,7 @@ fn pages_serve_every_page_of_a_whole_number_of_rows() {
 }
 
 /// A scope entry whose page size no query can ask for is refused, never opened: it is counted as
-/// refused, reported once under the replication code, and the valid entries beside it hold their
+/// refused, reported once on its own query under the replication code, and the valid entries beside it hold their
 /// pages as ever.
 #[test]
 fn a_page_size_no_query_can_ask_for_is_refused_and_never_opened() {
@@ -283,18 +283,16 @@ fn a_page_size_no_query_can_ask_for_is_refused_and_never_opened() {
         let mut entry = deployment::subscription(1, 1);
         entry.pull_args["paginationOpts"]["numItems"] = items.clone();
         let tick = device.watch(entry);
-        assert_eq!(tick.pull_diagnostics, 1, "{items} rows is reported");
+        assert_eq!(tick.pull_diagnostics, 0, "{items} rows is no pull failure");
+        let messages = deployment::refused(&tick);
         assert!(
-            tick.pull_error
-                .as_deref()
-                .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
-            "{:?}",
-            tick.pull_error
+            messages.len() == 1 && messages[0].starts_with("EMBEDDED_REPLICATION: "),
+            "{items} rows is refused on its query: {messages:?}"
         );
     }
     assert_eq!(device.model().counters.opens, opens, "no page opens for it");
     let tick = device.settle();
-    assert_eq!(tick.pull_diagnostics, 0, "reported once");
+    assert!(tick.refusals.is_empty(), "reported once");
     let pending = tick.pending.unwrap();
     assert_eq!((pending.refused, pending.scope), (2, 0));
     assert_eq!(device.pages().len(), 1);

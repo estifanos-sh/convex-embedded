@@ -578,6 +578,8 @@ export interface RemoteTick {
   pullError?: string;
   pushError?: string;
   changedResults: string[];
+  /** Replicated queries whose refusal this tick began (with why) or ended, by result key. */
+  refusals: RemoteQueryRefusal[];
   pending?: RemotePending;
   /** Rows the actor wrote this tick; the local store's caches are stale by that much. */
   storeWrites?: number;
@@ -590,6 +592,11 @@ export interface RemotePending {
   scope: number;
   settlements: number;
   uploads: number;
+}
+
+export interface RemoteQueryRefusal {
+  resultCacheKey: string;
+  message?: string;
 }
 
 export interface RemoteReroot {

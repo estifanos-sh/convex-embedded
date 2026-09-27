@@ -84,8 +84,9 @@ fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
     let first = device.watch(prefetch_descriptor());
 
     assert_eq!(
-        first.pull_diagnostics, 1,
-        "the unsatisfiable history is reported exactly once",
+        (first.pull_diagnostics, refused(&first).len()),
+        (0, 1),
+        "the unsatisfiable history is refused on its query exactly once",
     );
     let reads = device.model().counters.history_reads;
     assert_eq!(
@@ -103,8 +104,8 @@ fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
     );
 
     let second = device.settle();
-    assert_eq!(
-        second.pull_diagnostics, 0,
+    assert!(
+        second.refusals.is_empty(),
         "a held page is not re-attempted every turn",
     );
     assert_eq!(
@@ -141,7 +142,7 @@ fn a_manifest_that_moves_under_every_restart_is_held_after_its_restarts() {
 
     let tick = device.watch(prefetch_descriptor());
 
-    assert_eq!(tick.pull_diagnostics, 1);
+    assert_eq!(refused(&tick).len(), 1);
     assert_eq!(device.driver().read_pending().unwrap().refused, 1);
     let model = device.model();
     assert_eq!(model.counters.history_reads, restarts + 1);
@@ -159,11 +160,10 @@ fn a_refused_page_is_held_until_it_returns_rows() {
 
     device.model().access(0, false);
     let first = device.settle();
-    assert_eq!(first.pull_diagnostics, 1);
-    assert!(first
-        .pull_error
-        .as_deref()
-        .is_some_and(|error| error.contains("not a member")));
+    assert_eq!(first.pull_diagnostics, 0);
+    assert!(refused(&first)
+        .iter()
+        .any(|error| error.contains("not a member")));
     assert_eq!(device.driver().read_pending().unwrap().refused, 1);
     let page = device.page_of(0);
     assert!(
@@ -177,15 +177,23 @@ fn a_refused_page_is_held_until_it_returns_rows() {
     let reruns = device.model().counters.reruns;
     let rerun = device.settle();
     assert_eq!(device.model().counters.reruns, reruns + 1);
-    assert_eq!(
-        rerun.pull_diagnostics, 0,
+    assert!(
+        rerun.refusals.is_empty(),
         "a re-run that still refuses is held, whatever it answers",
     );
     assert_eq!(device.driver().read_pending().unwrap().refused, 1);
 
     device.model().access(0, true);
     let released = device.settle();
-    assert_eq!(released.pull_diagnostics, 0);
+    assert_eq!(
+        released
+            .refusals
+            .iter()
+            .map(|refusal| refusal.message.is_none())
+            .collect::<Vec<_>>(),
+        [true],
+        "the refusal ends"
+    );
     assert_eq!(
         device.driver().read_pending().unwrap().refused,
         0,

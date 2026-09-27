@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use remote::{RemoteConfig, RemoteError, RemoteTick, RemoteTiming};
 
-use crate::{Failure, Pending, RemoteOptions, Reroot, Settlement, Tick};
+use crate::{Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick};
 
 impl From<RemoteError> for Failure {
     #[cold]
@@ -127,6 +127,14 @@ impl From<RemoteTick> for Tick {
             pull_error: tick.pull_error,
             push_error: tick.push_error,
             changed_results: tick.changed_results,
+            refusals: tick
+                .refusals
+                .into_iter()
+                .map(|refusal| QueryRefusal {
+                    result_cache_key: refusal.result_cache_key,
+                    message: refusal.message,
+                })
+                .collect(),
             pending: tick.pending.map(|pending| Pending {
                 inflight: count(pending.inflight),
                 mutations: count(pending.mutations),

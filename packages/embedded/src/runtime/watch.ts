@@ -2,10 +2,11 @@ import { Value } from "./value";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
-import { errorMessage } from "../lib/error";
+import { EmbeddedError, errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type { RemoteSubscription, ResultEntry } from "../storage/types";
+import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
+import { connectionError } from "./connection";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
 import type { Queries, RunOptions } from "./execute";
@@ -108,6 +109,8 @@ export class Watch {
   /** Watchers whose kept subscription read an id mapping, which a remote change can move. */
   private readonly mapped = new Set<Watcher>();
   private readonly scope = new Scope<Watcher>();
+  /** Each refused hosted result's refusal, which every watcher answering into it reports. */
+  private readonly refusals = new Map<string, EmbeddedError>();
   private scopeIdentity: string | undefined;
   private notifyQueued = false;
   private queued = new Change();
@@ -229,6 +232,9 @@ export class Watch {
               tracker: reads,
             });
             if (!watchers.has(watcher.key)) return;
+            const key = watcher.described?.descriptor?.resultCacheKey;
+            const refusal = key === undefined ? undefined : this.refusals.get(key);
+            if (refusal !== undefined) throw refusal;
             const served = await this.serve(watcher, value, reads.authority);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
@@ -466,11 +472,23 @@ export class Watch {
     }
   }
 
-  /** Reruns the remote-scoped watchers whose hosted result keys are in `keys`. */
-  async rerunResults(keys: string[]): Promise<void> {
-    if (!keys.length || !this.scoped.size) return;
+  /**
+   * Reruns the remote-scoped watchers whose hosted result keys are in `keys`, and those whose
+   * query a refusal began or ended for: a refused query answers its refusal on its own watchers
+   * until it ends, and never moves the connection.
+   */
+  async rerunResults(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): Promise<void> {
+    for (const { resultCacheKey, message } of refusals) {
+      if (message === undefined) this.refusals.delete(resultCacheKey);
+      else {
+        const { code, message: text } = connectionError(message, "EMBEDDED_REPLICATION");
+        this.refusals.set(resultCacheKey, new EmbeddedError(code, text));
+      }
+    }
+    const changed = [...keys, ...refusals.map((refusal) => refusal.resultCacheKey)];
+    if (!changed.length || !this.scoped.size) return;
     await this.settle(await this.identityKey());
-    for (const key of new Set(keys)) {
+    for (const key of new Set(changed)) {
       for (const watcher of this.scope.holders(key)) {
         if (this.watchers.has(watcher.key)) this.rerun(watcher);
       }
