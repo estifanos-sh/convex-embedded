@@ -7,9 +7,6 @@ use std::borrow::Cow;
 
 pub(crate) const LIST_TABLES: &str = "SELECT name FROM sqlite_master WHERE type = 'table'";
 
-pub(crate) const BEGIN_TRANSACTION: &str = "BEGIN";
-pub(crate) const COMMIT: &str = "COMMIT";
-pub(crate) const ROLLBACK: &str = "ROLLBACK";
 
 pub(crate) const BOOTSTRAP: &str = "__embedded_bootstrap";
 pub(crate) const ORIGIN: &str = "__embedded_origin";
@@ -60,11 +57,6 @@ CREATE TABLE IF NOT EXISTS __embedded_origin_payload (\
 hash BLOB PRIMARY KEY NOT NULL,\
 bytes BLOB NOT NULL\
 )";
-pub(crate) const READ_BOOTSTRAP: &str = "SELECT value FROM __embedded_bootstrap WHERE key = ?";
-pub(crate) const WRITE_BOOTSTRAP: &str = "\
-INSERT INTO __embedded_bootstrap (key, value) VALUES (?, ?) \
-ON CONFLICT(key) DO UPDATE SET value = excluded.value";
-pub(crate) const DELETE_BOOTSTRAP: &str = "DELETE FROM __embedded_bootstrap WHERE key = ?";
 pub(crate) const WRITE_ORIGIN: &str = "\
 INSERT INTO __embedded_origin \
 (generation, identity_key, kind, record_key, flags, payload, payload_hash) \

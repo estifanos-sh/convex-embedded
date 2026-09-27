@@ -1,26 +1,10 @@
-use super::{text_value, PendingUpload, StorageError, Txn, UploadLease, Value};
-use crate::sql;
+use super::{PendingUpload, StorageError, Txn, UploadLease};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::assets::WRITE_UPLOAD,
-            vec![
-                text_value(self.identity_key),
-                text_value(&upload.local_storage_id),
-                text_value(&upload.sha256),
-                Value::from_i64(upload.size),
-                upload.content_type.clone().map_or(Value::Null, text_value),
-                text_value(upload.lease.as_str()),
-                upload.lease.owner().map_or(Value::Null, text_value),
-                upload
-                    .lease
-                    .lease_until()
-                    .map_or(Value::Null, Value::from_i64),
-                Value::from_i64(upload.created_time),
-                Value::from_i64(upload.updated_time),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.upload_create(&identity, upload))
     }
 
     pub(super) fn upload_lease_claim_next(
@@ -29,40 +13,28 @@ impl Txn<'_> {
         now_ms: i64,
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        let candidate = self.driver.run_row(
-            sql::assets::UPLOAD_LEASE_PENDING_READ,
-            vec![
-                text_value(self.identity_key),
-                text_value(UploadLease::PENDING),
-                Value::from_i64(now_ms),
-                Value::from_i64(1),
-            ],
-            crate::types::PendingUpload::decode,
-        )?;
+        let identity = self.identity_key.read();
+        let candidate = self.driver.keys(|keys| {
+            Ok(keys
+                .upload_list(&identity)?
+                .into_iter()
+                .find(|upload| match &upload.lease {
+                    UploadLease::Pending => true,
+                    UploadLease::Claimed { lease_until, .. } => *lease_until <= now_ms,
+                }))
+        })?;
         let Some(candidate) = candidate else {
             return Ok(None);
         };
-        self.driver.execute(
-            sql::assets::UPLOAD_LEASE_NEXT_CLAIMED_WRITE,
-            vec![
-                text_value(UploadLease::CLAIMED),
-                text_value(&owner),
-                Value::from_i64(lease_until),
-                Value::from_i64(now_ms),
-                text_value(self.identity_key),
-                text_value(&candidate.local_storage_id),
-                text_value(UploadLease::PENDING),
-                Value::from_i64(now_ms),
-            ],
-        )?;
-        if self.driver.changes() == 0 {
-            return Ok(None);
-        }
         let updated = PendingUpload {
             lease: UploadLease::Claimed { owner, lease_until },
             updated_time: now_ms,
             ..candidate
         };
+        self.driver.keys(|keys| {
+            keys.upload_write(&identity, &updated);
+            Ok(())
+        })?;
         self.origin_upload_write(&updated)?;
         Ok(Some(updated))
     }
@@ -73,22 +45,24 @@ impl Txn<'_> {
         owner: &str,
         now_ms: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.driver.execute(
-            sql::assets::UPLOAD_LEASE_PENDING_WRITE,
-            vec![
-                text_value(UploadLease::PENDING),
-                Value::from_i64(now_ms),
-                text_value(self.identity_key),
-                text_value(local_storage_id),
-                text_value(owner),
-            ],
-        )?;
-        if let Some(updated) = self.driver.run_row(
-            sql::assets::READ_UPLOAD,
-            vec![text_value(self.identity_key), text_value(local_storage_id)],
-            crate::types::PendingUpload::decode,
-        )? {
-            self.origin_upload_write(&updated)?;
+        let identity = self.identity_key.read();
+        let current = self.driver.keys(|keys| {
+            let Some(upload) = keys.upload_read(&identity, local_storage_id)? else {
+                return Ok(None);
+            };
+            if upload.lease.owner() != Some(owner) {
+                return Ok(Some(upload));
+            }
+            let released = PendingUpload {
+                lease: UploadLease::Pending,
+                updated_time: now_ms,
+                ..upload
+            };
+            keys.upload_write(&identity, &released);
+            Ok(Some(released))
+        })?;
+        if let Some(current) = current {
+            self.origin_upload_write(&current)?;
         }
         Ok(None)
     }
@@ -100,30 +74,23 @@ impl Txn<'_> {
         now_ms: i64,
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        let row = self.driver.run_row(
-            sql::assets::READ_UPLOAD,
-            vec![text_value(self.identity_key), text_value(local_storage_id)],
-            crate::types::PendingUpload::decode,
-        )?;
-        self.driver.execute(
-            sql::assets::UPLOAD_LEASE_CLAIMED_WRITE,
-            vec![
-                Value::from_i64(lease_until),
-                Value::from_i64(now_ms),
-                text_value(self.identity_key),
-                text_value(local_storage_id),
-                text_value(&owner),
-                text_value(UploadLease::CLAIMED),
-            ],
-        )?;
-        if self.driver.changes() == 0 {
-            return Ok(None);
-        }
-        let updated = row.map(|row| PendingUpload {
-            lease: UploadLease::Claimed { owner, lease_until },
-            updated_time: now_ms,
-            ..row
-        });
+        let identity = self.identity_key.read();
+        let updated = self.driver.keys(|keys| {
+            let Some(upload) = keys.upload_read(&identity, local_storage_id)? else {
+                return Ok(None);
+            };
+            if !matches!(&upload.lease, UploadLease::Claimed { owner: held, .. } if *held == owner)
+            {
+                return Ok(None);
+            }
+            let updated = PendingUpload {
+                lease: UploadLease::Claimed { owner, lease_until },
+                updated_time: now_ms,
+                ..upload
+            };
+            keys.upload_write(&identity, &updated);
+            Ok(Some(updated))
+        })?;
         if let Some(updated) = &updated {
             self.origin_upload_write(updated)?;
         }

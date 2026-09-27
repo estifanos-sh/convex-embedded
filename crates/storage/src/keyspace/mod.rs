@@ -2,6 +2,7 @@
 //! under keys it builds field by field ([`key`]), and reads and writes them through [`Keys`], one
 //! engine transaction.
 
+pub(crate) mod assets;
 pub(crate) mod bootstrap;
 pub(crate) mod documents;
 pub(crate) mod key;
@@ -9,6 +10,7 @@ pub(crate) mod ledger;
 pub(crate) mod marks;
 pub(crate) mod names;
 pub(crate) mod record;
+pub(crate) mod schedules;
 pub(crate) mod table;
 
 use std::ops::Bound;

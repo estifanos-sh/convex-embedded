@@ -21,39 +21,26 @@ impl Upload<'_> {
 
     pub fn list(&self) -> Result<Vec<PendingUpload>, StorageError> {
         self.store.read(|txn| {
-            let mut out = Vec::new();
-            txn.driver.run_rows(
-                sql::assets::READ_UPLOADS,
-                vec![text_value(txn.identity_key)],
-                |row| {
-                    out.push(crate::types::PendingUpload::decode(row)?);
-                    Ok(())
-                },
-            )?;
-            Ok(out)
+            let identity = txn.identity_key.read();
+            txn.driver.keys(|keys| keys.upload_list(&identity))
         })
     }
 
     pub fn has_pending(&self) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            Ok(txn
-                .driver
-                .run_row(
-                    sql::assets::UPLOADS_HAS,
-                    vec![text_value(txn.identity_key)],
-                    |_row| Ok(()),
-                )?
-                .is_some())
+            let identity = txn.identity_key.read();
+            txn.driver.keys(|keys| keys.upload_has(&identity))
         })
     }
 
     pub fn delete(&self, local_storage_id: &str) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                txn.driver.execute(
-                    sql::assets::DELETE_UPLOAD,
-                    vec![text_value(txn.identity_key), text_value(local_storage_id)],
-                )?;
+                let identity = txn.identity_key.read();
+                txn.driver.keys(|keys| {
+                    keys.upload_delete(&identity, local_storage_id);
+                    Ok(())
+                })?;
                 txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())
             })
         })
@@ -83,16 +70,10 @@ impl Upload<'_> {
                     ],
                     crate::types::IdMapping::decode,
                 )?;
-                txn.driver.execute(
-                    sql::assets::COMPLETE_UPLOAD,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(local_storage_id),
-                        text_value(owner),
-                        text_value(UploadLease::CLAIMED),
-                    ],
-                )?;
-                let completed = txn.driver.changes() > 0;
+                let identity = txn.identity_key.read();
+                let completed = txn
+                    .driver
+                    .keys(|keys| keys.upload_complete(&identity, local_storage_id, owner))?;
                 if completed {
                     let mapping = IdMapping {
                         table: "_storage".to_owned(),

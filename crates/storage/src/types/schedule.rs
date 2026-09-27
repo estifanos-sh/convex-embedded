@@ -1,5 +1,3 @@
-use crate::row::Row;
-use crate::StorageError;
 use serde::{de, Deserialize, Deserializer};
 
 /// A scheduled local runtime job.
@@ -16,35 +14,6 @@ pub struct ScheduledJob {
     pub state: ScheduledState,
     pub created_time: i64,
     pub updated_time: i64,
-}
-
-impl ScheduledJob {
-    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
-        let kind_text = row.text(1)?;
-        let kind = ScheduledFunctionKind::decode(&kind_text).ok_or(StorageError::Decode {
-            expected: "scheduled function kind",
-            index: 1,
-            got: kind_text,
-        })?;
-        let state_text = row.text(5)?;
-        let lease_until = row.optional_int(6)?;
-        let state =
-            ScheduledState::decode(&state_text, lease_until).ok_or(StorageError::Decode {
-                expected: "scheduled job state",
-                index: 5,
-                got: state_text,
-            })?;
-        Ok(Self {
-            job_id: row.text(0)?,
-            kind,
-            name: row.text(2)?,
-            args: row.text(3)?,
-            due_time: row.int(4)?,
-            state,
-            created_time: row.int(7)?,
-            updated_time: row.int(8)?,
-        })
-    }
 }
 
 impl<'de> Deserialize<'de> for ScheduledJob {

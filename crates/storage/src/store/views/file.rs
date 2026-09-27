@@ -12,11 +12,8 @@ subviews!(File { meta: Meta });
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.store.read(|txn| {
-            txn.driver.run_row(
-                sql::assets::READ_FILE,
-                vec![text_value(txn.identity_key), text_value(storage_id)],
-                crate::types::FileMetadata::decode,
-            )
+            let identity = txn.identity_key.read();
+            txn.driver.keys(|keys| keys.file_read(&identity, storage_id))
         })
     }
 
@@ -50,14 +47,12 @@ impl File<'_> {
                 keys.blob_delete(&txn.identity_key.read(), storage_id);
                 Ok(())
             })?;
-                txn.driver.execute(
-                    sql::assets::DELETE_FILE,
-                    vec![text_value(txn.identity_key), text_value(storage_id)],
-                )?;
-                txn.driver.execute(
-                    sql::assets::DELETE_UPLOAD,
-                    vec![text_value(txn.identity_key), text_value(storage_id)],
-                )?;
+                let identity = txn.identity_key.read();
+                txn.driver.keys(|keys| {
+                    keys.file_delete(&identity, storage_id);
+                    keys.upload_delete(&identity, storage_id);
+                    Ok(())
+                })?;
                 txn.id_write(&deleted)?;
                 txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
                 txn.origin_delete(OriginKind::Upload, storage_id.as_bytes())?;

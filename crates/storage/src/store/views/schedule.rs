@@ -1,8 +1,5 @@
 use super::{scoped, subviews};
-use crate::sql;
-use crate::store::{
-    text_value, ScheduledJob, ScheduledState, StorageError, Value, SCHEDULE_LEASE_MS,
-};
+use crate::store::{ScheduledJob, ScheduledState, StorageError, SCHEDULE_LEASE_MS};
 
 scoped! { Schedule, Lease }
 
@@ -20,16 +17,14 @@ impl Schedule<'_> {
 
     pub fn wake(&self) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
-            let pending = txn.schedule_next_bound(
-                sql::schedules::SCHEDULE_NEXT_STATE_DUE,
-                ScheduledState::PENDING,
-            )?;
-            let running = txn
-                .schedule_next_bound(
-                    sql::schedules::SCHEDULE_NEXT_STATE_LEASE,
-                    ScheduledState::RUNNING,
-                )?
-                .map(|lease| lease.saturating_add(1));
+            let identity = txn.identity_key.read();
+            let (pending, running) = txn.driver.keys(|keys| {
+                Ok((
+                    keys.schedule_next(&identity, ScheduledState::PENDING)?,
+                    keys.schedule_next(&identity, ScheduledState::RUNNING)?,
+                ))
+            })?;
+            let running = running.map(|lease| lease.saturating_add(1));
             Ok(match (pending, running) {
                 (Some(pending), Some(running)) => Some(pending.min(running)),
                 (pending, running) => pending.or(running),
@@ -39,16 +34,8 @@ impl Schedule<'_> {
 
     pub fn list(&self) -> Result<Vec<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
-            let mut out = Vec::new();
-            txn.driver.run_rows(
-                sql::schedules::READ_SCHEDULES,
-                vec![text_value(txn.identity_key)],
-                |row| {
-                    out.push(crate::types::ScheduledJob::decode(row)?);
-                    Ok(())
-                },
-            )?;
-            Ok(out)
+            let identity = txn.identity_key.read();
+            txn.driver.keys(|keys| keys.schedule_list(&identity))
         })
     }
 
@@ -125,53 +112,26 @@ impl Lease<'_> {
     pub fn write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                let mut candidates = Vec::new();
-                txn.driver.run_rows(
-                    sql::schedules::SCHEDULE_LEASE_READ,
-                    schedule_lease_params(&txn.identity_key.read(), now_ms),
-                    |row| {
-                        candidates.push(crate::types::ScheduledJob::decode(row)?);
-                        Ok(())
-                    },
-                )?;
+                let identity = txn.identity_key.read();
                 let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
-                for candidate in candidates {
-                    txn.driver.execute(
-                        sql::schedules::WRITE_SCHEDULE_LEASE,
-                        vec![
-                            text_value(ScheduledState::RUNNING.to_owned()),
-                            Value::from_i64(now_ms),
-                            Value::from_i64(lease_until),
-                            text_value(txn.identity_key),
-                            text_value(&candidate.job_id),
-                            text_value(ScheduledState::PENDING.to_owned()),
-                            Value::from_i64(now_ms),
-                            text_value(ScheduledState::RUNNING.to_owned()),
-                            Value::from_i64(now_ms),
-                        ],
-                    )?;
-                    if txn.driver.changes() > 0 {
-                        let updated = ScheduledJob {
-                            state: ScheduledState::Running { lease_until },
-                            updated_time: now_ms,
-                            ..candidate
-                        };
-                        txn.origin_schedule_write(&updated)?;
-                        return Ok(Some(updated));
-                    }
+                let leased = txn.driver.keys(|keys| {
+                    let Some(candidate) = keys.schedule_leasable(&identity, now_ms)?.into_iter().next()
+                    else {
+                        return Ok(None);
+                    };
+                    let updated = ScheduledJob {
+                        state: ScheduledState::Running { lease_until },
+                        updated_time: now_ms,
+                        ..candidate
+                    };
+                    keys.schedule_write(&identity, &updated)?;
+                    Ok(Some(updated))
+                })?;
+                if let Some(updated) = &leased {
+                    txn.origin_schedule_write(updated)?;
                 }
-                Ok(None)
+                Ok(leased)
             })
         })
     }
-}
-
-fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Value> {
-    vec![
-        text_value(identity_key),
-        text_value(ScheduledState::PENDING.to_owned()),
-        Value::from_i64(now_ms),
-        text_value(ScheduledState::RUNNING.to_owned()),
-        Value::from_i64(now_ms),
-    ]
 }

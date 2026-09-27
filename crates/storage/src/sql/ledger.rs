@@ -1,5 +1,4 @@
 use super::{Plan, Stmt};
-pub(crate) const META: &str = "__embedded_meta";
 
 pub(crate) const CREATE_COMMITS: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_commits\" ( \"identity_key\" TEXT NOT NULL, \

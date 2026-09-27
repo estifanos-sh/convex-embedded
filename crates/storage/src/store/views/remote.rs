@@ -363,14 +363,8 @@ impl Pending<'_> {
                     .map(count)
             };
             let mutations = range(REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END)?;
-            let uploads = txn
-                .driver
-                .run_row(
-                    sql::assets::READ_UPLOAD_PENDING,
-                    vec![text_value(txn.identity_key)],
-                    |row| row.int(0),
-                )
-                .map(count)?;
+            let identity = txn.identity_key.read();
+            let uploads = txn.driver.keys(|keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,
                 settlements: 0,

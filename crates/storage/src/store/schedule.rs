@@ -1,7 +1,4 @@
-use super::{
-    sql, text_value, IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn,
-    Value,
-};
+use super::{IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
 
 impl Txn<'_> {
     pub(super) fn schedule_transition(
@@ -21,35 +18,15 @@ impl Txn<'_> {
     }
 
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::schedules::WRITE_SCHEDULE,
-            vec![
-                text_value(self.identity_key),
-                text_value(&job.job_id),
-                text_value(job.kind.as_str()),
-                text_value(&job.name),
-                text_value(&job.args),
-                Value::from_i64(job.due_time),
-                text_value(job.state.as_str()),
-                job.state.lease_until().map_or(Value::Null, Value::from_i64),
-                Value::from_i64(job.created_time),
-                Value::from_i64(job.updated_time),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(|keys| keys.schedule_write(&identity, job))
     }
 
-    pub(super) fn schedule_next_bound(
-        &self,
-        statement: &str,
-        state: &str,
-    ) -> Result<Option<i64>, StorageError> {
+    pub(super) fn schedule_read(&self, job_id: &str) -> Result<Option<ScheduledJob>, StorageError> {
+        let identity = self.identity_key.read();
         self.driver
-            .run_row(
-                statement,
-                vec![text_value(self.identity_key), text_value(state)],
-                |row| row.optional_int(0),
-            )
-            .map(Option::flatten)
+            .keys(|keys| keys.schedule_read(&identity, job_id))
     }
 
     pub(super) fn schedule_remote_complete(
@@ -71,11 +48,7 @@ impl Txn<'_> {
                 }
             }
 
-            let current = self.driver.run_row(
-                sql::schedules::READ_SCHEDULE,
-                vec![text_value(self.identity_key), text_value(job_id)],
-                crate::types::ScheduledJob::decode,
-            )?;
+            let current = self.schedule_read(job_id)?;
             let Some(current) = current else {
                 return Err(StorageError::Unsatisfiable(
                     "remote schedule completion references an unknown local job".to_owned(),
@@ -83,18 +56,15 @@ impl Txn<'_> {
             };
             match &current.state {
                 ScheduledState::Pending | ScheduledState::Running { .. } => {
-                    self.driver.execute(
-                        sql::schedules::WRITE_SCHEDULE_STATE,
-                        vec![
-                            text_value(ScheduledState::Complete.as_str().to_owned()),
-                            Value::from_i64(now_ms),
-                            Value::Null,
-                            text_value(self.identity_key),
-                            text_value(job_id),
-                            text_value(current.state.as_str()),
-                        ],
-                    )?;
-                    if self.driver.changes() == 0 {
+                    if self
+                        .schedule_state(
+                            job_id,
+                            current.state.as_str(),
+                            ScheduledState::Complete,
+                            now_ms,
+                        )?
+                        .is_none()
+                    {
                         return Err(StorageError::Unsatisfiable(
                             "remote schedule state changed during completion".to_owned(),
                         ));
@@ -124,12 +94,7 @@ impl Txn<'_> {
                 self.origin_id_mapping_write(&mapping)?;
             }
             let job = self
-                .driver
-                .run_row(
-                    sql::schedules::READ_SCHEDULE,
-                    vec![text_value(self.identity_key), text_value(job_id)],
-                    crate::types::ScheduledJob::decode,
-                )?
+                .schedule_read(job_id)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
                 })?;
@@ -172,24 +137,9 @@ impl Txn<'_> {
         state: ScheduledState,
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.driver.execute(
-            sql::schedules::WRITE_SCHEDULE_STATE,
-            vec![
-                text_value(state.as_str()),
-                Value::from_i64(now_ms),
-                Value::Null,
-                text_value(self.identity_key),
-                text_value(job_id),
-                text_value(expected),
-            ],
-        )?;
-        if self.driver.changes() == 0 {
-            return Ok(None);
-        }
-        self.driver.run_row(
-            sql::schedules::READ_SCHEDULE,
-            vec![text_value(self.identity_key), text_value(job_id)],
-            crate::types::ScheduledJob::decode,
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.schedule_transition(&identity, job_id, expected, state, now_ms)
+        })
     }
 }
