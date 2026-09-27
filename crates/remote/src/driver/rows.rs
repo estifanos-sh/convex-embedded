@@ -35,6 +35,8 @@ type Merges<'a> = Pin<
 const PAGE_KEY: &str = "page:";
 /// The replay fence a page write lost to a crash holds, keyed apart from every page.
 pub const FENCE: &str = PAGE_KEY;
+/// The write that clears an orphaned entry's retained result, keyed apart from every page.
+const ORPHAN_KEY: &str = "orphan:";
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
@@ -185,9 +187,12 @@ pub struct RowsLane {
     refused: usize,
     /// Scope entries that hold no page and are to open one: none failed, orphaned or invalid.
     opening: BTreeSet<String>,
-    /// Later pages whose cursor continues no held page: reported once, and opened again once a
-    /// page a later page can open after is held.
+    /// Later pages whose cursor continues no held page, and those waiting on a pending page of
+    /// their query: opened again once a page a later page can open after is held.
     orphans: BTreeSet<String>,
+    /// Held pages still pending their first answer, by `function` and page id: a later page of
+    /// the same query waits on one rather than being orphaned.
+    pendings: BTreeSet<(String, String)>,
     /// Whether the scope was ever written, so a restored page no entry names is released.
     scoped: bool,
     /// Whether the scope took on an entry no page can serve since the turn last reported one.
@@ -257,8 +262,15 @@ impl RowsLane {
         }
         self.entries
             .insert(Self::entry(&page.scope, &page.position), page_id.to_owned());
+        if page.result.is_none() {
+            self.pendings
+                .insert((page.function.clone(), page_id.to_owned()));
+        }
         if let Some((cursor, last)) = page.end() {
-            self.opening.extend(std::mem::take(&mut self.orphans));
+            if !self.orphans.is_empty() {
+                self.opening.extend(std::mem::take(&mut self.orphans));
+                self.reopening = true;
+            }
             self.ends
                 .insert((format!("{}\0{cursor}", page.function), page_id.to_owned()));
             if let Some(last) = last {
@@ -386,6 +398,10 @@ impl RowsLane {
     fn unmark(&mut self, page_id: &str, held: &HeldPage) {
         self.entries
             .remove(&Self::entry(&held.scope, &held.position));
+        if held.result.is_none() {
+            self.pendings
+                .remove(&(held.function.clone(), page_id.to_owned()));
+        }
         if let Some((cursor, last)) = held.end() {
             self.ends
                 .remove(&(format!("{}\0{cursor}", held.function), page_id.to_owned()));
@@ -447,6 +463,16 @@ impl RowsLane {
             },
             None => Start::Orphan,
         }
+    }
+
+    /// Whether a held page of `subscription`'s query is still pending, so a page it continues may
+    /// yet be held.
+    fn awaits(&self, subscription: &RemoteSubscription) -> bool {
+        Self::marked(&self.pendings, &subscription.pull_fn).any(|page_id| {
+            self.pages
+                .get(page_id)
+                .is_some_and(|page| page.asks(&subscription.pull_fn, &subscription.pull_args))
+        })
     }
 
     /// The pages of `scope`, in position order.
@@ -626,6 +652,7 @@ impl RowsLane {
         self.entries.clear();
         self.ends.clear();
         self.lasts.clear();
+        self.pendings.clear();
         self.landed.clear();
         self.orphans.clear();
         self.stale.clear();
@@ -856,8 +883,25 @@ impl RowsLane {
                 }
                 if waiting.is_empty() || waiting.len() == asked {
                     let mut fresh = false;
-                    for key in waiting {
-                        fresh |= self.mark(&key, Mark::Orphaned, true);
+                    let mut keys = waiting.into_iter();
+                    while let Some(key) = keys.next() {
+                        if pulls
+                            .scope
+                            .get(&key)
+                            .is_some_and(|subscription| self.awaits(subscription))
+                        {
+                            self.orphans.insert(key);
+                            continue;
+                        }
+                        if self.mark(&key, Mark::Orphaned, true) {
+                            fresh = true;
+                            if let Err(error) = Self::orphan(session, pulls, &key) {
+                                self.mark(&key, Mark::Orphaned, false);
+                                self.opening.insert(key);
+                                self.opening.extend(keys);
+                                return Err(error);
+                            }
+                        }
                         self.orphans.insert(key);
                     }
                     if fresh {
@@ -875,6 +919,29 @@ impl RowsLane {
                 opening = waiting;
             }
         })
+    }
+
+    /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
+    /// alone named leave the store: no held page returns them.
+    fn orphan(session: &Session, pulls: &mut PullLane, scope: &str) -> RemoteResult<()> {
+        let Some(descriptor) = pulls.scope.get(scope) else {
+            return Ok(());
+        };
+        let page = pull::PullPage {
+            result: Some(pull::PullResult {
+                skeleton: JsonValue::Null,
+                rows: Vec::new(),
+            }),
+            ..Self::empty()
+        };
+        let key = format!("{ORPHAN_KEY}{scope}");
+        let (write, _) = PullLane::prepare_page(session, page, Vec::new(), &key, Some(descriptor))?;
+        pulls.writes.stage_last(PendingRemoteWrite {
+            pull_changes: 0,
+            subscription: key,
+            write: RemoteWrite::Result(Box::new(write)),
+        });
+        Ok(())
     }
 
     /// Opens the first page of a scope entry, after the page it continues, and stages its rows.

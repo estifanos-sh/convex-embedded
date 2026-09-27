@@ -22,6 +22,9 @@ pub struct PendingRemoteWrite {
 
 pub enum RemoteWrite {
     Held(Box<HeldWrite>),
+    /// A retained result written with no page behind it: rows it no longer names leave the store
+    /// unless a page or another retained result still names them.
+    Result(Box<storage::RemotePageWrite>),
     SubscriptionDelete { now_ms: i64 },
 }
 
@@ -273,6 +276,9 @@ impl PullLane {
                     .write(&page.subscription, &receipt.page_id)?;
                 store.remote().held().write(&page, &receipt, &record)
             }),
+            RemoteWrite::Result(page) => {
+                session.store.queue_write(move |store| store.remote().page().write(&page))
+            }
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),

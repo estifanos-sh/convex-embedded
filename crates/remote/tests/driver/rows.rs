@@ -14,6 +14,7 @@ use remote::driver::rows::RowsLane;
 use super::deployment::*;
 use super::stepped::Pace;
 use super::*;
+use crate::HEAP;
 
 /// A device holding one page of `B` rows over each of `groups` groups.
 fn holding(name: &str, groups: u8) -> Device {
@@ -433,9 +434,10 @@ enum Step {
     Settle,
     Restart,
     Rotate,
+    Cut,
 }
 
-const STEPS: [Step; 19] = [
+const STEPS: [Step; 20] = [
     Step::Hold,
     Step::Next,
     Step::Boundary,
@@ -455,7 +457,27 @@ const STEPS: [Step; 19] = [
     Step::Settle,
     Step::Restart,
     Step::Rotate,
+    Step::Cut,
 ];
+
+/// A group revoked and the epoch rotated in one breath, while a later page of the group may be
+/// held: its first page reopens refused, so the later page is orphaned.
+fn cut(device: &mut Device, tc: &hegel::TestCase, group: u8) {
+    let laters = device
+        .scope
+        .iter()
+        .filter(|entry| entry.pull_args["paginationOpts"]["cursor"].is_string())
+        .filter_map(|entry| u8::try_from(entry.pull_args["group"].as_u64()?).ok())
+        .collect::<Vec<_>>();
+    let group = if laters.is_empty() {
+        group
+    } else {
+        tc.draw(gs::sampled_from(laters))
+    };
+    let mut model = device.model();
+    model.access(group, false);
+    model.rotate();
+}
 
 /// One drawn step of the consistency law.
 fn step(device: &mut Device, tc: &hegel::TestCase) {
@@ -555,6 +577,7 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
         }
         Step::Restart if !offline => device.restart(),
         Step::Rotate => device.model().rotate(),
+        Step::Cut => cut(device, tc, group),
         _ => {}
     }
 }
@@ -642,7 +665,7 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             assert_eq!(
                 Device::row(&store, id),
                 returned.get(id).cloned(),
-                "row {id} is held by exactly the pages that return it"
+                "row {id} is stored only while a held page returns it"
             );
         }
     })
@@ -1173,6 +1196,136 @@ fn a_later_page_opens_after_the_page_its_cursor_continues_or_waits_reported() {
     assert_eq!(device.settle().pull_diagnostics, 0, "reported once");
     let pending = device.driver().read_pending().unwrap();
     assert_eq!((pending.scope, pending.refused), (0, 1));
+}
+
+/// A device holding `group 0`'s first page of one row and the later page past it, `bulk + 3`
+/// rows long, whose group is revoked and whose epoch rotates while it is offline: at the next
+/// settle its first page reopens refused, so the later page continues no held page. Returns the
+/// later entry and the rows its retained result names.
+fn orphaning(name: &str, bulk: u32) -> (Device, RemoteSubscription, Vec<String>) {
+    let mut device = Device::new(name, seeded(2, 4));
+    device.hold(0, 1);
+    let mut model = device.model();
+    for slot in 392..392 + bulk {
+        model.write(&format!("r{slot:06}"), Some(Row::new(0, "bulk")));
+    }
+    drop(model);
+    let cursor = device.continued(&subscription(0, 1)).unwrap();
+    let entry = later(0, 2 * bulk as usize + 26, &cursor);
+    device.watch(entry.clone());
+    let named = retained(&mut device, &entry);
+    assert_eq!(
+        named.len(),
+        bulk as usize + 3,
+        "the later page holds its rows"
+    );
+    let mut model = device.model();
+    model.offline = true;
+    model.access(0, false);
+    model.rotate();
+    model.online();
+    drop(model);
+    (device, entry, named)
+}
+
+/// An orphaned later page is a refused one: its retained result is cleared, it is reported once
+/// and counted refused, and its rows leave the store, since no held page returns them. Once its
+/// first page is held again it opens after it.
+#[test]
+fn an_orphaned_later_page_releases_its_rows_and_opens_once_its_page_is_held() {
+    let (mut device, entry, named) = orphaning("rows-orphan.db", 18);
+    let tick = device.settle();
+    assert!(tick.pull_diagnostics >= 1, "the orphan is reported");
+    assert_eq!(retained(&mut device, &entry), Vec::<String>::new());
+    let store = device.driver().db();
+    for id in &named {
+        assert_eq!(
+            Device::row(&store, id),
+            None,
+            "row {id} outlives every page"
+        );
+    }
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!((pending.scope, pending.refused), (0, 2));
+    assert_eq!(device.settle().pull_diagnostics, 0, "reported once");
+
+    device.model().access(0, true);
+    device.settle();
+    let past = group_rows(&device, 0)
+        .into_iter()
+        .filter(|id| id.as_str() > "r000000")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        retained(&mut device, &entry),
+        past,
+        "the later page opens again"
+    );
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!((pending.scope, pending.refused), (0, 0));
+}
+
+/// A later page named by a local cursor, written to the scope beside its first page as a device
+/// back online does, waits while that first page is still pending past its opened pieces: it is
+/// neither reported nor counted refused, and opens after the page once its last piece is held.
+#[test]
+fn a_later_page_waits_unreported_while_its_first_page_is_pending() {
+    let mut model = seeded(1, 400);
+    model.bound = 4;
+    let mut device = Device::new("rows-orphan-waits.db", model);
+    let rows = group_rows(&device, 0);
+    let first = subscription(0, 300);
+    let local = RemoteSubscription {
+        pull_fn: FUNCTION.to_owned(),
+        pull_args: serde_json::json!({ "group": 0, "paginationOpts": { "numItems": 3, "cursor": null } }),
+        result_cache_key: "result:local".to_owned(),
+        cursor: Some(RemoteCursor {
+            path: "/paginationOpts/cursor".to_owned(),
+            boundary: serde_json::json!({ "rowId": rows[299], "values": [] }),
+        }),
+    };
+    device.scope.push(first.clone());
+    device.scope.push(local.clone());
+    let tick = device.write_scope();
+    assert_eq!(
+        (tick.pull_diagnostics, tick.pull_error),
+        (0, None),
+        "a later page whose first page is pending is not refused"
+    );
+    assert_eq!(retained(&mut device, &first), rows[..300].to_vec());
+    assert_eq!(retained(&mut device, &local), rows[300..303].to_vec());
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!((pending.scope, pending.refused), (0, 0));
+}
+
+/// Store work and allocations of the settle that orphans a later page of `bulk + 3` rows and
+/// releases them.
+fn orphan_cost(bulk: u32) -> (u64, u64) {
+    let (mut device, _, named) = orphaning(&format!("rows-orphan-cost-{bulk}.db"), bulk);
+    let before = device.driver().db().work();
+    let (usage, ()) = HEAP.measure(|| {
+        device.settle();
+    });
+    let work = device.driver().db().work() - before;
+    let store = device.driver().db();
+    assert!(named.iter().all(|id| Device::row(&store, id).is_none()));
+    (work, usage.blocks)
+}
+
+/// Releasing an orphaned later page's rows costs its rows: store work and allocations grow no
+/// faster than the rows it named, at 1x and 10x.
+#[test]
+fn releasing_an_orphan_s_rows_costs_its_rows() {
+    let (work_1, blocks_1) = orphan_cost(60);
+    let (work_10, blocks_10) = orphan_cost(600);
+    println!(
+        "cost matrix: releasing an orphaned later page, 63/603 rows: work {work_1}/{work_10}, \
+         allocations {blocks_1}/{blocks_10}"
+    );
+    assert!(
+        work_10 <= work_1 * 11 && blocks_10 <= blocks_1 * 11,
+        "releasing an orphan grows faster than its rows: work {work_1}/{work_10}, allocations \
+         {blocks_1}/{blocks_10}"
+    );
 }
 
 /// Counts of a first page of `rows` rows opened at the deployment's own bound and settled.
