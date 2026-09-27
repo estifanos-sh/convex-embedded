@@ -202,6 +202,97 @@ describe("rows.changed and rows.fan", () => {
     expect(dirtied).not.toContain(second?.pageId);
   }, 60_000);
 
+  test("overlapping tilings: a window another tiling's window starts inside is found, and a replica with one tiling is dirtied only where the row lands", async () => {
+    const app = new App();
+    const ids = await app.convex.run(async (ctx) => {
+      const moved: string[] = [];
+      for (let row = 0; row < 6; row += 1) {
+        await ctx.db.insert("issues", { team: "a", title: `a${row}` });
+        moved.push(await ctx.db.insert("issues", { team: "b", title: `b${row}` }));
+      }
+      await ctx.db.insert("members", { team: "a", user: "o0" });
+      await ctx.db.insert("members", { team: "a", user: "o1" });
+      return moved;
+    });
+    const tiling = async (user: number, order: "asc" | "desc", numItems: number, pages: number) => {
+      const opened: string[] = [];
+      let cursor: string | null = null;
+      for (let index = 0; index < pages; index += 1) {
+        const after = opened.at(-1);
+        const { answered } = await app.page(`o${user}`, {
+          kind: "open",
+          replicaId: replica(user),
+          functionName: "app:issues",
+          args: { team: "a", order, paginationOpts: { numItems, cursor } },
+          ...(after === undefined ? {} : { after }),
+        });
+        const [page] = answered.pages;
+        if (page === undefined) throw new Error("no page");
+        opened.push(page.pageId);
+        cursor = page.continueCursor;
+      }
+      return opened;
+    };
+    const [, wide] = await tiling(0, "asc", 3, 2);
+    await tiling(0, "desc", 1, 3);
+    const single = await tiling(1, "asc", 1, 6);
+    const prefixes = async (pages: readonly string[]) => {
+      let count = 0;
+      for (const pageId of pages) {
+        const holders = await app.inspect<Array<{ lo: ArrayBuffer; hi: ArrayBuffer }>>("holders", {
+          pageId,
+        });
+        count += holders.filter(
+          (holder) => holder.lo.byteLength === 0 && holder.hi.byteLength > 0,
+        ).length;
+      }
+      return count;
+    };
+    // One tiling registers from the topic's beginning only where it reads from there: each
+    // page's membership read and the first window.
+    expect(await prefixes(single)).toBe(single.length + 1);
+    // b4 sorts between a4 and a5: inside the wide asc window, and inside the desc window that
+    // starts past the start of the one below it.
+    await app.write("o0", { op: "move", id: ids[4], team: "a" });
+    await app.fan();
+    const dirtied = async (user: number) =>
+      (await app.inspect<Held[]>("pages", { replicaId: replica(user) }))
+        .filter((page) => page.dirty)
+        .map((page) => page._id);
+    expect(await dirtied(0)).toContain(wide);
+    expect(await dirtied(1)).toEqual([single[5]]);
+    for (const user of [0, 1]) {
+      for (const page of await app.inspect<Held[]>("pages", { replicaId: replica(user) })) {
+        if (page.dirty) continue;
+        const { answered } = await app.page(`o${user}`, {
+          kind: "rerun",
+          replicaId: replica(user),
+          pageIds: [page._id],
+        });
+        expect(answered.pages[0]?.changes, `clean page ${page._id} of o${user}`).toEqual([]);
+        expect(answered.pages[0]?.removed).toEqual([]);
+      }
+    }
+  }, 60_000);
+
+  test("a page refused by a unique read of two rows is dirtied when either is deleted", async () => {
+    const app = new App();
+    await held(app, 1);
+    await app.write("o0", { op: "join" });
+    await app.fan();
+    const { answered } = await app.page("o0", {
+      kind: "open",
+      replicaId: replica(0),
+      functionName: "app:everything",
+      args: { team: "a" },
+    });
+    expect(answered.pages[0]?.refused).toMatch(/more than one result/);
+    await app.write("o0", { op: "leave" });
+    await app.fan();
+    const pages = await app.inspect<Held[]>("pages", { replicaId: replica(0) });
+    expect(pages.find((page) => page._id === answered.pages[0]?.pageId)?.dirty).toBe(true);
+  }, 60_000);
+
   test("revocation: a removed membership makes the page refused, keeping what it read; a later grant dirties it again", async () => {
     const app = new App();
     const [page] = await held(app, 1);

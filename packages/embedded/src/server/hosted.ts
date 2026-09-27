@@ -112,9 +112,21 @@ export class ProjectedQuery implements HostedQuery {
     return this.capture.project(this.table, await this.inner.first());
   }
 
+  /**
+   * Convex's `unique`, whose error it repeats. The rows of a `unique` that throws are recorded:
+   * they were read but never returned, and a delete of one carries no index keys to the fan, so
+   * only their row topics let it reach the page.
+   */
   async unique(): Promise<GenericDocument | null> {
     this.read();
-    return this.capture.project(this.table, await this.inner.unique());
+    const rows = await this.inner.take(2);
+    const [first, second] = rows;
+    if (first !== undefined && second !== undefined) {
+      for (const row of rows) this.capture.reads?.row(this.table, String(row._id));
+      throw new Error(`unique() query returned more than one result from table ${this.table}:
+ [${String(first._id)}, ${String(second._id)}, ...]`);
+    }
+    return this.capture.project(this.table, first ?? null);
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {

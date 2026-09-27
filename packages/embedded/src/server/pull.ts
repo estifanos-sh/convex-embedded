@@ -6,6 +6,7 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
+import { ReplicaId } from "../component/ledger";
 import { mergeCheckpointManifestValidator } from "../component/model";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -25,12 +26,18 @@ import {
   liveResultValidator,
   replicatedMergeRow,
 } from "./query";
-import { runtimeRequestValidator } from "./replay";
+import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
+  }),
+  v.object({
+    kind: v.literal("inbox"),
+    replicaId: v.string(),
+    epoch: v.number(),
+    runtime: runtimeRequestValidator,
   }),
   v.object({
     kind: v.literal("live"),
@@ -91,6 +98,7 @@ const pullReturnsValidator = v.union(
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
   }),
   liveResultValidator,
+  v.object({ pageIds: v.array(v.string()) }),
   v.object({
     checkpoint: mergeCheckpointManifestValidator,
     chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
@@ -111,7 +119,10 @@ const pullReturnsValidator = v.union(
   }),
 );
 
-/** The hosted endpoint a client replicates through: identity, live query results, and merge history. */
+/**
+ * The hosted endpoint a client replicates through: identity, live query results, merge history,
+ * and the replica's inbox of dirty pages.
+ */
 export class Pull {
   readonly query: RegisteredQuery<
     "public",
@@ -150,6 +161,21 @@ export class Pull {
       };
     }
     const runtime = currentRuntime(args.runtime);
+    if (args.kind === "inbox") {
+      if (ReplicaId.decode(args.replicaId) === undefined) {
+        throw new ConvexError({
+          code: "EMBEDDED_INVALID_REPLICA_ID",
+          message: "Replica ID must be a nonzero lowercase 32-hex value.",
+        });
+      }
+      const identity = await identityAttribute(ctx);
+      const pageIds = await ctx.runQuery(component.rows.inbox, {
+        ...(identity === null ? {} : { identity }),
+        replicaId: args.replicaId,
+        epoch: args.epoch,
+      });
+      return { pageIds };
+    }
     assertReplicated(manifest, args.functionName, "query");
     if (args.kind === "cursor") {
       const queryArgs = paginationArgs(args.args, args.path, args.cursor);

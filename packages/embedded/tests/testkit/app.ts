@@ -15,6 +15,7 @@ import componentSchema from "../../src/component/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { defineEmbedded } from "../../src/server/define";
 import { referencePath } from "../../src/server/hosted";
+import { identityAttribute } from "../../src/server/replay";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import type { Cost } from "./hosted";
 import { child, component } from "./component";
@@ -38,8 +39,12 @@ const embedded = defineEmbedded({ component: component(references["embedded"]), 
 const { replicated } = embedded;
 
 export const issues = replicated.query({
-  args: { team: v.string(), paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { team, paginationOpts }) => {
+  args: {
+    team: v.string(),
+    paginationOpts: paginationOptsValidator,
+    order: v.optional(v.union(v.literal("asc"), v.literal("desc"))),
+  },
+  handler: async (ctx, { team, paginationOpts, order }) => {
     const user = (await ctx.auth.getUserIdentity())?.subject ?? "";
     const member = await ctx.db
       .query("members")
@@ -49,6 +54,7 @@ export const issues = replicated.query({
     return await ctx.db
       .query("issues")
       .withIndex("by_team", (q) => q.eq("team", team))
+      .order(order ?? "asc")
       .paginate(paginationOpts);
   },
 });
@@ -120,7 +126,7 @@ export const write = replicated.mutation({
   },
 });
 
-export const { page } = embedded;
+export const { page, pull } = embedded;
 
 /** What a test reads of the component's page tables, which no application function exposes. */
 const inspect = {
@@ -145,9 +151,12 @@ const inspect = {
     handler: async (ctx) => await ctx.db.query("shapes").collect(),
   }),
   jobs: queryGeneric({
-    args: {},
-    handler: async (ctx) =>
-      (await ctx.db.system.query("_scheduled_functions").collect())
+    args: { recent: v.optional(v.number()) },
+    handler: async (ctx, { recent }) =>
+      (recent === undefined
+        ? await ctx.db.system.query("_scheduled_functions").collect()
+        : await ctx.db.system.query("_scheduled_functions").order("desc").take(recent)
+      )
         .filter((job) => job.state.kind === "pending" && job.name === "rows:fan")
         .map((job) => ({ id: job._id, args: job.args[0] as Record<string, unknown> })),
   }),
@@ -168,6 +177,25 @@ const inspect = {
         for (const { _id: _holder, _creationTime: _at, ...holder } of held) {
           await ctx.db.insert("holders", { ...holder, replicaId, pageId: copy } as never);
         }
+      }
+    },
+  }),
+  /** Adds `count` clean pages to a replica that hold nothing a write can reach. */
+  fill: mutationGeneric({
+    args: { identity: v.string(), replicaId: v.string(), count: v.number() },
+    handler: async (ctx, { identity, replicaId, count }) => {
+      for (let index = 0; index < count; index += 1) {
+        await ctx.db.insert("pages", {
+          identity,
+          replicaId,
+          epoch: 0,
+          query: "app:issues",
+          args: {},
+          cursor: null,
+          endCursor: null,
+          members: [],
+          dirty: false,
+        } as never);
       }
     },
   }),
@@ -251,6 +279,29 @@ export class App {
     });
   }
 
+  /** The replica's inbox as `user` reads it, with what the read cost. */
+  async inbox(user: string, replicaId = REPLICA) {
+    return await this.as(user).run(async (ctx) => {
+      const answered = (await ctx.runQuery(makeFunctionReference<"query">("app:pull"), {
+        request: { kind: "inbox", replicaId, epoch: 0, runtime },
+      })) as { pageIds: string[] };
+      return { pageIds: answered.pageIds, cost: await measured(ctx) };
+    });
+  }
+
+  /** Adds `count` clean pages to `user`'s replica that no write reaches, in bounded slices. */
+  async fill(user: string, replicaId: string, count: number) {
+    for (let start = 0; start < count; start += 1_000) {
+      await this.as(user).run(async (ctx) => {
+        await ctx.runMutation(child<"mutation">("inspect/fill"), {
+          identity: (await identityAttribute(ctx)) ?? "",
+          replicaId,
+          count: Math.min(1_000, count - start),
+        });
+      });
+    }
+  }
+
   /** One replicated write under `user`, with what its transaction read and wrote. */
   async write(user: string, args: Record<string, unknown>) {
     return await this.as(user).run(async (ctx) => {
@@ -292,6 +343,18 @@ export class App {
       await ctx.runMutation(child<"mutation">("inspect/cancel"), { id: job.id });
     });
     return cost;
+  }
+
+  /**
+   * The fan jobs among the `recent` newest scheduled entries, run until none is pending: a write's
+   * jobs without reading every entry the test has scheduled.
+   */
+  async fanRecent(recent = 4): Promise<void> {
+    for (;;) {
+      const jobs = await this.inspect<Job[]>("jobs", { recent });
+      if (jobs.length === 0) return;
+      for (const job of jobs) await this.fanJob(job);
+    }
   }
 
   /** Every fan job, including those the jobs schedule, until none is pending. */

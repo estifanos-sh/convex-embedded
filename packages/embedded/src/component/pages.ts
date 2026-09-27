@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 
+import { IndexKey } from "../server/key";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
@@ -67,6 +68,9 @@ export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Holder = PageInput["holders"][number];
 
+/** Dirty page ids one inbox read answers. */
+export const INBOX_PAGES = 64;
+
 /** A page's reads name at most its captured rows and a bounded number of ranges. */
 const MAX_HOLDERS = 1_024 + 512;
 
@@ -79,6 +83,22 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
 
   async read(scope: Scope, ids: readonly Id<"pages">[]): Promise<(Doc<"pages"> | null)[]> {
     return await Promise.all(ids.map((id) => this.#owned(scope, id)));
+  }
+
+  /**
+   * Up to `INBOX_PAGES` of the replica's dirty pages. One index range, so the subscription that
+   * reads it re-runs only when that replica's dirty set changes.
+   */
+  async inbox(scope: Scope): Promise<Id<"pages">[]> {
+    const dirty = await this.ctx.db
+      .query("pages")
+      .withIndex("by_replicaid_and_dirty", (q) =>
+        q.eq("replicaId", scope.replicaId).eq("dirty", true),
+      )
+      .take(INBOX_PAGES);
+    return dirty
+      .filter((page) => page.identity === scope.identity && page.epoch === scope.epoch)
+      .map((page) => page._id);
   }
 
   async #owned(scope: Scope, id: Id<"pages">): Promise<Doc<"pages"> | null> {
@@ -122,12 +142,15 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       }
       if (existing === null) {
         const id = await this.ctx.db.insert("pages", document);
-        for (const holder of unique(holders)) await this.#hold(scope, id, holder);
+        for (const holder of await this.#placed(scope, id, holders)) {
+          await this.#hold(scope, id, holder);
+        }
         ids.push(id);
         continue;
       }
       await this.ctx.db.replace("pages", existing._id, document);
-      const wanted = new Map(unique(holders).map((holder) => [key(holder), holder]));
+      const placed = await this.#placed(scope, existing._id, holders);
+      const wanted = new Map(placed.map((holder) => [key(holder), holder]));
       for (const held of await this.#holders(existing._id)) {
         if (!wanted.delete(key(held))) await this.ctx.db.delete("holders", held._id);
       }
@@ -135,6 +158,53 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       ids.push(existing._id);
     }
     return ids;
+  }
+
+  /**
+   * The holders a page registers. The fan finds a key's ranges by walking down from the nearest
+   * range starting below it and stops at the first that does not reach it, so it relies on one
+   * replica's ranges on a topic being disjoint, as one tiling's windows are. A range that would
+   * overlap another of the replica's (a second tiling, or two reads of the page itself) registers
+   * from the topic's beginning instead, which the fan always reads: an insert anywhere below its
+   * end then dirties it.
+   */
+  async #placed(scope: Scope, pageId: Id<"pages">, holders: readonly Holder[]): Promise<Holder[]> {
+    const own = unique(holders);
+    const placed: Holder[] = [];
+    for (const holder of own) {
+      const range = holder.lo.byteLength > 0;
+      const overlaps =
+        range &&
+        (own.some(
+          (other) =>
+            other !== holder &&
+            other.lo.byteLength > 0 &&
+            same(other.topic, holder.topic) &&
+            crosses(holder, other),
+        ) ||
+          (await this.#crossed(scope, pageId, holder)));
+      placed.push(overlaps ? { ...holder, lo: EMPTY } : holder);
+    }
+    return unique(placed);
+  }
+
+  /**
+   * Whether another page's range on the holder's topic overlaps it. The replica's ranges there
+   * are disjoint, so the one starting nearest below the holder's end decides.
+   */
+  async #crossed(scope: Scope, pageId: Id<"pages">, holder: Holder): Promise<boolean> {
+    const below = this.ctx.db
+      .query("holders")
+      .withIndex("by_topic_and_replicaid_and_lo_and_hi", (q) =>
+        q.eq("topic", holder.topic).eq("replicaId", scope.replicaId).lt("lo", holder.hi),
+      )
+      .order("desc");
+    for await (const other of below) {
+      if (other.lo.byteLength === 0) return false;
+      if (other.pageId === pageId) continue;
+      return crosses(holder, other);
+    }
+    return false;
   }
 
   /** Deletes a page and its holders; a page the replica does not hold is already closed. */
@@ -170,6 +240,20 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       if (known === null) await this.ctx.db.insert("shapes", shape);
     }
   }
+}
+
+const EMPTY = new ArrayBuffer(0);
+
+function same(left: ArrayBuffer, right: ArrayBuffer): boolean {
+  return IndexKey.compare(new Uint8Array(left), new Uint8Array(right)) === 0;
+}
+
+/** Whether the ranges `lo < key <= hi` of two holders share a key. */
+function crosses(left: Holder, right: Holder): boolean {
+  return (
+    IndexKey.compare(new Uint8Array(left.lo), new Uint8Array(right.hi)) < 0 &&
+    IndexKey.compare(new Uint8Array(right.lo), new Uint8Array(left.hi)) < 0
+  );
 }
 
 function key(holder: Holder): string {

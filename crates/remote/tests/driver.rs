@@ -70,6 +70,8 @@ mod reconnect;
 mod replay;
 #[path = "driver/result.rs"]
 mod result;
+#[path = "driver/rows.rs"]
+mod rows;
 #[path = "driver/scale.rs"]
 mod scale;
 #[path = "driver/scope.rs"]

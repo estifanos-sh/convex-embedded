@@ -23,6 +23,11 @@ seam! {
 mod dispatch;
 mod exit;
 mod history;
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(dead_code, reason = "driven by the row-sync gates until the actor's turn runs it")
+)]
+mod rows;
 pub(crate) mod session;
 mod subscription;
 mod uploads;

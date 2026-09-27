@@ -8,6 +8,11 @@ pub fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)
 }
 
+/// The row-sync endpoint a replica opens, re-runs and closes its pages through.
+pub(crate) fn page_function() -> RemoteResult<RemoteFunction> {
+    RemoteFunction::parse("embedded:page")
+}
+
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
 }

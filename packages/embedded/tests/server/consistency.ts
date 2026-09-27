@@ -11,7 +11,10 @@ const TEAMS = ["a", "b"] as const;
 const USERS = ["u0", "u1"] as const;
 const replica = (user: string) => `${user === "u0" ? 1 : 2}`.padStart(32, "0");
 
-/** One replica per user, each holding at most one tiling of each team's issues. */
+/**
+ * One replica per user, each holding up to two tilings of each team's issues in each order, so
+ * one replica's windows on a topic overlap.
+ */
 class Device {
   readonly tilings = new Map<string, string[]>();
   /** Whether each page's last answer was a refusal. */
@@ -26,8 +29,9 @@ class Device {
     return await this.app.inspect<Held[]>("pages", { replicaId: replica(this.user) });
   }
 
-  async open(team: string, numItems: number): Promise<void> {
-    const tiling = this.tilings.get(team) ?? [];
+  async open(team: string, order: "asc" | "desc", slot: number, numItems: number): Promise<void> {
+    const name = `${team}:${order}:${slot}`;
+    const tiling = this.tilings.get(name) ?? [];
     const last = tiling.at(-1);
     let cursor: string | null = null;
     if (last !== undefined) {
@@ -39,11 +43,11 @@ class Device {
       kind: "open",
       replicaId: replica(this.user),
       functionName: "app:issues",
-      args: { team, paginationOpts: { numItems, cursor } },
+      args: { team, order, paginationOpts: { numItems, cursor } },
       ...(last === undefined ? {} : { after: last }),
     });
     for (const page of answered.pages) this.#answered(page);
-    this.tilings.set(team, [...tiling, ...answered.pages.map((page) => page.pageId)]);
+    this.tilings.set(name, [...tiling, ...answered.pages.map((page) => page.pageId)]);
   }
 
   async whole(team: string): Promise<void> {
@@ -58,9 +62,9 @@ class Device {
 
   async close(pageId: string): Promise<void> {
     await this.app.page(this.user, { kind: "close", replicaId: replica(this.user), pageId });
-    for (const [team, tiling] of this.tilings) {
+    for (const [name, tiling] of this.tilings) {
       this.tilings.set(
-        team,
+        name,
         tiling.filter((id) => id !== pageId),
       );
     }
@@ -90,16 +94,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("at fan quiescence every page whose re-run would differ is dirty, over drawn writes, paged and whole opens, closes, revocations and fan orders", async () => {
+test("at fan quiescence every page whose re-run would differ is dirty, over drawn writes, overlapping paged tilings, whole opens, closes, revocations and fan orders, and once the inbox reads empty every held page is what a full re-run answers", async () => {
   await hegel.testAsync(async (tc) => {
     const app = new App();
     await app.seed(async (ctx) => {
       await ctx.db.insert("members", { team: "a", user: "u0" });
       await ctx.db.insert("members", { team: "a", user: "u1" });
       await ctx.db.insert("members", { team: "b", user: "u1" });
-      for (const team of TEAMS) {
-        for (let row = 0; row < 3; row += 1)
-          await ctx.db.insert("issues", { team, title: `${row}` });
+      // Interleaved, so a move lands between a team's rows rather than past them.
+      for (let row = 0; row < 6; row += 1) {
+        for (const team of TEAMS) await ctx.db.insert("issues", { team, title: `${row}` });
       }
     });
     const devices = USERS.map((user) => new Device(app, user));
@@ -107,7 +111,7 @@ test("at fan quiescence every page whose re-run would differ is dirty, over draw
       await app.convex.run(async (ctx) =>
         (await ctx.db.query("issues").collect()).map((issue) => issue._id),
       );
-    const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 24 }));
+    const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 32 }));
     for (let step = 0; step < steps; step += 1) {
       const device = tc.draw(gs.sampledFrom(devices));
       const team = tc.draw(gs.sampledFrom([...TEAMS]));
@@ -128,7 +132,12 @@ test("at fan quiescence every page whose re-run would differ is dirty, over draw
         ] as const),
       );
       if (op === "open") {
-        await device.open(team, tc.draw(gs.integers({ minValue: 1, maxValue: 3 })));
+        const order = tc.draw(gs.sampledFrom(["asc", "desc"] as const));
+        const slot = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
+        const pages = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+        for (let page = 0; page < pages; page += 1) {
+          await device.open(team, order, slot, tc.draw(gs.integers({ minValue: 1, maxValue: 3 })));
+        }
       } else if (op === "whole") {
         await device.whole(team);
       } else if (op === "close") {
@@ -157,17 +166,34 @@ test("at fan quiescence every page whose re-run would differ is dirty, over draw
       }
     }
     await app.fan();
+    const identical = async (device: Device, page: Held) => {
+      const refused = device.refused.get(page._id);
+      const [rerun] = await device.rerun([page._id]);
+      const differs =
+        rerun === undefined ||
+        (rerun.refused !== undefined) !== refused ||
+        (rerun.refused === undefined && (rerun.changes.length > 0 || rerun.removed.length > 0));
+      expect(differs, `clean page ${page._id} of ${device.user} re-ran differently`).toBe(false);
+    };
     for (const device of devices) {
       for (const page of await device.held()) {
         if (page.dirty) continue;
-        const refused = device.refused.get(page._id);
-        const [rerun] = await device.rerun([page._id]);
-        const differs =
-          rerun === undefined ||
-          (rerun.refused !== undefined) !== refused ||
-          (rerun.refused === undefined && (rerun.changes.length > 0 || rerun.removed.length > 0));
-        expect(differs, `clean page ${page._id} of ${device.user} re-ran differently`).toBe(false);
+        await identical(device, page);
       }
     }
-  }, settings(60));
+    // The pull lane: once the inbox reads empty, every held page is what a full re-run answers.
+    for (const device of devices) {
+      for (;;) {
+        const { pageIds } = await app.inbox(device.user, replica(device.user));
+        if (pageIds.length === 0) break;
+        for (let start = 0; start < pageIds.length; start += 6) {
+          await device.rerun(pageIds.slice(start, start + 6));
+        }
+      }
+      for (const page of await device.held()) {
+        expect(page.dirty).toBe(false);
+        await identical(device, page);
+      }
+    }
+  }, settings(300));
 }, 300_000);

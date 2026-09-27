@@ -52,6 +52,7 @@ pub mod executor;
 seam! {
 mod protocol;
 }
+pub mod page;
 pub mod pull;
 pub mod push;
 mod store;

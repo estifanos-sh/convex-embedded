@@ -238,6 +238,13 @@ impl SyncClient {
         self.max_observed_timestamp
     }
 
+    /// The state version the last applied transition ended at: every result held reflects every
+    /// commit at or before its `ts`.
+    #[must_use]
+    pub const fn version(&self) -> StateVersion {
+        self.version
+    }
+
     fn observe(&mut self, ts: Timestamp) {
         self.max_observed_timestamp =
             Some(self.max_observed_timestamp.map_or(ts, |max| max.max(ts)));

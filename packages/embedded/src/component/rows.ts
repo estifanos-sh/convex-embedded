@@ -23,6 +23,12 @@ export const read = query({
   },
 });
 
+export const inbox = query({
+  args: scopeValidator,
+  returns: v.array(v.id("pages")),
+  handler: async (ctx, scope) => await new Pages(ctx).inbox(scope),
+});
+
 export const write = mutation({
   args: {
     ...scopeValidator,
