@@ -37,7 +37,7 @@ impl Txn<'_> {
         };
         Ok(self
             .driver
-            .keys(|keys| keys.dirty_read(&identity, &row))?
+            .keys(&mut |keys| keys.dirty_read(&identity, &row))?
             .map(DirtyHead::new))
     }
 
@@ -51,7 +51,8 @@ impl Txn<'_> {
             table: table.to_owned(),
             document_id: document_id.to_owned(),
         };
-        self.driver.keys(|keys| keys.dirty_delete(&identity, &row))
+        self.driver
+            .keys(&mut |keys| keys.dirty_delete(&identity, &row))
     }
 
     pub(super) fn write_dirty_heads_for_batch(
@@ -102,7 +103,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.commit_seq_note(commit_seq);
         let identity = self.identity_key.read();
-        let base = if fresh {
+        let mut base = if fresh {
             None
         } else {
             let head = self.remote_doc_read(&row.table, &row.document_id)?;
@@ -113,8 +114,16 @@ impl Txn<'_> {
                 node_id: head.and_then(|head| head.current_node_id),
             })
         };
-        self.driver.keys(|keys| {
-            keys.dirty_write(&identity, row, op, commit_seq, now_ms, logical_clock, base)
+        self.driver.keys(&mut |keys| {
+            keys.dirty_write(
+                &identity,
+                row,
+                op,
+                commit_seq,
+                now_ms,
+                logical_clock,
+                base.take(),
+            )
         })
     }
 
@@ -122,7 +131,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let heads: Vec<DirtyHead> = self
             .driver
-            .keys(|keys| keys.dirty_list(&identity))?
+            .keys(&mut |keys| keys.dirty_list(&identity))?
             .into_iter()
             .map(DirtyHead::new)
             .collect();

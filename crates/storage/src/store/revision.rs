@@ -10,7 +10,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.rev_write(&identity, state, now_ms);
             Ok(())
         })
@@ -132,7 +132,8 @@ impl Txn<'_> {
             table: table.to_owned(),
             document_id: document_id.to_owned(),
         };
-        self.driver.keys(|keys| keys.dirty_has(&identity, &row))
+        self.driver
+            .keys(&mut |keys| keys.dirty_has(&identity, &row))
     }
 
     pub(super) fn read_pending_local_edit(
@@ -158,7 +159,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let held = self
             .driver
-            .keys(|keys| keys.projection_delete(&identity, table, document_id))?;
+            .keys(&mut |keys| keys.projection_delete(&identity, table, document_id))?;
         // A page detaches a row's server id on every write in case a document is keyed by it;
         // only a head that was there changes a subscription digest.
         if held {
@@ -180,7 +181,7 @@ impl Txn<'_> {
                 document_id: document_id.to_owned(),
             },
         };
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.rev_delete(&identity, &key);
             Ok(())
         })
@@ -188,7 +189,9 @@ impl Txn<'_> {
 
     pub(super) fn read_rev(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
         let identity = self.identity_key.read();
-        let stored = self.driver.keys(|keys| keys.rev_read(&identity, key))?;
+        let stored = self
+            .driver
+            .keys(&mut |keys| keys.rev_read(&identity, key))?;
         if let Some(state) = stored {
             return Ok(Some(state));
         }

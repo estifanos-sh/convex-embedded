@@ -13,7 +13,7 @@ impl File<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
-                .keys(|keys| keys.file_read(&identity, storage_id))
+                .keys(&mut |keys| keys.file_read(&identity, storage_id))
         })
     }
 
@@ -35,12 +35,12 @@ impl File<'_> {
                 updated_time: now,
             };
             txn.atomic(|| {
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.blob_delete(&txn.identity_key.read(), storage_id);
                     Ok(())
                 })?;
                 let identity = txn.identity_key.read();
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.file_delete(&identity, storage_id);
                     keys.upload_delete(&identity, storage_id)?;
                     Ok(())
@@ -74,7 +74,7 @@ impl File<'_> {
             };
 
             txn.atomic(|| {
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.blob_write(
                         &txn.identity_key.read(),
                         &input.metadata.storage_id,

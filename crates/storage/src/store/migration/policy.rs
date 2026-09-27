@@ -405,7 +405,7 @@ impl Txn<'_> {
 
     pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
         let deleted = self.atomic(|| {
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.origin_delete_page(generation, Some(OriginKind::CandidatePolicy as i64), 256)
             })
         })?;
@@ -453,6 +453,6 @@ impl Txn<'_> {
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
         self.driver
-            .keys(|keys| keys.origin_read(generation, identity_key, kind, record_key))
+            .keys(&mut |keys| keys.origin_read(generation, identity_key, kind, record_key))
     }
 }

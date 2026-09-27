@@ -163,7 +163,7 @@ impl Txn<'_> {
         after: &OriginCursor,
         page_size: usize,
     ) -> Result<Vec<OriginRecord>, StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.origin_page(
                 generation,
                 (&after.identity_key, after.kind, &after.record_key),
@@ -279,7 +279,7 @@ impl Txn<'_> {
         self.atomic(|| {
             if source == generation && entered {
                 self.driver
-                    .keys(|keys| keys.documents_unindex(generation, &table, &identity))?;
+                    .keys(&mut |keys| keys.documents_unindex(generation, &table, &identity))?;
             }
             let previous_identity = self.identity_key.read();
             self.identity_key.write(identity.clone());
@@ -353,7 +353,7 @@ impl Txn<'_> {
             };
             let page = self
                 .driver
-                .keys(|keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
+                .keys(&mut |keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
             if let Some((identity, rows)) = page {
                 let def = schema.tables.iter().find(|def| def.name == table);
                 let data = def.map(crate::data::Data::of).unwrap_or_default();
@@ -422,7 +422,7 @@ impl Txn<'_> {
         let value_json = serde_json::to_string(json_value(value, "value")?)
             .map_err(|error| json_decode(&error.to_string()))?;
         let id = json_str(value, "id")?;
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.local_field_write(
                 Place {
                     identity: &record.identity_key,
@@ -628,7 +628,7 @@ impl Txn<'_> {
             order: json_optional_str(value, "rangeOrder")?,
         };
         let subscription = json_str(value, "subscription")?;
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.membership_write(&record.identity_key, subscription, &member, range);
             Ok(())
         })?;
@@ -718,7 +718,9 @@ impl Txn<'_> {
         &self,
         hash: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let bytes = self.driver.keys(|keys| keys.origin_payload_read(hash))?;
+        let bytes = self
+            .driver
+            .keys(&mut |keys| keys.origin_payload_read(hash))?;
         if bytes
             .as_ref()
             .is_some_and(|bytes| Sha256::digest(bytes).as_slice() != hash)
@@ -763,7 +765,7 @@ impl Txn<'_> {
             _ => return Err(json_decode("mutation status")),
         }
         self.driver
-            .keys(|keys| keys.mutation_insert(&record.identity_key, mutation_id, &row))
+            .keys(&mut |keys| keys.mutation_insert(&record.identity_key, mutation_id, &row))
     }
 
     fn materialize_blob(
@@ -773,11 +775,11 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let storage_id = json_str(value, "storageId")?;
         let bytes_hash = decode_base64_field(value, "bytesHash")?;
-        let bytes = self
+        let mut bytes = self
             .origin_payload_read(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
-        self.driver.keys(|keys| {
-            keys.blob_write(&record.identity_key, storage_id, bytes);
+        self.driver.keys(&mut |keys| {
+            keys.blob_write(&record.identity_key, storage_id, std::mem::take(&mut bytes));
             Ok(())
         })?;
         self.file_meta_write(&FileMetadata {

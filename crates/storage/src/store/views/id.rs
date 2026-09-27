@@ -30,7 +30,8 @@ impl Id<'_> {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             let identity = txn.identity_key.read();
-            txn.driver.keys(|keys| keys.id_mappings(&identity, table))
+            txn.driver
+                .keys(&mut |keys| keys.id_mappings(&identity, table))
         })
     }
 
@@ -41,7 +42,7 @@ impl Id<'_> {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver
-                    .keys(|keys| keys.id_mapping_delete(&identity, table, local_id))?;
+                    .keys(&mut |keys| keys.id_mapping_delete(&identity, table, local_id))?;
                 txn.origin_delete(
                     OriginKind::IdMapping,
                     &origin_key(&[table.as_bytes(), local_id.as_bytes()]),

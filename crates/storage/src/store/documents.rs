@@ -254,7 +254,7 @@ pub(super) fn doc_scan_run(
 ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
     scan.limit = if filter.is_some() { usize::MAX } else { limit };
     let identity = txn.identity_key.read();
-    let mut hits = txn.driver.keys(|keys| {
+    let mut hits = txn.driver.keys(&mut |keys| {
         keys.documents(&runtime.def.name, &identity, &runtime.layout)
             .scan(&runtime.def, &scan, bodies)
     })?;
@@ -478,8 +478,8 @@ impl Txn<'_> {
         let mut sorted = local_ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        self.driver.keys(|keys| {
-            for local_id in sorted {
+        self.driver.keys(&mut |keys| {
+            for local_id in &sorted {
                 keys.local_fields(&identity, table, local_id, &mut |field, json| {
                     let value =
                         serde_json::from_str(json).map_err(|error| StorageError::Decode {
@@ -488,7 +488,7 @@ impl Txn<'_> {
                             got: error.to_string(),
                         })?;
                     fields
-                        .entry(local_id.to_owned())
+                        .entry((*local_id).to_owned())
                         .or_default()
                         .insert(field.to_owned(), value);
                     Ok(())
@@ -510,7 +510,7 @@ impl Txn<'_> {
             return Ok(versions);
         }
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.projection_clocks(
                 &identity,
                 table,
@@ -550,7 +550,7 @@ impl Txn<'_> {
         work: &mut dyn FnMut(&mut Documents<'_, '_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         self.driver
-            .keys(|keys| work(&mut keys.documents(&table.def.name, identity, &table.layout)))
+            .keys(&mut |keys| work(&mut keys.documents(&table.def.name, identity, &table.layout)))
     }
 
     pub(super) fn doc_data_read(
@@ -638,7 +638,7 @@ impl Txn<'_> {
         }
         let mut fields = serde_json::Map::new();
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.local_fields(&identity, table, id, &mut |field, json| {
                 let value = serde_json::from_str(json).map_err(|error| StorageError::Decode {
                     expected: "device field JSON",
@@ -747,7 +747,7 @@ impl Txn<'_> {
                     got: error.to_string(),
                 })?;
             let identity = self.identity_key.read();
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.local_field_write(
                     Place {
                         identity: &identity,
@@ -766,7 +766,7 @@ impl Txn<'_> {
         }
         for delete in &batch.local_field_deletes {
             let identity = self.identity_key.read();
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.local_field_delete(Place {
                     identity: &identity,
                     table: &delete.table,
@@ -980,7 +980,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let keys: Vec<crate::types::MergeManifestCursor> = self
             .driver
-            .keys(|keys| {
+            .keys(&mut |keys| {
                 keys.manifests_after(
                     &identity,
                     after.map(|cursor| {

@@ -188,12 +188,8 @@ impl EmbeddedStore {
         }
     }
 
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
     pub(super) fn layout(&self) -> Result<Layout, StorageError> {
-        self.driver.keys(|keys| keys.layout())
+        self.driver.keys(&mut |keys| keys.layout())
     }
 
     pub(super) fn creation_time_floor_key(&self) -> String {
@@ -315,7 +311,7 @@ impl Txn<'_> {
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.documents_drop_all();
                 keys.tables_drop_all();
                 Ok(())
@@ -350,14 +346,14 @@ impl Txn<'_> {
     }
 
     pub(super) fn write_bootstrap(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.bootstrap_write(key, value);
             Ok(())
         })
     }
 
     pub(super) fn bootstrap_delete(&self, key: &str) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.bootstrap_delete(key);
             Ok(())
         })
@@ -396,7 +392,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn bootstrap_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.keys(|keys| keys.bootstrap_read(key))
+        self.driver.keys(&mut |keys| keys.bootstrap_read(key))
     }
 
     pub(super) fn bootstrap_i64_read(&self, key: &str) -> Result<Option<i64>, StorageError> {
@@ -541,7 +537,7 @@ impl Txn<'_> {
         } else {
             Vec::new()
         };
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.tables_drop_except(
                 generation,
                 &[
@@ -598,7 +594,8 @@ impl Txn<'_> {
         identity_key: &str,
         key: &str,
     ) -> Result<Option<String>, StorageError> {
-        self.driver.keys(|keys| keys.meta_read(identity_key, key))
+        self.driver
+            .keys(&mut |keys| keys.meta_read(identity_key, key))
     }
 
     pub(super) fn write_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
@@ -611,7 +608,7 @@ impl Txn<'_> {
         key: &str,
         value: &str,
     ) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.meta_write(identity_key, key, value);
             Ok(())
         })
@@ -678,7 +675,7 @@ impl Txn<'_> {
     pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
         let identity = self.store().identity_key.read();
         self.driver
-            .keys(|keys| keys.mark_read(Mark::CommitSeq, &identity))?
+            .keys(&mut |keys| keys.mark_read(Mark::CommitSeq, &identity))?
             .map(|high| {
                 i64::try_from(high).map_err(|_| {
                     StorageError::IncompatibleStore(format!(
@@ -697,7 +694,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.store().identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             if keys.mark_read(Mark::CommitSeq, &identity)?.unwrap_or(0) < value {
                 keys.mark_write(Mark::CommitSeq, &identity, value);
             }
@@ -707,7 +704,7 @@ impl Txn<'_> {
 
     pub(super) fn commit_seq_high_delete(&self) -> Result<(), StorageError> {
         let identity = self.store().identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.mark_delete(Mark::CommitSeq, &identity);
             Ok(())
         })
@@ -731,7 +728,7 @@ impl Txn<'_> {
 
     pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             Ok(keys
                 .commits_seq_high(&identity)?
                 .max(keys.mutations_seq_high(&identity)?)

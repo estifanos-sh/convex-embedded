@@ -91,7 +91,7 @@ impl PageStore for StoredPages<'_, '_> {
         let page = self
             .txn
             .driver
-            .keys(|keys| keys.projection_page_read(self.place(&identity), digest))
+            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))
             .ok()
             .flatten();
         #[cfg(feature = "testkit")]
@@ -103,7 +103,7 @@ impl PageStore for StoredPages<'_, '_> {
         let identity = self.txn.identity_key.read();
         self.txn
             .driver
-            .keys(|keys| {
+            .keys(&mut |keys| {
                 keys.projection_index_locate(self.place(&identity), insert, i64::from(offset))
             })
             .ok()
@@ -144,7 +144,7 @@ impl Txn<'_> {
         text: Projected,
     ) -> Result<Option<StoredRoot>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.projection_root_read(
                 Place {
                     identity: &identity,
@@ -283,14 +283,14 @@ impl Txn<'_> {
         let released = superseded
             .and_then(|previous| root.released(&previous, &store, &named).ok())
             .unwrap_or_default();
-        self.merge_projection_release(&store, released)?;
+        self.merge_projection_release(&store, &released)?;
         self.merge_projection_index(&store, &located, full)?;
         let root = serde_json::to_string(&root).map_err(|error| {
             StorageError::Unsatisfiable(format!("projection root encoding: {error}"))
         })?;
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
-            for (digest, bytes) in pages {
+        self.driver.keys(&mut |keys| {
+            for (digest, bytes) in std::mem::take(&mut pages) {
                 keys.projection_page_write(store.place(&identity), &digest, bytes);
             }
             keys.projection_root_write(
@@ -312,12 +312,12 @@ impl Txn<'_> {
     fn merge_projection_release(
         &self,
         store: &StoredPages<'_, '_>,
-        released: Vec<[u8; 32]>,
+        released: &[[u8; 32]],
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             for digest in released {
-                keys.projection_page_delete(store.place(&identity), &digest);
+                keys.projection_page_delete(store.place(&identity), digest);
             }
             Ok(())
         })
@@ -332,7 +332,7 @@ impl Txn<'_> {
         full: bool,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             let place = store.place(&identity);
             if full {
                 keys.projection_index_clear(place);

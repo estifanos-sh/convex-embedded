@@ -52,7 +52,7 @@ impl Txn<'_> {
     ) -> Result<Option<MutationRecord>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.mutation_read(&identity, mutation_id))
+            .keys(&mut |keys| keys.mutation_read(&identity, mutation_id))
     }
 
     pub(super) fn mutation_call(
@@ -62,7 +62,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         Ok(self
             .driver
-            .keys(|keys| keys.mutation_call_read(&identity, mutation_id))?
+            .keys(&mut |keys| keys.mutation_call_read(&identity, mutation_id))?
             .map(|(name, args)| MutationCall {
                 mutation_id: mutation_id.to_owned(),
                 name,
@@ -77,7 +77,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let existing = self
             .driver
-            .keys(|keys| keys.mutation_call_read(&identity, &call.mutation_id))?;
+            .keys(&mut |keys| keys.mutation_call_read(&identity, &call.mutation_id))?;
         let Some((existing_name, existing_args)) = existing else {
             return Err(StorageError::Decode {
                 expected: "mutation call",

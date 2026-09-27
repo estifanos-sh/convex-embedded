@@ -44,7 +44,7 @@ impl Txn<'_> {
                 CommitSource::Local => "local",
             };
             let identity = self.identity_key.read();
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.commit_write(
                     &identity,
                     commit_seq,
@@ -57,7 +57,7 @@ impl Txn<'_> {
         if let Some(mutation_id) = options.mutation_id() {
             if commit_existing_mutation {
                 let identity = self.identity_key.read();
-                let committed = self.driver.keys(|keys| {
+                let committed = self.driver.keys(&mut |keys| {
                     keys.mutation_settle(
                         &identity,
                         mutation_id,
@@ -82,7 +82,7 @@ impl Txn<'_> {
                     ))
                 })?;
                 let identity = self.identity_key.read();
-                self.driver.keys(|keys| {
+                self.driver.keys(&mut |keys| {
                     keys.mutation_insert(
                         &identity,
                         mutation_id,

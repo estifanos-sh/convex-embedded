@@ -13,7 +13,7 @@ impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.id_mapping_write(&identity, mapping))
+            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
     pub(super) fn id_read(
@@ -23,6 +23,6 @@ impl Txn<'_> {
     ) -> Result<Option<IdMapping>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.id_mapping_read(&identity, table, local_id))
+            .keys(&mut |keys| keys.id_mapping_read(&identity, table, local_id))
     }
 }

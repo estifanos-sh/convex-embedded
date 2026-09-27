@@ -248,12 +248,11 @@ impl Driver {
     /// it succeeds. `work` must not reach the driver again.
     pub(crate) fn keys<T>(
         &self,
-        work: impl FnOnce(&mut Keys<'_>) -> Result<T, StorageError>,
+        work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let mut work = Some(work);
         let mut out = None;
         self.keys_run(&mut |keys| {
-            out = work.take().map(|work| work(keys)).transpose()?;
+            out = Some(work(keys)?);
             Ok(())
         })?;
         out.ok_or_else(not_run)

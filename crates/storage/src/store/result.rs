@@ -108,7 +108,8 @@ pub(super) fn result_paths_encode(
 impl Txn<'_> {
     pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| keys.result_read(&identity, key))
+        self.driver
+            .keys(&mut |keys| keys.result_read(&identity, key))
     }
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
@@ -121,7 +122,7 @@ impl Txn<'_> {
             }
         }
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.result_write(&identity, entry);
             Ok(())
         })?;
@@ -131,7 +132,7 @@ impl Txn<'_> {
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.result_delete(&identity, key);
             Ok(())
         })?;
@@ -144,7 +145,7 @@ impl Txn<'_> {
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
         let mut edges = FxHashSet::default();
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.result_paths(&identity, &mut |key, paths| {
                 if replacing_result_key != Some(key) {
                     edges.extend(result_disclosed_rows_from_paths(paths)?);

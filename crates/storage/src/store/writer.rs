@@ -193,7 +193,8 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.keys(|keys| keys.replica_read(identity_key))
+        self.driver
+            .keys(&mut |keys| keys.replica_read(identity_key))
     }
 
     pub(super) fn read_replica(&self) -> Result<Option<Vec<u8>>, StorageError> {
@@ -205,7 +206,7 @@ impl Txn<'_> {
         identity_key: &str,
         replica_id: [u8; 16],
     ) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.replica_write(identity_key, &replica_id);
             Ok(())
         })

@@ -74,7 +74,7 @@ impl Subscription<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
-                .keys(|keys| keys.membership_subscriptions(&identity))
+                .keys(&mut |keys| keys.membership_subscriptions(&identity))
         })
     }
 
@@ -120,7 +120,7 @@ impl Member<'_> {
             let identity = txn.identity_key.read();
             let members = txn
                 .driver
-                .keys(|keys| keys.memberships(&identity, subscription))?;
+                .keys(&mut |keys| keys.memberships(&identity, subscription))?;
             Ok(members)
         })
     }
@@ -136,7 +136,7 @@ impl Envelope<'_> {
 impl Txn<'_> {
     fn page_forget(&self, subscription: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.page_receipt_delete(&identity, subscription);
             keys.page_attempt_delete(&identity, subscription);
             Ok(())
@@ -150,7 +150,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let receipt = self
             .driver
-            .keys(|keys| keys.page_receipt_read(&identity, subscription))?
+            .keys(&mut |keys| keys.page_receipt_read(&identity, subscription))?
             .map(|page_id| RemotePageReceipt { page_id });
         if let Some(receipt) = &receipt {
             receipt.decode().map_err(|_| {
@@ -166,7 +166,7 @@ impl Txn<'_> {
     ) -> Result<Option<RemotePageAttempt>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.page_attempt_read(&identity, subscription))
+            .keys(&mut |keys| keys.page_attempt_read(&identity, subscription))
     }
 
     /// The oldest `num_items` queued push envelopes, each passed through `read` as stored.
@@ -180,7 +180,7 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.remote_envelopes(&identity, num_items))?
+            .keys(&mut |keys| keys.remote_envelopes(&identity, num_items))?
             .into_iter()
             .map(|envelope| read(self, &envelope))
             .collect()
@@ -276,8 +276,10 @@ impl Pending<'_> {
     pub fn read(&self) -> Result<RemotePending, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let mutations = txn.driver.keys(|keys| keys.remote_pending(&identity))?;
-            let uploads = txn.driver.keys(|keys| keys.upload_count(&identity))?;
+            let mutations = txn
+                .driver
+                .keys(&mut |keys| keys.remote_pending(&identity))?;
+            let uploads = txn.driver.keys(&mut |keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,
                 settlements: 0,
@@ -390,7 +392,7 @@ impl RemotePage<'_> {
                 let result = txn.remote_page_write(pull)?;
                 if let Some(receipt) = receipt {
                     let identity = txn.identity_key.read();
-                    txn.driver.keys(|keys| {
+                    txn.driver.keys(&mut |keys| {
                         keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id);
                         Ok(())
                     })?;
@@ -443,7 +445,7 @@ impl PageAttempt<'_> {
             let identity = txn.identity_key.read();
             let limit = usize::try_from(limit).unwrap_or(0);
             txn.driver
-                .keys(|keys| keys.page_attempts(&identity, Some(after), limit))
+                .keys(&mut |keys| keys.page_attempts(&identity, Some(after), limit))
         })
     }
 
@@ -497,7 +499,7 @@ impl PageAttempt<'_> {
                 };
                 attempt.decode()?;
                 let identity = txn.identity_key.read();
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.page_attempt_write(
                         &identity,
                         &RemotePageAttempt {
@@ -541,7 +543,7 @@ impl PageAttempt<'_> {
                 };
                 let identity = txn.identity_key.read();
                 let open_id = txn.store().open_id;
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     if resolution == RemotePageAttemptResolution::Applied {
                         keys.page_attempt_delete(&identity, subscription);
                     } else if let Some(held) = keys.page_attempt_read(&identity, subscription)? {
@@ -567,7 +569,7 @@ impl UnresolvedAttempt<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
-                .keys(|keys| keys.page_attempt_unresolved(&identity))
+                .keys(&mut |keys| keys.page_attempt_unresolved(&identity))
         })
     }
 }

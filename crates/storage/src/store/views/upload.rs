@@ -20,14 +20,14 @@ impl Upload<'_> {
     pub fn list(&self) -> Result<Vec<PendingUpload>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(|keys| keys.upload_list(&identity))
+            txn.driver.keys(&mut |keys| keys.upload_list(&identity))
         })
     }
 
     pub fn has_pending(&self) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(|keys| keys.upload_has(&identity))
+            txn.driver.keys(&mut |keys| keys.upload_has(&identity))
         })
     }
 
@@ -35,7 +35,7 @@ impl Upload<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.upload_delete(&identity, local_storage_id)?;
                     Ok(())
                 })?;
@@ -63,7 +63,7 @@ impl Upload<'_> {
                 let identity = txn.identity_key.read();
                 let completed = txn
                     .driver
-                    .keys(|keys| keys.upload_complete(&identity, local_storage_id, owner))?;
+                    .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
                 if completed {
                     let mapping = IdMapping {
                         table: "_storage".to_owned(),
@@ -106,7 +106,7 @@ impl Lease<'_> {
                     owner,
                     now_ms,
                     lease_until,
-                } => txn.upload_lease_claim(&local_storage_id, owner, now_ms, lease_until),
+                } => txn.upload_lease_claim(&local_storage_id, &owner, now_ms, lease_until),
             })
         })
     }

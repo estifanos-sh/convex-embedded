@@ -60,7 +60,7 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.effect_insert(&identity, effect))
+            .keys(&mut |keys| keys.effect_insert(&identity, effect))
     }
 
     pub(super) fn merge_effect_copy(
@@ -109,7 +109,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let effect = self
             .driver
-            .keys(|keys| keys.effect_read(Place::new(&identity, at), epoch, effect_id))?;
+            .keys(&mut |keys| keys.effect_read(Place::new(&identity, at), epoch, effect_id))?;
         if let Some(effect) = &effect {
             crate::types::MergeEffectRecord::decode(effect)?;
         }
@@ -156,7 +156,7 @@ impl Txn<'_> {
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
         let identity = self.identity_key.read();
-        let mut entries = self.driver.keys(|keys| {
+        let mut entries = self.driver.keys(&mut |keys| {
             keys.effects_page(
                 Place::new(&identity, at),
                 epoch,
@@ -319,7 +319,7 @@ impl Txn<'_> {
             &[Pending, Accepted]
         };
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.effect_settle(
                 Place::new(&identity, at),
                 epoch,

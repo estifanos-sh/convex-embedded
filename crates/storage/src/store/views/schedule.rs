@@ -18,7 +18,7 @@ impl Schedule<'_> {
     pub fn wake(&self) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let (pending, running) = txn.driver.keys(|keys| {
+            let (pending, running) = txn.driver.keys(&mut |keys| {
                 Ok((
                     keys.schedule_next(&identity, ScheduledState::PENDING)?,
                     keys.schedule_next(&identity, ScheduledState::RUNNING)?,
@@ -35,7 +35,7 @@ impl Schedule<'_> {
     pub fn list(&self) -> Result<Vec<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(|keys| keys.schedule_list(&identity))
+            txn.driver.keys(&mut |keys| keys.schedule_list(&identity))
         })
     }
 
@@ -114,7 +114,7 @@ impl Lease<'_> {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
-                let leased = txn.driver.keys(|keys| {
+                let leased = txn.driver.keys(&mut |keys| {
                     let Some(candidate) = keys
                         .schedule_leasable(&identity, now_ms)?
                         .into_iter()

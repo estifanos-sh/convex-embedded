@@ -369,7 +369,7 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
         let identity = self.identity_key.read();
-        let page = self.driver.keys(|keys| {
+        let page = self.driver.keys(&mut |keys| {
             keys.checkpoints_after(
                 &identity,
                 (&cursor.table, &cursor.row_id, &cursor.field, cursor.epoch),
@@ -387,7 +387,7 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
         let identity = self.identity_key.read();
-        let page = self.driver.keys(|keys| {
+        let page = self.driver.keys(&mut |keys| {
             keys.manifests_after(
                 &identity,
                 Some((&cursor.table, &cursor.row_id, &cursor.field)),
@@ -405,7 +405,7 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
         let identity = self.identity_key.read();
-        let page = self.driver.keys(|keys| {
+        let page = self.driver.keys(&mut |keys| {
             keys.effects_after(
                 &identity,
                 (
@@ -429,7 +429,7 @@ impl Txn<'_> {
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
         self.driver
-            .keys(|keys| keys.replicas_after(identity_key, 256))?
+            .keys(&mut |keys| keys.replicas_after(identity_key, 256))?
             .into_iter()
             .map(|(identity_key, replica_id)| {
                 Ok(CandidateReplica {
@@ -516,7 +516,7 @@ impl Txn<'_> {
     ) -> Result<Vec<LocalFieldCursor>, StorageError> {
         Ok(self
             .driver
-            .keys(|keys| {
+            .keys(&mut |keys| {
                 keys.local_fields_after(
                     (&after.identity_key, &after.table, &after.id, &after.field),
                     LOCAL_FIELD_PAGE,

@@ -12,7 +12,7 @@ impl Ledger<'_> {
                 return Ok(DeleteResult::default());
             }
             let identity = txn.identity_key.read();
-            let (commits_deleted, mutations_deleted) = txn.driver.keys(|keys| {
+            let (commits_deleted, mutations_deleted) = txn.driver.keys(&mut |keys| {
                 Ok((
                     keys.commits_delete(&identity, bound)?,
                     keys.mutations_delete(&identity, bound)?,

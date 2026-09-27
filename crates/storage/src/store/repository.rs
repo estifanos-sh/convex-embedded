@@ -69,7 +69,7 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         let updated = millis(wall_ms()?);
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.manifest_write(&identity, manifest, updated);
             Ok(())
         })?;
@@ -83,7 +83,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let manifest = self
             .driver
-            .keys(|keys| keys.manifest_read(Place::new(&identity, at)))?;
+            .keys(&mut |keys| keys.manifest_read(Place::new(&identity, at)))?;
         if let Some(manifest) = &manifest {
             crate::types::MergeFieldManifest::decode(manifest)?;
         }
@@ -107,14 +107,14 @@ impl Txn<'_> {
         let mut sorted: Vec<&String> = row_ids.iter().collect();
         sorted.sort();
         sorted.dedup();
-        self.driver.keys(|keys| {
-            for row_id in sorted {
+        self.driver.keys(&mut |keys| {
+            for row_id in &sorted {
                 for manifest in
                     keys.manifests_row(&identity, table, row_id, &|field| selected.contains(field))?
                 {
                     crate::types::MergeFieldManifest::decode(&manifest)?;
                     manifests
-                        .entry(row_id.clone())
+                        .entry((*row_id).clone())
                         .or_default()
                         .insert(manifest.field.clone(), manifest);
                 }
@@ -126,7 +126,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_manifest_delete(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.manifest_delete(Place::new(&identity, at));
             Ok(())
         })
@@ -178,7 +178,7 @@ impl Txn<'_> {
             }
         }
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.checkpoint_write(&identity, checkpoint);
             Ok(())
         })?;
@@ -198,7 +198,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let checkpoint = self
             .driver
-            .keys(|keys| keys.checkpoint_read(Place::new(&identity, at), epoch))?;
+            .keys(&mut |keys| keys.checkpoint_read(Place::new(&identity, at), epoch))?;
         if let Some(checkpoint) = &checkpoint {
             crate::types::MergeCheckpoint::decode(checkpoint)?;
         }
@@ -398,7 +398,7 @@ impl Txn<'_> {
     ) -> Result<std::collections::HashSet<String>, StorageError> {
         let mut ids = std::collections::HashSet::new();
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.effects_pending(
                 Place::new(&identity, &manifest.at()),
                 manifest.epoch,
@@ -471,7 +471,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let mut pending = false;
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.effects_pending(
                 Place::new(&identity, &manifest.at()),
                 manifest.epoch,

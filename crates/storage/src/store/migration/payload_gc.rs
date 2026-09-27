@@ -60,7 +60,7 @@ impl Txn<'_> {
         }
         while self
             .driver
-            .keys(|keys| keys.origin_unreachable_delete(512))?
+            .keys(&mut |keys| keys.origin_unreachable_delete(512))?
             > 0
         {}
         self.origin_reachable_reset(false)
@@ -68,7 +68,7 @@ impl Txn<'_> {
 
     /// Forgets every mark, leaving the one that says a sweep began when `begun` is set.
     fn origin_reachable_reset(&self, begun: bool) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.origin_reachable_clear();
             if begun {
                 keys.origin_reachable_write(&[]);
@@ -78,7 +78,7 @@ impl Txn<'_> {
     }
 
     fn origin_reachable_mark(&self, hashes: &[Vec<u8>]) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             for hash in hashes {
                 keys.origin_reachable_write(hash);
             }
@@ -123,7 +123,9 @@ impl Txn<'_> {
             }
         }
         let state = self.bootstrap_read(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY)?;
-        let has_sentinel = self.driver.keys(|keys| keys.origin_reachable_has(&[]))?;
+        let has_sentinel = self
+            .driver
+            .keys(&mut |keys| keys.origin_reachable_has(&[]))?;
         if cleanup_generation.is_none() {
             self.atomic(|| {
                 self.origin_reachable_reset(true)?;
@@ -224,12 +226,14 @@ impl Txn<'_> {
         cursor: &Cursor,
     ) -> Result<Vec<Reference>, StorageError> {
         self.driver
-            .keys(|keys| keys.origin_references(&cursor.0, cursor.1 != 0, 512))
+            .keys(&mut |keys| keys.origin_references(&cursor.0, cursor.1 != 0, 512))
     }
 
     fn origin_payload_cleanup_delete_step(&self) -> Result<MigrationStep, StorageError> {
-        let deleted =
-            self.atomic(|| self.driver.keys(|keys| keys.origin_unreachable_delete(512)))?;
+        let deleted = self.atomic(|| {
+            self.driver
+                .keys(&mut |keys| keys.origin_unreachable_delete(512))
+        })?;
         if deleted > 0 {
             return Ok(MigrationStep {
                 done: false,

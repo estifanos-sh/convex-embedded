@@ -1017,9 +1017,13 @@ impl Txn<'_> {
             let (after, _) = self.merge_repository_hydrate(manifest)?;
             self.merge_change_baseline_forget(at);
             let identity = self.identity_key.read();
-            let image = after.checkpoint_bytes();
-            self.driver.keys(|keys| {
-                keys.change_after_image_write(Place::new(&identity, at), version, image)
+            let mut image = after.checkpoint_bytes();
+            self.driver.keys(&mut |keys| {
+                keys.change_after_image_write(
+                    Place::new(&identity, at),
+                    version,
+                    std::mem::take(&mut image),
+                )
             })?;
             after
         };
@@ -1093,7 +1097,7 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.change_insert(Place::new(&identity, at), &record))?;
+            .keys(&mut |keys| keys.change_insert(Place::new(&identity, at), &record))?;
         // Trimming scans the retained window; a keystroke's version is small, so the window is
         // let run for a stride and cut back at once. A large version cuts it back immediately.
         if change.version % CHANGE_TRIM_STRIDE != 0 && change.encoded_item_bytes < CHANGE_TRIM_BYTES
@@ -1134,7 +1138,7 @@ impl Txn<'_> {
     fn merge_change_baseline_scan(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.change_baseline_has(Place::new(&identity, at)))
+            .keys(&mut |keys| keys.change_baseline_has(Place::new(&identity, at)))
     }
 
     pub(super) fn merge_change_versions_read(
@@ -1145,7 +1149,7 @@ impl Txn<'_> {
     ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.changes_read(Place::new(&identity, at), from_version, limit))?
+            .keys(&mut |keys| keys.changes_read(Place::new(&identity, at), from_version, limit))?
             .into_iter()
             .map(|change| {
                 Ok(StoredMergeChangeVersion {
@@ -1175,7 +1179,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let retained = self
             .driver
-            .keys(|keys| {
+            .keys(&mut |keys| {
                 keys.changes_retained(
                     Place::new(&identity, at),
                     count_floor,
@@ -1196,7 +1200,7 @@ impl Txn<'_> {
         }
         let floor = retained_floor(newest_version, &retained);
         self.merge_change_baseline_forget(at);
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.changes_delete_before(Place::new(&identity, at), floor);
             Ok(())
         })

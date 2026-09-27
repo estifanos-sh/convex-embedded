@@ -375,7 +375,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         self.read(|txn| {
             txn.driver
-                .keys(|keys| keys.projection_roots_rewrite(rewrite))
+                .keys(&mut |keys| keys.projection_roots_rewrite(rewrite))
         })
     }
 
@@ -386,31 +386,23 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         self.read(|txn| {
             txn.driver
-                .keys(|keys| keys.projection_pages_rewrite(rewrite))
+                .keys(&mut |keys| keys.projection_pages_rewrite(rewrite))
         })
     }
 
     /// How many projection pages the store holds.
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
     pub fn projection_pages_count(&self) -> Result<usize, StorageError> {
-        self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_count()))
+        self.read(|txn| txn.driver.keys(&mut |keys| keys.projection_pages_count()))
     }
 
     /// Every entry the store's engine holds, in key order, each labelled with the keyspace or
     /// table it belongs to, so a test can digest what a sequence of writes left.
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
     pub fn entries(&self) -> Result<Vec<crate::keyspace::table::Entry>, StorageError> {
-        self.read(|txn| txn.driver.keys(|keys| keys.entries()))
+        self.read(|txn| txn.driver.keys(&mut |keys| keys.entries()))
     }
 
     /// How many origin records of `kind` the store holds, in every generation.
     pub fn origin_count(&self, kind: i64) -> Result<usize, StorageError> {
-        self.read(|txn| txn.driver.keys(|keys| keys.origin_count(kind)))
+        self.read(|txn| txn.driver.keys(&mut |keys| keys.origin_count(kind)))
     }
 }

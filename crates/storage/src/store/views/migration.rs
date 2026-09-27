@@ -280,7 +280,7 @@ impl DeletePhase<'_> {
             }
             let deleted = txn.atomic(|| {
                 txn.driver
-                    .keys(|keys| keys.origin_delete_page(generation, None, 512))
+                    .keys(&mut |keys| keys.origin_delete_page(generation, None, 512))
             })?;
             if deleted > 0 {
                 return Ok(MigrationStep {
@@ -289,7 +289,7 @@ impl DeletePhase<'_> {
                 });
             }
             txn.atomic(|| {
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.documents_drop_generation(generation);
                     keys.tables_drop(generation);
                     Ok(())
@@ -319,7 +319,7 @@ impl DeletePhase<'_> {
                 ] {
                     txn.bootstrap_delete(key)?;
                 }
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.origin_reachable_clear();
                     Ok(())
                 })
@@ -433,7 +433,7 @@ impl Policy<'_> {
                 if !collect_complete {
                     return Ok(false);
                 }
-                let complete = !txn.driver.keys(|keys| {
+                let complete = !txn.driver.keys(&mut |keys| {
                     keys.origin_kind_has(generation, OriginKind::CandidatePolicy as i64)
                 })?;
                 txn.write_bootstrap(

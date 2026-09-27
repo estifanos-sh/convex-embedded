@@ -98,7 +98,7 @@ impl Identity<'_> {
                     )]
                     txn.documents(&table, |documents| documents.clear())?;
                 }
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key);
                     keys.origin_identity_clear(&identity_key)
                 })?;

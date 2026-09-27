@@ -759,15 +759,19 @@ impl Txn<'_> {
                 .ok_or_else(|| json_decode("revision checkpoint snapshot"))?;
             let field = json_map_str(snapshot, "field", "revision checkpoint field")?;
             let hash = json_map_str(snapshot, "hash", "revision checkpoint hash")?;
-            let bytes = json_bytes(snapshot.get("bytes"), "revision checkpoint bytes")?;
+            let mut bytes = json_bytes(snapshot.get("bytes"), "revision checkpoint bytes")?;
             if hex(&Sha256::digest(&bytes)) != hash {
                 return Err(StorageError::Unsatisfiable(
                     "revision checkpoint hash does not match its bytes".to_owned(),
                 ));
             }
             let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
-            self.driver.keys(|keys| {
-                keys.blob_write(&self.identity_key.read(), &blob_key, bytes);
+            self.driver.keys(&mut |keys| {
+                keys.blob_write(
+                    &self.identity_key.read(),
+                    &blob_key,
+                    std::mem::take(&mut bytes),
+                );
                 Ok(())
             })?;
             snapshot.remove("bytes");
@@ -834,7 +838,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let bytes = self
             .driver
-            .keys(|keys| keys.blob_read(&identity, blob_key))?
+            .keys(&mut |keys| keys.blob_read(&identity, blob_key))?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("queued revision checkpoint blob is absent".to_owned())
             })?;
@@ -867,7 +871,7 @@ impl Txn<'_> {
                 projections,
             } => {
                 let identity = self.identity_key.read();
-                self.driver.keys(|keys| {
+                self.driver.keys(&mut |keys| {
                     keys.mutation_settle(
                         &identity,
                         &settlement.mutation_id,
@@ -946,7 +950,7 @@ impl Txn<'_> {
                 });
             if confirmed_own_delete {
                 let identity = self.identity_key.read();
-                self.driver.keys(|keys| {
+                self.driver.keys(&mut |keys| {
                     keys.local_fields_delete(&identity, &projection.table, &mapping.local_id);
                     Ok(())
                 })?;
@@ -1009,7 +1013,7 @@ impl Txn<'_> {
         }
         self.watermark_delete(&push_watermark)?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.blob_delete(&self.identity_key.read(), &blob_key);
                 Ok(())
             })?;
@@ -1368,7 +1372,7 @@ impl Txn<'_> {
         self.remote_subscription_state_digest_move(subscription, &entered, &exited)?;
         for member in &exited {
             let identity = self.identity_key.read();
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.membership_delete(&identity, subscription, member);
                 Ok(())
             })?;
@@ -1382,7 +1386,7 @@ impl Txn<'_> {
             )?;
         }
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             for member in &entered {
                 keys.membership_write(&identity, subscription, member, Range::default());
             }
@@ -1442,7 +1446,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let members = self
             .driver
-            .keys(|keys| keys.memberships(&identity, subscription))?
+            .keys(&mut |keys| keys.memberships(&identity, subscription))?
             .into_iter()
             .collect::<FxHashSet<_>>();
         let members = Arc::new(members);
@@ -1477,7 +1481,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         Ok(!self
             .driver
-            .keys(|keys| {
+            .keys(&mut |keys| {
                 keys.membership_row_subscriptions(
                     &identity,
                     &member.table,
@@ -1509,7 +1513,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let members = self
             .driver
-            .keys(|keys| keys.memberships(&identity, subscription))?;
+            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
         let digest = self.remote_members_projection_digest(
             members,
             &format!("remote subscription {subscription}"),
@@ -1625,7 +1629,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for member in members {
             let identity = self.identity_key.read();
-            let heads = self.driver.keys(|keys| {
+            let heads = self.driver.keys(&mut |keys| {
                 keys.projections_by_server(&identity, table, &member.server_document_id)
             })?;
             for projection in &heads {
@@ -1832,7 +1836,7 @@ impl Txn<'_> {
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
         for blob in &pull.blobs {
-            self.driver.keys(|keys| {
+            self.driver.keys(&mut |keys| {
                 keys.blob_write(&self.identity_key.read(), &blob.key, blob.bytes.clone());
                 Ok(())
             })?;
@@ -2099,7 +2103,7 @@ impl Txn<'_> {
         previous: Option<&RowHead>,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let subscriptions = self.driver.keys(|keys| {
+        let subscriptions = self.driver.keys(&mut |keys| {
             keys.membership_row_subscriptions(
                 &identity,
                 &state.table,
@@ -2108,7 +2112,7 @@ impl Txn<'_> {
             )
         })?;
         self.driver
-            .keys(|keys| keys.projection_write(&identity, state))?;
+            .keys(&mut |keys| keys.projection_write(&identity, state))?;
         if previous.is_none() && !subscriptions.is_empty()
             || previous.is_some_and(|head| head.server_document_id != state.server_document_id)
         {
@@ -2141,7 +2145,7 @@ impl Txn<'_> {
     ) -> Result<Option<RowHead>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.projection_read(&identity, table, local_document_id))
+            .keys(&mut |keys| keys.projection_read(&identity, table, local_document_id))
     }
 
     pub(super) fn remote_doc_has(
@@ -2160,7 +2164,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         Ok(self
             .driver
-            .keys(|keys| keys.projections_by_server(&identity, table, server_document_id))?
+            .keys(&mut |keys| keys.projections_by_server(&identity, table, server_document_id))?
             .into_iter()
             .next())
     }
@@ -2198,7 +2202,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         Ok(self
             .driver
-            .keys(|keys| keys.id_mapping_by_convex(&identity, table, server_document_id))?
+            .keys(&mut |keys| keys.id_mapping_by_convex(&identity, table, server_document_id))?
             .filter(|mapping| {
                 crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                     && mapping.local_id != server_document_id
@@ -2249,7 +2253,7 @@ impl Txn<'_> {
             self.rekey_local_fields(table, stale_document_id, &local_id)?;
             let identity = self.identity_key.read();
             self.driver
-                .keys(|keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
+                .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
         }
         let mapping = match mapped_local_id.as_deref() {
             Some(mapped) if mapped == local_id && mapped_is_deleted => IdMappingContent::Deleted {
@@ -2282,7 +2286,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.local_fields_rekey(&identity, table, from_id, to_id)?;
             keys.local_fields_delete(&identity, table, from_id);
             Ok(())
@@ -2297,7 +2301,9 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         Ok(self
             .driver
-            .keys(|keys| keys.id_mappings_deleted_by_convex(&identity, table, server_document_id))?
+            .keys(&mut |keys| {
+                keys.id_mappings_deleted_by_convex(&identity, table, server_document_id)
+            })?
             .into_iter()
             .find(|mapping| {
                 crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
@@ -2350,7 +2356,7 @@ impl Txn<'_> {
             updated_time,
         };
         self.driver
-            .keys(|keys| keys.remote_write(identity, watermark, &row))
+            .keys(&mut |keys| keys.remote_write(identity, watermark, &row))
     }
 
     #[inline(never)]
@@ -2360,12 +2366,12 @@ impl Txn<'_> {
     ) -> Result<Option<Watermark>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.remote_read(&identity, watermark))
+            .keys(&mut |keys| keys.remote_read(&identity, watermark))
     }
 
     pub(super) fn watermark_delete(&self, watermark: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.remote_delete(&identity, watermark))
+            .keys(&mut |keys| keys.remote_delete(&identity, watermark))
     }
 }

@@ -16,7 +16,7 @@ impl Mutation<'_> {
             {
                 return txn.atomic(|| {
                     let identity = txn.identity_key.read();
-                    txn.driver.keys(|keys| {
+                    txn.driver.keys(&mut |keys| {
                         keys.mutation_insert(
                             &identity,
                             mutation_id,
@@ -36,7 +36,7 @@ impl Mutation<'_> {
             txn.store().clear_absent_mutation(mutation_id);
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                txn.driver.keys(|keys| {
+                txn.driver.keys(&mut |keys| {
                     keys.mutation_settle(
                         &identity,
                         mutation_id,

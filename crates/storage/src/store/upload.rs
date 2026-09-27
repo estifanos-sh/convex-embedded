@@ -4,7 +4,7 @@ impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.upload_create(&identity, upload))
+            .keys(&mut |keys| keys.upload_create(&identity, upload))
     }
 
     pub(super) fn upload_lease_claim_next(
@@ -14,7 +14,7 @@ impl Txn<'_> {
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
-        let candidate = self.driver.keys(|keys| {
+        let candidate = self.driver.keys(&mut |keys| {
             keys.upload_first(&identity, &|upload| match &upload.lease {
                 UploadLease::Pending => true,
                 UploadLease::Claimed { lease_until, .. } => *lease_until <= now_ms,
@@ -28,7 +28,7 @@ impl Txn<'_> {
             updated_time: now_ms,
             ..candidate
         };
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.upload_write(&identity, &updated)?;
             Ok(())
         })?;
@@ -43,7 +43,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
-        let current = self.driver.keys(|keys| {
+        let current = self.driver.keys(&mut |keys| {
             let Some(upload) = keys.upload_read(&identity, local_storage_id)? else {
                 return Ok(None);
             };
@@ -67,21 +67,23 @@ impl Txn<'_> {
     pub(super) fn upload_lease_claim(
         &self,
         local_storage_id: &str,
-        owner: String,
+        owner: &str,
         now_ms: i64,
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
-        let updated = self.driver.keys(|keys| {
+        let updated = self.driver.keys(&mut |keys| {
             let Some(upload) = keys.upload_read(&identity, local_storage_id)? else {
                 return Ok(None);
             };
-            if !matches!(&upload.lease, UploadLease::Claimed { owner: held, .. } if *held == owner)
-            {
+            if !matches!(&upload.lease, UploadLease::Claimed { owner: held, .. } if held == owner) {
                 return Ok(None);
             }
             let updated = PendingUpload {
-                lease: UploadLease::Claimed { owner, lease_until },
+                lease: UploadLease::Claimed {
+                    owner: owner.to_owned(),
+                    lease_until,
+                },
                 updated_time: now_ms,
                 ..upload
             };

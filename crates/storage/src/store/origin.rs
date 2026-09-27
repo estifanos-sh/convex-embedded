@@ -62,7 +62,7 @@ impl Txn<'_> {
         generation: i64,
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.origin_write(generation, record);
             Ok(())
         })
@@ -74,7 +74,7 @@ impl Txn<'_> {
         record_key: &[u8],
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.origin_delete(keys.generation, &identity, kind as i64, record_key);
             Ok(())
         })
@@ -153,7 +153,7 @@ impl Txn<'_> {
                 payload_hash,
             });
         }
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             for record in &records {
                 keys.origin_write(generation, record);
             }
@@ -361,7 +361,7 @@ impl Txn<'_> {
 
     pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
         let hash = Sha256::digest(bytes).to_vec();
-        self.driver.keys(|keys| {
+        self.driver.keys(&mut |keys| {
             keys.origin_payload_write(&hash, bytes);
             Ok(())
         })?;

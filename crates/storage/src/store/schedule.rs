@@ -19,13 +19,14 @@ impl Txn<'_> {
 
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| keys.schedule_write(&identity, job))
+        self.driver
+            .keys(&mut |keys| keys.schedule_write(&identity, job))
     }
 
     pub(super) fn schedule_read(&self, job_id: &str) -> Result<Option<ScheduledJob>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.schedule_read(&identity, job_id))
+            .keys(&mut |keys| keys.schedule_read(&identity, job_id))
     }
 
     pub(super) fn schedule_remote_complete(
@@ -136,6 +137,6 @@ impl Txn<'_> {
     ) -> Result<Option<ScheduledJob>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(|keys| keys.schedule_transition(&identity, job_id, expected, state, now_ms))
+            .keys(&mut |keys| keys.schedule_transition(&identity, job_id, expected, state, now_ms))
     }
 }

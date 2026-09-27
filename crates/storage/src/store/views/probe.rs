@@ -9,7 +9,7 @@ impl Probe<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             let mut heads = Vec::new();
-            for head in txn.driver.keys(|keys| keys.dirty_list(&identity))? {
+            for head in txn.driver.keys(&mut |keys| keys.dirty_list(&identity))? {
                 let head = DirtyHead::new(head);
                 heads.push(DirtyHeadDebug {
                     row: head.row,
