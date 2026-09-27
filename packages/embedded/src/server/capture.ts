@@ -322,31 +322,21 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * Each row this mutation wrote plain state to, with the key elements its table's indexes read
-   * of it now, for the fan. A row inserted and deleted here was never visible and is left out.
+   * Each row this mutation wrote, with the key elements its table's indexes read of it now, for
+   * the fan. A row only a merge group reached keeps its keys, so it names none and dirties the
+   * pages that hold it by id: their re-run carries its new manifest. A row inserted and deleted
+   * here was never visible and is left out.
    */
   async changed(): Promise<ChangedRow[]> {
     const rows: ChangedRow[] = [];
     for (const touched of this.touched.values()) {
-      if (!touched.plain) continue;
       const current = await this.known(touched.table, touched.id);
       if (current === null && touched.inserted) continue;
-      const fields = new Set(
-        [...(this.installation.indexes.get(touched.table)?.values() ?? [])].flatMap((declared) =>
-          IndexKey.fields(declared),
-        ),
+      rows.push(
+        touched.plain
+          ? changedRow(this.installation, touched.table, touched.id, current)
+          : { table: touched.table, id: touched.id, keys: [] },
       );
-      rows.push({
-        table: touched.table,
-        id: touched.id,
-        keys:
-          current === null
-            ? []
-            : [...fields].map((field) => ({
-                field,
-                key: IndexKey.encode([fieldValue(current, field)]).slice().buffer,
-              })),
-      });
     }
     return rows;
   }
@@ -536,6 +526,32 @@ export class Capture implements HostedWriter {
     const before = await this.known(table, id);
     this.touched.set(key, { table, id, inserted: false, before, plain });
   }
+}
+
+/**
+ * A row as the fan takes it: the key element each of its table's indexes reads of the row now,
+ * or none once it is deleted.
+ */
+export function changedRow(
+  { indexes }: Embedded,
+  table: string,
+  id: string,
+  current: GenericDocument | null,
+): ChangedRow {
+  const fields = new Set(
+    [...(indexes.get(table)?.values() ?? [])].flatMap((declared) => IndexKey.fields(declared)),
+  );
+  return {
+    table,
+    id,
+    keys:
+      current === null
+        ? []
+        : [...fields].map((field) => ({
+            field,
+            key: IndexKey.encode([fieldValue(current, field)]).slice().buffer,
+          })),
+  };
 }
 
 /** One row's replicated state as the wire carries it: its projected fields, or its absence. */

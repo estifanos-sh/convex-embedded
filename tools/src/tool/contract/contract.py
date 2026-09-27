@@ -139,6 +139,7 @@ class Contract:
                 f"pub const WIRE_BLOB_CHUNK_BYTES: usize = {checkpoint['chunkBytes']:_};\n"
                 f"pub const WIRE_CHECKPOINT_MAX_BYTES: usize = {checkpoint['maxBytes']:_};\n"
                 f"pub const WIRE_REPLAY_WINDOW_MS: i64 = {window:_};\n"
+                f"pub const WIRE_ENDPOINT_PAGE: &str = {json.dumps(endpoints['page'])};\n"
                 f"pub const WIRE_ENDPOINT_PULL: &str = {json.dumps(endpoints['pull'])};\n"
                 f"pub const WIRE_ENDPOINT_PUSH: &str = {json.dumps(endpoints['push'])};\n"
                 f"pub const WIRE_ENDPOINT_UPLOAD: &str = {json.dumps(endpoints['upload'])};\n"

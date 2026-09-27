@@ -8,6 +8,7 @@
 export const WIRE_DECLARATION = {
   surface: {
     endpoints: {
+      page: "embedded:page",
       pull: "embedded:pull",
       push: "embedded:push",
       upload: "embedded:upload",
@@ -94,9 +95,11 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
+      pageArgs: "sha256:f7b3e8a6968632b8010db67e7e942a2a1f8de592df636d14331fed181fe3c7d0",
       pullArgs: "sha256:80db09865a2f42631a2131e8d84b6b37ec4cb9df95dfbb7db47338f4dc52a1f4",
       pushArgs: "sha256:e340662acf18c5d30939e25009c1700d99b2c67a7ec491fbef078dca139d0370",
       uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
+      pageReturns: "sha256:dfe6ac8b144d7762efe80afcacd16d861c4c07dace8632a91220f06b34e3af1d",
       pullReturns: "sha256:353f27f963e591ee31af9bdcdd5c6938936bfaf0df0192e4f42622245a2aee99",
       pushReturns: "sha256:9da847e7b6d6b7591602390cd50e4966684de9f27030e14f6f8f4bb3d4f46b89",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",

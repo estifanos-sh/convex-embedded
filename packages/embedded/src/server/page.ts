@@ -383,8 +383,10 @@ export class Page {
   }
 
   /**
-   * The page's rows as the replica receives them: every member named, and full documents and
-   * merge manifests only for the rows whose hash differs from what the page held.
+   * The page's rows as the replica receives them: every member named, full documents only for
+   * the rows whose hash differs from what the page held, and every collaborative row's merge
+   * manifest. A member's hash leaves its merge fields out, and a merge group moves only the
+   * manifest, so a page re-run by one sends it whether or not the row's plain fields changed.
    */
   private async answer(
     ctx: Ctx,
@@ -396,7 +398,9 @@ export class Page {
     removed: Array<{ table: string; rowId: string }>,
   ): Promise<PageResult> {
     const changed = run.rows.filter(
-      (row, index) => prior.get(memberKey(row.table, row.rowId))?.hash !== members[index]?.hash,
+      (row, index) =>
+        row.mergeFields.length > 0 ||
+        prior.get(memberKey(row.table, row.rowId))?.hash !== members[index]?.hash,
     );
     const live = await completeQueryRows(
       ctx,

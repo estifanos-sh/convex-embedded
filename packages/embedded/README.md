@@ -43,7 +43,7 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { pull, push, upload } = embedded;
+export const { page, pull, push, upload } = embedded;
 export const { remote, replicated } = embedded;
 ```
 

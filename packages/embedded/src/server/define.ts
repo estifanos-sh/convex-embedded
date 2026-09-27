@@ -15,6 +15,7 @@ import type {
   ReplicatedDataModel,
   ServerDataModel,
 } from "../schema/define";
+import { changedRow } from "./capture";
 import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
@@ -186,6 +187,11 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
           if (revision.deleted) throw new Error("A deleted revision is not restorable here.");
           await ctx.db.replace(args.id, revision.value);
+          // A remote mutation's writes reach no fan of their own; the restore moved the row and
+          // its fields, so the pages that hold it are dirtied here.
+          await ctx.runMutation(this.component.rows.changed, {
+            rows: [changedRow(this, table, args.id, { ...revision.value, _id: args.id })],
+          });
           return revision;
         },
       }),

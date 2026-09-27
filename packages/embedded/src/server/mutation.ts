@@ -320,6 +320,7 @@ function hostedIntentCtx(
       action: change.action,
       intent: change.intent,
     });
+    if (authored.applied) await capture.writeMerge({ table, rowId: id });
     return { id: authored.groupId, applied: authored.applied };
   };
   return {

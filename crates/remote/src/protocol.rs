@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD};
+use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD};
 
 use crate::{config::RemoteFunction, sync::Value, ConvexArgs, RemoteResult};
 
@@ -10,7 +10,7 @@ pub fn pull_function() -> RemoteResult<RemoteFunction> {
 
 /// The row-sync endpoint a replica opens, re-runs and closes its pages through.
 pub(crate) fn page_function() -> RemoteResult<RemoteFunction> {
-    RemoteFunction::parse("embedded:page")
+    RemoteFunction::parse(WIRE_ENDPOINT_PAGE)
 }
 
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {

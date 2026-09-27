@@ -3115,9 +3115,11 @@ describe("server surface", () => {
     // a field-name approximation. Changing any nested type, optionality, literal, union member,
     // or return shape therefore changes the descriptor and its computed wire contract hash.
     expect({
+      pageArgs: digest(fn.args(embedded.page)),
       pullArgs: digest(fn.args(embedded.pull)),
       pushArgs: digest(fn.args(embedded.push)),
       uploadArgs: digest(fn.args(embedded.upload)),
+      pageReturns: digest(fn.returns(embedded.page)),
       pullReturns: digest(fn.returns(embedded.pull)),
       pushReturns: digest(fn.returns(embedded.push)),
       uploadReturns: digest(fn.returns(embedded.upload)),

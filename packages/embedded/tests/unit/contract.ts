@@ -161,6 +161,14 @@ describe("the declared wire surface", () => {
     expect(WIRE_REPLAY_WINDOW_MS).toBe(replay.windowMs);
   });
 
+  test("is served by the demo backend, one export per endpoint", async () => {
+    const backend: object = await import("../../../../demos/app/convex/embedded");
+    const missing = Object.values(WIRE_DECLARATION.surface.endpoints)
+      .map((endpoint) => endpoint.split(":")[1] ?? endpoint)
+      .filter((name) => Reflect.get(backend, name) === undefined);
+    expect(missing).toEqual([]);
+  });
+
   /**
    * The pins declare the transport shape: a validator change fails here until the declaration's pin is
    * edited, and that edit rotates the wire contract. The identity is a literal inside the
@@ -188,9 +196,11 @@ describe("the declared wire surface", () => {
       return digest(text);
     };
     expect({
+      pageArgs: exported(embedded.page, "exportArgs"),
       pullArgs: exported(embedded.pull, "exportArgs"),
       pushArgs: exported(embedded.push, "exportArgs"),
       uploadArgs: exported(embedded.upload, "exportArgs"),
+      pageReturns: exported(embedded.page, "exportReturns"),
       pullReturns: exported(embedded.pull, "exportReturns"),
       pushReturns: exported(embedded.push, "exportReturns"),
       uploadReturns: exported(embedded.upload, "exportReturns"),
