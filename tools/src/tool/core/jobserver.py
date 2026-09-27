@@ -12,6 +12,9 @@ A FIFO keeps its bytes only while some descriptor holds it open, so one detached
 no build. Tokens a killed process held are lost from the FIFO; whenever no build runs (no process
 holds `users.lock`, which every build and its descendants inherit), the owner drains the FIFO and
 refills it to exactly `tokens`.
+
+Each build that holds a token names itself in a `builds/<pid>-<n>.lock` its descendants inherit, so
+a wait for tokens can say which builds hold them.
 """
 
 import contextlib
@@ -20,12 +23,14 @@ import os
 from pathlib import Path
 import select
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING
 
-from tool.core.error import FailureError
+from tool.core.error import FailureError, RefusalError
 from tool.core.lock import Lock
 from tool.core.output import Output
+from tool.core.quiet import Quiet
 from tool.core.shell import Shell
 
 if TYPE_CHECKING:
@@ -34,6 +39,8 @@ if TYPE_CHECKING:
 
 IDLE = 600.0
 TOKEN = b"+"
+# Long enough for the owner, which looks once a second, to refill tokens killed builds took.
+REFILL = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +62,35 @@ class Jobserver:
     @property
     def fifo(self) -> Path:
         return self.directory / "jobserver.fifo"
+
+    @property
+    def builds(self) -> str:
+        """Name each build holding tokens right now, or an empty string when none does."""
+        named: list[str] = []
+        for path in sorted((self.directory / "builds").glob("*.lock")):
+            fields = Lock.holder(path)
+            if fields is None:
+                path.unlink(missing_ok=True)
+                continue
+            lane, command = fields.get("lane", "?"), fields.get("command", "?")
+            named.append(f"{lane} `{command}` (pid {fields.get('pid', '?')})")
+        return "; ".join(named)
+
+    def claim(self, shell: Shell, what: str) -> Lock:
+        """Name this build as a token holder until the returned lock and its inheritors close."""
+        builds = self.directory / "builds"
+        builds.mkdir(exist_ok=True)
+        claim = Lock.open(builds / f"{os.getpid()}-{threading.get_ident()}-{time.time_ns()}.lock")
+        claim.write(
+            {
+                "pid": os.getpid(),
+                "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
+                "command": shell.env.get("CONVEX_EMBEDDED_BUDGET_COMMAND")
+                or " ".join(sys.argv[1:])
+                or what,
+            },
+        )
+        return claim
 
     @property
     def owner(self) -> Owner | None:
@@ -148,16 +184,8 @@ class Jobserver:
                         )
                         announced = True
                     select.select([pipe], [], [], 1.0)
-            try:
-                yield shell.holding(users.descriptor).with_env(
-                    {
-                        "MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}",
-                        "CARGO_MAKEFLAGS": None,
-                        "CARGO_BUILD_JOBS": None,
-                    },
-                )
-            finally:
-                os.write(pipe, TOKEN)
+            with self._built(shell.holding(users.descriptor), pipe, what) as built:
+                yield built
         finally:
             if pipe is not None:
                 os.close(pipe)
@@ -165,36 +193,109 @@ class Jobserver:
                 users.close()
 
     @contextlib.contextmanager
-    def drain(self, shell: Shell, what: str, *, patience: float) -> Iterator[Shell]:
-        """Hold every token, so no build on the machine runs a job beyond its implicit one.
+    def _built(self, shell: Shell, pipe: int, what: str) -> Iterator[Shell]:
+        """Yield the build's shell while it holds the token it took from `pipe`, then return it."""
+        claim = self.claim(shell, what)
+        try:
+            yield shell.holding(claim.descriptor).with_env(
+                {
+                    "MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}",
+                    "CARGO_MAKEFLAGS": None,
+                    "CARGO_BUILD_JOBS": None,
+                },
+            )
+        finally:
+            os.write(pipe, TOKEN)
+            claim.path.unlink(missing_ok=True)
+            claim.close()
 
-        Tokens that running builds hold come back as their jobs end; a token a killed build took
-        comes back only when no build runs, which holding the pool prevents, so after `patience`
-        seconds the drain goes on with what it holds.
+    @contextlib.contextmanager
+    def drain(
+        self,
+        shell: Shell,
+        what: str,
+        *,
+        patience: float,
+        record: Path | None = None,
+    ) -> Iterator[Shell]:
+        """Hold every token, so no build on the machine runs a job, or refuse.
+
+        Tokens running builds hold come back as their jobs end, and the wait names those builds. A
+        token a killed build took comes back only when no build runs, so while no live build holds
+        one, the drain hands back what it holds and steps aside for the owner to refill. A drain
+        that has not every token after `patience` seconds refuses rather than measure beside a
+        build. With `record`, it writes how quiet the machine was (`Quiet`) as it ends.
         """
-        users = Lock.open(self.directory / "users.lock", shared=True)
         pipe: int | None = None
+        users: Lock | None = None
         held = 0
         try:
             self._start()
             pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
-            deadline = time.monotonic() + patience
-            while held < self.tokens:
-                with contextlib.suppress(BlockingIOError):
-                    held += len(os.read(pipe, self.tokens - held))
-                remaining = deadline - time.monotonic()
-                if held == self.tokens or remaining <= 0:
-                    break
-                select.select([pipe], [], [], min(remaining, 1.0))
-            if held < self.tokens:
-                shell.say(f"budget: {what} holds {held} of {self.tokens} jobserver tokens")
-            yield shell.with_env({"MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}"})
+            held, users = self._collect(shell, what, pipe, patience)
+            start = Quiet.seen(shell)
+            try:
+                yield shell.with_env({"MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}"})
+            finally:
+                if record is not None:
+                    with contextlib.suppress(BlockingIOError):
+                        held += len(os.read(pipe, self.tokens))
+                    others = tuple(dict.fromkeys((*start, *Quiet.seen(shell))))
+                    record.write_text(Quiet(self.tokens, self.tokens, held, others).encode())
         finally:
             if pipe is not None:
                 if held:
                     os.write(pipe, TOKEN * held)
                 os.close(pipe)
-            users.close()
+            if users is not None:
+                users.close()
+
+    def _collect(self, shell: Shell, what: str, pipe: int, patience: float) -> tuple[int, Lock]:
+        """Take every token from `pipe`, holding `users.lock` shared; return what it holds.
+
+        A process killed meanwhile loses what it took, which the owner refills once no build runs.
+        """
+        deadline = time.monotonic() + patience
+        held = 0
+        announced = False
+        with contextlib.ExitStack() as waits:
+            while True:
+                users = Lock.open(self.directory / "users.lock", shared=True)
+                while True:
+                    with contextlib.suppress(BlockingIOError):
+                        held += len(os.read(pipe, self.tokens - held))
+                    if held == self.tokens:
+                        return held, users
+                    builds = self.builds
+                    if not announced:
+                        announced = True
+                        waits.enter_context(
+                            shell.waiting(
+                                f"budget: {what} waits for {self.tokens - held} of {self.tokens} "
+                                f"jobserver tokens, held by {builds or 'no running build'}",
+                            ),
+                        )
+                    if time.monotonic() >= deadline or not builds:
+                        break
+                    select.select([pipe], [], [], 1.0)
+                os.write(pipe, TOKEN * held)
+                users.close()
+                if time.monotonic() >= deadline:
+                    raise self._refusal(what, held, patience, builds)
+                # No live build holds the missing tokens: a killed one took them, and the owner
+                # refills the pool only while no process holds `users.lock`.
+                held = 0
+                time.sleep(REFILL)
+
+    def _refusal(self, what: str, held: int, patience: float, builds: str) -> RefusalError:
+        return RefusalError(
+            action=f"start {what}",
+            reason=(
+                f"{self.tokens - held} of {self.tokens} jobserver tokens are still held after "
+                f"{patience:.0f} s by {builds or 'no running build (a killed build took them)'}"
+            ),
+            fix="let those builds finish, or stop them, and run it again",
+        )
 
 
 if __name__ == "__main__":

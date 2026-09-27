@@ -30,8 +30,9 @@ if TYPE_CHECKING:
 LEASE = "CONVEX_EMBEDDED_BUDGET_LEASE"
 COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
 POLL = 0.25
-# How long an exclusive hold waits for tokens builds still hold before it goes on without them.
-PATIENCE = 120.0
+# How long an exclusive hold waits for tokens builds still hold before it refuses to measure: a
+# release build or a mutant's rebuild ends well within it.
+PATIENCE = 1200.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,18 +209,21 @@ class Budget:
         what: str = "this measurement",
         *,
         patience: float = PATIENCE,
+        record: Path | None = None,
     ) -> Iterator[Shell]:
         """Hold every slot and every jobserver token, so nothing else the budget runs competes.
 
         A wall-clock measurement takes it after its builds: other lanes' tests, mutants and build
-        jobs wait instead of skewing what it measures.
+        jobs wait instead of skewing what it measures. It never yields on a partial drain: it
+        refuses once `patience` passes with a token still held. With `record`, it writes how quiet
+        the machine was.
         """
         if Lease.decode(shell.env) is not None:
             yield shell
             return
         with (
             self.acquire(shell, what, slots=self.slots) as leased,
-            self.jobserver.drain(leased, what, patience=patience) as quiet,
+            self.jobserver.drain(leased, what, patience=patience, record=record) as quiet,
         ):
             yield quiet
 

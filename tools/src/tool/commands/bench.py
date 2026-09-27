@@ -11,6 +11,7 @@ from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.outcome import Outcome
+from tool.core.quiet import Quiet
 from tool.size.report import Sizes
 from tool.suite.linear import Linear
 from tool.suite.vitest import Vitest
@@ -265,12 +266,21 @@ class Bench(Command):
             EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
         )
         names = browsers.split(",")
-        self.measure(flags, names, traced=trace is not None)
+        record = prefix.with_name(f"{prefix.name}.quiet.json")
+        record.unlink(missing_ok=True)
+        self.measure(flags, names, traced=trace is not None, record=record)
+        quiet = Quiet.decode(record.read_text()) if record.exists() else None
         for browser in names:
-            report = Linear.open(prefix.with_name(f"{prefix.name}.{browser}.json"))
+            path = prefix.with_name(f"{prefix.name}.{browser}.json")
+            report = Linear.open(path)
             if report is not None:
+                if quiet is not None:
+                    path.write_text(
+                        dumps({**loads(path.read_text()), "quiet": loads(quiet.encode())}),
+                    )
                 self.output.table(report.table())
                 self.output.result()
+        self.hush(quiet)
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
@@ -280,7 +290,28 @@ class Bench(Command):
         """Return the environment a suite reads its options from: the ones given."""
         return {name: value for name, value in values.items() if value is not None}
 
-    def measure(self, flags: dict[str, str], browsers: list[str], *, traced: bool) -> None:
+    def hush(self, quiet: Quiet | None) -> None:
+        """Say whether the machine was quiet while the bench measured."""
+        if quiet is None:
+            self.output.warning("the bench ran inside a budget lease; its quiet is not recorded")
+        elif quiet.quiet:
+            self.output.result(
+                f"quiet: every one of {quiet.tokens} jobserver tokens held throughout",
+            )
+        else:
+            self.output.warning(
+                f"not quiet: {quiet.start} then {quiet.end} of {quiet.tokens} jobserver tokens "
+                f"held; outside the budget: {'; '.join(quiet.others) or 'nothing seen'}",
+            )
+
+    def measure(
+        self,
+        flags: dict[str, str],
+        browsers: list[str],
+        *,
+        traced: bool,
+        record: Path | None = None,
+    ) -> None:
         """Run the Linear-shaped storage bench in each browser over the packed WASM artifact.
 
         A traced run builds the artifact with function names, so its profile can name them. The
@@ -303,7 +334,11 @@ class Bench(Command):
         if "lsm-engine" in flags.get("EMBEDDED_LINEAR_SUBJECTS", self.LINEAR_SUBJECTS):
             build.lsm()
         outcome = Outcome()
-        with Budget.open(self.shell.env).exclusive(self.shell, "the Linear bench") as quiet:
+        with Budget.open(self.shell.env).exclusive(
+            self.shell,
+            "the Linear bench",
+            record=record,
+        ) as quiet:
             vitest = Vitest(workspace, quiet)
             for browser in browsers:
                 lane = f"linear-{browser}"

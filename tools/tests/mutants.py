@@ -1,10 +1,9 @@
-from dataclasses import dataclass, field
-import json
 import os
 import re
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING
 
 import pytest
+from recorder import NAME, SLOW, Recorder
 from repo import Repo
 
 from tool.commands.mutants import Mutants
@@ -19,65 +18,9 @@ from tool.core.workspace import Workspace
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from tool.core.meter import Meter
-    from tool.core.shell import Arg, Env
-
 # Two crates judge a survivor again: merge and storage.
 CRATES = 2
-NAME = "crates/merge/src/a.rs:1: replace a with b"
-SLOW = "crates/merge/src/a.rs:2: replace b with loop {}"
-
-
-@dataclass(frozen=True, slots=True)
-class Recorder(Shell):
-    """A shell that runs nothing: cargo-mutants answers each pass with the next scripted status.
-
-    Each pass writes the next scripted verdicts to `mutants.out`, or else `NAME` as missed on a
-    status of 2 and as timed out on 3.
-    """
-
-    statuses: list[int] = field(default_factory=list)
-    verdicts: list[dict[str, list[str]]] = field(default_factory=list)
-    calls: list[tuple[list[str], dict[str, str]]] = field(default_factory=list)
-    held: list[int] = field(default_factory=list)
-    listed: int = 2
-
-    @override
-    def read(
-        self,
-        *args: Arg,
-        cwd: Path | None = None,
-        env: Env | None = None,
-        check: bool = True,
-    ) -> str:
-        return json.dumps([{"name": str(each)} for each in range(self.listed)])
-
-    @override
-    def run(
-        self,
-        *args: Arg,
-        cwd: Path | None = None,
-        env: Env | None = None,
-        check: bool = True,
-        tty: bool = False,
-        meter: Meter | None = None,
-    ) -> int:
-        merged = self.merge(self.env, env or {})
-        self.held.append(len(Budget.open(merged).holders()))
-        self.calls.append(([str(arg) for arg in args], merged))
-        status = self.statuses.pop(0)
-        default = {Mutants.SURVIVED: {"missed": [NAME]}, Mutants.TIMED_OUT: {"timeout": [NAME]}}
-        verdicts = self.verdicts.pop(0) if self.verdicts else default.get(status, {})
-        out = self.cwd / "target/mutants.out"
-        out.mkdir(parents=True, exist_ok=True)
-        for verdict in Mutants.VERDICTS:
-            (out / f"{verdict}.txt").write_text(
-                "".join(f"{name}\n" for name in verdicts.get(verdict, [])),
-            )
-        return status
-
-    @override
-    def say(self, message: str) -> None: ...
+SCOPE = ["-f", "crates/merge/src/a.rs"]
 
 
 @pytest.fixture
@@ -104,16 +47,25 @@ def _score(
 
 
 def _judge(shell: Recorder, jobs: int | None = None, extra: list[str] | None = None) -> Recorder:
-    Mutants(Workspace(shell.cwd), shell, Output()).score(
-        ["-f", "crates/merge/src/a.rs"],
-        extra or [],
-        jobs,
-    )
+    mutants = Mutants(Workspace(shell.cwd), shell, Output())
+    mutants.settle(mutants.score(SCOPE, extra or [], jobs))
     return shell
 
 
-def _examined(args: list[str]) -> list[str]:
-    return [args[at + 1] for at, arg in enumerate(args) if arg == "--re"]
+def _missed(shell: Recorder) -> Recorder:
+    """Score what the last run in `shell`'s checkout missed, as `tool mutants --missed` does."""
+    mutants = Mutants(Workspace(shell.cwd), shell, Output())
+    mutants.settle(mutants.score(SCOPE, [], missed=mutants.survivors()))
+    return shell
+
+
+def _ran(tmp_path: Path, missed: list[str]) -> None:
+    """Leave `mutants.out` as a finished run that missed `missed`."""
+    out = tmp_path / "target/mutants.out"
+    out.mkdir(parents=True)
+    (out / "missed.txt").write_text("".join(f"{name}\n" for name in missed))
+    (out / "caught.txt").write_text("crates/merge/src/a.rs:3:5: replace c with d\n")
+    (out / "outcomes.json").write_text("{}")
 
 
 def _profiles(shell: Recorder) -> list[str]:
@@ -153,7 +105,7 @@ def test_the_cost_and_bench_binaries_judge_only_what_every_other_pass_missed(
     assert "--re" not in first
     assert "--test-package" not in first
     for later in (storage, cost):
-        assert _examined(later) == [f"^{re.escape(NAME)}$"]
+        assert Recorder.examined(later) == [f"^{re.escape(NAME)}$"]
         assert later.count("--test-package") == CRATES
 
 
@@ -172,7 +124,7 @@ def test_a_timeout_beside_a_missed_mutant_still_carries_the_missed_one_on(
         ),
     )
     assert _profiles(shell) == ["mutants", "mutants"]
-    assert _examined(shell.calls[1][0]) == [f"^{re.escape(NAME)}$"]
+    assert Recorder.examined(shell.calls[1][0]) == [f"^{re.escape(NAME)}$"]
     assert f"timeout  {SLOW}" in capsys.readouterr().out
 
 
@@ -221,7 +173,7 @@ def test_later_passes_judge_exactly_the_survivors_despite_a_callers_filters(
     assert (
         first[first.index("--exclude-re") - len(examine) : first.index("--exclude-re")] == examine
     )
-    assert _examined(later) == [f"^{re.escape(NAME)}$"]
+    assert Recorder.examined(later) == [f"^{re.escape(NAME)}$"]
     assert not any(arg.startswith(("--re=", "-F")) for arg in later)
     assert later[later.index("--exclude-re") + 1] == "replace visit"
 
@@ -263,3 +215,44 @@ def test_a_lane_on_work_that_landed_as_a_copy_scores_only_its_own_commits(tmp_pa
     mutants = Mutants(Workspace(lane), Shell(lane, repo.env), Output())
 
     assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+
+
+def test_missed_scores_only_the_last_runs_missed_mutants_through_every_pass(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    _ran(tmp_path, [NAME])
+    shell = _missed(Recorder(tmp_path, env, statuses=[2, 0], listed=6))
+    first, storage = (args for args, _ in shell.calls)
+    assert Recorder.examined(first) == [f"^{re.escape(NAME)}$"]
+    assert "--in-place" in first
+    assert Recorder.examined(storage) == [f"^{re.escape(NAME)}$"]
+    assert storage.count("--test-package") == CRATES
+
+
+def test_missed_without_an_earlier_run_scores_the_whole_scope(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    shell = _missed(Recorder(tmp_path, env, statuses=[0]))
+    assert Recorder.examined(shell.calls[0][0]) == []
+    assert any("No earlier mutants run" in said for said in shell.said)
+
+
+def test_missed_scores_the_whole_scope_once_a_missed_mutant_left_it(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    gone = "crates/merge/src/a.rs:9:5: replace gone with nothing"
+    _ran(tmp_path, [NAME, gone])
+    shell = _missed(Recorder(tmp_path, env, statuses=[0]))
+    assert Recorder.examined(shell.calls[0][0]) == []
+    assert any(gone in said for said in shell.said)
+
+
+def test_missed_after_a_run_that_missed_none_scores_nothing(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    _ran(tmp_path, [])
+    assert _missed(Recorder(tmp_path, env)).calls == []

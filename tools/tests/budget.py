@@ -10,7 +10,9 @@ from contender import Contender
 import pytest
 
 from tool.core.budget import Budget, Lease
+from tool.core.error import RefusalError
 from tool.core.lock import Lock
+from tool.core.quiet import Quiet
 from tool.core.shell import Shell
 
 if TYPE_CHECKING:
@@ -221,16 +223,48 @@ def test_an_exclusive_hold_waits_for_a_running_build_token(
     assert entered.is_set()
 
 
-def test_an_exclusive_hold_goes_on_without_a_token_a_killed_build_took(
+def test_an_exclusive_hold_refuses_while_a_build_keeps_a_token_past_its_patience(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    build = Contender(env, "compile", tmp_path / "build.jsonl").held()
+    log = tmp_path / "log.txt"
+    log.write_text("")
+    entered: list[bool] = []
+    with (
+        pytest.raises(RefusalError, match=f"pid {build.pid}"),
+        Budget.open(env).exclusive(Shell(tmp_path, env, log), "bench", patience=0.5),
+    ):
+        entered.append(True)
+    assert entered == []
+    said = log.read_text()
+    assert "bench waits for 1 of 2 jobserver tokens" in said
+    assert f"pid {build.pid}" in said
+    build.release()
+    assert len(Budget.open(env).holders()) == 0
+
+
+def test_an_exclusive_hold_takes_back_every_token_a_killed_build_took(
     env: dict[str, str],
     tmp_path: Path,
 ) -> None:
     Contender(env, "compile", tmp_path / "killed.jsonl").held().kill()
-    log = tmp_path / "log.txt"
-    log.write_text("")
+    record = tmp_path / "quiet.json"
+    with Budget.open(env).exclusive(Shell(tmp_path, env), "bench", record=record):
+        pass
+    quiet = Quiet.decode(record.read_text())
+    assert quiet is not None
+    assert (quiet.start, quiet.end) == (TOKENS, TOKENS)
 
-    def bench() -> None:
-        with Budget.open(env).exclusive(Shell(tmp_path, env, log), "bench", patience=0.5):
-            pass
 
-    Contender.joined(Contender.thread(bench))
+def test_an_exclusive_hold_records_how_quiet_the_machine_was(
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    record = tmp_path / "quiet.json"
+    with Budget.open(env).exclusive(Shell(tmp_path, env), "bench", record=record):
+        pass
+    quiet = Quiet.decode(record.read_text())
+    assert quiet is not None
+    assert (quiet.tokens, quiet.start, quiet.end) == (TOKENS, TOKENS, TOKENS)
+    assert all(str(os.getpid()) not in other for other in quiet.others)

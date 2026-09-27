@@ -1,3 +1,5 @@
+from dataclasses import replace
+import hashlib
 from itertools import filterfalse
 import json
 from pathlib import Path
@@ -20,6 +22,7 @@ from tool.core.fingerprint import Fingerprint
 from tool.core.meter import Meter
 from tool.core.outcome import Outcome
 from tool.core.report import Report
+from tool.core.scoring import Scoring
 from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
@@ -103,6 +106,14 @@ class Validate(Command):
     }
     # What a whole-tree step never reads: Rust tests, benches and fuzz targets reach no artifact.
     UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/(fuzz/|[^/]+/(tests|benches)/)")
+    # What decides which mutants a change has and how its tests judge them, but for the tests.
+    MUTATED: ClassVar[tuple[str, ...]] = (
+        "crates/",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain",
+        ".config/",
+    )
     # Whole-tree steps that read those too: the ast-grep rules and the test layout check.
     WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
@@ -250,6 +261,11 @@ class Validate(Command):
 
     def key(self, step: str) -> str | None:
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""
+        if step == "mutants":
+            mutants = Mutants(self.workspace, self.shell, self.output)
+            patch = Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
+            rust = Fingerprint.open(self.shell, self.workspace.root).of(*self.RUST)
+            return f"{rust}:{hashlib.sha256(patch.encode()).hexdigest()}"
         if step not in self.INPUTS:
             return None
         fingerprint = Fingerprint.open(self.shell, self.workspace.root)
@@ -291,9 +307,49 @@ class Validate(Command):
         bodies: dict[str, Body] = {
             **self.full(),
             "affected": lambda shell: Validate(workspace, shell, self.output).affected(),
-            "mutants": lambda shell: Mutants(workspace, shell, self.output).diff(),
+            "mutants": lambda shell: Validate(workspace, shell, self.output).mutants(),
         }
         return {step: bodies[step] for step in self.CHANGED}
+
+    def mutants(self) -> None:
+        """Score the change's mutants, or only those the last run missed if only tests changed.
+
+        The step's cache records what each run scored, what it missed, and the non-test sources and
+        diff it ran against; while those are unchanged, a new test can only kill a missed mutant.
+        """
+        mutants = Mutants(self.workspace, self.shell, self.output)
+        patch = mutants.change().read_text()
+        source = self.untested(patch)
+        record = self.workspace.scratch / "validate/cache/mutants.scoring.json"
+        try:
+            last = Scoring.decode(record.read_text())
+        except OSError:
+            last = None
+        again = last.missed if last is not None and last.source == source else ()
+        if again:
+            self.shell.say(
+                f"Only tests changed since {len(again)} mutants survived; re-scoring them.",
+            )
+        scoring = mutants.diff(missed=again or None)
+        if scoring is not None:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            diff = hashlib.sha256(patch.encode()).hexdigest()
+            record.write_text(replace(scoring, source=source, diff=diff).encode())
+        mutants.settle(scoring)
+
+    def untested(self, patch: str) -> str:
+        """Fingerprint the non-test Rust sources and the part of the change's diff under them."""
+        sources = Fingerprint.open(self.shell, self.workspace.root).of(
+            *self.MUTATED,
+            without=self.UNREAD,
+        )
+        digest = hashlib.sha256(sources.encode())
+        for section in re.split(r"(?m)^(?=diff --git )", patch):
+            path = section.removeprefix("diff --git a/").split(" ", 1)[0]
+            ours = section.startswith("diff --git ") and path.startswith(self.MUTATED)
+            if ours and not self.UNREAD.match(path):
+                digest.update(section.encode())
+        return digest.hexdigest()
 
     def project(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).project(name)

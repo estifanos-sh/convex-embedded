@@ -9,6 +9,7 @@ from tool.commands.stack import Stack
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
 from tool.core.error import FailureError
+from tool.core.scoring import Scoring
 from tool.core.table import Table
 from tool.core.tree import Tree
 
@@ -24,6 +25,7 @@ class Mutants(Command):
     examples = (
         ("tool mutants", "the working-copy change"),
         ("tool mutants --file crates/merge/src/state.rs", "one whole file"),
+        ("tool mutants --missed", "what the last run missed"),
         ("tool mutants --jobs 6 -- --shard 1/4", "`--` hands the rest on"),
     )
     # Each pass's name in the result, in `PASSES` order.
@@ -64,12 +66,21 @@ class Mutants(Command):
             int | None,
             typer.Option(help="Budget slots to hold.", show_default="half the slots", min=1),
         ] = None,
+        missed: Annotated[
+            bool,
+            typer.Option(
+                "--missed",
+                help="Re-score only the mutants the last run in this checkout missed.",
+            ),
+        ] = False,
     ) -> None:
         extra = list(self.extra)
+        again = self.survivors() if missed else None
         if file:
-            self.score([arg for each in file for arg in ("-f", str(each))], extra, jobs)
+            scope = [arg for each in file for arg in ("-f", str(each))]
+            self.settle(self.score(scope, extra, jobs, missed=again))
         else:
-            self.diff(extra, jobs)
+            self.settle(self.diff(extra, jobs, missed=again))
 
     def change(self) -> Path:
         """Write this checkout's change to `target/change.diff`.
@@ -154,27 +165,61 @@ class Mutants(Command):
             )
         )
 
-    def diff(self, extra: list[str] | None = None, jobs: int | None = None) -> None:
+    def diff(
+        self,
+        extra: list[str] | None = None,
+        jobs: int | None = None,
+        *,
+        missed: tuple[str, ...] | None = None,
+    ) -> Scoring | None:
         patch = self.change()
         if not re.search(r"^diff --git a/crates/\S+\.rs ", patch.read_text(), re.MULTILINE):
             self.shell.say("No Rust source changed in the working-copy change.")
-            return
-        self.score(["--in-diff", str(patch)], extra or [], jobs)
+            return None
+        return self.score(["--in-diff", str(patch)], extra or [], jobs, missed=missed)
 
-    def score(self, scope: list[str], extra: list[str], jobs: int | None = None) -> None:
+    def survivors(self) -> tuple[str, ...] | None:
+        """Return the mutants the last run in this checkout missed, or `None` if none ran."""
+        if not (self.workspace.root / "target/mutants.out/outcomes.json").exists():
+            self.shell.say("No earlier mutants run in this checkout; scoring the whole change.")
+            return None
+        return tuple(self.verdicts()["missed"])
+
+    def score(
+        self,
+        scope: list[str],
+        extra: list[str],
+        jobs: int | None = None,
+        *,
+        missed: tuple[str, ...] | None = None,
+    ) -> Scoring | None:
         """Score `scope`, assuming its tests are green: `tool verify` runs them first.
 
         It holds `jobs` of the budget's slots, half by default, so other lanes keep testing; the
         jobserver bounds its builds. A small change is scored in place, a larger one across tree
         copies, so the test phase does not starve the builds; in place it holds the checkout's
-        tree alone, and across copies it shares it, as their copying reads it.
+        tree alone, and across copies it shares it, as their copying reads it. With `missed`, it
+        scores only those mutants, or the whole scope once one of them is no longer in it.
         """
         # With nothing to mutate in a diff, cargo-mutants prints no JSON at all rather than `[]`.
         listed = self.shell.read("cargo", "mutants", "--list", "--json", *scope).strip()
-        count = len(json.loads(listed)) if listed else 0
-        if count == 0:
+        names = tuple(str(each["name"]) for each in json.loads(listed)) if listed else ()
+        if not names:
             self.shell.say("No mutants in scope.")
-            return
+            return None
+        if missed is not None and not missed:
+            self.shell.say("The last mutants run missed none; nothing to re-score.")
+            return Scoring((), ())
+        gone = [name for name in missed or () if name not in names]
+        if gone:
+            self.shell.say(
+                f"{len(gone)} of the last run's missed mutants are no longer in scope, such as "
+                f"{gone[0]}; scoring the whole change.",
+            )
+        elif missed:
+            names = missed
+            extra = [*self.examined(missed), *self.unexamined(extra)]
+        count = len(names)
         budget = Budget.open(self.shell.env)
         slots = jobs or max(1, budget.slots // 2)
         lease = Lease.decode(self.shell.env)
@@ -191,9 +236,25 @@ class Mutants(Command):
             budget.acquire(held, "mutants", slots=slots) as leased,
             budget.jobserver.acquire(leased, "mutants") as built,
         ):
-            Mutants(self.workspace, built, self.output).judge(scope, extra, count, copies)
+            missed = Mutants(self.workspace, built, self.output).judge(scope, extra, count, copies)
+        return Scoring(names, missed)
 
-    def judge(self, scope: list[str], extra: list[str], count: int, copies: int) -> None:
+    def settle(self, scoring: Scoring | None) -> None:
+        """Fail a run that left a mutant every pass missed."""
+        if scoring is not None and scoring.missed:
+            raise FailureError(
+                what="cargo mutants",
+                code=self.SURVIVED,
+                detail="see target/mutants.out/missed.txt",
+            )
+
+    def judge(
+        self,
+        scope: list[str],
+        extra: list[str],
+        count: int,
+        copies: int,
+    ) -> tuple[str, ...]:
         shell = self.shell
         # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only workspace crates,
         # so dependencies still come from the cache and a mutant rebuilds in seconds. Every copy's
@@ -247,26 +308,22 @@ class Mutants(Command):
             judged.append((judge, verdicts))
             if not verdicts["missed"]:
                 break
-            # One mutant a line; its name has spaces.
-            chosen = [
-                *(arg for name in verdicts["missed"] for arg in ("--re", f"^{re.escape(name)}$")),
-                *narrowed,
-            ]
+            chosen = [*self.examined(verdicts["missed"]), *narrowed]
         self.output.table(self.table(judged))
         # A mutant that runs the suite past the timeout cannot be told from one that loops
         # forever, which the tests detect; it counts as caught and is listed, so a slow test can
         # be found.
         for name in (name for _, verdicts in judged for name in verdicts["timeout"]):
             self.output.result(f"  timeout  {name}")
-        missed = judged[-1][1]["missed"]
+        missed = tuple(judged[-1][1]["missed"])
         for name in missed:
             self.output.result(f"  missed  {name}")
-        if missed:
-            raise FailureError(
-                what="cargo mutants",
-                code=self.SURVIVED,
-                detail="see target/mutants.out/missed.txt",
-            )
+        return missed
+
+    @classmethod
+    def examined(cls, names: tuple[str, ...] | list[str]) -> list[str]:
+        """Name exactly these mutants to cargo-mutants; a name has spaces."""
+        return [arg for name in names for arg in ("--re", f"^{re.escape(name)}$")]
 
     @classmethod
     def unexamined(cls, extra: list[str]) -> list[str]:
