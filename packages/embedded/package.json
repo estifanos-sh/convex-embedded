@@ -47,6 +47,8 @@
     "dist/component/protocol.js",
     "dist/component/rev.d.mts",
     "dist/component/rev.js",
+    "dist/component/rows.d.mts",
+    "dist/component/rows.js",
     "dist/component/schema.d.mts",
     "dist/component/schema.js",
     "dist/devtools/index.d.mts",

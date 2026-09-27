@@ -15,7 +15,10 @@ const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string(), n: v.number() }),
 });
 
-const component = componentApi({ protocol: { installation: {}, pull: reference("embedded") } });
+const component = componentApi({
+  protocol: { installation: {}, pull: reference("embedded") },
+  rows: { changed: reference("embedded/rows:changed") },
+});
 
 const limitExceeded = (error: unknown) =>
   error instanceof ConvexError &&

@@ -30,6 +30,7 @@ const main = defineConfig({
     "component/_generated/component": "src/component/_generated/component.ts",
     "component/protocol": "src/component/protocol.ts",
     "component/rev": "src/component/rev.ts",
+    "component/rows": "src/component/rows.ts",
     "component/schema": "src/component/schema.ts",
     "devtools/index": "src/devtools.ts",
     "expo/index": "src/expo.ts",
@@ -102,7 +103,15 @@ const main = defineConfig({
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
       }
-      const componentModules = ["merge", "merge/engine", "merge/field", "file", "protocol", "rev"];
+      const componentModules = [
+        "merge",
+        "merge/engine",
+        "merge/field",
+        "file",
+        "protocol",
+        "rev",
+        "rows",
+      ];
       for (const file of componentModules) {
         const source = new URL(`./dist/component/${file}.mjs`, import.meta.url);
         if (!existsSync(source)) continue;

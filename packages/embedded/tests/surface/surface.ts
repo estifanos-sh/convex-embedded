@@ -123,6 +123,19 @@ describe("package entrypoint contract", () => {
     );
   });
 
+  test("every component module that registers functions ships in dist", () => {
+    const source = join(packageRoot, "src/component");
+    const registers = /^export const \w+ = (?:internal)?(?:mutation|query|action)\b/m;
+    const modules = readdirSync(source)
+      .filter((file) => file.endsWith(".ts"))
+      .filter((file) => registers.test(readFileSync(join(source, file), "utf8")));
+    expect(modules.length).toBeGreaterThan(0);
+    for (const file of modules) {
+      const shipped = join(packageRoot, "dist/component", file.replace(/\.ts$/, ".js"));
+      expect(existsSync(shipped), shipped).toBe(true);
+    }
+  });
+
   test("published metadata names only current package paths", () => {
     for (const path of packageJson.files) {
       // The mobile libraries are release artifacts; `tool build mobile verify` checks them.
