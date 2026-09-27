@@ -1,44 +1,49 @@
+use super::deployment::*;
 use super::*;
 
+/// A permanent storage failure while a page is staged answers under the store's own code, never
+/// the replication residual.
 #[test]
 fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
-    crate::task::block_on(async move {
-        let (mut driver, key) = pull_lane_driver(
-            "remote-pull-storage-code.db",
-            FailingClock(|| storage::StorageError::Clock),
-        );
+    let model = Arc::new(Mutex::new(seeded(1, 1)));
+    let mut driver = RemoteDriver::open(
+        test_config(),
+        NativeStore::new(test_store("remote-pull-storage-code.db")),
+        Deployment { model },
+        FailingClock(|| storage::StorageError::Clock),
+        remote::testkit::Unreachable,
+    );
+    driver
+        .scope(RemoteScope {
+            subscriptions: vec![subscription(0, 1)],
+        })
+        .unwrap();
 
-        let tick = driver
-            .enqueue_result(FunctionResult::Value(empty_pull_page()), &key)
-            .await
-            .unwrap();
+    let error = crate::task::block_on(driver.pull(|| false))
+        .expect_err("a page cannot be staged without the store's clock");
 
-        assert_eq!(
-            tick.pull_error.as_deref(),
-            Some(format!("EMBEDDED_STORAGE: {}", storage::StorageError::Clock).as_str()),
-        );
-    });
+    assert_eq!(
+        error.describe(),
+        format!("EMBEDDED_STORAGE: {}", storage::StorageError::Clock),
+    );
 }
 
+/// A replicated query the deployment refuses settles under the replication residual.
 #[test]
 fn a_permanent_pull_function_failure_settles_under_the_replication_residual() {
-    crate::task::block_on(async move {
-        let (mut driver, key) =
-            pull_lane_driver("remote-pull-residual-code.db", SystemClock::default());
+    let mut model = seeded(1, 1);
+    model.revoked.insert(0);
+    let mut device = Device::new("remote-pull-residual-code.db", model);
 
-        let tick = driver
-            .enqueue_result(FunctionResult::ErrorMessage("boom".to_owned()), &key)
-            .await
-            .unwrap();
+    let tick = device.hold(0, 1);
 
-        assert!(
-            tick.pull_error
-                .as_deref()
-                .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
-            "{:?}",
-            tick.pull_error,
-        );
-    });
+    assert!(
+        tick.pull_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
+        "{:?}",
+        tick.pull_error,
+    );
 }
 
 #[test]

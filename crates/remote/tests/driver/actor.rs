@@ -774,18 +774,8 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
         });
         let store = Arc::new(storage::testkit::open_on(Arc::clone(&io) as _, path).unwrap());
         store.setup(&storage::testkit::schema()).unwrap();
-        let subscription = RemoteSubscription {
-            pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            query_results: VecDeque::from([empty_pull_page()]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
+        let subscription = deployment::subscription(0, 1);
+        let model = Arc::new(Mutex::new(deployment::Model::default()));
         let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut driver = RemoteDriver::open(
             super::test_config(),
@@ -794,8 +784,8 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
                 countdown: Arc::clone(&countdown),
                 queued: Arc::clone(&queued),
             },
-            TraceTransport {
-                trace: Arc::clone(&trace),
+            deployment::Deployment {
+                model: Arc::clone(&model),
             },
             SystemClock::default(),
             remote::testkit::Unreachable,
@@ -831,6 +821,15 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
             panic!("the actor did not end with the indeterminate commit: {ended:?}");
         };
         assert_eq!(exit.code, "EMBEDDED_COMMIT_INDETERMINATE");
+        let page = model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pages
+            .keys()
+            .next()
+            .cloned()
+            .expect("the deployment answered the page the store withdrew");
+        let key = remote::driver::rows::RowsLane::key(&page);
         assert!(
             store
                 .remote()
@@ -853,7 +852,9 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
         );
         driver.resolve_attempts().unwrap();
         assert!(
-            driver.recovery_pending.contains(&key),
+            driver
+                .recovery_pending
+                .contains(remote::driver::rows::FENCE),
             "the reopened store does not fence replay behind the repull"
         );
     });

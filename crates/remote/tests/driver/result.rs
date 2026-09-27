@@ -1,3 +1,4 @@
+use super::deployment::*;
 use super::*;
 
 #[test]
@@ -174,22 +175,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
         };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
         driver.subscriptions.scope = keyed(vec![subscription]);
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key: key.clone(),
-                subscriber_id,
-                cursor: None,
-            },
-        );
 
         let initial_result = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
@@ -198,7 +184,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
-        let initial_pull = assemble_result_pull(&mut driver, initial_result.clone());
+        let initial_pull = assemble_result_pull(&mut driver, initial_result);
         driver.db().remote().page().write(&initial_pull).unwrap();
         let local_id = driver
             .db()
@@ -207,9 +193,6 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             .read("documents", "srv1")
             .unwrap()
             .expect("the first pull materializes the disclosed row");
-        if let Some(active) = driver.subscriptions.active.get_mut(&key) {
-            active.last_result = Some(FunctionResult::Value(initial_result));
-        }
 
         let v2 = Value::try_from(serde_json::json!({
         "members": [],
@@ -257,33 +240,10 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
         };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
         driver.subscriptions.scope = keyed(vec![subscription]);
-
-        let disclosed = Value::try_from(serde_json::json!({
-        "members": [{ "table": "documents", "rowId": "srv1" }],
-        "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
-        "merge": [],
-        "result": null,
-        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
-    })).unwrap();
-        // The device applied this page, then its store was emptied underneath the live driver — a
-        // devtools reset, browser storage clearing, OPFS eviction. Convex delivers only transitions,
-        // so the driver is never woken to notice its acceptance now describes data nothing holds.
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: Some(FunctionResult::Value(disclosed)),
-                last_failed_result: None,
-                key,
-                subscriber_id,
-                cursor: None,
-            },
-        );
+        // The device applied a page naming this row, then its store was emptied underneath the
+        // driver — a devtools reset, browser storage clearing, OPFS eviction. Nothing wakes the
+        // driver to notice, so what it accepts is read from the store, never remembered.
 
         let repull = Value::try_from(serde_json::json!({
         "members": [],
@@ -355,65 +315,51 @@ fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
     });
 }
 
+/// A page write the store refuses because the page cannot resolve its own disclosure is the
+/// store's `EMBEDDED_DESYNC`, reported on the tick under that code. The deployment already
+/// believes this replica holds what the page answered, so the page is dropped rather than
+/// reprocessed, and its query opens a fresh one that carries every document it names: the first
+/// violation is reported, unlike the live path's silent reprocess of the same result, because no
+/// page can be reprocessed once its answer moved the deployment on.
 #[test]
-fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state() {
-    crate::task::block_on(async move {
-        let (mut driver, key) = undisclosed_member_driver("remote-page-commit-desync.db");
-        let value = undisclosed_member_page();
-        let page = remote::pull::PullPage::decode(value.clone()).unwrap();
-        let pending = driver
-            .subscriptions
-            .prepare_write(
-                &driver.session,
-                page.clone(),
-                Vec::new(),
-                FunctionResult::Value(value),
-                &key,
-            )
-            .unwrap();
-        driver.subscriptions.writes.active = Some(active_write(
-            Box::pin(async { Ok(empty_pull_result()) }),
-            pending,
-        ));
-        let first = driver
-            .subscriptions
-            .complete_write(&mut driver.session, &mut driver.pushes, Err(desync_error()))
-            .await
-            .unwrap();
-        assert_eq!(
-            first.pull_error, None,
-            "a first violation recovers instead of reporting a failure state",
-        );
-        assert!(
-            driver.subscriptions.writes.pending.contains_key(&key),
-            "recovery reprocesses the delivered result against the store",
-        );
-        assert!(
-            driver
-                .subscriptions
-                .active
-                .values()
-                .all(|active| active.last_result.is_none()),
-            "recovery drops the in-memory acceptance the reprocess must not consult",
-        );
-
-        let pending = driver.subscriptions.writes.pending.remove(&key).unwrap();
-        driver.subscriptions.writes.active = Some(active_write(
-            Box::pin(async { Ok(empty_pull_result()) }),
-            pending,
-        ));
-        let repeat = driver
-            .subscriptions
-            .complete_write(&mut driver.session, &mut driver.pushes, Err(desync_error()))
-            .await
-            .unwrap();
-        assert_eq!(repeat.pull_diagnostics, 1);
-        assert_eq!(
-            repeat.pull_error.as_deref(),
-            Some(format!("EMBEDDED_DESYNC: {}", desync_error()).as_str()),
-            "a repeat violation is carried on the tick as the pull lane's first failure",
-        );
+fn a_page_commit_violation_is_the_embedded_desync_failure_and_reopens_its_query() {
+    let mut device = Device::new("remote-page-commit-desync.db", seeded(1, 1));
+    device.hold(0, 1);
+    let page = device.page_of(0);
+    device.model().counters = Counters::default();
+    let driver = device.driver();
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::pending()),
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: remote::driver::rows::RowsLane::key(&page),
     });
+
+    let tick = crate::task::block_on(driver.complete(Err(desync_error()))).unwrap();
+
+    assert_eq!(tick.pull_diagnostics, 1);
+    assert_eq!(
+        tick.pull_error.as_deref(),
+        Some(format!("EMBEDDED_DESYNC: {}", desync_error()).as_str()),
+        "the violation is carried on the tick under the store's own code",
+    );
+    device.settle();
+    let model = device.model();
+    assert!(
+        !model.pages.contains_key(&page),
+        "the violating page is closed"
+    );
+    assert_eq!((model.counters.closes, model.counters.opens), (1, 1));
+    drop(model);
+    let reopened = device.page_of(0);
+    let model = device.model();
+    let expected = model.window(&model.pages[&reopened]);
+    drop(model);
+    assert_eq!(
+        device.held(&reopened).into_iter().collect::<Vec<_>>(),
+        expected,
+        "the query's fresh page holds every row it names"
+    );
 }
 
 #[test]
@@ -422,16 +368,13 @@ fn a_membership_exit_is_not_reported_as_a_push() {
         let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
         let value = undisclosed_member_page();
         let page = remote::pull::PullPage::decode(value.clone()).unwrap();
-        let pending = driver
-            .subscriptions
-            .prepare_write(
-                &driver.session,
-                page.clone(),
-                Vec::new(),
-                FunctionResult::Value(value),
-                &key,
-            )
-            .unwrap();
+        let pending = prepare(
+            &driver,
+            page.clone(),
+            Vec::new(),
+            FunctionResult::Value(value),
+            &key,
+        );
         driver.subscriptions.writes.active = Some(active_write(
             Box::pin(async { Ok(empty_pull_result()) }),
             pending,
@@ -477,16 +420,13 @@ fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
             accepted_cursor: Some("cursor-1".to_owned()),
             lazy: false,
         })];
-        let pending = driver
-            .subscriptions
-            .prepare_write(
-                &driver.session,
-                page.clone(),
-                merge,
-                FunctionResult::Value(value),
-                &key,
-            )
-            .unwrap();
+        let pending = prepare(
+            &driver,
+            page.clone(),
+            merge,
+            FunctionResult::Value(value),
+            &key,
+        );
         driver.subscriptions.writes.active = Some(active_write(
             Box::pin(async { Ok(empty_pull_result()) }),
             pending,
@@ -578,22 +518,7 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
             result_cache_key: String::new(),
             cursor: None,
         };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
         driver.subscriptions.scope = keyed(vec![subscription]);
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: Some(FunctionResult::Value(point_get_page("srv1", false))),
-                last_failed_result: None,
-                key,
-                subscriber_id,
-                cursor: None,
-            },
-        );
 
         let pull = assemble_result_pull(&mut driver, point_get_page("srv1", true));
         assert_eq!(pull.members.len(), 1, "the page discloses the point member");
@@ -711,16 +636,13 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         .unwrap(),
     )
     .unwrap();
-        let pending = driver
-            .subscriptions
-            .prepare_write(
-                &driver.session,
-                page,
-                Vec::new(),
-                FunctionResult::Value(Value::Null),
-                "issues:read:{}",
-            )
-            .unwrap();
+        let pending = prepare(
+            &driver,
+            page,
+            Vec::new(),
+            FunctionResult::Value(Value::Null),
+            "issues:read:{}",
+        );
         let RemoteWrite::Page(write, _) = &pending.write else {
             panic!("a page is prepared");
         };

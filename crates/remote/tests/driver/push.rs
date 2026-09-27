@@ -3,33 +3,18 @@ use super::*;
 #[test]
 fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
     crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            query_results: VecDeque::from([Value::try_from(serde_json::json!({
-                "members": [],
-                "changes": [],
-                "merge": [],
-            }))
-            .unwrap()]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = test_driver(test_store("remote-resident-handle.db"), transport);
+        let model = Arc::new(Mutex::new(deployment::Model::default()));
+        let mut driver = test_driver(
+            test_store("remote-resident-handle.db"),
+            deployment::Deployment { model },
+        );
         driver.session.connected = true;
         let handle = driver.handle();
         let actor = crate::task::spawn(driver.run(|_| {}));
 
         handle
             .queue_scope_write(RemoteScope {
-                subscriptions: vec![RemoteSubscription {
-                    pull_fn: "documents:read".to_owned(),
-                    pull_args: serde_json::json!({}),
-                    result_cache_key: String::new(),
-                    cursor: None,
-                }],
+                subscriptions: vec![deployment::subscription(0, 1)],
             })
             .unwrap();
         let tick = handle.pull_ready(false).await.unwrap();

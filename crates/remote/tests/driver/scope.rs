@@ -1,141 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear scenario reads best unsplit"
-)]
-fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
-    crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = test_driver(test_store("remote-subscription-order.db"), transport);
-        driver.session.connected = true;
-
-        let old = RemoteSubscription {
-            pull_fn: "issues:old".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let old_key = remote::driver::testkit::remote_subscription_key(&old).unwrap();
-        let old_args = remote::pull::args(&driver.session.config.runtime, &old.pull_args)
-            .expect("old pull args should encode");
-        let old_id = driver.base().subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            old_args,
-        );
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key: old_key,
-                subscriber_id: old_id,
-                cursor: None,
-            },
-        );
-        driver.subscriptions.scope = keyed(vec![old]);
-        driver.session.flush_outbound().await.unwrap();
-        trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .clear();
-
-        let new = RemoteSubscription {
-            pull_fn: "issues:new".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let new_key = remote::driver::testkit::remote_subscription_key(&new).unwrap();
-        driver
-            .scope(RemoteScope {
-                subscriptions: vec![new.clone()],
-            })
-            .unwrap();
-        let (added, _) = driver
-            .subscriptions
-            .subscribe_missing(&mut driver.session, &mut driver.pushes)
-            .await
-            .unwrap();
-        assert_eq!(added.len(), 1);
-        assert_eq!(added[0].0, new_key);
-        driver
-            .subscriptions
-            .remove_retired(&mut driver.session)
-            .unwrap();
-        driver.subscriptions.start_next_write(
-            &driver.session,
-            &driver.pushes,
-            WriteAdmission::Next,
-        );
-        driver.session.flush_outbound().await.unwrap();
-
-        let retiring = driver
-            .subscriptions
-            .writes
-            .active
-            .as_ref()
-            .expect("the retired subscription's delete is the active write");
-        assert!(retiring.result.is_none());
-
-        let operations = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .iter()
-            .flat_map(|message| match message {
-                ClientMessage::ModifyQuerySet { modifications, .. } => modifications
-                    .iter()
-                    .map(|modification| match modification {
-                        QuerySetModification::Add(_) => "add",
-                        QuerySetModification::Remove { .. } => "remove",
-                    })
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(operations, vec!["add", "remove"]);
-
-        driver.drive_write(WriteAdmission::Next).await.unwrap();
-
-        trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .clear();
-        let retained = driver
-            .subscriptions
-            .active
-            .values()
-            .next()
-            .unwrap()
-            .subscriber_id;
-        driver.pushes.replay = driver.pushes.replay.wait_for_remote_write();
-        driver.session.flush_outbound().await.unwrap();
-        assert_eq!(
-            driver
-                .subscriptions
-                .active
-                .values()
-                .next()
-                .unwrap()
-                .subscriber_id,
-            retained
-        );
-        assert!(trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .is_empty());
-    });
-}
-
-#[test]
 fn reconnect_resends_each_query_and_mutation_once() {
     crate::task::block_on(async move {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -145,17 +10,7 @@ fn reconnect_resends_each_query_and_mutation_once() {
         let mut driver = test_driver(test_store("remote-reconnect.db"), transport);
         driver.session.connected = true;
         let path = "issues:read".parse().unwrap();
-        let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key: "issues".to_owned(),
-                subscriber_id,
-                cursor: None,
-            },
-        );
+        driver.base().subscribe(path, BTreeMap::new());
         let path = "issues:write".parse().unwrap();
         let _mutation = driver.base().mutation(path, BTreeMap::new());
         driver.session.flush_outbound().await.unwrap();
@@ -176,16 +31,6 @@ fn reconnect_resends_each_query_and_mutation_once() {
         let trace = trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(
-            driver
-                .subscriptions
-                .active
-                .values()
-                .next()
-                .unwrap()
-                .subscriber_id,
-            subscriber_id
-        );
         assert_eq!(trace.connects, 1);
         assert_eq!(
             trace
@@ -211,10 +56,6 @@ fn reconnect_resends_each_query_and_mutation_once() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear scenario reads best unsplit"
-)]
 fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
     crate::task::block_on(async move {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,17 +85,7 @@ fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         driver.session.config.auth = remote::config::RemoteAuth::Fetcher(Arc::new(fetcher));
         driver.session.connected = true;
         let path = "issues:read".parse().unwrap();
-        let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key: "issues".to_owned(),
-                subscriber_id,
-                cursor: None,
-            },
-        );
+        driver.base().subscribe(path, BTreeMap::new());
         let path = "issues:write".parse().unwrap();
         let _mutation = driver.base().mutation(path, BTreeMap::new());
         driver.session.flush_outbound().await.unwrap();
@@ -331,30 +162,15 @@ fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
 #[test]
 fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
     crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            query_results: VecDeque::from([Value::try_from(serde_json::json!({
-                "members": [],
-                "changes": [],
-                "merge": [],
-            }))
-            .unwrap()]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = test_driver(test_store("remote-browser-initial-pending.db"), transport);
+        let model = Arc::new(Mutex::new(deployment::Model::default()));
+        let mut driver = test_driver(
+            test_store("remote-browser-initial-pending.db"),
+            deployment::Deployment { model },
+        );
         driver.session.connected = true;
         driver
             .scope(RemoteScope {
-                subscriptions: vec![RemoteSubscription {
-                    pull_fn: "documents:read".to_owned(),
-                    pull_args: serde_json::json!({}),
-                    result_cache_key: String::new(),
-                    cursor: None,
-                }],
+                subscriptions: vec![deployment::subscription(0, 1)],
             })
             .unwrap();
 
@@ -362,114 +178,6 @@ fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
 
         assert_eq!(tick.pull_snapshots, 1);
         assert_eq!(tick.pending, Some(RemotePending::default()));
-    });
-}
-
-/// An evicted hosted cursor boundary settles only its own subscription. Other subscriptions,
-/// settlement writes, and the push lane continue in the same turn; the evicted cursor is not
-/// scanned again.
-#[test]
-fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
-    crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            query_results: VecDeque::from([
-                Value::try_from(serde_json::json!({
-                    "members": [],
-                    "changes": [],
-                    "merge": [],
-                }))
-                .unwrap(),
-                Value::try_from(serde_json::json!({
-                    "found": false,
-                    "cursor": null,
-                    "isDone": true,
-                }))
-                .unwrap(),
-            ]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = test_driver(test_store("remote-vanished-cursor-boundary.db"), transport);
-        driver.session.connected = true;
-        let neighbour = RemoteSubscription {
-            pull_fn: "documents:list".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let evicted = RemoteSubscription {
-            pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({ "after": null }),
-            result_cache_key: String::new(),
-            cursor: Some(remote::driver::RemoteCursor {
-                path: "/after".to_owned(),
-                boundary: serde_json::json!("documents|deadbeef"),
-            }),
-        };
-        let neighbour_key = remote::driver::testkit::remote_subscription_key(&neighbour).unwrap();
-        let evicted_key = remote::driver::testkit::remote_subscription_key(&evicted).unwrap();
-        driver
-            .scope(RemoteScope {
-                subscriptions: vec![neighbour, evicted],
-            })
-            .unwrap();
-
-        let tick = driver
-            .ready(false, || false)
-            .await
-            .expect("a dead boundary must not fail the turn every other lane shares");
-
-        assert_eq!(
-            tick.pull_snapshots, 1,
-            "the neighbouring subscription still commits its page in the same turn",
-        );
-        assert_eq!(
-            driver
-                .subscriptions
-                .active
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>(),
-            vec![neighbour_key],
-            "only the subscription whose boundary vanished is left unsubscribed",
-        );
-        assert_eq!(tick.pull_diagnostics, 1);
-        let reported = tick.pull_error.expect("the dead boundary reports itself");
-        assert!(
-        reported.starts_with("EMBEDDED_REPLICATION: "),
-        "a replication fault no narrower registered code names settles under the residual: {reported}",
-    );
-        assert!(
-            reported.contains("hosted cursor boundary was not found"),
-            "the reason travels in the message: {reported}",
-        );
-        assert_eq!(
-            tick.pending.as_ref().map(|pending| pending.scope),
-            Some(1),
-            "the unresolved subscription stays owed, and only it",
-        );
-        assert!(driver
-            .subscriptions
-            .cursor_boundary_missing
-            .contains(&evicted_key));
-        let scanned = pull_queries_issued(&trace);
-
-        let second = driver.ready(false, || false).await.unwrap();
-
-        assert_eq!(
-            second.pull_diagnostics, 0,
-            "a boundary that is gone is reported once, not on every tick",
-        );
-        assert_eq!(second.pull_error, None);
-        assert_eq!(
-            pull_queries_issued(&trace),
-            scanned,
-            "a held boundary puts no further scan page on the wire",
-        );
     });
 }
 

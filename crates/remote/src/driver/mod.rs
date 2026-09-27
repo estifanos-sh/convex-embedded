@@ -987,13 +987,14 @@ impl RemoteDriver {
             .as_deref()
             .and_then(RowsLane::page_id)
             .map(str::to_owned);
-        if let (Some(page_id), Err(error)) = (&page, &applied) {
-            if !matches!(error, storage::StorageError::CommitIndeterminate(_))
-                && !error.is_transient()
+        let applied = match (&page, applied) {
+            (Some(page_id), Err(error))
+                if !matches!(error, storage::StorageError::CommitIndeterminate(_))
+                    && !error.is_transient() =>
             {
                 // The store refused a page's rows: the page is dropped and its scope entry opens
                 // a fresh one, since the deployment believes this replica holds what it answered.
-                let error = RemoteError::Protocol(error.to_string());
+                let error = RemoteError::from(error);
                 self.subscriptions.writes.active = None;
                 self.rows
                     .discard(&self.session, &mut self.subscriptions, page_id)?;
@@ -1004,7 +1005,8 @@ impl RemoteDriver {
                     ..RemoteTick::default()
                 });
             }
-        }
+            (_, applied) => applied,
+        };
         let tick = self
             .subscriptions
             .complete_write(&mut self.session, &mut self.pushes, applied)

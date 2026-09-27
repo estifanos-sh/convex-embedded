@@ -17,6 +17,7 @@ pub const MAX_CHECKPOINT_CHUNKS: usize = super::MAX_CHECKPOINT_CHUNKS;
 pub const MAX_CONCURRENT_HISTORY_REQUESTS: usize = super::MAX_CONCURRENT_HISTORY_REQUESTS;
 pub const PROGRESS_IDLE_MS: u64 = super::PROGRESS_IDLE_MS;
 pub const REPLAY_INFLIGHT_LIMIT: usize = super::REPLAY_INFLIGHT_LIMIT;
+pub const STALE_RESTARTS: usize = super::rows::STALE_RESTARTS;
 
 pub fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {
     super::remote_subscription_key(subscription)

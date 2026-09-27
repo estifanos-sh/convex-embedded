@@ -1,9 +1,10 @@
-//! A pull turn costs the results it plans, not the subscriptions it holds: planning one result,
-//! and settling a page write, allocate the same with 1x and 10x live subscriptions, and planning
-//! every subscription's result once allocates linearly. A live result carries every row it holds
-//! as a change, so planning one is linear in its rows; each row the store already holds costs one
+//! A pull turn costs the pages it re-runs, not the pages it holds: taking up one dirty page
+//! allocates the same with 1x and 10x pages held, and taking up every held page once allocates
+//! linearly. A pulled page carries every member it names but a document only for a row that
+//! changed, so planning one is linear in its rows; each row the store already holds costs one
 //! projection read and one document probe in one snapshot, never a document materialized.
 
+use super::deployment::*;
 use super::*;
 
 use crate::HEAP;
@@ -17,7 +18,7 @@ fn subscription(index: usize) -> RemoteSubscription {
     }
 }
 
-/// A connected driver holding `count` live subscriptions, and their keys.
+/// A connected driver whose scope holds `count` queries, and their keys.
 fn subscribed(count: usize) -> (RemoteDriver, Vec<String>) {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let mut driver = test_driver(
@@ -26,59 +27,41 @@ fn subscribed(count: usize) -> (RemoteDriver, Vec<String>) {
     );
     driver.session.connected = true;
     let subscriptions = (0..count).map(subscription).collect::<Vec<_>>();
-    let mut keys = Vec::with_capacity(count);
-    for subscription in &subscriptions {
-        let key = remote::driver::testkit::remote_subscription_key(subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
-        activate(
-            &mut driver.subscriptions.active,
-            PullSubscription {
-                last_result: None,
-                last_failed_result: None,
-                key: key.clone(),
-                subscriber_id,
-                cursor: None,
-            },
-        );
-        keys.push(key);
-    }
+    let keys = subscriptions
+        .iter()
+        .map(|subscription| remote::driver::testkit::remote_subscription_key(subscription).unwrap())
+        .collect();
     driver.subscriptions.scope = keyed(subscriptions);
     (driver, keys)
 }
 
-/// Allocations to plan one result, to plan every subscription's result, and to settle the
-/// retired set after a page write, with `count` subscriptions live.
-fn planned(count: usize) -> (u64, u64, u64) {
-    let (mut driver, keys) = subscribed(count);
-    let (one, ()) = HEAP.measure(|| {
-        crate::task::block_on(async {
-            driver
-                .enqueue_result(FunctionResult::Value(empty_pull_page()), &keys[count / 2])
-                .await
-                .unwrap();
-        });
-    });
-    let (mut driver, keys) = subscribed(count);
-    let (every, ()) = HEAP.measure(|| {
-        crate::task::block_on(async {
-            for key in &keys {
-                driver
-                    .enqueue_result(FunctionResult::Value(empty_pull_page()), key)
-                    .await
-                    .unwrap();
-            }
-        });
-    });
-    let (retired, ()) = HEAP.measure(|| {
-        driver
-            .subscriptions
-            .remove_retired(&mut driver.session)
-            .unwrap();
-    });
-    (one.blocks, every.blocks, retired.blocks)
+/// Allocations to take up one dirty page, and to take up every held page once, with `pages`
+/// pages held.
+fn taken(pages: u8) -> (u64, u64) {
+    let mut device = Device::new(&format!("remote-scale-pages-{pages}.db"), seeded(pages, B));
+    for group in 0..pages {
+        device.scope.push(super::deployment::subscription(group, B));
+    }
+    device.write_scope();
+    let rows = device
+        .model()
+        .rows
+        .iter()
+        .map(|(id, row)| (id.clone(), row.group))
+        .collect::<Vec<_>>();
+    let (id, group) = rows[rows.len() / 2].clone();
+    device.model().write(&id, Some(Row::new(group, "moved")));
+    let (one, _) = HEAP.measure(|| device.settle());
+    for (id, group) in &rows {
+        device.model().write(id, Some(Row::new(*group, "every")));
+    }
+    let (every, _) = HEAP.measure(|| device.settle());
+    assert_eq!(
+        device.model().counters.rerun_pages,
+        rows.len() + 1,
+        "each dirty page re-ran once"
+    );
+    (one.blocks, every.blocks)
 }
 
 /// `large / small` to one decimal, for the cost matrix line.
@@ -88,28 +71,22 @@ fn ratio(small: u64, large: u64) -> String {
 }
 
 #[test]
-fn a_pull_turn_costs_its_results_not_its_subscriptions() {
-    let (one_1, every_1, retired_1) = planned(20);
-    let (one_10, every_10, retired_10) = planned(200);
+fn a_pull_turn_costs_the_pages_it_re_runs_not_the_pages_it_holds() {
+    let (one_1, every_1) = taken(20);
+    let (one_10, every_10) = taken(200);
     println!(
-        "cost matrix: pull lane allocations with 20/200 subscriptions: one result {one_1}/{one_10} \
-         ({}), every result {every_1}/{every_10} ({}), retired settle \
-         {retired_1}/{retired_10} ({})",
+        "cost matrix: pull lane allocations with 20/200 pages held: one dirty page \
+         {one_1}/{one_10} ({}), every page {every_1}/{every_10} ({})",
         ratio(one_1, one_10),
         ratio(every_1, every_10),
-        ratio(retired_1, retired_10),
     );
     assert!(
         one_10 <= one_1 * 2,
-        "one result costs every subscription: 20={one_1} 200={one_10}"
+        "one dirty page costs every page held: 20={one_1} 200={one_10}"
     );
     assert!(
         every_10 <= every_1 * 11,
-        "planning every result is quadratic in subscriptions: 20={every_1} 200={every_10}"
-    );
-    assert!(
-        retired_10 <= retired_1 * 2,
-        "settling a page write costs every subscription: 20={retired_1} 200={retired_10}"
+        "taking up every page is quadratic in pages: 20={every_1} 200={every_10}"
     );
 }
 
@@ -129,10 +106,10 @@ fn pulled_row(row: usize) -> storage::AuthoritativeRow {
     }
 }
 
-/// Store work and allocations to plan a live result of `rows` rows the store already holds, one of
+/// Store work and allocations to plan a pulled page of `rows` rows the store already holds, one of
 /// which moved.
 fn one_moved(rows: usize) -> (u64, u64) {
-    let (mut driver, keys) = subscribed(1);
+    let (driver, keys) = subscribed(1);
     driver
         .db()
         .remote()
@@ -176,34 +153,31 @@ fn one_moved(rows: usize) -> (u64, u64) {
     let page = remote::pull::PullPage::decode(value.clone()).unwrap();
     let before = driver.db().work();
     let (usage, prepared) = HEAP.measure(|| {
-        driver
-            .subscriptions
-            .prepare_write(
-                &driver.session,
-                page,
-                Vec::new(),
-                FunctionResult::Value(value),
-                &keys[0],
-            )
-            .unwrap()
+        prepare(
+            &driver,
+            page,
+            Vec::new(),
+            FunctionResult::Value(value),
+            &keys[0],
+        )
     });
     assert_eq!(prepared.pull_changes, 1, "only the moved row is planned");
     (driver.db().work() - before, usage.blocks)
 }
 
 #[test]
-fn a_live_result_with_one_moved_row_plans_the_moved_row() {
+fn a_pulled_page_with_one_moved_row_plans_the_moved_row() {
     let (work_1, blocks_1) = one_moved(200);
     let (work_10, blocks_10) = one_moved(2_000);
     println!(
-        "cost matrix: planning a live result with one moved row, 200/2000 rows: work \
+        "cost matrix: planning a pulled page with one moved row, 200/2000 rows: work \
          {work_1}/{work_10} ({}), allocations {blocks_1}/{blocks_10} ({})",
         ratio(work_1, work_10),
         ratio(blocks_1, blocks_10),
     );
     assert!(
         work_10 <= work_1 * 11 && blocks_10 <= blocks_1 * 11,
-        "planning a live result grows faster than its rows: work {work_1}/{work_10}, \
+        "planning a pulled page grows faster than its rows: work {work_1}/{work_10}, \
          allocations {blocks_1}/{blocks_10}"
     );
     for (rows, work, blocks) in [(200, work_1, blocks_1), (2_000, work_10, blocks_10)] {

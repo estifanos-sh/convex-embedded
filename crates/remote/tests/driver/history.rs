@@ -1,393 +1,243 @@
+use super::deployment::*;
 use super::*;
 
-/// Once payload deletion has advanced A through B to C, resuming A may observe that its immutable tail
-/// is gone. The stale outcome must discard only A's partial bytes, refresh the live query, and
-/// stage C; it must not enter `last_failed_result` or repeatedly request A.
+/// Once payload deletion has advanced a field's history past the checkpoint a page answer named,
+/// resuming that checkpoint observes its tail is gone. The stale outcome discards only the partial
+/// bytes and opens the page again, which names the history that holds now; the page lands from
+/// it, is never held as refused, and nothing is reported.
 #[test]
-fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
-    crate::task::block_on(async move {
-        let a = [1u8, 2, 3, 4];
-        let c = [5u8, 6, 7];
-        let result_a = documents_checkpoint_result("srv1", "checkpoint-a", 0, &a, None);
-        let result_c = documents_checkpoint_result("srv1", "checkpoint-c", 0, &c, None);
-        let mut query_results = stale_checkpoint_pages(&a, &c);
-        query_results.push_front(result_c.clone());
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            query_results,
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport { trace };
-        let store = documents_merge_store("remote-stale-checkpoint-restart.db");
-        store
-            .remote()
-            .page()
-            .write(&documents_page_write("srv1"))
-            .unwrap();
-        let mut driver = test_driver(store, transport);
-        driver.session.connected = true;
-        let descriptor = RemoteSubscription {
-            pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let key = remote::driver::testkit::remote_subscription_key(&descriptor).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            RemoteFunction::parse(&descriptor.pull_fn)
-                .unwrap()
-                .into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &descriptor.pull_args).unwrap(),
-        );
-        driver
-            .subscriptions
-            .scope
-            .extend(keyed(vec![descriptor.clone()]));
-        activate(
-            &mut driver.subscriptions.active,
-            live(key.clone(), subscriber_id),
-        );
+fn a_stale_checkpoint_restarts_from_the_page_s_current_history() {
+    let a = [1u8, 2, 3, 4];
+    let c = [5u8, 6, 7];
+    let payload = minted_initial("remote-stale-checkpoint-restart-mint.db");
+    let mut model = documents_model(&["srv1"]);
+    model.merge.insert(
+        "srv1".to_owned(),
+        VecDeque::from([
+            checkpoint_manifest("srv1", "checkpoint-a", 0, &a, None),
+            causal_manifest("srv1", "cursor-1"),
+        ]),
+    );
+    let mut pages = stale_checkpoint_pages(&a, &c);
+    pages.pop_back();
+    pages.push_back(effects_page(&[("remote:initial", "cursor-1", &payload)]));
+    model.history = pages;
+    let mut device = Device::with_schema(
+        "remote-stale-checkpoint-restart.db",
+        documents_merge_schema(),
+        model,
+    );
 
-        let tick = driver
-            .enqueue_result(FunctionResult::Value(result_a), &key)
-            .await
-            .unwrap();
-        assert_eq!(tick.pull_diagnostics, 0);
-        assert!(
-            driver
-                .subscriptions
-                .active
-                .values()
-                .next()
-                .unwrap()
-                .last_failed_result
-                .is_none(),
-            "a stale retained prefix is a restart signal, not a quarantined manifest"
-        );
-        let staged = driver
-            .subscriptions
-            .writes
-            .pending
-            .get(&key)
-            .expect("the refreshed C manifest should be staged");
-        assert_eq!(
-            staged.result.as_ref(),
-            Some(&FunctionResult::Value(result_c))
-        );
-        let RemoteWrite::Page(write, _) = &staged.write else {
-            panic!("expected a staged page write");
-        };
-        assert_eq!(write.merge[0].epoch, 0);
-    });
+    let tick = device.watch(prefetch_descriptor());
+
+    assert_eq!(
+        tick.pull_diagnostics, 0,
+        "a stale checkpoint is a restart signal"
+    );
+    assert_eq!(
+        device.driver().read_pending().unwrap(),
+        RemotePending::default()
+    );
+    let model = device.model();
+    assert!(
+        model.history.is_empty(),
+        "the restart read the current history"
+    );
+    assert_eq!(
+        (model.counters.opens, model.counters.closes),
+        (2, 1),
+        "the stale page is closed and opened again"
+    );
+    drop(model);
+    let manifest = body_manifest(&device.driver().db(), "srv1");
+    assert_eq!(manifest.epoch, 0);
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor-1"));
 }
 
-/// A retained live manifest whose merge prefix the client can never reconcile — the production
-/// shape after the component tables were wiped, where the live manifest still names a checkpoint
-/// whose history no longer exists, so the checkpoint pull comes back stale and refreshing the
-/// live query returns the very same manifest — must be reported once and then held, not
-/// re-attempted on every pull tick. The pre-fix driver returned this permanent failure straight
-/// out of `pull()`, so each tick re-issued a fresh one-shot checkpoint pull (~9 `embedded:pull`
-/// per second in prod) that never converged. This pins the terminal-diagnostic gate.
+/// A page whose merge history the client can never reconcile — the production shape after the
+/// component tables were wiped, where the page still names a checkpoint whose history no longer
+/// exists, so the checkpoint read comes back stale and the page opened again names the very same
+/// checkpoint — must be reported once and then held, not re-attempted on every pull turn: an
+/// unbounded loop of `embedded:pull` reads that never converges.
 #[test]
-fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() {
-    crate::task::block_on(async move {
-        let checkpoint = [1u8, 2, 3];
-        let manifest =
-            documents_checkpoint_result("srv1", "checkpoint-wiped", 0, &checkpoint, None);
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            query_results: VecDeque::from([
-                manifest.clone(),
-                Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
-                manifest.clone(),
-            ]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let store = documents_merge_store("remote-unsatisfiable-manifest.db");
-        let page = documents_page_write("srv1");
-        store.remote().page().write(&page).unwrap();
-        let mut driver = test_driver(Arc::clone(&store), transport);
-        driver.session.connected = true;
-
-        let subscription = RemoteSubscription {
-            pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
-        driver.subscriptions.scope = keyed(vec![subscription]);
-        activate(
-            &mut driver.subscriptions.active,
-            live(key.clone(), subscriber_id),
-        );
-
-        let result = FunctionResult::Value(manifest);
-
-        let first = driver
-            .enqueue_result(result.clone(), &key)
-            .await
-            .expect("a permanent apply failure must not surface as a driver error");
-        assert_eq!(
-            first.pull_diagnostics, 1,
-            "the first unsatisfiable manifest is reported exactly once",
-        );
-        assert!(
-            driver.subscriptions.writes.pending.is_empty(),
-            "a failed manifest stages no projection and retains prior accepted state",
-        );
-        assert_eq!(
-            driver
-                .subscriptions
-                .active
-                .values()
-                .next()
-                .unwrap()
-                .last_failed_result
-                .as_ref(),
-            Some(&result),
-            "the unsatisfiable manifest is quarantined against re-delivery",
-        );
-        assert!(
-            trace
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .query_results
-                .is_empty(),
-            "the manifest was genuinely attempted: a stale checkpoint pull and one live refresh",
-        );
-        let attempted = pull_queries_issued(&trace);
-
-        let second = driver
-            .enqueue_result(result.clone(), &key)
-            .await
-            .expect("re-delivery of the same manifest must stay a no-op");
-        assert_eq!(
-            second.pull_diagnostics, 0,
-            "an unchanged failed manifest is held, not re-attempted every tick",
-        );
-        assert_eq!(
-            second,
-            remote::RemoteTick::default(),
-            "no work repeats on re-delivery"
-        );
-        assert_eq!(
-            pull_queries_issued(&trace),
-            attempted,
-            "a held manifest puts no further pull query on the wire",
-        );
-        assert_eq!(
-            driver.read_pending().unwrap(),
-            RemotePending {
-                refused: 1,
-                ..RemotePending::default()
-            },
-            "a held manifest is reported as refused, not as scope the driver still owes",
-        );
-    });
-}
-
-/// A capability query that throws — its row deleted on the deployment while a device still
-/// subscribes to it — is re-run by Convex on every change to what it read, each time with a
-/// message naming a fresh request. It is one refusal: reported once, held through re-runs that
-/// still throw, and released the moment the query returns a value again.
-#[test]
-fn a_throwing_subscription_is_held_until_it_returns_a_value() {
-    crate::task::block_on(async move {
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let store = converged_documents_store("remote-throwing-subscription");
-        let mut driver = test_driver(Arc::clone(&store), transport);
-        driver.session.connected = true;
-
-        let subscription = RemoteSubscription {
-            pull_fn: "documents:body".to_owned(),
-            pull_args: serde_json::json!({ "id": "srv1" }),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-        );
-        driver.subscriptions.scope = keyed(vec![subscription]);
-        activate(
-            &mut driver.subscriptions.active,
-            live(key.clone(), subscriber_id),
-        );
-        let thrown = |request: &str| {
-            FunctionResult::ErrorMessage(format!(
-                "[Request ID: {request}] Server Error\nUncaught Error: Document not found."
-            ))
-        };
-
-        let first = driver
-            .enqueue_result(thrown("a"), &key)
-            .await
-            .expect("a throwing query is a diagnostic, not a driver failure");
-        assert_eq!(first.pull_diagnostics, 1);
-        assert!(first
-            .pull_error
-            .as_deref()
-            .is_some_and(|error| error.contains("Document not found")));
-        assert_eq!(driver.read_pending().unwrap().refused, 1);
-        let released = driver
-            .subscriptions
-            .writes
-            .pending
-            .get(&key)
-            .expect("a throwing query stages the page that releases what it claimed");
-        match &released.write {
-            RemoteWrite::Page(page, _) => {
-                assert!(
-                    page.members.is_empty(),
-                    "a query that throws claims no rows"
-                );
-                let result = page
-                    .result
-                    .as_ref()
-                    .expect("the result edges the last value held are released with the members");
-                assert_eq!(String::from_utf8_lossy(&result.paths), "[]");
-            }
-            RemoteWrite::Held(..) => panic!("a live subscription holds no page"),
-            RemoteWrite::SubscriptionDelete { .. } => panic!("the subscription itself stays"),
-        }
-        driver.subscriptions.writes.pending.clear();
-        driver.subscriptions.writes.order.clear();
-
-        let rerun = driver.enqueue_result(thrown("b"), &key).await.unwrap();
-        assert_eq!(
-            rerun,
-            remote::RemoteTick::default(),
-            "a re-run that still throws is held, whatever request it names",
-        );
-        assert_eq!(driver.read_pending().unwrap().refused, 1);
-
-        let released = driver
-            .enqueue_result(
-                FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
-                &key,
-            )
-            .await
-            .unwrap();
-        assert_eq!(released.pull_diagnostics, 0);
-        assert_eq!(
-            driver.read_pending().unwrap().refused,
+fn an_unsatisfiable_page_history_is_reported_once_and_not_re_attempted() {
+    let checkpoint = [1u8, 2, 3];
+    let stale = || Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+    let mut model = documents_model(&["srv1"]);
+    model.merge.insert(
+        "srv1".to_owned(),
+        VecDeque::from([checkpoint_manifest(
+            "srv1",
+            "checkpoint-wiped",
             0,
-            "a value releases the hold"
-        );
-    });
+            &checkpoint,
+            None,
+        )]),
+    );
+    model.history = VecDeque::from([stale(), stale()]);
+    let mut device = Device::with_schema(
+        "remote-unsatisfiable-manifest.db",
+        documents_merge_schema(),
+        model,
+    );
+
+    let first = device.watch(prefetch_descriptor());
+
+    assert_eq!(
+        first.pull_diagnostics, 1,
+        "the unsatisfiable history is reported exactly once",
+    );
+    let reads = device.model().counters.history_reads;
+    assert_eq!(
+        reads, 2,
+        "the history was genuinely attempted: a stale read, and one more against the page \
+         opened again"
+    );
+    assert_eq!(
+        device.driver().read_pending().unwrap(),
+        RemotePending {
+            refused: 1,
+            ..RemotePending::default()
+        },
+        "a held page is reported as refused, not as scope the driver still owes",
+    );
+
+    let second = device.settle();
+    assert_eq!(
+        second.pull_diagnostics, 0,
+        "a held page is not re-attempted every turn",
+    );
+    assert_eq!(
+        device.model().counters.history_reads,
+        reads,
+        "a held page puts no further history read on the wire",
+    );
 }
 
-/// the rule for the merge lane. A fresh driver has no `last_result` — the reload
-/// shape — so acceptance derived from the last wire message is empty there and every already
-/// converged field re-pulled its causal history to rediscover what the local manifest already
-/// said. On a warm store that is the whole reconnect cost: one serial hosted round trip per
-/// field, none of which can change anything. The local manifest read must settle it instead.
+/// History that goes stale under every restart, because the manifest moves on each time the page
+/// opens, is bounded like one that never moves: the entry restarts a fixed number of times, then
+/// is held and reported once.
+#[test]
+fn a_manifest_that_moves_under_every_restart_is_held_after_its_restarts() {
+    let restarts = remote::driver::testkit::STALE_RESTARTS;
+    let checkpoint = [1u8, 2, 3];
+    let mut model = documents_model(&["srv1"]);
+    model.merge.insert(
+        "srv1".to_owned(),
+        (0..=restarts + 1)
+            .map(|index| {
+                checkpoint_manifest("srv1", &format!("checkpoint-{index}"), 0, &checkpoint, None)
+            })
+            .collect(),
+    );
+    model.history = (0..=restarts + 1)
+        .map(|_| Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap())
+        .collect();
+    let mut device = Device::with_schema(
+        "remote-moving-stale-manifest.db",
+        documents_merge_schema(),
+        model,
+    );
+
+    let tick = device.watch(prefetch_descriptor());
+
+    assert_eq!(tick.pull_diagnostics, 1);
+    assert_eq!(device.driver().read_pending().unwrap().refused, 1);
+    let model = device.model();
+    assert_eq!(model.counters.history_reads, restarts + 1);
+    assert_eq!(model.counters.opens, restarts + 1);
+}
+
+/// A replicated query that throws — its row deleted on the deployment while a device still holds
+/// it — is refused by the page every time it re-runs. It is one refusal: reported once, held
+/// through re-runs that still refuse, and released the moment the page returns rows again.
+#[test]
+fn a_refused_page_is_held_until_it_returns_rows() {
+    let mut device = Device::new("remote-throwing-subscription.db", seeded(1, 1));
+    device.hold(0, 1);
+    let row = device.model().rows.keys().next().cloned().unwrap();
+
+    device.model().access(0, false);
+    let first = device.settle();
+    assert_eq!(first.pull_diagnostics, 1);
+    assert!(first
+        .pull_error
+        .as_deref()
+        .is_some_and(|error| error.contains("not a member")));
+    assert_eq!(device.driver().read_pending().unwrap().refused, 1);
+    let page = device.page_of(0);
+    assert!(
+        device.held(&page).is_empty(),
+        "a page that refuses claims no rows"
+    );
+
+    device
+        .model()
+        .write(&row, Some(Row::new(0, "still refused")));
+    let reruns = device.model().counters.reruns;
+    let rerun = device.settle();
+    assert_eq!(device.model().counters.reruns, reruns + 1);
+    assert_eq!(
+        rerun.pull_diagnostics, 0,
+        "a re-run that still refuses is held, whatever it answers",
+    );
+    assert_eq!(device.driver().read_pending().unwrap().refused, 1);
+
+    device.model().access(0, true);
+    let released = device.settle();
+    assert_eq!(released.pull_diagnostics, 0);
+    assert_eq!(
+        device.driver().read_pending().unwrap().refused,
+        0,
+        "rows release the hold"
+    );
+    assert_eq!(device.held(&page).len(), 1);
+}
+
+/// Acceptance is never derived from the last wire message: a fresh driver holds none — the
+/// reload shape — so every already converged field would re-pull its causal history to rediscover
+/// what the local manifest already said. On a warm store that is the whole reconnect cost: one
+/// serial hosted round trip per field, none of which can change anything. The local manifest read
+/// settles it instead.
 #[test]
 fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
-    crate::task::block_on(async move {
-        let store = converged_documents_store("remote-converged-merge-fresh-driver.db");
-        let local_id = store
-            .id()
-            .local()
-            .read("documents", "srv1")
-            .unwrap()
-            .unwrap();
-        let manifest = store
-            .merge()
-            .manifest()
-            .read(&storage::FieldAt::new("documents", &local_id, "body"))
-            .unwrap()
-            .expect("the seeded field has a durable manifest");
-        assert_eq!(manifest.epoch, 0);
-        assert_eq!(manifest.accepted_cursor, Some("cursor-1".to_owned()));
+    let name = "remote-converged-merge-fresh-driver.db";
+    let store = converged_documents_store(name);
+    let before = body_manifest(&store, "srv1");
+    assert_eq!(before.epoch, 0);
+    assert_eq!(before.accepted_cursor, Some("cursor-1".to_owned()));
+    let mut model = documents_model(&["srv1"]);
+    model.merge.insert(
+        "srv1".to_owned(),
+        VecDeque::from([causal_manifest("srv1", "cursor-1")]),
+    );
+    model.history = (0..4).map(|_| causal_page(None, true)).collect();
+    let mut device = Device::on(
+        storage::testkit::Scratch::path(name),
+        documents_merge_schema(),
+        model,
+        store,
+    );
 
-        // A query with no queued result loops to `wait_for_query_result_with_tick`'s deadline, so a
-        // regression here would show up as a 30s hang rather than as this test's count assertion.
-        // Every follow-up the driver could ask for is queued to keep the failure an assertion.
-        let empty_causal_page = Value::try_from(serde_json::json!({
-            "effects": [],
-            "continueCursor": null,
-            "isDone": true,
-        }))
-        .unwrap();
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            query_results: VecDeque::from([
-                empty_causal_page.clone(),
-                empty_causal_page.clone(),
-                empty_causal_page.clone(),
-                empty_causal_page,
-            ]),
-            state_version: Some(StateVersion::initial()),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = test_driver(Arc::clone(&store), transport);
-        driver.session.connected = true;
-        let descriptor = RemoteSubscription {
-            pull_fn: "documents:read".to_owned(),
-            pull_args: serde_json::json!({}),
-            result_cache_key: String::new(),
-            cursor: None,
-        };
-        let key = remote::driver::testkit::remote_subscription_key(&descriptor).unwrap();
-        let subscriber_id = driver.session.base.subscribe(
-            remote::protocol::pull_function().unwrap().into_udf_path(),
-            remote::pull::args(&driver.session.config.runtime, &descriptor.pull_args).unwrap(),
-        );
-        driver
-            .subscriptions
-            .scope
-            .extend(keyed(vec![descriptor.clone()]));
-        activate(
-            &mut driver.subscriptions.active,
-            live(key.clone(), subscriber_id),
-        );
+    let tick = device.watch(prefetch_descriptor());
 
-        let tick = driver
-            .enqueue_result(
-                FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
-                &key,
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(tick.pull_diagnostics, 0);
-        assert_eq!(
-            pull_queries_issued(&trace),
-            0,
-            "a field the durable manifest already accepted costs no hosted round trip",
-        );
-        let staged = driver
-            .subscriptions
-            .writes
-            .pending
-            .get(&key)
-            .expect("the converged page still stages its membership");
-        let RemoteWrite::Page(page, _) = &staged.write else {
-            panic!("the converged result stages a page write");
-        };
-        assert!(
-            page.merge.is_empty(),
-            "a converged field stages no merge change",
-        );
-    });
+    assert_eq!(tick.pull_diagnostics, 0);
+    assert_eq!(
+        device.model().counters.history_reads,
+        0,
+        "a field the durable manifest already accepted costs no hosted round trip",
+    );
+    let page = device.page_of(0);
+    assert_eq!(
+        device.held(&page).keys().collect::<Vec<_>>(),
+        ["srv1"],
+        "the converged page still lands its membership"
+    );
+    assert_eq!(
+        body_manifest(&device.driver().db(), "srv1"),
+        before,
+        "a converged field stages no merge change",
+    );
 }
 
 /// A page's merge history was fetched one field at a time, so a fresh replica's first pull cost
@@ -416,17 +266,7 @@ fn eight_concurrent_history_requests_stay_capped() {
             VecDeque::from(query_results),
         );
 
-        let Err(error) = driver
-            .subscriptions
-            .prepare_result(
-                &mut driver.session,
-                &mut driver.pushes,
-                FunctionResult::Value(documents_many_merge_result(40)),
-                "documents:read:{}",
-                &prefetch_descriptor(),
-            )
-            .await
-        else {
+        let Err(error) = prefetch(&mut driver, 40).await else {
             panic!("the malformed history page must abort the page");
         };
         assert!(
@@ -496,17 +336,7 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
             VecDeque::from(query_results),
         );
 
-        let Err(error) = driver
-            .subscriptions
-            .prepare_result(
-                &mut driver.session,
-                &mut driver.pushes,
-                FunctionResult::Value(documents_many_merge_result(8)),
-                "documents:read:{}",
-                &prefetch_descriptor(),
-            )
-            .await
-        else {
+        let Err(error) = prefetch(&mut driver, 8).await else {
             panic!("the third field's malformed page must abort the page");
         };
         assert!(
@@ -530,45 +360,47 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
 /// A page's history costs one round trip per field against a membership the app query recomputes
 /// on each one, so a page of the newest N rows loses its Nth row to any concurrent insert —
 /// including the puller's own. That row's causal read answers `stale`, and the page must restart
-/// against the membership that now holds. The checkpoint branch already had this; a field with
-/// no checkpoint reaches the same restart through the same signal, and without it one evicted
-/// row fails the whole pull and strands every other row the page carried.
+/// against the membership that now holds. A field with no checkpoint reaches the same restart as
+/// a checkpoint does, through the same signal; without it one evicted row fails the whole pull
+/// and strands every other row the page carried.
 #[test]
-fn a_stale_causal_field_restarts_from_the_live_membership() {
-    crate::task::block_on(async move {
-        let mut query_results = (0..4)
-            .map(|_| causal_page(None, true))
-            .collect::<VecDeque<_>>();
-        query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
-        let refreshed = documents_many_merge_result(3);
-        query_results.push_back(refreshed.clone());
-        query_results.extend((0..3).map(|_| causal_page(None, true)));
-        let (mut driver, _trace) = prefetch_driver("remote-stale-causal-restart.db", query_results);
-
-        let (page, prepared, result) = driver
-            .subscriptions
-            .prepare_result(
-                &mut driver.session,
-                &mut driver.pushes,
-                FunctionResult::Value(documents_many_merge_result(4)),
-                "documents:read:{}",
-                &prefetch_descriptor(),
-            )
-            .await
-            .expect("an evicted row is a restart signal, not a pull failure");
-
-        assert_eq!(result, FunctionResult::Value(refreshed));
-        assert_eq!(
-            page.members.len(),
-            3,
-            "the restart adopts the live membership"
+fn a_stale_causal_field_restarts_from_the_current_membership() {
+    let rows = ["srv0", "srv1", "srv2", "srv3"];
+    let mut model = documents_model(&rows);
+    for row in rows {
+        model.merge.insert(
+            row.to_owned(),
+            VecDeque::from([causal_manifest(row, &format!("cursor-{row}"))]),
         );
-        assert_eq!(
-            prepared.len(),
-            3,
-            "every field of the refreshed page resolved after the restart",
-        );
-    });
+    }
+    model.history = (0..4).map(|_| causal_page(None, true)).collect();
+    model.history[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+    model
+        .history
+        .extend((0..3).map(|_| causal_page(None, true)));
+    model.evict = vec!["srv3".to_owned()];
+    let mut device = Device::with_schema(
+        "remote-stale-causal-restart.db",
+        documents_merge_schema(),
+        model,
+    );
+
+    let tick = device.watch(prefetch_descriptor());
+
+    assert_eq!(
+        tick.pull_diagnostics, 0,
+        "an evicted row is a restart signal, not a pull failure"
+    );
+    let page = device.page_of(0);
+    assert_eq!(
+        device.held(&page).keys().collect::<Vec<_>>(),
+        ["srv0", "srv1", "srv2"],
+        "the restart adopts the membership that holds now"
+    );
+    assert!(
+        device.model().history.is_empty(),
+        "every field of the page opened again resolved after the restart",
+    );
 }
 
 /// The turn that waits for a page's merge history is pumping the same socket every mutation
@@ -608,15 +440,7 @@ fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tic
             "its response has not been read yet",
         );
 
-        driver
-            .subscriptions
-            .prepare_result(
-                &mut driver.session,
-                &mut driver.pushes,
-                FunctionResult::Value(documents_many_merge_result(2)),
-                "documents:read:{}",
-                &prefetch_descriptor(),
-            )
+        prefetch(&mut driver, 2)
             .await
             .expect("the page resolves every field");
 
@@ -637,4 +461,24 @@ fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tic
         assert_eq!(again.push_accepted, 0, "carried work is reported once");
         assert!(again.settlements.is_empty(), "and its settlement once");
     });
+}
+
+/// Prepares the merge history of a page naming `fields` unconverged fields, through the window
+/// every page's history is fetched in.
+async fn prefetch(
+    driver: &mut RemoteDriver,
+    fields: usize,
+) -> RemoteResult<Vec<remote::driver::history::PreparedMerge>> {
+    let page = pull::PullPage::decode(documents_many_merge_result(fields)).unwrap();
+    driver
+        .subscriptions
+        .history
+        .prepare_page(
+            &mut driver.session,
+            &mut driver.pushes,
+            &prefetch_descriptor(),
+            &page.merge,
+            &mut [],
+        )
+        .await
 }

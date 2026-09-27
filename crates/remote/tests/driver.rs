@@ -22,9 +22,7 @@ use remote::driver::{
         MergePlan,
     },
     session::{function_result_error, parse_identity_response},
-    subscription::{
-        ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteWrite, WriteQueue,
-    },
+    subscription::{ActiveRemoteWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
     RemoteCommand, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription, WriteAdmission,
 };
@@ -32,7 +30,7 @@ use remote::driver::{
 use remote::push::{PushEnvelope, PushOutcome};
 
 use remote::{
-    config::{RemoteConfig, RemoteFunction},
+    config::RemoteConfig,
     pull,
     transport::{
         ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
@@ -47,6 +45,9 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 
 #[path = "support/task.rs"]
 mod task;
+
+#[path = "support/deployment.rs"]
+mod deployment;
 
 use task::Notify;
 
@@ -123,7 +124,6 @@ fn plan(driver: &RemoteDriver, merge: &pull::PullMerge) -> RemoteResult<MergePla
 fn test_config() -> RemoteConfig {
     let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
     config.timing.operation_timeout = Duration::from_millis(200);
-    config.pages = false;
     config
 }
 
@@ -928,36 +928,6 @@ fn sent_mutation_frames(trace: &Arc<Mutex<TransportTrace>>) -> usize {
         .count()
 }
 
-fn documents_checkpoint_result(
-    server_id: &str,
-    checkpoint_id: &str,
-    epoch: i64,
-    checkpoint: &[u8],
-    through_cursor: Option<&str>,
-) -> Value {
-    Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": server_id }],
-            "changes": [],
-            "merge": [{
-                "table": "documents",
-                "rowId": server_id,
-                "field": "body",
-                "kind": "text",
-                "lineage": canonical_hex(server_id),
-                "epoch": epoch,
-                "checkpoint": {
-                    "id": checkpoint_id,
-                    "epoch": epoch,
-                    "throughCursor": through_cursor,
-                    "bytes": checkpoint.len(),
-                    "hash": remote::codec::sha256_hex(checkpoint),
-                },
-                "latestCursor": through_cursor,
-            }],
-    }))
-    .unwrap()
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "the fixture mirrors one complete causal checkpoint page"
@@ -1038,39 +1008,6 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
     ])
 }
 
-/// Every one-shot pull query the driver put on the wire.
-fn pull_queries_issued(trace: &Arc<Mutex<TransportTrace>>) -> usize {
-    trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sent
-        .iter()
-        .flat_map(|message| match message {
-            ClientMessage::ModifyQuerySet { modifications, .. } => modifications.iter(),
-            _ => [].iter(),
-        })
-        .filter(|modification| matches!(modification, QuerySetModification::Add(_)))
-        .count()
-}
-
-/// A live manifest naming the exact epoch and cursor the store has already accepted.
-fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
-    Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": server_id }],
-            "changes": [],
-            "merge": [{
-                "table": "documents",
-                "rowId": server_id,
-                "field": "body",
-                "kind": "text",
-                "lineage": canonical_hex(server_id),
-                "epoch": 0,
-                "latestCursor": cursor,
-            }],
-    }))
-    .unwrap()
-}
-
 /// A store holding `srv1` with its `body` field accepted through `cursor-1` at epoch 0 — the
 /// warm, fully converged shape a reload opens onto.
 fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
@@ -1116,6 +1053,95 @@ fn documents_many_merge_result(fields: usize) -> Value {
             .collect::<Vec<_>>(),
     }))
     .unwrap()
+}
+
+/// A deployment holding `rows` of `documents`, each with a `body` field, in one group.
+fn documents_model(rows: &[&str]) -> deployment::Model {
+    let mut model = deployment::Model::new("documents");
+    for row in rows {
+        model
+            .rows
+            .insert((*row).to_owned(), deployment::Row::new(0, "0"));
+    }
+    model
+}
+
+/// The manifest entry a page discloses for `server_id`'s body, whose hosted tail runs through
+/// `cursor`.
+fn causal_manifest(server_id: &str, cursor: &str) -> serde_json::Value {
+    serde_json::json!({
+        "table": "documents",
+        "rowId": server_id,
+        "field": "body",
+        "kind": "text",
+        "lineage": canonical_hex(server_id),
+        "epoch": 0,
+        "latestCursor": cursor,
+    })
+}
+
+/// The manifest entry a page discloses for `server_id`'s body, folded into `checkpoint`.
+fn checkpoint_manifest(
+    server_id: &str,
+    checkpoint_id: &str,
+    epoch: i64,
+    checkpoint: &[u8],
+    through_cursor: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "table": "documents",
+        "rowId": server_id,
+        "field": "body",
+        "kind": "text",
+        "lineage": canonical_hex(server_id),
+        "epoch": epoch,
+        "checkpoint": {
+            "id": checkpoint_id,
+            "epoch": epoch,
+            "throughCursor": through_cursor,
+            "bytes": checkpoint.len(),
+            "hash": remote::codec::sha256_hex(checkpoint),
+        },
+        "latestCursor": through_cursor,
+    })
+}
+
+/// One complete causal page carrying `effects` for `srv1`'s body.
+fn effects_page(effects: &[(&str, &str, &[u8])]) -> Value {
+    let effects = effects
+        .iter()
+        .map(|(effect_id, cursor, payload)| {
+            let effect = remote_effect(effect_id, cursor, payload);
+            serde_json::json!({
+                "effectId": effect.effect_id,
+                "cursor": effect.cursor,
+                "bytes": serde_json::Value::from(Value::Bytes(effect.payload)),
+                "hash": effect.hash,
+            })
+        })
+        .collect::<Vec<_>>();
+    Value::try_from(serde_json::json!({
+        "effects": effects,
+        "continueCursor": null,
+        "isDone": true,
+    }))
+    .unwrap()
+}
+
+/// The durable manifest of `server_id`'s body.
+fn body_manifest(store: &storage::EmbeddedStore, server_id: &str) -> storage::MergeFieldManifest {
+    let local_id = store
+        .id()
+        .local()
+        .read("documents", server_id)
+        .unwrap()
+        .expect("the row is held");
+    store
+        .merge()
+        .manifest()
+        .read(&storage::FieldAt::new("documents", &local_id, "body"))
+        .unwrap()
+        .expect("the field has a durable manifest")
 }
 
 fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
@@ -1200,25 +1226,46 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
 }
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
-    let key = remote::driver::testkit::remote_subscription_key(
-        driver.subscriptions.scope.values().next().unwrap(),
-    )
-    .unwrap();
+    let (key, _) = driver.subscriptions.scope.iter().next().unwrap();
     let page = remote::pull::PullPage::decode(value.clone()).unwrap();
-    let prepared = driver
-        .subscriptions
-        .prepare_write(
-            &driver.session,
-            page,
-            Vec::new(),
-            FunctionResult::Value(value),
-            &key,
-        )
-        .unwrap();
-    let RemoteWrite::Page(pull, _) = prepared.write else {
-        panic!("a live pull prepares a page write");
+    let pending = prepare(
+        driver,
+        page,
+        Vec::new(),
+        FunctionResult::Value(value),
+        &key.clone(),
+    );
+    let RemoteWrite::Page(pull, _) = pending.write else {
+        panic!("a pulled page prepares a page write");
     };
     pull
+}
+
+/// The write a pulled page becomes under `key`, as every page the pull lane stages is prepared.
+fn prepare(
+    driver: &RemoteDriver,
+    page: pull::PullPage,
+    merge: Vec<remote::driver::history::PreparedMerge>,
+    result: FunctionResult,
+    key: &str,
+) -> PendingRemoteWrite {
+    let descriptor = driver.subscriptions.scope.get(key);
+    let (page, pull_changes) = remote::driver::subscription::PullLane::prepare_page(
+        &driver.session,
+        page,
+        merge,
+        key,
+        descriptor,
+        None,
+    )
+    .unwrap();
+    let receipt = WriteQueue::receipt(&page).unwrap();
+    PendingRemoteWrite {
+        pull_changes,
+        result: Some(result),
+        subscription: key.to_owned(),
+        write: RemoteWrite::Page(page, receipt),
+    }
 }
 
 fn point_get_page(server_id: &str, with_member: bool) -> Value {
@@ -1254,21 +1301,7 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
         cursor: None,
     };
     let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.session.base.subscribe(
-        remote::protocol::pull_function().unwrap().into_udf_path(),
-        remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-    );
     driver.subscriptions.scope = keyed(vec![subscription]);
-    activate(
-        &mut driver.subscriptions.active,
-        PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        },
-    );
     (driver, key)
 }
 
@@ -1305,44 +1338,6 @@ impl remote::RemoteClock for FailingClock {
     }
 }
 
-fn pull_lane_driver(
-    name: &str,
-    clock: impl remote::RemoteClock + Send + 'static,
-) -> (RemoteDriver, String) {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let mut driver = RemoteDriver::open(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(documents_merge_store(name)),
-        TraceTransport { trace },
-        clock,
-        remote::testkit::Unreachable,
-    );
-    driver.session.connected = true;
-    let subscription = RemoteSubscription {
-        pull_fn: "documents:read".to_owned(),
-        pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: "documents:read:srv1".to_owned(),
-        cursor: None,
-    };
-    let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.session.base.subscribe(
-        remote::protocol::pull_function().unwrap().into_udf_path(),
-        remote::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
-    );
-    driver.subscriptions.scope = keyed(vec![subscription]);
-    activate(
-        &mut driver.subscriptions.active,
-        PullSubscription {
-            last_result: None,
-            last_failed_result: None,
-            key: key.clone(),
-            subscriber_id,
-            cursor: None,
-        },
-    );
-    (driver, key)
-}
-
 /// The pull lane's scope, keyed as a scope write keys it.
 fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubscription> {
     subscriptions
@@ -1352,20 +1347,6 @@ fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubsc
             (key, subscription)
         })
         .collect()
-}
-
-fn live(key: String, subscriber_id: remote::sync::SubscriberId) -> PullSubscription {
-    PullSubscription {
-        last_result: None,
-        last_failed_result: None,
-        key,
-        subscriber_id,
-        cursor: None,
-    }
-}
-
-fn activate(active: &mut BTreeMap<String, PullSubscription>, subscription: PullSubscription) {
-    active.insert(subscription.key.clone(), subscription);
 }
 
 fn empty_pull_page() -> Value {
