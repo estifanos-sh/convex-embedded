@@ -156,6 +156,10 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       resources.push(client);
       const reopenedAt = performance.now();
       await client.open();
+      expect(client.connection.get().local).toMatchObject({
+        status: "ready",
+        persistence: "durable",
+      });
       const reopened = await client.doc({ mutation: apply, args: { id }, query: body });
       resources.push(reopened);
       const reopenedRead = await read(reopened, `${expected}!`);

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { Opfs, type DirectoryHandle, type OpfsDebug } from "../../src/browser/opfs";
 import { storageFault } from "../../src/browser/runtime";
@@ -153,6 +153,14 @@ describe("OPFS ownership", () => {
       phases: ["opfs-acquire-retry", "opfs-acquire-retry", "opfs-acquire-reclaimed"],
       type: "UnknownError",
     },
+    {
+      attempts: 2,
+      failures: 1,
+      message: "The object is in an invalid state.",
+      name: "retries an access handle refused while the file is reclaimed",
+      phases: ["opfs-acquire-retry", "opfs-acquire-reclaimed"],
+      type: "InvalidStateError",
+    },
   ])(
     "$name",
     async ({ attempts: expectedAttempts, failures, message, phases: expectedPhases, type }) => {
@@ -178,6 +186,52 @@ describe("OPFS ownership", () => {
       expect(database.closeCalls).toBe(1);
     },
   );
+
+  test("retries a transient failure to reach the store file itself", async () => {
+    const database = accessHandle();
+    let lookups = 0;
+    const opfs = new Opfs(undefined, async () => ({
+      getFileHandle: async () => {
+        lookups += 1;
+        if (lookups === 1) {
+          throw new DOMException(
+            "The operation failed for an unknown transient reason (e.g. out of memory).",
+            "UnknownError",
+          );
+        }
+        return { createSyncAccessHandle: async () => database.handle };
+      },
+    }));
+
+    await opfs.database("documents.db", [""]);
+
+    expect(lookups).toBe(2);
+    expect(opfs.file("documents.db")).toBe(database.handle);
+    opfs.close();
+  });
+
+  test("a store file that stays unreachable fails the open, never as unavailable storage", async () => {
+    vi.useFakeTimers();
+    try {
+      const opfs = new Opfs(undefined, async () => ({
+        getFileHandle: async () => {
+          throw new DOMException("transient", "UnknownError");
+        },
+      }));
+      const opened = opfs.database("documents.db", ["", "-1"]).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.runAllTimersAsync();
+      const error = await opened;
+
+      expect(error).toBeInstanceOf(Error);
+      expect(storageFault(error)).toBeUndefined();
+      expect(opfs.file("documents.db")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   test("does not retry a deterministic quota failure", async () => {
     let attempts = 0;

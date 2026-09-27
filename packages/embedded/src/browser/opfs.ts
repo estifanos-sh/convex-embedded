@@ -52,6 +52,7 @@ export type OpfsDebug = (phase: string, attributes?: Attributes) => void;
 export type OpfsRoot = () => Promise<DirectoryHandle>;
 
 const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
+  "InvalidStateError",
   "NoModificationAllowedError",
   "UnknownError",
 ]);
@@ -61,7 +62,10 @@ const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
  * delete a database's files; the worker opens the same root and keeps every opened file's
  * exclusive sync access handle here under the numeric handle the WASM imports address it by.
  * Acquisition retries within one budget per root, because a predecessor worker releases its
- * handles asynchronously.
+ * handles asynchronously. Once the root has answered, a file's failure is contention or a
+ * transient fault (WebKit's `UnknownError` names "an unknown transient reason"), never a context
+ * without OPFS; escaping as one, it would open an empty temporary store in place of the durable
+ * one the root holds.
  */
 export class Opfs {
   private nextHandle = 0;
@@ -185,14 +189,8 @@ export class Opfs {
 
   private async sync(path: string): Promise<SyncAccessHandle> {
     const root = await this.root();
-    const file = await root.getFileHandle(path, { create: true });
-    if (typeof file.createSyncAccessHandle !== "function") {
-      throw new Error(
-        "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
-      );
-    }
     this.deadline ??= getTimerTime() + ACCESS_HANDLE_RETRY_BUDGET_MS;
-    return await this.acquire(file, this.deadline);
+    return await this.acquire(root, path, this.deadline);
   }
 
   private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
@@ -231,11 +229,15 @@ export class Opfs {
     return sync;
   }
 
-  private async acquire(file: FileHandle, deadline: number): Promise<SyncAccessHandle> {
+  private async acquire(
+    root: DirectoryHandle,
+    path: string,
+    deadline: number,
+  ): Promise<SyncAccessHandle> {
     const startedAt = getTimerTime();
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const sync = await exclusive(file);
+        const sync = await exclusive(await fileHandle(root, path));
         if (attempt > 0) {
           this.debug?.("degraded", {
             kind: "opfs-acquire-reclaimed",
@@ -287,6 +289,16 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
       { cause },
     );
   }
+}
+
+async function fileHandle(root: DirectoryHandle, path: string): Promise<FileHandle> {
+  const file = await root.getFileHandle(path, { create: true });
+  if (typeof file.createSyncAccessHandle !== "function") {
+    throw new Error(
+      "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
+    );
+  }
+  return file;
 }
 
 /** A readwrite handle where the browser offers the mode, else the browser's default. */
