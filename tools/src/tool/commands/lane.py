@@ -47,13 +47,13 @@ class Lane(Command):
         for relative in self.env_files():
             (path / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.workspace.root / relative, path / relative)
-            self.shell.say(f"copied {relative}")
+            self.output.item(("⧉ ", "hit"), f"copied {relative}")
         lane = self.shell.at(path)
         lane.run("pnpm", "install", "--offline")
         # `workspace add` already gave the lane a fresh change of its own on the base; naming it is
         # what `jj new -m` would do without stacking a second empty change.
         lane.run("jj", "describe", "-m", f"rift: {args.name}")
-        self.shell.say(f"lane {args.name} ready at {path}")
+        self.output.item(("✓ ", "ok"), f"lane {args.name} ready", str(path))
 
     @property
     def home(self) -> Path:

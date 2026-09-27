@@ -5,11 +5,14 @@ import json
 import threading
 import time
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
+from tool.core.board import Board
 from tool.core.error import ToolError
 from tool.core.outcome import Outcome
+from tool.core.screen import Screen
 from tool.core.shell import Shell
+from tool.core.table import Table
 from tool.core.verdicts import Verdict
 
 if TYPE_CHECKING:
@@ -17,6 +20,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
     from pathlib import Path
 
+    from tool.core.table import Cell
     from tool.core.tally import Tally
     from tool.core.verdicts import Verdicts
 
@@ -41,6 +45,57 @@ class Step:
             tally = self.tally
             tests = f"  {tally.executed} run, {tally.failed} failed, {tally.skipped} skipped"
         return f"{status} {self.name:<12} {self.seconds:7.1f}s{tests}"
+
+    @property
+    def state(self) -> str:
+        if self.cached:
+            return "hit"
+        if self.ok:
+            return "ok"
+        return "needs" if self.log is None and self.problems[:1] != () else "failed"
+
+    MARKS: ClassVar[dict[str, Cell]] = {
+        "ok": ("✓", "ok"),
+        "hit": ("⏭", "hit"),
+        "failed": ("✗", "fail"),
+        "needs": ("·", "skip"),
+    }
+
+    @property
+    def tests(self) -> Cell:
+        tally = self.tally
+        if tally is None:
+            return ("", "")
+        text = f"{tally.executed} run, {tally.failed} failed, {tally.skipped} skipped"
+        return (text, "fail" if tally.failed or tally.errors else "dim" if self.cached else "")
+
+    def cells(self) -> tuple[Cell, ...]:
+        """Return the step as a board or summary row: mark, name, state, time, tests, detail."""
+        state = self.state
+        mark, style = self.MARKS[state]
+        detail = self.problems[0].splitlines()[0] if self.problems else ""
+        return (
+            (mark, style),
+            (self.name, "skip" if state == "needs" else ""),
+            (state, style),
+            ("" if state == "needs" else Screen.span(self.seconds), "dim"),
+            self.tests,
+            (detail if len(detail) <= self.DETAIL else f"{detail[: self.DETAIL - 1]}…", style),
+        )
+
+    DETAIL: ClassVar[int] = 72
+
+    def line_cells(self) -> tuple[Cell, ...]:
+        """Return the step as one status line, for a screen that redraws nothing."""
+        mark, name, state, seconds, tests, detail = self.cells()
+        return (
+            (f"{mark[0]} ", mark[1]),
+            (f"{name[0]:<12} ", "label"),
+            (f"{state[0]:<6}", state[1]),
+            (f"{seconds[0]:>8}", "dim"),
+            (f"  {tests[0]}" if tests[0] else "", tests[1]),
+            (f"  {detail[0]}" if detail[0] else "", detail[1]),
+        )
 
 
 @dataclass
@@ -82,29 +137,29 @@ class Report:
         pending = dict.fromkeys(order)
         keys: dict[str, str | None] = {}
         running: dict[Future[Step], str] = {}
-        with ThreadPoolExecutor(max_workers=len(order) or 1) as pool:
+        with (
+            ThreadPoolExecutor(max_workers=len(order) or 1) as pool,
+            Board(shell.output, graph) as board,
+        ):
             while pending or running:
                 for name in [n for n in order if n in pending]:
-                    blocked = [n for n in graph[name] if n in pending or n in running.values()]
-                    if blocked:
+                    if any(n in pending or n in running.values() for n in graph[name]):
                         continue
                     del pending[name]
-                    failed = [n for n in graph[name] if not self.passed(n)]
-                    if failed:
-                        self.record(
-                            name,
-                            0.0,
-                            None,
-                            Outcome(problems=(f"needs {', '.join(failed)}",)),
-                        )
-                        continue
                     keys[name] = None if cache is None else cache[1](name)
-                    if cache is not None and not refresh and self.hit(name, cache[0], keys[name]):
+                    settled = self.settle(name, graph[name], cache, keys[name], refresh=refresh)
+                    if settled is not None:
+                        board.finish(settled)
                         continue
-                    shell.output.step(name)
+                    board.start(name)
+                    scoped = shell.showing(shell.output.within(board.row(name)))
                     body = bodies[name]
                     running[
-                        pool.submit(self.step, name, lambda log, body=body: body(shell.logged(log)))
+                        pool.submit(
+                            self.step,
+                            name,
+                            lambda log, body=body, scoped=scoped: body(scoped.logged(log)),
+                        )
                     ] = name
                 if not running:
                     continue
@@ -112,7 +167,7 @@ class Report:
                 for future in done:
                     del running[future]
                     step = future.result()
-                    shell.output.progress(step.line())
+                    board.finish(step)
                     if cache is not None:
                         self.remember(step, cache[0], keys.get(step.name))
         self.steps.sort(
@@ -120,10 +175,27 @@ class Report:
         )
         self.write()
 
-    def hit(self, name: str, verdicts: Verdicts, key: str | None) -> bool:
+    def settle(
+        self,
+        name: str,
+        needs: tuple[str, ...],
+        cache: tuple[Verdicts, Callable[[str], str | None]] | None,
+        key: str | None,
+        *,
+        refresh: bool,
+    ) -> Step | None:
+        """Record a step that does not run: one whose need failed, or a cache hit."""
+        failed = [n for n in needs if not self.passed(n)]
+        if failed:
+            return self.record(name, 0.0, None, Outcome(problems=(f"needs {', '.join(failed)}",)))
+        if cache is None or refresh:
+            return None
+        return self.hit(name, cache[0], key)
+
+    def hit(self, name: str, verdicts: Verdicts, key: str | None) -> Step | None:
         verdict = None if key is None else verdicts.read(name, key)
         if verdict is None:
-            return False
+            return None
         step = Step(
             name,
             ok=True,
@@ -136,7 +208,7 @@ class Report:
         with self.lock:
             self.steps.append(step)
             self.write()
-        return True
+        return step
 
     def remember(self, step: Step, verdicts: Verdicts, key: str | None) -> None:
         if step.ok and key is not None:
@@ -178,6 +250,26 @@ class Report:
             if step.tally is not None:
                 lines.extend(f"     - {failure}" for failure in self.clip(step.tally.failures, 20))
         return "\n".join(lines) + "\n"
+
+    def table(self) -> Table:
+        """Return the run as a table: each step's state, time, tests and first problem."""
+        verdict = ("passed", "ok") if self.ok else ("failed", "fail")
+        return Table(
+            Board.COLUMNS,
+            tuple(step.cells() for step in self.steps),
+            title=f"{self.name}: {verdict[0]}",
+            caption=self.caption(),
+            right=Board.RIGHT,
+        )
+
+    def caption(self) -> str:
+        counts = dict.fromkeys(Step.MARKS, 0)
+        for step in self.steps:
+            counts[step.state] += 1
+        tally = [step.tally for step in self.steps if step.tally is not None]
+        tests = sum(t.executed for t in tally)
+        parts = [f"{count} {state}" for state, count in counts.items() if count]
+        return " · ".join([*parts, f"{tests} tests"] if tally else parts)
 
     @staticmethod
     def clip(items: Iterable[str], limit: int) -> list[str]:

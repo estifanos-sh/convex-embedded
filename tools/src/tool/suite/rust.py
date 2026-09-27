@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from tool.commands.mutants import Mutants
 from tool.core.error import FailureError
+from tool.core.meter import Meter
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -85,7 +86,13 @@ class Rust:
         self.shell.run(*command, "--no-run", *extra)
         root = self.workspace.private("convex-embedded-hygiene-")
         try:
-            code = self.shell.run(*command, *extra, env={"TMPDIR": str(root)}, check=False)
+            code = self.shell.run(
+                *command,
+                *extra,
+                env={"TMPDIR": str(root)},
+                check=False,
+                meter=Meter("nextest") if "nextest" in command else None,
+            )
             left = sorted(entry.name for entry in root.iterdir())
         finally:
             shutil.rmtree(root, ignore_errors=True)

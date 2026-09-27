@@ -1,46 +1,124 @@
-from dataclasses import dataclass
-import sys
-import time
+import contextlib
 from typing import TYPE_CHECKING
 
+from tool.core.error import ToolError
+from tool.core.screen import Screen
+from tool.core.task import Task
+
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
+    from tool.core.row import Row
+    from tool.core.table import Cell, Table
+    from tool.core.tally import Tally
 
-@dataclass(frozen=True, slots=True)
+
 class Output:
-    """Everything `tool` shows: results on stdout; steps, progress and warnings on stderr."""
+    """Everything `tool` shows: results on stdout; steps, progress and warnings on stderr.
+
+    One visual language for every command: a header, a line per step (a spinner while it runs,
+    then ✓, ✗ or ⧗ with its time), framed failure blocks, and a closing line. Inside a validate
+    step (`within`) a step's work and waits show on its board row instead.
+    """
+
+    EXCERPT = 40
+
+    def __init__(self, screen: Screen | None = None, row: Row | None = None) -> None:
+        self.screen = screen or Screen()
+        self.row = row
+
+    def within(self, row: Row) -> Output:
+        return Output(self.screen, row)
 
     def result(self, text: object = "", *, end: str = "\n") -> None:
-        print(text, end=end, flush=True)
+        self.screen.result(text, end)
 
-    def step(self, name: str) -> None:
-        self.progress(f"== {name} {time.strftime('%H:%M:%S')}")
+    def table(self, table: Table, *, result: bool = True) -> None:
+        self.screen.table(table, result=result)
+
+    def header(self, command: str, place: str, change: str) -> None:
+        """Name the invocation: the command, the checkout it runs in and its jj change."""
+        self.screen.line(
+            ("▍", "head"),
+            (command, "head"),
+            (f"  {place}", "dim"),
+            (f"  @{change}" if change else "", "change"),
+        )
+
+    def start(self, label: str) -> Task:
+        """Show work that started; `Task.done` replaces it with a line saying how it went."""
+        return Task(self.screen, label, row=self.row)
+
+    @contextlib.contextmanager
+    def task(self, label: str) -> Iterator[Task]:
+        task = self.start(label)
+        ok = False
+        try:
+            yield task
+            ok = True
+        finally:
+            task.done(ok=ok)
+
+    @contextlib.contextmanager
+    def wait(self, text: str) -> Iterator[None]:
+        """Show a wait on another process (a lock, a slot) for as long as it lasts."""
+        if self.row is None and not self.screen.animated:
+            self.screen.line(("⧗ ", "wait"), (text, "wait"))
+        task = Task(self.screen, text, row=self.row, waiting=True)
+        try:
+            yield
+        finally:
+            task.done(ok=True)
+
+    def item(self, mark: Cell, text: str, note: str = "") -> None:
+        """Say one thing a command did: a commit it moved, a file it copied."""
+        self.screen.line(mark, (text, "label"), (f"  {note}" if note else "", "dim"))
 
     def progress(self, text: object) -> None:
-        print(text, file=sys.stderr, flush=True)
-
-    def running(self, label: str) -> None:
-        """Show a command that started; on a terminal its line is replaced once it finishes."""
-        if sys.stderr.isatty():
-            print(f"\x1b[2m… {label}\x1b[0m", end="\r", file=sys.stderr, flush=True)
-
-    def finished(self, label: str, *, ok: bool, seconds: float) -> None:
-        if sys.stderr.isatty():
-            mark = "\x1b[32m✓\x1b[0m" if ok else "\x1b[31m✗\x1b[0m"
-            line = f"\x1b[2K{mark} {label} \x1b[2m{seconds:.1f}s\x1b[0m"
-        else:
-            line = f"{'✓' if ok else '✗'} {label} {seconds:.1f}s"
-        print(line, file=sys.stderr, flush=True)
-
-    def excerpt(self, log: Path, lines: int = 40) -> None:
-        """Show the end of a failed command's log, and where the whole of it is."""
-        tail = log.read_text(errors="replace").splitlines()[-lines:]
-        print("\n".join(f"  {line}" for line in tail), file=sys.stderr, flush=True)
-        print(f"  full log: {log}", file=sys.stderr, flush=True)
+        self.screen.line(("· ", "dim"), (str(text), ""))
 
     def warning(self, text: object) -> None:
-        print(text, file=sys.stderr, flush=True)
+        self.screen.line(("! ", "warn"), (str(text), "warn"))
+
+    def tally(self, name: str, tally: Tally | None) -> None:
+        """Say what a test lane ran, once it is done."""
+        if self.row is not None or tally is None:
+            return
+        bad = tally.failed or tally.errors
+        self.screen.line(
+            ("✗ " if bad else "✓ ", "fail" if bad else "ok"),
+            (name, "label"),
+            (f"  {tally.executed} run", ""),
+            (f", {tally.failed} failed", "fail" if tally.failed else "dim"),
+            (f", {tally.skipped} skipped", "warn" if tally.skipped else "dim"),
+        )
+
+    def failure(self, what: str, body: list[str], log: Path | None = None) -> None:
+        """Frame what failed: its log's last lines or its problems, and where the whole log is."""
+        if self.row is not None:
+            return
+        self.screen.block((f"✗ {what}", "fail"), body, f"full log: {log}" if log else "")
+
+    def excerpt(self, what: str, log: Path, lines: int = EXCERPT) -> None:
+        """Show the end of a failed command's log, and where the whole of it is."""
+        if self.row is not None:
+            return
+        self.failure(what, log.read_text(errors="replace").splitlines()[-lines:], log)
 
     def error(self, command: str, error: Exception) -> None:
-        print(f"tool {command}: {error}", file=sys.stderr, flush=True)
+        if self.screen.console is None or not isinstance(error, ToolError) or not error.facts:
+            self.screen.line(("✗ ", "fail"), (f"tool {command}: ", "fail"), (str(error), ""))
+            return
+        self.screen.facts((f"✗ tool {command}", "fail"), error.facts)
+
+    def closing(self, command: str, *, ok: bool, seconds: float) -> None:
+        self.screen.line(
+            ("✓ " if ok else "✗ ", "ok" if ok else "fail"),
+            (command, "bold"),
+            (" passed" if ok else " failed", "ok" if ok else "fail"),
+            (f" in {Screen.span(seconds)}", "dim"),
+        )
+
+    def close(self) -> None:
+        self.screen.close()

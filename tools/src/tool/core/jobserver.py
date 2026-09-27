@@ -127,23 +127,27 @@ class Jobserver:
         pipe: int | None = None
         users: Lock | None = None
         try:
-            announced = False
-            while True:
-                # A waiting build must not hold `users.lock`, or a pool that lost every token to
-                # killed builds would never be refilled.
-                users = Lock.open(self.directory / "users.lock", shared=True)
-                self._start()
-                if pipe is None:
-                    pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
-                with contextlib.suppress(BlockingIOError):
-                    if os.read(pipe, 1):
-                        break
-                users.close()
-                users = None
-                if not announced:
-                    shell.say(f"budget: {what} waits for one of {self.tokens} jobserver tokens")
-                    announced = True
-                select.select([pipe], [], [], 1.0)
+            with contextlib.ExitStack() as waits:
+                announced = False
+                while True:
+                    # A waiting build must not hold `users.lock`, or a pool that lost every token to
+                    # killed builds would never be refilled.
+                    users = Lock.open(self.directory / "users.lock", shared=True)
+                    self._start()
+                    pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK) if pipe is None else pipe
+                    with contextlib.suppress(BlockingIOError):
+                        if os.read(pipe, 1):
+                            break
+                    users.close()
+                    users = None
+                    if not announced:
+                        waits.enter_context(
+                            shell.waiting(
+                                f"budget: {what} waits for one of {self.tokens} jobserver tokens",
+                            ),
+                        )
+                        announced = True
+                    select.select([pipe], [], [], 1.0)
             try:
                 yield shell.holding(users.descriptor).with_env(
                     {

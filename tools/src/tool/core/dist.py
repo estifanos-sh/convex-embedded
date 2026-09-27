@@ -84,6 +84,6 @@ class Dist:
         lock = Lock.open(path, shared=shared, block=False)
         if lock is None:
             holders = "a build" if shared else "the test runs and builds"
-            shell.say(f"dist: {what} waits for {holders} using {self.path.parent}")
-            lock = Lock.open(path, shared=shared)
+            with shell.waiting(f"dist: {what} waits for {holders} using {self.path.parent}"):
+                lock = Lock.open(path, shared=shared)
         return lock

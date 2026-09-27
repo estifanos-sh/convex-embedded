@@ -3,7 +3,7 @@ name = "tool"
 version = "0.0.0"
 description = "Orchestration for convex-embedded: builds, test lanes, validation and integration."
 requires-python = ">=3.14,<3.15"
-dependencies = ["brotli>=1.2.0", "defusedxml>=0.7.1"]
+dependencies = ["brotli>=1.2.0", "defusedxml>=0.7.1", "rich>=15.0.0"]
 
 [project.scripts]
 tool = "tool.cli:main"
@@ -45,7 +45,7 @@ ignore = [
 # Each escape hatch banned below has one owner, which alone may use it.
 # `Shell` builds every argument inside `tool`; no command line comes from untrusted input.
 "src/tool/core/shell.py" = ["TID251", "S603"]
-"src/tool/core/output.py" = ["T201", "TID251"]
+"src/tool/core/screen.py" = ["T201"]
 "src/tool/cli.py" = ["TID251"]
 # `Workspace` places every temporary directory in this lane's own space.
 "src/tool/core/workspace.py" = ["TID251"]
@@ -55,7 +55,8 @@ ignore = [
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
-# `print` is a builtin, which banned-api cannot name; T201 bans it outside `Output` instead.
+# `print` is a builtin, which banned-api cannot name; T201 bans it outside `Screen`, which draws
+# everything `Output` shows.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "subprocess".msg = "run processes through `tool.core.shell.Shell`"
 "os.path".msg = "use `pathlib`"
@@ -91,6 +92,8 @@ testpaths = ["tests"]
 # Test files are named for their subject, like the Rust and TypeScript suites.
 python_files = ["*.py"]
 addopts = ["--import-mode=importlib"]
+# `contender.py` drives the holder processes the budget and dist tests contend with.
+pythonpath = ["tests"]
 
 [tool.ty.environment]
 python-version = "3.14"

@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
     from tool.core.report import Body
 
-# Independent steps meet at a barrier they can only pass together.
-TOGETHER = 5.0
+# Independent steps meet at a barrier they can only pass together; the timeout is a hang guard.
+TOGETHER = 120.0
 
 
 def test_independent_steps_run_at_once(tmp_path: Path) -> None:

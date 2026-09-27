@@ -1,13 +1,12 @@
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
-import sys
-import time
+import threading
 from typing import TYPE_CHECKING
 
+from contender import Contender
 import pytest
 
 from tool.core.budget import Budget, Lease
@@ -16,14 +15,12 @@ from tool.core.shell import Shell
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
-HOLDER = Path(__file__).with_name("holder.py")
 SLOTS = 2
 CORES = 3
 TOKENS = 2
-# A freed slot or token is taken well inside this; a wait on a held one takes at least `HELD`.
-PROMPT = 5.0
-HELD = 0.5
+CONTENDERS = 6
 
 
 @pytest.fixture
@@ -43,33 +40,21 @@ def env(tmp_path: Path) -> Iterator[dict[str, str]]:
         os.kill(owner.pid, signal.SIGTERM)
 
 
-def _holder(env: dict[str, str], kind: str, seconds: float, record: Path) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        [sys.executable, str(HOLDER), kind, str(seconds), str(record)],
-        env=env,
-        cwd=record.parent,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+def _contend(env: dict[str, str], kind: str, record: Path, limit: int) -> None:
+    """Start more contenders than `limit`; at every moment at most `limit` hold, and all finish.
 
-
-def _held(process: subprocess.Popen[str]) -> None:
-    assert process.stdout is not None
-    assert process.stdout.readline().strip() == "held"
-
-
-def _overlap(record: Path) -> int:
-    intervals = [json.loads(line) for line in record.read_text().splitlines()]
-    events = sorted(
-        [(i["start"], 1) for i in intervals] + [(i["end"], -1) for i in intervals],
-        key=lambda event: (event[0], event[1]),
-    )
-    peak = running = 0
-    for _, step in events:
-        running += step
-        peak = max(peak, running)
-    return peak
+    Each is released only once the test has seen it hold, so the holds overlap as much as the
+    budget allows, however loaded the machine is.
+    """
+    contenders = [Contender(env, kind, record) for _ in range(CONTENDERS)]
+    holding: list[Contender] = []
+    while contenders or holding:
+        while len(holding) < min(limit, len(holding) + len(contenders)):
+            first = Contender.next(contenders)
+            contenders.remove(first)
+            holding.append(first)
+        assert not any(contender.holding for contender in contenders)
+        holding.pop(0).release()
 
 
 def test_settings_come_from_env_then_config_file(tmp_path: Path) -> None:
@@ -94,10 +79,7 @@ def test_settings_come_from_env_then_config_file(tmp_path: Path) -> None:
 
 def test_contending_processes_never_exceed_the_slots(env: dict[str, str], tmp_path: Path) -> None:
     record = tmp_path / "slots.jsonl"
-    processes = [_holder(env, "slot", 0.3, record) for _ in range(6)]
-    for process in processes:
-        assert process.wait(timeout=30) == 0, process.stderr and process.stderr.read()
-    assert _overlap(record) == SLOTS
+    _contend(env, "slot", record, SLOTS)
     for line in record.read_text().splitlines():
         leased = json.loads(line)["env"]
         assert leased["CONVEX_EMBEDDED_BUDGET_LEASE"] == str(CORES)
@@ -106,36 +88,38 @@ def test_contending_processes_never_exceed_the_slots(env: dict[str, str], tmp_pa
 
 def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> None:
     budget = Budget.open(env)
-    holders = [_holder(env, "slot", 600, tmp_path / "never.jsonl") for _ in range(2)]
-    for holder in holders:
-        _held(holder)
-    assert sorted(h.pid for h in budget.holders()) == sorted(p.pid for p in holders)
+    holders = [Contender(env, "slot", tmp_path / "never.jsonl").held() for _ in range(2)]
+    assert sorted(h.pid for h in budget.holders()) == sorted(h.pid for h in holders)
     holders[0].kill()
-    holders[0].wait()
-    started = time.monotonic()
-    with budget.acquire(Shell(tmp_path, env)) as leased:
+    log = tmp_path / "log.txt"
+    log.write_text("")
+    with budget.acquire(Shell(tmp_path, env, log)) as leased:
         assert Lease.decode(leased.env) == Lease(CORES)
-        assert time.monotonic() - started < PROMPT
         assert {h.pid for h in budget.holders()} == {os.getpid(), holders[1].pid}
+    assert log.read_text() == "", "it waited for a slot the killed holder had freed"
     holders[1].kill()
-    holders[1].wait()
     assert budget.holders() == []
 
 
 def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_path: Path) -> None:
-    holder = _holder(env, "slot", 1.0, tmp_path / "one.jsonl")
-    _held(holder)
+    holder = Contender(env, "slot", tmp_path / "one.jsonl").held()
     log = tmp_path / "log.txt"
     log.write_text("")
-    started = time.monotonic()
-    with Budget.open(env).acquire(Shell(tmp_path, env, log), "mutants", slots=SLOTS) as leased:
-        waited = time.monotonic() - started
-        assert Lease.decode(leased.env) == Lease(CORES * SLOTS)
-        assert len(Budget.open(env).holders()) == SLOTS
-        with Budget.open(env).acquire(leased) as nested:
-            assert nested is leased
-    holder.wait(timeout=10)
-    assert waited > HELD
+    seen: dict[str, object] = {}
+
+    def share() -> None:
+        with Budget.open(env).acquire(Shell(tmp_path, env, log), "mutants", slots=SLOTS) as leased:
+            seen["lease"] = Lease.decode(leased.env)
+            seen["holders"] = len(Budget.open(env).holders())
+            with Budget.open(env).acquire(leased) as nested:
+                seen["nested"] = nested is leased
+
+    thread = Contender.thread(share)
+    Contender.until(log.read_text, thread)
+    assert "lease" not in seen
+    holder.release()
+    Contender.joined(thread)
+    assert seen == {"lease": Lease(CORES * SLOTS), "holders": SLOTS, "nested": True}
     said = log.read_text().splitlines()
     assert len(said) == 1
     assert said[0].startswith("budget: mutants waits for slot")
@@ -144,10 +128,7 @@ def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_p
 
 def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> None:
     record = tmp_path / "builds.jsonl"
-    processes = [_holder(env, "compile", 0.3, record) for _ in range(6)]
-    for process in processes:
-        assert process.wait(timeout=30) == 0, process.stderr and process.stderr.read()
-    assert _overlap(record) == TOKENS
+    _contend(env, "compile", record, TOKENS)
     fifo = Budget.open(env).jobserver.fifo
     for line in record.read_text().splitlines():
         built = json.loads(line)["env"]
@@ -157,19 +138,14 @@ def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> 
 
 
 def test_a_killed_build_token_is_refilled(env: dict[str, str], tmp_path: Path) -> None:
-    budget = Budget.open({**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"})
-    killed = _holder(
-        {**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"},
-        "compile",
-        600,
-        tmp_path / "x.jsonl",
-    )
-    _held(killed)
-    killed.kill()
-    killed.wait()
-    started = time.monotonic()
-    with budget.jobserver.acquire(Shell(tmp_path, env)):
-        assert time.monotonic() - started < PROMPT
+    one = {**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"}
+    Contender(one, "compile", tmp_path / "x.jsonl").held().kill()
+
+    def build() -> None:
+        with Budget.open(one).jobserver.acquire(Shell(tmp_path, one)):
+            pass
+
+    Contender.joined(Contender.thread(build))
 
 
 def test_a_child_inherits_the_build_lock(env: dict[str, str], tmp_path: Path) -> None:
@@ -197,11 +173,10 @@ def test_a_share_leaves_the_other_slots_to_other_lanes(env: dict[str, str], tmp_
     budget = Budget.open(wide)
     with budget.acquire(Shell(tmp_path, wide), "mutants", slots=share) as leased:
         assert Lease.decode(leased.env) == Lease(share * CORES)
-        started = time.monotonic()
-        others = [_holder(wide, "slot", 0.1, tmp_path / "others.jsonl") for _ in range(share)]
+        others = [Contender(wide, "slot", tmp_path / "others.jsonl").held() for _ in range(share)]
+        assert len(budget.holders()) == 2 * share
         for other in others:
-            assert other.wait(timeout=30) == 0
-        assert time.monotonic() - started < PROMPT
+            other.release()
         assert len(budget.holders()) == share
     with budget.acquire(Shell(tmp_path, wide), "everything", slots=99) as leased:
         assert Lease.decode(leased.env) == Lease(2 * share * CORES)
@@ -218,40 +193,44 @@ def test_an_exclusive_hold_keeps_every_slot_and_token_from_other_work(
         assert len(budget.holders()) == SLOTS
         with budget.acquire(quiet) as nested:
             assert nested is quiet
-        others = [_holder(env, kind, 0.1, record) for kind in ("slot", "compile")]
-        time.sleep(HELD)
-        released = time.time()
-        assert not record.exists()
+        others = [Contender(env, kind, record) for kind in ("slot", "compile")]
+        for other in others:
+            assert "waits" in other.said()
+        assert not any(other.holding for other in others)
     for other in others:
-        assert other.wait(timeout=30) == 0, other.stderr and other.stderr.read()
-    starts = [json.loads(line)["start"] for line in record.read_text().splitlines()]
-    assert len(starts) == len(others)
-    assert min(starts) >= released
+        other.held().release()
+    assert len(record.read_text().splitlines()) == len(others)
 
 
 def test_an_exclusive_hold_waits_for_a_running_build_token(
     env: dict[str, str],
     tmp_path: Path,
 ) -> None:
-    build = _holder(env, "compile", 1.0, tmp_path / "build.jsonl")
-    _held(build)
-    started = time.monotonic()
-    with Budget.open(env).exclusive(Shell(tmp_path, env), "bench"):
-        waited = time.monotonic() - started
-    assert build.wait(timeout=10) == 0
-    assert waited > HELD
+    build = Contender(env, "compile", tmp_path / "build.jsonl").held()
+    entered = threading.Event()
+
+    def bench() -> None:
+        with Budget.open(env).exclusive(Shell(tmp_path, env), "bench"):
+            entered.set()
+
+    thread = Contender.thread(bench)
+    Contender.until(lambda: len(Budget.open(env).holders()) == SLOTS, thread)
+    assert not entered.is_set()
+    build.release()
+    Contender.joined(thread)
+    assert entered.is_set()
 
 
 def test_an_exclusive_hold_goes_on_without_a_token_a_killed_build_took(
     env: dict[str, str],
     tmp_path: Path,
 ) -> None:
-    killed = _holder(env, "compile", 600, tmp_path / "killed.jsonl")
-    _held(killed)
-    killed.kill()
-    killed.wait()
+    Contender(env, "compile", tmp_path / "killed.jsonl").held().kill()
     log = tmp_path / "log.txt"
     log.write_text("")
-    started = time.monotonic()
-    with Budget.open(env).exclusive(Shell(tmp_path, env, log), "bench", patience=HELD):
-        assert time.monotonic() - started < PROMPT
+
+    def bench() -> None:
+        with Budget.open(env).exclusive(Shell(tmp_path, env, log), "bench", patience=0.5):
+            pass
+
+    Contender.joined(Contender.thread(bench))

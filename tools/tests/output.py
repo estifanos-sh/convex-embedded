@@ -1,0 +1,141 @@
+import io
+import re
+from typing import TYPE_CHECKING
+
+from tool.core.error import MissingError
+from tool.core.meter import Meter
+from tool.core.output import Output
+from tool.core.report import Report, Step
+from tool.core.screen import Screen
+from tool.core.tally import Tally
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+class Terminal(io.StringIO):
+    """A stream that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _plain() -> tuple[Output, io.StringIO, io.StringIO]:
+    out, err = io.StringIO(), io.StringIO()
+    return Output(Screen({}, out=out, err=err)), out, err
+
+
+def test_a_step_line_says_how_the_work_went_and_how_long_it_took() -> None:
+    output, out, err = _plain()
+    output.start("cargo rustc node").done(ok=True)
+    failed = output.start("vp test run")
+    failed.update("3 files · 12 tests · 1 failed")
+    failed.done(ok=False)
+
+    first, second = err.getvalue().splitlines()
+    assert re.fullmatch(r"✓ cargo rustc node  \d+\.\ds", first)
+    assert re.fullmatch(r"✗ vp test run  3 files · 12 tests · 1 failed  \d+\.\ds", second)
+    assert out.getvalue() == ""
+
+
+def test_a_wait_names_what_it_waits_for_when_it_starts_and_ends() -> None:
+    output, _, err = _plain()
+    with output.wait("dist: generate waits for the test runs"):
+        pass
+
+    start, end = err.getvalue().splitlines()
+    assert start == "⧗ dist: generate waits for the test runs"
+    assert re.fullmatch(r"⧗ dist: generate waits for the test runs  \d+\.\ds", end)
+
+
+def test_a_failure_block_frames_the_end_of_the_log_and_names_the_whole(tmp_path: Path) -> None:
+    log = tmp_path / "cargo.log"
+    log.write_text("".join(f"line {n}\n" for n in range(50)))
+    output, out, err = _plain()
+    output.excerpt("cargo test", log, lines=2)
+
+    assert err.getvalue() == f"✗ cargo test\n  │ line 48\n  │ line 49\n  full log: {log}\n"
+    assert out.getvalue() == ""
+
+
+def test_a_typed_error_is_one_plain_line_off_a_terminal() -> None:
+    output, _, err = _plain()
+    output.error("build", MissingError(what="wasm-opt", fix="run `vp install`"))
+
+    assert err.getvalue() == "✗ tool build: missing wasm-opt; run `vp install`\n"
+
+
+def test_the_validate_summary_is_a_plain_table(tmp_path: Path) -> None:
+    report = Report("validate dev", tmp_path)
+    report.steps += [
+        Step("install", ok=True, seconds=0.2, log=None, tally=None, problems=()),
+        Step("rust", ok=True, seconds=67.3, log=None, tally=Tally(783, 0, 38), problems=()),
+        Step("check", ok=True, seconds=41.0, log=None, tally=None, problems=(), cached=True),
+        Step(
+            "unit",
+            ok=False,
+            seconds=12.5,
+            log="unit.txt",
+            tally=Tally(40, 1, 0),
+            problems=("The unit lane reported 1 failing tests.",),
+        ),
+        Step("smoke", ok=False, seconds=0.0, log=None, tally=None, problems=("needs unit",)),
+    ]
+    output, out, _ = _plain()
+    output.table(report.table())
+
+    assert out.getvalue().splitlines() == [
+        "validate dev: failed",
+        "   step     state    time  tests                          detail",
+        "✓  install  ok       0.2s",
+        "✓  rust     ok      1m07s  783 run, 0 failed, 38 skipped",
+        "⏭  check    hit     41.0s",
+        (
+            "✗  unit     failed  12.5s  40 run, 1 failed, 0 skipped    "
+            "The unit lane reported 1 failing tests."
+        ),
+        "·  smoke    needs                                         needs unit",
+        "2 ok · 1 hit · 1 failed · 1 needs · 823 tests",
+    ]
+
+
+def test_no_color_draws_plain_text_on_a_terminal() -> None:
+    colored_err, plain_err = Terminal(), Terminal()
+    colored = Screen({}, out=Terminal(), err=colored_err)
+    plain = Screen({"NO_COLOR": "1"}, out=Terminal(), err=plain_err)
+
+    assert colored.fancy
+    assert colored.animated
+    assert not plain.fancy
+    assert not plain.animated
+    for screen in (colored, plain):
+        Output(screen).warning("slot 2 is held")
+    assert "\x1b[" in colored_err.getvalue()
+    assert plain_err.getvalue() == "! slot 2 is held\n"
+
+
+def test_verbose_keeps_color_and_drops_the_live_region() -> None:
+    screen = Screen({"TOOL_VERBOSE": "1"}, out=Terminal(), err=Terminal())
+    assert screen.fancy
+    assert not screen.animated
+
+
+def test_a_meter_counts_what_the_runners_say() -> None:
+    vitest = Meter("vitest")
+    for line in (
+        " ✓ |unit| tests/unit/tabs.ts (6 tests) 18505ms",
+        " \u276f |browser (chromium)| tests/browser/coordination.ts (10 tests | 1 failed) 54811ms",
+        "stdout | tests/unit/tabs.ts > a log line",
+    ):
+        vitest.feed(line)
+    nextest = Meter("nextest")
+    for line in (
+        "    Starting 783 tests across 42 binaries (38 tests skipped)",
+        "        PASS [   0.016s] (  1/783) binding::codec laws::round_trip",
+        "        FAIL [  45.389s] (  2/783) storage::durability power::cut",
+        "        FAIL [  45.389s] (  2/783) storage::durability power::cut",
+    ):
+        nextest.feed(line)
+
+    assert vitest.text == "2 files · 16 tests · 1 failed"
+    assert nextest.text == "2/783 tests · 1 failed"

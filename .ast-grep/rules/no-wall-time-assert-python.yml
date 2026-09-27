@@ -1,0 +1,18 @@
+id: no-wall-time-assert-python
+language: python
+severity: error
+message: A tools test reads the clock; assert order or state, and wait on the condition itself.
+note: |
+  A wall-clock bound flakes under load (AGENTS.md, Cost gates). A `tool` test asserts what
+  happened and in what order (who holds a lock, what a process said, a report's steps), and waits
+  on that condition (a `select`, a thread join, a process exit), whose timeout is only a hang
+  guard. It never reads the clock, so it cannot compare a duration.
+files:
+  - tools/tests/**/*.py
+rule:
+  any:
+    - pattern: time.$CLOCK($$$)
+    - pattern: from time import $$$NAMES
+constraints:
+  CLOCK:
+    regex: ^(?:time|time_ns|monotonic|monotonic_ns|perf_counter|perf_counter_ns|sleep)$

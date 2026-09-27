@@ -1,3 +1,4 @@
+import os
 from typing import TYPE_CHECKING, override
 
 from tool.contract.contract import Contract
@@ -8,6 +9,7 @@ from tool.core.lock import Lock
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
+    from pathlib import Path
 
     from tool.core.shell import Shell
 
@@ -54,6 +56,17 @@ class Generate(Command):
             if name not in present:
                 (package / name).unlink(missing_ok=True)
 
+    def codegen(self, shell: Shell, path: Path) -> Lock:
+        """Take the machine's codegen lock, showing which lane holds it while it waits."""
+        lock = Lock.open(path, block=False)
+        if lock is None:
+            holder = Lock.holder(path) or {}
+            lane = holder.get("lane", "another lane")
+            with shell.waiting(f"codegen waits for {lane} (pid {holder.get('pid', '?')})"):
+                lock = Lock.open(path)
+        lock.write({"lane": self.workspace.root.name, "pid": os.getpid()})
+        return lock
+
     def rewrite(self, shell: Shell) -> None:
         workspace = self.workspace
         [generated] = Contract.open(workspace, shell)
@@ -61,7 +74,7 @@ class Generate(Command):
         # Component codegen pushes a synthetic app to a deployment for analysis. It goes to this
         # checkout's own local anonymous backend, never the shared cloud deployment; the backends
         # of every checkout listen on one port, so they take it in turn.
-        lock = Lock.open(Budget.open(shell.env).directory / "codegen.lock")
+        lock = self.codegen(shell, Budget.open(shell.env).directory / "codegen.lock")
         try:
             self.local(shell)
             shell.run(

@@ -21,6 +21,7 @@ from tool.core.lock import Lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from contextlib import ExitStack
 
     from tool.core.shell import Shell
 
@@ -105,8 +106,8 @@ class Budget:
     def _path(self, slot: int) -> Path:
         return self.directory / f"slot-{slot}.lock"
 
-    def _waiting(self, shell: Shell, what: str) -> Callable[[], None]:
-        """Return a callback that says, the first time it is called, what `what` waits for."""
+    def _waiting(self, shell: Shell, what: str, waits: ExitStack) -> Callable[[], None]:
+        """Return a callback showing what `what` waits for, until `waits` ends."""
         said: list[bool] = []
 
         def wait() -> None:
@@ -116,7 +117,9 @@ class Budget:
             held = "; ".join(
                 f"slot {h.slot}: {h.lane} `{h.command}` (pid {h.pid})" for h in self.holders()
             )
-            shell.say(f"budget: {what} waits for {held or 'a step taking every slot'}")
+            waits.enter_context(
+                shell.waiting(f"budget: {what} waits for {held or 'a step taking every slot'}"),
+            )
 
         return wait
 
@@ -175,9 +178,10 @@ class Budget:
         if Lease.decode(shell.env) is not None:
             yield shell
             return
-        wait = self._waiting(shell, what)
         count = min(max(1, slots), self.slots)
-        locks = self._one(wait) if count == 1 else self._many(wait, count)
+        with contextlib.ExitStack() as waits:
+            wait = self._waiting(shell, what, waits)
+            locks = self._one(wait) if count == 1 else self._many(wait, count)
         try:
             for slot, lock in locks.items():
                 lock.write(

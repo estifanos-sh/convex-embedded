@@ -20,6 +20,7 @@ class Node:
     change: str
     parents: tuple[str, ...]
     held: bool
+    title: str = ""
 
 
 class Stack(Command):
@@ -104,7 +105,8 @@ class Stack(Command):
         held = f"({moved}) & ::(({outside}) | (working_copies() ~ {revision}))"
         template = (
             f'if(self.contained_in("{held}"), "held", "free") ++ " " ++ commit_id ++ " " ++ '
-            'change_id ++ " " ++ parents.map(|p| p.commit_id()).join(",") ++ "\\n"'
+            'change_id ++ " " ++ parents.map(|p| p.commit_id()).join(",") ++ " " ++ '
+            'json(description.first_line()) ++ "\\n"'
         )
         listed = self.shell.read(
             "jj",
@@ -118,8 +120,16 @@ class Stack(Command):
         )
         nodes = []
         for line in listed.splitlines():
-            kind, commit, change, parents = line.split(" ")
-            nodes.append(Node(commit, change, tuple(parents.split(",")), held=kind == "held"))
+            kind, commit, change, parents, title = line.split(" ", 4)
+            nodes.append(
+                Node(
+                    commit,
+                    change,
+                    tuple(parents.split(",")),
+                    held=kind == "held",
+                    title=json.loads(title),
+                ),
+            )
         return nodes
 
     def move(self, revision: str, destination: str) -> str:
@@ -131,7 +141,7 @@ class Stack(Command):
         nodes = self.nodes(revision, destination)
         stacked = self.stacked(nodes, revision, destination)
         if len(stacked) == len(nodes):
-            self.shell.say(f"stack: {revision[:12]} is already on {destination[:12]}")
+            self.output.item(("= ", "dim"), f"{revision[:12]} is already on {destination[:12]}")
             return self.change(stacked[revision])
         self.warn(revision, [node.commit for node in nodes if node.held])
         placed = dict(stacked)
@@ -143,16 +153,21 @@ class Stack(Command):
             onto = [arg for parent in parents for arg in ("-o", parent)]
             if node.held:
                 placed[node.commit] = self.duplicate(node.commit, onto)
+                self.output.item(("⧉ ", "hit"), f"copied {node.change[:8]}", node.title)
             else:
                 if not free.issuperset(node.parents) or set(stacked).intersection(node.parents):
                     self.shell.run("jj", "rebase", "--quiet", "-s", node.change, *onto)
                 placed[node.commit] = node.change
+                self.output.item(("↷ ", "ok"), f"moved  {node.change[:8]}", node.title)
         top = self.change(placed[revision])
         # A free original an earlier stack already copied has nothing left building on it.
         spent = [node.change for node in nodes if node.commit in stacked and not node.held]
         if spent:
             self.shell.run("jj", "abandon", "--quiet", *spent)
-            self.shell.say(f"stack: abandoned {len(spent)} commits the stack already holds")
+            self.output.item(
+                ("⌫ ", "dim"),
+                f"abandoned {len(spent)} commits the stack already holds",
+            )
         return top
 
     def stacked(self, nodes: list[Node], revision: str, destination: str) -> dict[str, str]:
@@ -258,7 +273,7 @@ class Stack(Command):
                 "change_id.short()",
             ).strip()
             if not change:
-                self.shell.say("stack clean")
+                self.output.item(("✓ ", "ok"), "stack clean")
                 return
             self.shell.run("jj", "new", change, "--quiet")
             listed = conflicts.read()
@@ -292,4 +307,4 @@ class Stack(Command):
             except ToolError as failure:
                 raise FailureError(what=f"generation at {change}", detail=str(failure)) from None
             self.shell.run("jj", "squash", "--quiet")
-            self.shell.say(f"resolved {change}: {len(regen)} generated files")
+            self.output.item(("✓ ", "ok"), f"resolved {change}", f"{len(regen)} generated files")

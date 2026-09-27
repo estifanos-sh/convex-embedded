@@ -1,0 +1,11 @@
+id: no-wall-time-assert-python
+valid:
+  - thread.join(HANG)
+  - assert process.wait(timeout=HANG) == 0
+  - select.select([fd], [], [], HANG)
+  - assert report.steps[0].seconds == 0.0
+invalid:
+  - started = time.monotonic()
+  - assert time.time() - started < 5
+  - time.sleep(0.5)
+  - from time import monotonic

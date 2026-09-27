@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+import contextlib
 from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
@@ -6,9 +7,16 @@ import shlex
 import shutil
 import subprocess
 import time
+from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import FailureError, MissingError
 from tool.core.output import Output
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tool.core.meter import Meter
+    from tool.core.task import Task
 
 type Arg = str | Path
 type Env = Mapping[str, str | None]
@@ -30,6 +38,8 @@ class Shell:
     # its whole output in a file shown only when it fails. `None` streams everything, as
     # TOOL_VERBOSE=1 asks.
     logs: Path | None = None
+    # How often a metered run's log is read for progress.
+    TICK: ClassVar[float] = 0.2
 
     @staticmethod
     def merge(base: Mapping[str, str], overrides: Env) -> dict[str, str]:
@@ -54,6 +64,18 @@ class Shell:
     def holding(self, descriptor: int) -> Shell:
         return replace(self, keep=(*self.keep, descriptor))
 
+    def showing(self, output: Output) -> Shell:
+        return replace(self, output=output)
+
+    @contextlib.contextmanager
+    def waiting(self, message: str) -> Iterator[None]:
+        """Show a wait on another process for as long as it lasts, and log it."""
+        if self.log is not None:
+            with self.log.open("a") as out:
+                out.write(f"{message}\n")
+        with self.output.wait(message):
+            yield
+
     def say(self, message: str) -> None:
         if self.log is None:
             self.output.progress(message)
@@ -76,15 +98,19 @@ class Shell:
         env: Env | None = None,
         check: bool = True,
         tty: bool = False,
+        meter: Meter | None = None,
     ) -> int:
-        """Run a command to completion; a `tty` one (a dev server, a prompt) keeps the terminal."""
+        """Run a command to completion; a `tty` one (a dev server, a prompt) keeps the terminal.
+
+        Its output goes to this shell's `log`, else to a fresh file under `logs`, while one line
+        (a spinner, then ✓ or ✗) stands for it; a `meter` counts the run's progress into that line.
+        """
         command = self.argv(args)
         where = cwd or self.cwd
         environment = self.merge(self.env, env or {})
-        if self.log is None and self.logs is not None and not tty:
-            return self.quiet(command, where, environment, self.logs, check=check)
-        self.say(f"$ {shlex.join(command)}  ({where})")
-        if self.log is None:
+        if tty or (self.log is None and self.logs is None):
+            self.output.close()
+            self.say(f"$ {shlex.join(command)}  ({where})")
             code = subprocess.run(
                 command,
                 cwd=where,
@@ -92,62 +118,87 @@ class Shell:
                 pass_fds=self.keep,
                 check=False,
             ).returncode
+            what = f"`{shlex.join(command)}`"
         else:
-            with self.log.open("a") as out:
-                code = subprocess.run(
+            code = self.record(command, where, environment, meter)
+            named = [Path(command[0]).name, *command[1:]]
+            what = f"`{shlex.join(named)}`" if self.log else f"`{self.label(command)}`"
+        if check and code != 0:
+            raise FailureError(what=what, code=code)
+        return code
+
+    def record(
+        self,
+        command: list[str],
+        where: Path,
+        environment: Mapping[str, str],
+        meter: Meter | None,
+    ) -> int:
+        label = self.label(command)
+        log = self.log or self.fresh(label)
+        task = self.output.start(label)
+        code = -1
+        try:
+            with log.open("a") as out:
+                out.write(f"$ {shlex.join(command)}  ({where})\n")
+                out.flush()
+                offset = out.tell()
+                process = subprocess.Popen(
                     command,
                     cwd=where,
                     env=environment,
                     stdout=out,
                     stderr=subprocess.STDOUT,
                     pass_fds=self.keep,
-                    check=False,
-                ).returncode
-        if check and code != 0:
-            raise FailureError(what=f"`{shlex.join(command)}`", code=code)
+                )
+                code = self.follow(process, log, offset, task, meter)
+        finally:
+            task.done(ok=code == 0)
+        if code != 0:
+            self.output.excerpt(label, log)
         return code
 
-    def quiet(
-        self,
-        command: list[str],
-        where: Path,
-        environment: Mapping[str, str],
-        logs: Path,
-        *,
-        check: bool,
-    ) -> int:
-        label = self.label(command)
+    def fresh(self, label: str) -> Path:
+        logs = self.logs or self.cwd
         logs.mkdir(parents=True, exist_ok=True)
-        log = logs / f"{time.strftime('%Y%m%d-%H%M%S')}-{label.replace(' ', '-')[:60]}.log"
-        self.output.running(label)
-        started = time.monotonic()
-        with log.open("w") as out:
-            out.write(f"$ {shlex.join(command)}  ({where})\n")
-            out.flush()
-            code = subprocess.run(
-                command,
-                cwd=where,
-                env=environment,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                pass_fds=self.keep,
-                check=False,
-            ).returncode
-        self.output.finished(label, ok=code == 0, seconds=time.monotonic() - started)
-        if code != 0:
-            self.output.excerpt(log)
-            if check:
-                raise FailureError(what=f"`{label}`", code=code)
-        return code
+        return logs / f"{time.strftime('%Y%m%d-%H%M%S')}-{label.replace(' ', '-')[:60]}.log"
+
+    @staticmethod
+    def follow(process: Process, log: Path, offset: int, task: Task, meter: Meter | None) -> int:
+        """Wait for `process`, feeding each line it appends to `log` to `meter`."""
+        if meter is None:
+            return process.wait()
+        with log.open("rb") as tail:
+            tail.seek(offset)
+            partial = b""
+            while True:
+                try:
+                    code = process.wait(timeout=Shell.TICK)
+                except subprocess.TimeoutExpired:
+                    code = None
+                *lines, partial = (partial + tail.read()).split(b"\n")
+                for line in lines:
+                    meter.feed(line.decode(errors="replace"))
+                task.update(meter.text)
+                if code is not None:
+                    return code
 
     @staticmethod
     def label(command: list[str]) -> str:
-        """Name a command by its program and its first few words that are not flags or paths."""
-        words = [
-            word
-            for word in command[1:]
-            if not word.startswith("-") and "/" not in word and "=" not in word
-        ]
+        """Name a command by its program and its first few words that are not flags or paths.
+
+        A word after a `--long` flag is that flag's value, and nothing after `--` names it.
+        """
+        words: list[str] = []
+        previous = ""
+        for word in command[1:]:
+            if word == "--":
+                break
+            if not (
+                word.startswith("-") or previous.startswith("--") or "/" in word or "=" in word
+            ):
+                words.append(word)
+            previous = word
         return " ".join([Path(command[0]).name, *words[:3]])
 
     def read(

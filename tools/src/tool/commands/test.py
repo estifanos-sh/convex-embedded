@@ -144,6 +144,7 @@ class Test(Command):
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         slots = self.SLOTS.get(name, 1)
         tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
+        self.shell.output.tally(name, tally)
         if name in self.PLAIN:
             failed = tally is None or tally.failed > 0
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
@@ -181,6 +182,7 @@ class Test(Command):
         env: Env = {} if unhosted is None else {"CONVEX_EMBEDDED_HOSTED": "off"}
         narrowed = (*filters, "--passWithNoTests") if filters else ()
         tally = Vitest(self.workspace, self.shell).run(name, *narrowed, env=env)
+        self.shell.output.tally(name, tally)
         if filters and tally is not None and tally.executed == 0:
             return Outcome(tally)
         skips = bool(filters) or (unhosted is not None and name in self.HOSTED)

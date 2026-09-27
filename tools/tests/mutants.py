@@ -17,6 +17,7 @@ from tool.core.workspace import Workspace
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from tool.core.meter import Meter
     from tool.core.shell import Arg, Env
 
 # Two crates judge a survivor again: merge and storage.
@@ -50,6 +51,7 @@ class Recorder(Shell):
         env: Env | None = None,
         check: bool = True,
         tty: bool = False,
+        meter: Meter | None = None,
     ) -> int:
         merged = self.merge(self.env, env or {})
         self.calls.append(([str(arg) for arg in args], merged))

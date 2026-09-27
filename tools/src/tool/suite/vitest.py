@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from tool.core.budget import Budget, Lease
 from tool.core.dist import Dist
+from tool.core.meter import Meter
 from tool.core.outcome import Outcome
 from tool.core.tally import Tally
 
@@ -88,6 +89,7 @@ class Vitest:
             cwd=self.workspace.package,
             env=env,
             check=False,
+            meter=Meter("vitest"),
         )
 
     def dropped(

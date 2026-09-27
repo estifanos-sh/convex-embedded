@@ -15,6 +15,7 @@ from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import InvalidError
 from tool.core.fingerprint import Fingerprint
+from tool.core.meter import Meter
 from tool.core.outcome import Outcome
 from tool.core.report import Report
 from tool.core.tally import Tally
@@ -103,6 +104,8 @@ class Validate(Command):
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
     CHANGED = ("contract", "check", "affected", "mutants")
+    # The last lines of a failed step's log its failure block shows.
+    TAIL = 15
     summary = (
         "The full suite in this checkout, step by step, with each step's output in its own log "
         "and one report (report.json, summary.txt) that reads nextest JUnit and vitest JSON. "
@@ -173,11 +176,28 @@ class Validate(Command):
             cache,
             refresh=args.no_cache,
         )
-        self.output.result(report.summary(), end="")
+        self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(
             problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",),
         )
+
+    def show(self, report: Report) -> None:
+        """Show the run's table, then a block for each step that failed on its own."""
+        self.output.table(report.table())
+        for step in report.steps:
+            if step.state != "failed":
+                continue
+            failures = () if step.tally is None else step.tally.failures
+            body = [
+                *Report.clip(step.problems, 5),
+                *(f"- {failure}" for failure in Report.clip(failures, 20)),
+            ]
+            if step.log is not None:
+                log = Path(step.log)
+                tail = log.read_text(errors="replace").splitlines()[-self.TAIL :]
+                body += ["", *tail] if tail else []
+            self.output.failure(step.name, body, None if step.log is None else Path(step.log))
 
     def key(self, step: str) -> str | None:
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""
@@ -291,6 +311,7 @@ class Validate(Command):
             "--no-fail-fast",
             *selection,
             check=False,
+            meter=Meter("nextest"),
         )
         tally = Tally.open(junit)
         if tally is None:

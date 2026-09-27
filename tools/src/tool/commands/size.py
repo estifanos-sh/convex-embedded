@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, override
 from tool.commands.build import Build
 from tool.core.command import Command
 from tool.core.error import MissingError, OutcomeError
+from tool.core.table import Table
 from tool.size.attribution import Attribution
 from tool.size.baseline import Baseline
 from tool.size.bundle import Bundles
@@ -131,6 +132,7 @@ class Size(Command):
             self.output.result(f"Recorded the current sizes in {path}")
             return
         baseline = Baseline.open(path)
+        self.output.table(self.crates(baseline, now), result=False)
         problems = baseline.problems(now)
         if problems:
             raise OutcomeError(problems=tuple(problems))
@@ -140,6 +142,41 @@ class Size(Command):
             self.output.result(f"Size gate passed; lowered the baseline in {path}")
         else:
             self.output.result("Size gate passed.")
+
+    @staticmethod
+    def crates(baseline: Baseline, now: Baseline) -> Table:
+        """Return each crate's bytes beside its baseline, colored by how far it moved."""
+        rows = []
+        for crate in sorted(
+            now.crates.keys() | baseline.crates.keys(),
+            key=lambda c: -now.crates.get(c, 0),
+        ):
+            before, after = baseline.crates.get(crate, 0), now.crates.get(crate, 0)
+            change = (after - before) / before if before else 1.0 if after else 0.0
+            style = (
+                "fail"
+                if change > Baseline.TOLERANCE
+                else "warn"
+                if change > 0
+                else "ok"
+                if change < 0
+                else "dim"
+            )
+            rows.append(
+                (
+                    (crate, "label"),
+                    (f"{before:,}", "dim"),
+                    (f"{after:,}", ""),
+                    (f"{after - before:+,}", style),
+                    (f"{change:+.1%}", style),
+                ),
+            )
+        return Table(
+            ("crate", "baseline", "now", "delta", "change"),
+            tuple(rows),
+            title=f"WASM code by crate (fails above +{Baseline.TOLERANCE:.0%})",
+            right=frozenset({1, 2, 3, 4}),
+        )
 
     def native(self) -> list[dict[str, Any]]:
         """Return each native library's raw size; an app store or npm compresses them itself."""
