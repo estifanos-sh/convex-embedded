@@ -38,7 +38,12 @@ class Output:
         self.screen.table(table, result=result)
 
     def header(self, command: str, place: str, change: str) -> None:
-        """Name the invocation: the command, the checkout it runs in and its jj change."""
+        """Name the invocation: the command, the checkout it runs in and its jj change.
+
+        Off a terminal (a log, a script, an agent) it is decoration and is not written.
+        """
+        if not Screen.terminal(self.screen.err):
+            return
         self.screen.line(
             ("▍", "head"),
             (command, "head"),
@@ -113,6 +118,8 @@ class Output:
         self.screen.facts((f"✗ tool {command}", "fail"), error.facts)
 
     def closing(self, command: str, *, ok: bool, seconds: float) -> None:
+        if not Screen.terminal(self.screen.err):
+            return
         self.screen.line(
             ("✓ " if ok else "✗ ", "ok" if ok else "fail"),
             (command, "bold"),
