@@ -223,7 +223,6 @@
     "convex-test": "catalog:",
     "expo": "catalog:",
     "expo-crypto": "catalog:",
-    "fast-check": "catalog:",
     "playwright": "catalog:",
     "react-native": "catalog:",
     "tsx": "catalog:",

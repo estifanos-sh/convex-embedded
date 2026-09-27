@@ -87,9 +87,6 @@ catalogs:
     fallow:
       specifier: ^3.14.0
       version: 3.14.0
-    fast-check:
-      specifier: ^4.8.0
-      version: 4.9.0
     oxc-parser:
       specifier: ^0.146.0
       version: 0.146.0
@@ -359,9 +356,6 @@ importers:
       expo-crypto:
         specifier: 'catalog:'
         version: 15.0.9(expo@54.0.37)
-      fast-check:
-        specifier: 'catalog:'
-        version: 4.9.0
       playwright:
         specifier: 'catalog:'
         version: 1.62.1
@@ -4712,10 +4706,6 @@ packages:
     engines: {node: '>=22'}
     hasBin: true
 
-  fast-check@4.9.0:
-    resolution: {integrity: sha512-7ms6T7SybUev/PQITciI0yLM2pOSFy5zpG8Ty7tQofcVaQUvrMXp6CBwqF6fThLCLOrfBtuHAtwq6Yu4XPCllg==}
-    engines: {node: '>=12.17.0'}
-
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
 
@@ -5997,9 +5987,6 @@ packages:
   punycode@2.3.1:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
-
-  pure-rand@8.4.2:
-    resolution: {integrity: sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng==}
 
   qrcode-terminal@0.11.0:
     resolution: {integrity: sha512-Uu7ii+FQy4Qf82G4xu7ShHhjhGahEpCWc3x8UavY3CTcWV+ufmmCtwkr7ZKsX42jdL0kr1B5FKUeqJvAn51jzQ==}
@@ -11724,10 +11711,6 @@ snapshots:
       '@fallow-cli/win32-x64-msvc': 3.14.0
       fallow-type-aware: 3.14.0
 
-  fast-check@4.9.0:
-    dependencies:
-      pure-rand: 8.4.2
-
   fast-deep-equal@3.1.3: {}
 
   fast-equals@5.4.2: {}
@@ -13454,8 +13437,6 @@ snapshots:
       prosemirror-transform: 1.12.1
 
   punycode@2.3.1: {}
-
-  pure-rand@8.4.2: {}
 
   qrcode-terminal@0.11.0: {}
 

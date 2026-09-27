@@ -1,19 +1,17 @@
+#![cfg(feature = "testkit")]
+
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
 };
 
-use proptest::{
-    prelude::*,
-    test_runner::{Config as ProptestConfig, RngSeed},
-};
+use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
 
 use protocol::{CanonicalValue, Container, ContainerKind, Group, Operation, Scenario};
 
-use crate::protocol;
+use crate::{history, protocol};
 
-const OPERATION_CONTENT_SEED: u64 = 0x51e0_2026;
 const MOVE_ACTORS: [&str; 6] = ["a", "b", "m", "z", "é", "Ω"];
 
 #[derive(Clone, Debug)]
@@ -194,7 +192,7 @@ fn scenario_for(program: &Program) -> Scenario {
     ranked.sort();
     let scenario = Scenario {
         law: "sequence.stable-placement".to_owned(),
-        name: format!("generated operation content seed {OPERATION_CONTENT_SEED}"),
+        name: "drawn operation content".to_owned(),
         epoch: "1".to_owned(),
         containers: vec![Container {
             id: "sequence".to_owned(),
@@ -333,44 +331,49 @@ fn visit(
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 512,
-        rng_seed: RngSeed::Fixed(OPERATION_CONTENT_SEED),
-        ..ProptestConfig::default()
-    })]
+fn check(program: &Program) {
+    let scenario = scenario_for(program);
+    assert_eq!(
+        protocol::evaluate(&scenario, &scenario.deliveries[0])
+            .expect("the engine implements sequence"),
+        simple_model(program)
+    );
+}
 
-    #[test]
-    fn the_engine_matches_a_simple_model_for_randomized_sequence_operation_content(
-        values in proptest::collection::vec("[a-z]{0,4}", 2..7),
-        target_raw in any::<usize>(),
-        first_anchor_raw in any::<usize>(),
-        second_anchor_raw in any::<usize>(),
-        first_actor_raw in any::<usize>(),
-        second_actor_raw in any::<usize>(),
-        retract_target in any::<bool>(),
-        retract_raw in any::<usize>(),
-        later_value in "[a-z]{0,4}",
-        delivery_ranks in proptest::collection::vec(any::<u8>(), 5..6),
-    ) {
-        let program = Program {
-            values,
-            target_raw,
-            first_anchor_raw,
-            second_anchor_raw,
-            first_actor_raw,
-            second_actor_raw,
-            retract_target,
-            retract_raw,
-            later_value,
-            delivery_ranks,
-        };
-        let scenario = scenario_for(&program);
-        let expected = simple_model(&program);
-        prop_assert_eq!(
-            protocol::evaluate(&scenario, &scenario.deliveries[0])
-                .expect("the engine implements sequence"),
-            expected
-        );
-    }
+#[test]
+fn the_engine_matches_a_simple_model_for_randomized_sequence_operation_content() {
+    Hegel::new(|tc: TestCase| {
+        let word = || gs::from_regex("[a-z]{0,4}");
+        check(&Program {
+            values: tc.draw(gs::vecs(word()).min_size(2).max_size(6)),
+            target_raw: tc.draw(gs::integers::<usize>()),
+            first_anchor_raw: tc.draw(gs::integers::<usize>()),
+            second_anchor_raw: tc.draw(gs::integers::<usize>()),
+            first_actor_raw: tc.draw(gs::integers::<usize>()),
+            second_actor_raw: tc.draw(gs::integers::<usize>()),
+            retract_target: tc.draw(gs::booleans()),
+            retract_raw: tc.draw(gs::integers::<usize>()),
+            later_value: tc.draw(word()),
+            delivery_ranks: tc.draw(gs::vecs(gs::integers::<u8>()).min_size(5).max_size(5)),
+        });
+    })
+    .settings(history::settings(512))
+    .run();
+}
+
+/// A past shrunk failure: of two concurrent moves of one element, the first goes to the head.
+#[test]
+fn a_move_to_the_head_beside_a_concurrent_move_matches_the_simple_model() {
+    check(&Program {
+        values: vec![String::new(); 3],
+        target_raw: 0,
+        first_anchor_raw: 5_232_278_198_856_849_452,
+        second_anchor_raw: 0,
+        first_actor_raw: 0,
+        second_actor_raw: 0,
+        retract_target: false,
+        retract_raw: 0,
+        later_value: String::new(),
+        delivery_ranks: vec![0; 5],
+    });
 }

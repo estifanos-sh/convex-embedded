@@ -1,10 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import fc from "fast-check";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 
 import { defineEmbeddedSchema, localTable, projectWireDoc } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
+import { settings } from "../testkit/merge/history";
 import { embedded } from "../testkit/schema";
 
 describe("Convex schema storage conversion", () => {
@@ -157,51 +159,37 @@ describe("Convex schema storage conversion — generated", () => {
   }
   type SchemaSpec = (readonly [string, TableSpec])[];
 
-  const fieldName = fc.oneof(
-    fc.constantFrom(...RESERVED_COLUMNS, "idx_id", "status", "name"),
-    fc.stringMatching(/^[a-z][a-z0-9_]{0,9}$/),
+  const fieldName = gs.oneOf(
+    gs.sampledFrom([...RESERVED_COLUMNS, "idx_id", "status", "name"]),
+    gs.fromRegex("[a-z][a-z0-9_]{0,9}"),
   );
-  const fieldKind: fc.Arbitrary<FieldKind> = fc.constantFrom(
-    "string",
-    "number",
-    "boolean",
-    "int64",
-  );
-  const indexName = fc
-    .stringMatching(/^by_[a-z][a-z0-9_]{0,9}$/)
+  const fieldKind = gs.sampledFrom<FieldKind>(["string", "number", "boolean", "int64"]);
+  const indexName = gs
+    .fromRegex("by_[a-z][a-z0-9_]{0,9}")
     .filter((name) => name !== "by_id" && name !== "by_creation_time");
-  const identifier = fc.stringMatching(/^[a-z][a-z0-9_]{0,9}$/);
+  const identifier = gs.fromRegex("[a-z][a-z0-9_]{0,9}");
 
-  const tableSpec: fc.Arbitrary<TableSpec> = fc
-    .uniqueArray(fc.tuple(fieldName, fieldKind), {
-      minLength: 1,
-      maxLength: 6,
-      selector: ([name]) => name,
-    })
-    .chain((fields) => {
-      const names = fields.map(([name]) => name);
-      const indexes = fc.uniqueArray(indexName, { maxLength: 4 }).chain((indexNames) =>
-        indexNames.length
-          ? fc.tuple(
-              ...indexNames.map((name) =>
-                fc
-                  .uniqueArray(fc.constantFrom(...names), {
-                    minLength: 1,
-                    maxLength: Math.min(3, names.length),
-                  })
-                  .map((indexFields) => ({ name, fields: indexFields })),
-              ),
-            )
-          : fc.constant([] as { name: string; fields: string[] }[]),
-      );
-      return fc.record({ fields: fc.constant(fields), indexes });
-    });
+  const tableSpec = gs.composite((tc): TableSpec => {
+    const names = tc.draw(gs.arrays(fieldName, { minSize: 1, maxSize: 6, unique: true }));
+    const fields = names.map((name) => [name, tc.draw(fieldKind)] as const);
+    const indexes = tc.draw(gs.arrays(indexName, { maxSize: 4, unique: true })).map((name) => ({
+      name,
+      fields: tc.draw(
+        gs.arrays(gs.sampledFrom(names), {
+          minSize: 1,
+          maxSize: Math.min(3, names.length),
+          unique: true,
+        }),
+      ),
+    }));
+    return { fields, indexes };
+  });
 
-  const schemaSpec: fc.Arbitrary<SchemaSpec> = fc
-    .uniqueArray(identifier, { minLength: 1, maxLength: 3 })
-    .chain((tableNames) =>
-      fc.tuple(...tableNames.map((name) => tableSpec.map((spec) => [name, spec] as const))),
-    );
+  const schemaSpec = gs.composite((tc): SchemaSpec =>
+    tc
+      .draw(gs.arrays(identifier, { minSize: 1, maxSize: 3, unique: true }))
+      .map((name) => [name, tc.draw(tableSpec)] as const),
+  );
 
   interface LooseTableBuilder {
     index(name: string, fields: readonly string[]): LooseTableBuilder;
@@ -223,56 +211,53 @@ describe("Convex schema storage conversion — generated", () => {
   }
 
   test("every table carries the reserved by_id and by_creation_time indexes", () => {
-    fc.assert(
-      fc.property(schemaSpec, (spec) => {
-        for (const table of build(spec).tables) {
-          expect(table.indexes).toContainEqual({ name: "by_id", fields: ["_id"], columns: ["id"] });
-          expect(table.indexes).toContainEqual({
-            name: "by_creation_time",
-            fields: ["_creationTime"],
-            columns: ["creation_time_ms"],
-          });
-        }
-      }),
-    );
+    hegel.test((tc) => {
+      const spec = tc.draw(schemaSpec);
+      for (const table of build(spec).tables) {
+        expect(table.indexes).toContainEqual({ name: "by_id", fields: ["_id"], columns: ["id"] });
+        expect(table.indexes).toContainEqual({
+          name: "by_creation_time",
+          fields: ["_creationTime"],
+          columns: ["creation_time_ms"],
+        });
+      }
+    }, settings(100));
   });
 
   test("every non-id index ends with the _creationTime tiebreaker and resolves all columns", () => {
-    fc.assert(
-      fc.property(schemaSpec, (spec) => {
-        for (const table of build(spec).tables) {
-          const declared = new Set(table.columns.map((column) => column.name));
-          for (const index of table.indexes) {
-            if (index.name === "by_id") continue;
-            const columns = index.columns;
-            if (!columns) throw new Error(`index ${index.name} has no storage columns`);
-            expect(index.fields.at(-1)).toBe("_creationTime");
-            expect(columns.at(-1)).toBe("creation_time_ms");
-            expect(columns).toHaveLength(index.fields.length);
-            for (const column of columns) {
-              const resolved =
-                column === "id" || column === "creation_time_ms" || declared.has(column);
-              expect(resolved).toBe(true);
-            }
+    hegel.test((tc) => {
+      const spec = tc.draw(schemaSpec);
+      for (const table of build(spec).tables) {
+        const declared = new Set(table.columns.map((column) => column.name));
+        for (const index of table.indexes) {
+          if (index.name === "by_id") continue;
+          const columns = index.columns;
+          if (!columns) throw new Error(`index ${index.name} has no storage columns`);
+          expect(index.fields.at(-1)).toBe("_creationTime");
+          expect(columns.at(-1)).toBe("creation_time_ms");
+          expect(columns).toHaveLength(index.fields.length);
+          for (const column of columns) {
+            const resolved =
+              column === "id" || column === "creation_time_ms" || declared.has(column);
+            expect(resolved).toBe(true);
           }
         }
-      }),
-    );
+      }
+    }, settings(100));
   });
 
   test("storage columns are unique, valid identifiers that avoid reserved names", () => {
-    fc.assert(
-      fc.property(schemaSpec, (spec) => {
-        for (const table of build(spec).tables) {
-          const names = table.columns.map((column) => column.name);
-          expect(new Set(names).size).toBe(names.length);
-          for (const name of names) {
-            expect(name).toMatch(IDENTIFIER);
-            expect(name.length).toBeLessThanOrEqual(64);
-            expect(RESERVED_COLUMNS).not.toContain(name);
-          }
+    hegel.test((tc) => {
+      const spec = tc.draw(schemaSpec);
+      for (const table of build(spec).tables) {
+        const names = table.columns.map((column) => column.name);
+        expect(new Set(names).size).toBe(names.length);
+        for (const name of names) {
+          expect(name).toMatch(IDENTIFIER);
+          expect(name.length).toBeLessThanOrEqual(64);
+          expect(RESERVED_COLUMNS).not.toContain(name);
         }
-      }),
-    );
+      }
+    }, settings(100));
   });
 });

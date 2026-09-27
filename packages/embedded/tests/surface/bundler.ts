@@ -2,7 +2,8 @@ import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import fc from "fast-check";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { build } from "vite";
 import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
@@ -23,6 +24,7 @@ import { call, hooks, resolved } from "../testkit/bundler";
 import { at, first, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
 import { Scratch } from "../testkit/scratch";
+import { settings } from "../testkit/merge/history";
 
 const convexServerPath = fileURLToPath(import.meta.resolve("convex/server"));
 const convexValuesPath = fileURLToPath(import.meta.resolve("convex/values"));
@@ -211,8 +213,8 @@ export const openB = local.internalAction({ handler: () => null });
     });
   });
 
-  const moduleSegment = fc.stringMatching(/^[a-z][a-z0-9]{0,7}$/);
-  const moduleExtension = fc.constantFrom(
+  const moduleSegment = gs.fromRegex("[a-z][a-z0-9]{0,7}");
+  const moduleExtension = gs.sampledFrom([
     ".ts",
     ".tsx",
     ".js",
@@ -221,31 +223,27 @@ export const openB = local.internalAction({ handler: () => null });
     ".cjs",
     ".mts",
     ".cts",
-  );
+  ]);
 
   test("recovers any module id from its file path, at any depth or extension", () => {
-    fc.assert(
-      fc.property(
-        fc.array(moduleSegment, { minLength: 1, maxLength: 3 }),
-        fc.array(moduleSegment, { minLength: 1, maxLength: 5 }),
-        moduleExtension,
-        (dirSegments, idSegments, extension) => {
-          const convexDir = path.join(path.sep, ...dirSegments);
-          const filePath = `${path.join(convexDir, ...idSegments)}${extension}`;
-          expect(Project.moduleId(convexDir, filePath)).toBe(idSegments.join("/"));
-        },
-      ),
-    );
+    hegel.test((tc) => {
+      const dirSegments = tc.draw(gs.arrays(moduleSegment, { minSize: 1, maxSize: 3 }));
+      const idSegments = tc.draw(gs.arrays(moduleSegment, { minSize: 1, maxSize: 5 }));
+      const extension = tc.draw(moduleExtension);
+      const convexDir = path.join(path.sep, ...dirSegments);
+      const filePath = `${path.join(convexDir, ...idSegments)}${extension}`;
+      expect(Project.moduleId(convexDir, filePath)).toBe(idSegments.join("/"));
+    }, settings(100));
   });
 
   test("strips only the final extension, preserving dotted module names", () => {
-    fc.assert(
-      fc.property(moduleSegment, moduleExtension, (name, extension) => {
-        const convexDir = path.join(path.sep, "repo", "convex");
-        const filePath = path.join(convexDir, `${name}.config${extension}`);
-        expect(Project.moduleId(convexDir, filePath)).toBe(`${name}.config`);
-      }),
-    );
+    hegel.test((tc) => {
+      const name = tc.draw(moduleSegment);
+      const extension = tc.draw(moduleExtension);
+      const convexDir = path.join(path.sep, "repo", "convex");
+      const filePath = path.join(convexDir, `${name}.config${extension}`);
+      expect(Project.moduleId(convexDir, filePath)).toBe(`${name}.config`);
+    }, settings(100));
   });
 
   test("throws when files collide on the same Convex module id", async () => {
@@ -1244,23 +1242,26 @@ export { pref as "compact pref" };
 });
 
 describe("embedded unplugin adapter", () => {
-  const sourcePath = fc.stringMatching(/^\/[a-z0-9/._-]{0,40}$/);
+  const sourcePath = gs.fromRegex("/[a-z0-9/._-]{0,40}");
 
   test("round-trips any source path through the virtual-source-id codec", () => {
-    fc.assert(
-      fc.property(sourcePath, (filePath) => {
-        expect(Virtual.source.decode(Virtual.source.encode(filePath))).toBe(path.resolve(filePath));
-      }),
-    );
+    hegel.test((tc) => {
+      const filePath = tc.draw(sourcePath);
+      expect(Virtual.source.decode(Virtual.source.encode(filePath))).toBe(path.resolve(filePath));
+    }, settings(100));
   });
 
   test("decodes only ids carrying the virtual-source prefix", () => {
-    fc.assert(
-      fc.property(fc.string(), (id) => {
-        fc.pre(!id.startsWith(Virtual.source.prefix));
-        expect(Virtual.source.decode(id)).toBeUndefined();
-      }),
-    );
+    hegel.test((tc) => {
+      const id = tc.draw(
+        gs.oneOf(
+          gs.text({ maxSize: 12 }),
+          gs.text({ maxSize: 12 }).map((rest) => Virtual.source.prefix.slice(0, -1) + rest),
+        ),
+      );
+      tc.assume(!id.startsWith(Virtual.source.prefix));
+      expect(Virtual.source.decode(id)).toBeUndefined();
+    }, settings(100));
   });
 
   test("resolves and loads the virtual embedded registry", async () => {

@@ -24,7 +24,6 @@ visibility = { workspace = true, optional = true }
 [dev-dependencies]
 merge = { path = ".", features = ["testkit"] }
 testkit = { workspace = true }
-proptest = { workspace = true }
 hegeltest = { workspace = true }
 
 

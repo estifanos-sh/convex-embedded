@@ -70,7 +70,6 @@ napi = "2"
 napi-build = "2"
 napi-derive = "2"
 num-bigint = "0.4"
-proptest = "1.11"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
 serde = "1"
