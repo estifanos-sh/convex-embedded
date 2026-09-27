@@ -4,7 +4,10 @@
 //!   push envelope) and the update time;
 //! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
-//!   before it, the store instance that opened it, and whether it waits for a repull.
+//!   before it, the store instance that opened it, and whether it waits for a repull;
+//! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
+//!   was opened for, its query and arguments, its position among the entry's pages, and its own
+//!   retained result.
 
 use super::counts::Count;
 use super::key::Key;
@@ -12,7 +15,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::RemotePageAttempt;
+use crate::types::{RemoteHeldPage, RemotePageAttempt};
 
 /// One watermark row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,5 +285,53 @@ impl Keys<'_> {
             }
         }
         Ok(None)
+    }
+
+    fn held_key(&self, identity: &str, subscription: &str) -> Key {
+        self.key(Table::RemoteHeldPages, &[identity, subscription])
+    }
+
+    pub(crate) fn held_page_write(&mut self, identity: &str, page: &RemoteHeldPage) {
+        let key = self.held_key(identity, &page.subscription).into_bytes();
+        let record = Record::default()
+            .text(&page.scope)
+            .text(&page.function)
+            .text(&page.args)
+            .text(&page.position)
+            .opt_text(page.result.as_deref());
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn held_page_delete(&mut self, identity: &str, subscription: &str) {
+        let key = self.held_key(identity, subscription).into_bytes();
+        self.delete(key);
+    }
+
+    /// Every page the identity holds, by subscription.
+    pub(crate) fn held_pages(
+        &mut self,
+        identity: &str,
+    ) -> Result<Vec<RemoteHeldPage>, StorageError> {
+        let prefix = self.key(Table::RemoteHeldPages, &[identity]);
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let mut values = Values::new(value);
+                out.push(RemoteHeldPage {
+                    subscription: fields.text()?,
+                    scope: values.text()?,
+                    function: values.text()?,
+                    args: values.text()?,
+                    position: values.text()?,
+                    result: values.opt_text()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 }

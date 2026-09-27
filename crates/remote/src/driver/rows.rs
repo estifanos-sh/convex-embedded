@@ -1,30 +1,60 @@
-//! The row-sync pull lane: the pages a replica holds, its one inbox subscription, and the
-//! re-runs that bring its dirty pages current.
+//! The row-sync pull lane: the pages a replica holds for the scope's replicated queries, its one
+//! inbox subscription, and the re-runs that bring its dirty pages current. Every page write goes
+//! through the pull lane's write queue, one batch at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::ops::Bound;
+use std::pin::Pin;
 
-use serde_json::Value as JsonValue;
+use serde_json::{json, Value as JsonValue};
 
 use super::{
     dispatch::PushLane,
+    history::PreparedMerge,
     session::{function_result_error, Session},
-    subscription::{PullLane, RemoteWrite},
+    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
 use crate::{
     page::{Inbox, PageAnswer, PageRequest, PAGE_BATCH},
-    protocol,
+    protocol, pull,
     sync::{FunctionResult, SubscriberId, Timestamp, Value},
     RemoteError, RemoteResult, RemoteTick,
 };
 
 const PAGE_ENDPOINT: &str = "embedded:page";
 
+/// A lane step's future, boxed where it leaves the lane so no caller's state machine inlines it.
+pub type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
+const PAGE_KEY: &str = "page:";
+/// The replay fence a page write lost to a crash holds, keyed apart from every page.
+pub const FENCE: &str = PAGE_KEY;
+/// One segment of a page's position among its entry's pages.
+const SEGMENT: usize = 4;
+const FIRST: &str = "0000";
+
 /// The query a held page runs, as the replica opened it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldPage {
     pub function: String,
     pub args: JsonValue,
+    /// The scope entry it was opened for.
+    pub scope: String,
+    /// Where it sits among the entry's pages, in byte order: segments of four hex digits, empty
+    /// for the page the entry opened. A split's pieces extend the position of the page they split
+    /// from, so they sort after it and before whatever followed it.
+    pub position: String,
+    /// The page's own retained result; the entry's result is every page's, in position order.
+    pub result: Option<pull::PullResult>,
+}
+
+impl HeldPage {
+    /// Whether the scope entry opened it, rather than a split of the page it opened.
+    #[must_use]
+    pub fn primary(&self) -> bool {
+        self.position.is_empty()
+    }
 }
 
 /// The replica's one inbox subscription.
@@ -34,37 +64,291 @@ pub enum InboxState {
     Closed,
     Open {
         subscriber_id: SubscriberId,
-        /// The inbox result whose pages this lane last re-ran.
+        /// The inbox result whose pages this lane last took up.
         observed: Option<FunctionResult>,
-        /// The newest commit this lane's own re-runs answered at. An inbox result from before it
-        /// may still list the pages they cleaned, so none is acted on until the results reach it.
+        /// The newest commit this lane's own page mutations answered at. An inbox result from
+        /// before it may still list the pages they cleaned, so none is acted on until the results
+        /// reach it.
         fence: Option<Timestamp>,
     },
-}
-
-/// A page an open answered, and the cursor the page after it opens from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opened {
-    pub page_id: String,
-    pub continue_cursor: Option<String>,
 }
 
 #[derive(Default)]
 pub struct RowsLane {
     pub pages: BTreeMap<String, HeldPage>,
+    /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
+    entries: BTreeMap<String, String>,
     pub inbox: InboxState,
     pub epoch: i64,
+    restored: bool,
+    /// The pages whose rows the store holds: restored, or written since.
+    landed: BTreeSet<String>,
+    /// Scope entries whose page the handler refused.
+    refused: BTreeSet<String>,
+    /// Pages the observed inbox listed that no re-run has taken up yet.
+    backlog: VecDeque<String>,
+    /// Pages to release on the deployment: listed by the inbox but unknown here, or dropped
+    /// because the store could not hold what they answered.
+    closing: BTreeSet<String>,
 }
 
 impl RowsLane {
     /// The store subscription a page's rows are held under.
     #[must_use]
     pub fn key(page_id: &str) -> String {
-        format!("page:{page_id}")
+        format!("{PAGE_KEY}{page_id}")
+    }
+
+    /// The page a store subscription holds, when it holds one.
+    #[must_use]
+    pub fn page_id(key: &str) -> Option<&str> {
+        key.strip_prefix(PAGE_KEY)
+    }
+
+    fn entry(scope: &str, position: &str) -> String {
+        format!("{scope}\u{0}{position}")
+    }
+
+    fn hold(&mut self, page_id: &str, page: HeldPage) {
+        if let Some(held) = self.pages.get(page_id) {
+            self.entries.remove(&Self::entry(&held.scope, &held.position));
+        }
+        self.entries
+            .insert(Self::entry(&page.scope, &page.position), page_id.to_owned());
+        self.pages.insert(page_id.to_owned(), page);
+    }
+
+    fn forget(&mut self, page_id: &str) -> bool {
+        self.landed.remove(page_id);
+        let Some(held) = self.pages.remove(page_id) else {
+            return false;
+        };
+        self.entries
+            .remove(&Self::entry(&held.scope, &held.position));
+        true
+    }
+
+    /// The pages of `scope`, in position order.
+    fn entry_pages(&self, scope: &str) -> impl Iterator<Item = (&String, &String)> {
+        let prefix = Self::entry(scope, "");
+        self.entries
+            .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+            .take_while(move |(entry, _)| entry.starts_with(&prefix))
+    }
+
+    /// The position a split's `index`th piece of the page at `position` takes: after it, and
+    /// before the next page of its entry, which may be a piece of an earlier split of it.
+    fn piece(&self, scope: &str, position: &str, index: usize) -> String {
+        let after = Self::entry(scope, position);
+        let next = self
+            .entries
+            .range::<str, _>((Bound::Excluded(after.as_str()), Bound::Unbounded))
+            .next()
+            .and_then(|(entry, _)| entry.strip_prefix(after.as_str()));
+        let zeros = next.map_or(0, |rest| {
+            rest.as_bytes()
+                .chunks(SEGMENT)
+                .take_while(|segment| *segment == FIRST.as_bytes())
+                .count()
+                + 1
+        });
+        format!("{position}{}{index:04x}", FIRST.repeat(zeros))
+    }
+
+    /// Takes up the pages the store holds, once, and deletes the rows of any page it no longer
+    /// knows: a write that landed without its record.
+    pub fn restore(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+        if self.restored {
+            return Ok(());
+        }
+        let (held, keys) = session.store.read(|store| {
+            let remote = store.remote();
+            Ok((remote.held().list()?, remote.subscription().list()?))
+        })?;
+        for page in held {
+            let Some(page_id) = Self::page_id(&page.subscription) else {
+                continue;
+            };
+            let result = page.result.as_deref().map(Self::decode).transpose()?;
+            let page_id = page_id.to_owned();
+            self.landed.insert(page_id.clone());
+            self.hold(
+                &page_id,
+                HeldPage {
+                    function: page.function,
+                    args: serde_json::from_str(&page.args)?,
+                    scope: page.scope,
+                    position: page.position,
+                    result,
+                },
+            );
+        }
+        for key in keys {
+            if Self::page_id(&key).is_some_and(|page_id| !self.pages.contains_key(page_id)) {
+                Self::release(session, pulls, key)?;
+            }
+        }
+        self.restored = true;
+        Ok(())
+    }
+
+    fn encode(result: &pull::PullResult) -> String {
+        let rows = result
+            .rows
+            .iter()
+            .map(|row| json!({ "path": row.path, "table": row.table, "rowId": row.row_id }))
+            .collect::<Vec<_>>();
+        json!({ "skeleton": result.skeleton, "rows": rows }).to_string()
+    }
+
+    fn decode(text: &str) -> RemoteResult<pull::PullResult> {
+        let mut value: JsonValue = serde_json::from_str(text)?;
+        Ok(pull::PullResult {
+            skeleton: value["skeleton"].take(),
+            rows: serde_json::from_value(value["rows"].take())?,
+        })
+    }
+
+    /// Drops a page whose rows the store may not hold as the deployment believes it does: its
+    /// rows leave, the deployment forgets it, and its scope entry opens a fresh one.
+    pub fn discard(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        page_id: &str,
+    ) -> RemoteResult<()> {
+        self.forget(page_id);
+        self.closing.insert(page_id.to_owned());
+        Self::release(session, pulls, Self::key(page_id))
+    }
+
+    /// A page write committed.
+    pub fn landed(&mut self, key: &str) {
+        if let Some(page_id) = Self::page_id(key) {
+            if self.pages.contains_key(page_id) {
+                self.landed.insert(page_id.to_owned());
+            }
+        }
+    }
+
+    /// Scope entries still waiting on their first page, and those whose page is refused.
+    #[must_use]
+    pub fn pending<'a>(&self, scope: impl Iterator<Item = &'a String>) -> (usize, usize) {
+        let mut waiting = 0;
+        let mut refused = 0;
+        for key in scope {
+            if self.refused.contains(key) {
+                refused += 1;
+            } else if !self
+                .entries
+                .get(&Self::entry(key, ""))
+                .is_some_and(|page_id| self.landed.contains(page_id))
+            {
+                waiting += 1;
+            }
+        }
+        (waiting, refused)
+    }
+
+    /// Whether the inbox holds a result, or a listed page, this lane has not taken up.
+    #[must_use]
+    pub fn unobserved(&self, session: &Session) -> bool {
+        let InboxState::Open {
+            subscriber_id,
+            observed,
+            ..
+        } = &self.inbox
+        else {
+            return false;
+        };
+        !self.backlog.is_empty()
+            || session
+                .base
+                .latest_results()
+                .get(subscriber_id)
+                .is_some_and(|latest| Some(latest) != observed.as_ref())
+    }
+
+    pub fn clear(&mut self, session: &mut Session) {
+        if let InboxState::Open { subscriber_id, .. } = std::mem::take(&mut self.inbox) {
+            session.base.unsubscribe(subscriber_id);
+        }
+        self.backlog.clear();
+    }
+
+    /// Brings the held pages in line with the scope: pages whose entry left are closed, entries
+    /// without a page open one, and the inbox is taken up.
+    pub fn sync<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(self.reconcile(session, pushes, pulls))
+    }
+
+    async fn reconcile(
+        &mut self,
+        session: &mut Session,
+        pushes: &mut PushLane,
+        pulls: &mut PullLane,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        if !session.config.pages {
+            return Ok(tick);
+        }
+        self.restore(session, pulls)?;
+        let (leaving, opening, wanted) = self.plan(pulls);
+        for page_id in &leaving {
+            tick.merge(self.close(session, pushes, pulls, page_id).await?);
+        }
+        if self.pages.is_empty() && !wanted {
+            return Ok(tick);
+        }
+        tick.sent += self.subscribe(session).await?;
+        for key in &opening {
+            let Some(subscription) = pulls.scope.get(key).cloned() else {
+                continue;
+            };
+            tick.merge(self.open(session, pushes, pulls, key, &subscription).await?);
+        }
+        tick.merge(self.advance(session, pushes, pulls).await?);
+        Ok(tick)
+    }
+
+    /// The pages whose entry left the scope or that are to be released, the entries that hold
+    /// no page yet, and whether the scope holds any entry a page serves.
+    fn plan(&mut self, pulls: &PullLane) -> (Vec<String>, Vec<String>, bool) {
+        let wanted = |key: &String| pulls.scope.get(key).is_some_and(RemoteSubscription::paged);
+        self.refused.retain(|key| wanted(key));
+        let mut leaving = self
+            .pages
+            .iter()
+            .filter(|(_, page)| !wanted(&page.scope))
+            .map(|(page_id, _)| page_id.clone())
+            .collect::<Vec<_>>();
+        leaving.extend(std::mem::take(&mut self.closing));
+        leaving.sort_unstable();
+        leaving.dedup();
+        let mut any = false;
+        let mut opening = Vec::new();
+        for (key, subscription) in &pulls.scope {
+            if subscription.paged() {
+                any = true;
+                if self.entry_pages(key).next().is_none() {
+                    opening.push(key.clone());
+                }
+            }
+        }
+        (leaving, opening, any)
     }
 
     /// Opens the replica's inbox subscription, once.
-    pub async fn subscribe(&mut self, session: &mut Session) -> RemoteResult<usize> {
+    fn subscribe<'a>(&'a mut self, session: &'a mut Session) -> Step<'a, usize> {
+        Box::pin(self.subscribed(session))
+    }
+
+    async fn subscribed(&mut self, session: &mut Session) -> RemoteResult<usize> {
         if matches!(self.inbox, InboxState::Open { .. }) {
             return Ok(0);
         }
@@ -83,95 +367,119 @@ impl RowsLane {
         Ok(sent)
     }
 
-    /// Opens one page of `function(args)`, after the page it continues, and holds its rows.
-    pub async fn open(
+    /// Opens the first page of a scope entry and stages its rows.
+    fn open<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+        key: &'a str,
+        subscription: &'a RemoteSubscription,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(self.opened(session, pushes, pulls, key, subscription))
+    }
+
+    async fn opened(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
         pulls: &mut PullLane,
-        function: &str,
-        args: JsonValue,
-        after: Option<String>,
-    ) -> RemoteResult<(Vec<Opened>, RemoteTick)> {
+        key: &str,
+        subscription: &RemoteSubscription,
+    ) -> RemoteResult<RemoteTick> {
         let held = HeldPage {
-            function: function.to_owned(),
-            args: args.clone(),
+            function: subscription.pull_fn.clone(),
+            args: subscription.pull_args.clone(),
+            scope: key.to_owned(),
+            position: String::new(),
+            result: None,
         };
         let request = PageRequest::Open {
-            function: function.to_owned(),
-            args,
-            after,
+            function: held.function.clone(),
+            args: held.args.clone(),
+            after: None,
         };
-        let (answers, mut tick) = self.request(session, pushes, &request).await?;
-        let opened = answers
-            .iter()
-            .map(|answer| Opened {
-                page_id: answer.page_id().to_owned(),
-                continue_cursor: match answer {
-                    PageAnswer::Rows {
-                        continue_cursor, ..
-                    } => continue_cursor.clone(),
-                    _ => None,
+        let (answers, mut tick) = self.request(session, pushes, request).await?;
+        let mut owned = Vec::with_capacity(answers.len());
+        for (index, answer) in answers.into_iter().enumerate() {
+            let position = if index == 0 {
+                String::new()
+            } else {
+                self.piece(key, "", index)
+            };
+            owned.push((
+                answer,
+                HeldPage {
+                    position,
+                    ..held.clone()
                 },
-            })
-            .collect();
-        let owned = answers.into_iter().map(|answer| (answer, held.clone()));
-        tick.merge(self.apply(session, pushes, pulls, owned.collect()).await?);
-        Ok((opened, tick))
-    }
-
-    /// Releases a page the app dropped: the deployment forgets it and its rows leave the store
-    /// unless another page holds them.
-    pub async fn close(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-        page_id: &str,
-    ) -> RemoteResult<RemoteTick> {
-        let request = PageRequest::Close {
-            page_id: page_id.to_owned(),
-        };
-        let (_, mut tick) = self.request(session, pushes, &request).await?;
-        tick.merge(Self::release(session, page_id)?);
-        self.pages.remove(page_id);
+            ));
+        }
+        let merges = Self::merges(session, pushes, pulls, &owned).await?;
+        tick.merge(self.apply(session, pulls, owned, merges)?);
         Ok(tick)
     }
 
-    /// Re-runs the pages the inbox lists, a batch of [`PAGE_BATCH`] at a time, until it reads
-    /// empty.
-    pub async fn drain(
+    /// Releases a page: the deployment forgets it and its rows leave the store unless another
+    /// page holds them.
+    fn close<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+        page_id: &'a str,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(async move {
+            let request = PageRequest::Close {
+                page_id: page_id.to_owned(),
+            };
+            let (_, tick) = self.request(session, pushes, request).await?;
+            if self.forget(page_id) {
+                Self::release(session, pulls, Self::key(page_id))?;
+            }
+            Ok(tick)
+        })
+    }
+
+    /// Takes up the next batch the inbox lists, one at a time: a batch is re-run only once every
+    /// page write the lane staged has landed, so no answer is ever written over one still queued.
+    pub fn advance<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(self.take(session, pushes, pulls))
+    }
+
+    async fn take(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
         pulls: &mut PullLane,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let deadline = session.operation_deadline();
-        loop {
+        if pulls.writes.holds(PAGE_KEY) {
+            return Ok(tick);
+        }
+        if self.backlog.is_empty() {
             let InboxState::Open {
                 subscriber_id,
                 observed,
                 fence,
-            } = &self.inbox
+            } = &mut self.inbox
             else {
-                return Err(RemoteError::protocol("the row inbox is not subscribed"));
+                return Ok(tick);
             };
             let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
-            let latest = session
+            let Some(latest) = session
                 .base
                 .latest_results()
                 .get(subscriber_id)
-                .filter(|_| current)
-                .cloned();
-            let settled = observed.as_ref().is_some_and(|observed| {
-                Self::listed(observed).is_some_and(|ids| ids.is_empty())
-            });
-            let Some(latest) = latest.filter(|latest| Some(latest) != observed.as_ref()) else {
-                if settled {
-                    return Ok(tick);
-                }
-                tick.merge(session.wait_once_for_query(pushes, deadline).await?);
-                continue;
+                .filter(|latest| current && Some(*latest) != observed.as_ref())
+                .cloned()
+            else {
+                return Ok(tick);
             };
             let FunctionResult::Value(value) = &latest else {
                 return Err(function_result_error(
@@ -180,13 +488,36 @@ impl RowsLane {
                 ));
             };
             let inbox = Inbox::decode(value.clone())?;
-            if let InboxState::Open { observed, .. } = &mut self.inbox {
-                *observed = Some(latest);
-            }
-            for batch in inbox.page_ids.chunks(PAGE_BATCH) {
-                tick.merge(self.rerun(session, pushes, pulls, batch).await?);
+            *observed = Some(latest);
+            self.backlog.extend(inbox.page_ids);
+        }
+        let mut batch = Vec::with_capacity(PAGE_BATCH);
+        while batch.len() < PAGE_BATCH {
+            let Some(page_id) = self.backlog.pop_front() else {
+                break;
+            };
+            if self.pages.contains_key(&page_id) {
+                batch.push(page_id);
+            } else {
+                self.closing.insert(page_id);
             }
         }
+        for page_id in std::mem::take(&mut self.closing) {
+            tick.merge(self.close(session, pushes, pulls, &page_id).await?);
+        }
+        if batch.is_empty() {
+            return Ok(tick);
+        }
+        match self.rerun(session, pushes, pulls, &batch).await {
+            Ok(rerun) => tick.merge(rerun),
+            Err(error) => {
+                for page_id in batch.into_iter().rev() {
+                    self.backlog.push_front(page_id);
+                }
+                return Err(error);
+            }
+        }
+        Ok(tick)
     }
 
     async fn rerun(
@@ -199,12 +530,19 @@ impl RowsLane {
         let request = PageRequest::Rerun {
             page_ids: batch.to_vec(),
         };
-        let (answers, mut tick) = self.request(session, pushes, &request).await?;
-        let mut held = None;
+        let (answers, mut tick) = self.request(session, pushes, request).await?;
+        let mut held: Option<HeldPage> = None;
+        let mut parent = String::new();
+        let mut pieces = 0;
         let mut owned = Vec::with_capacity(answers.len());
         for answer in answers {
             if batch.iter().any(|id| id == answer.page_id()) {
                 held = self.pages.get(answer.page_id()).cloned();
+                parent = held.as_ref().map_or_else(String::new, |page| page.position.clone());
+                pieces = 0;
+            } else if let Some(page) = &mut held {
+                pieces += 1;
+                page.position = self.piece(&page.scope, &parent, pieces);
             }
             let Some(page) = held.clone() else {
                 return Err(RemoteError::protocol(
@@ -213,136 +551,243 @@ impl RowsLane {
             };
             owned.push((answer, page));
         }
-        tick.merge(self.apply(session, pushes, pulls, owned).await?);
+        let merges = Self::merges(session, pushes, pulls, &owned).await?;
+        tick.merge(self.apply(session, pulls, owned, merges)?);
         Ok(tick)
     }
 
-    async fn request(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-        request: &PageRequest,
-    ) -> RemoteResult<(Vec<PageAnswer>, RemoteTick)> {
-        let replica = session.replica()?;
-        let args = request.args(&session.config.runtime, replica.as_str(), self.epoch)?;
-        let (result, tick) = session
-            .mutation(pushes, protocol::page_function()?, args)
-            .await?;
-        if let InboxState::Open { fence, .. } = &mut self.inbox {
-            *fence = session.base.max_observed_timestamp();
-        }
-        let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(PAGE_ENDPOINT, &result));
-        };
-        Ok((PageAnswer::decode(value)?, tick))
+    fn request<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        request: PageRequest,
+    ) -> Step<'a, (Vec<PageAnswer>, RemoteTick)> {
+        Box::pin(async move {
+            let replica = session.replica()?;
+            let args = request.args(&session.config.runtime, replica.as_str(), self.epoch)?;
+            let (result, tick) = session
+                .mutation(pushes, protocol::page_function()?, args)
+                .await?;
+            if let InboxState::Open { fence, .. } = &mut self.inbox {
+                *fence = session.base.max_observed_timestamp();
+            }
+            let FunctionResult::Value(value) = result else {
+                return Err(function_result_error(PAGE_ENDPOINT, &result));
+            };
+            Ok((PageAnswer::decode(value)?, tick))
+        })
     }
 
-    /// Writes each answered page to the store. A split's later pieces are written before the page
-    /// it split from, since a piece names the rows it took over without their documents.
-    async fn apply(
+    /// The merge history each answered page's fields need, fetched before any page is staged.
+    fn merges<'a>(
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+        answers: &'a [(PageAnswer, HeldPage)],
+    ) -> Step<'a, Vec<Vec<PreparedMerge>>> {
+        Box::pin(async move {
+            let mut merges = Vec::with_capacity(answers.len());
+            for (answer, held) in answers {
+                let PageAnswer::Rows { page_id, page, .. } = answer else {
+                    merges.push(Vec::new());
+                    continue;
+                };
+                if page.merge.is_empty() {
+                    merges.push(Vec::new());
+                    continue;
+                }
+                let fetch = RemoteSubscription {
+                    pull_fn: held.function.clone(),
+                    pull_args: held.args.clone(),
+                    result_cache_key: Self::key(page_id),
+                    cursor: None,
+                };
+                let prepared: Step<'_, Vec<PreparedMerge>> = Box::pin(pulls.history.prepare_page(
+                    session,
+                    pushes,
+                    &fetch,
+                    &page.merge,
+                    &mut [],
+                ));
+                merges.push(prepared.await?);
+            }
+            Ok(merges)
+        })
+    }
+
+    /// Takes up each answered page, then stages their writes. A split's later pieces are staged
+    /// before the page it split from, since a piece names the rows it took over without their
+    /// documents; the write staged last for an entry carries the entry's result, composed once
+    /// every page it names is held.
+    fn apply(
         &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
+        session: &Session,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
+        merges: Vec<Vec<PreparedMerge>>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        for (answer, held) in answers.into_iter().rev() {
-            match answer {
+        let mut pages = Vec::with_capacity(answers.len());
+        for ((answer, mut held), merge) in answers.into_iter().zip(merges) {
+            let page = match answer {
                 PageAnswer::Rows { page_id, page, .. } => {
-                    tick.merge(Self::write(session, pushes, pulls, &page_id, &held, page).await?);
-                    self.pages.insert(page_id, held);
+                    if held.primary() {
+                        self.refused.remove(&held.scope);
+                    }
+                    held.result.clone_from(&page.result);
+                    Some((page_id, page, merge))
                 }
-                PageAnswer::Refused { page_id, .. } => {
-                    let empty = crate::pull::PullPage {
-                        members: Vec::new(),
-                        changes: Vec::new(),
-                        merge: Vec::new(),
-                        result: None,
-                    };
-                    tick.merge(Self::write(session, pushes, pulls, &page_id, &held, empty).await?);
-                    self.pages.insert(page_id, held);
+                PageAnswer::Refused {
+                    page_id, refused, ..
+                } => {
+                    if held.primary() && self.refused.insert(held.scope.clone()) {
+                        tick.pull_diagnostics += 1;
+                        tick.pull_error = Some(
+                            RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
+                                .describe(),
+                        );
+                    }
+                    held.result = Some(pull::PullResult {
+                        skeleton: JsonValue::Null,
+                        rows: Vec::new(),
+                    });
+                    Some((page_id, Self::empty(), merge))
                 }
                 PageAnswer::Pending { page_id } => {
-                    self.pages.insert(page_id, held);
+                    held.result = None;
+                    Some((page_id, Self::empty(), merge))
                 }
                 PageAnswer::Closed { page_id } => {
-                    tick.merge(Self::release(session, &page_id)?);
-                    self.pages.remove(&page_id);
+                    if self.forget(&page_id) {
+                        Self::release(session, pulls, Self::key(&page_id))?;
+                    }
+                    None
                 }
+            };
+            if let Some((page_id, page, merge)) = page {
+                let scope = held.scope.clone();
+                self.hold(&page_id, held);
+                pages.push((page_id, scope, page, merge));
             }
+        }
+        while let Some((page_id, scope, page, merge)) = pages.pop() {
+            let first = !pages.iter().any(|(_, earlier, _, _)| *earlier == scope);
+            let result = if first { self.compose(&scope) } else { None };
+            self.stage(session, pulls, &page_id, page, merge, result)?;
         }
         Ok(tick)
     }
 
-    async fn write(
-        session: &mut Session,
-        pushes: &mut PushLane,
-        pulls: &mut PullLane,
-        page_id: &str,
-        held: &HeldPage,
-        mut page: crate::pull::PullPage,
-    ) -> RemoteResult<RemoteTick> {
-        let key = Self::key(page_id);
-        page.result = None;
-        let merge = if page.merge.is_empty() {
-            Vec::new()
-        } else {
-            let descriptor = RemoteSubscription {
-                pull_fn: held.function.clone(),
-                pull_args: held.args.clone(),
-                result_cache_key: key.clone(),
-                cursor: None,
+    fn empty() -> pull::PullPage {
+        pull::PullPage {
+            members: Vec::new(),
+            changes: Vec::new(),
+            merge: Vec::new(),
+            result: None,
+        }
+    }
+
+    /// The entry's retained result: its pages' results in position order. A paginated result's
+    /// `page` arrays are joined, each row path renumbered past the pages before it, and its
+    /// `isDone` and `continueCursor` are the last page's; any other result is the first page's.
+    fn compose(&self, scope: &str) -> Option<pull::PullResult> {
+        let mut pages = self
+            .entry_pages(scope)
+            .filter_map(|(_, page_id)| self.pages.get(page_id));
+        let first = pages.next()?.result.clone()?;
+        let mut skeleton = first.skeleton.clone();
+        let Some(mut items) = skeleton.get_mut("page").and_then(|page| page.as_array_mut().map(std::mem::take)) else {
+            return Some(first);
+        };
+        let mut rows = first.rows;
+        let mut last = None;
+        for page in pages {
+            let Some(result) = &page.result else {
+                continue;
             };
-            pulls
-                .history
-                .prepare_page(session, pushes, &descriptor, &page.merge, &mut [])
-                .await?
-        };
-        let prepared =
-            pulls.prepare_write(session, page, merge, FunctionResult::Value(Value::Null), &key)?;
-        let RemoteWrite::Page(write, _) = prepared.write else {
-            return Err(RemoteError::protocol("a page answer prepares a page write"));
-        };
-        let applied = session
-            .store
-            .write(move |store| Ok(store.remote().page().write(&write)?))?;
-        Ok(Self::tick(prepared.pull_changes, &applied))
-    }
-
-    fn release(session: &Session, page_id: &str) -> RemoteResult<RemoteTick> {
-        let key = Self::key(page_id);
-        let now_ms = session.clock.now_ms()?;
-        let applied = session
-            .store
-            .write(move |store| Ok(store.remote().subscription().delete(&key, now_ms)?))?;
-        Ok(Self::tick(0, &applied))
-    }
-
-    fn tick(pull_changes: usize, applied: &storage::RemotePageWriteResult) -> RemoteTick {
-        let mut tick = RemoteTick {
-            pull_snapshots: 1,
-            pull_changes_applied: pull_changes,
-            rows_applied: applied.projection.committed.len(),
-            ..RemoteTick::default()
-        };
-        for commit in &applied.projection.committed {
-            for table in &commit.changed_tables {
-                if !tick.changed_tables.contains(table) {
-                    tick.changed_tables.push(table.clone());
+            let Some(more) = result.skeleton.get("page").and_then(JsonValue::as_array) else {
+                continue;
+            };
+            let offset = items.len();
+            for row in &result.rows {
+                let Some(path) = Self::shift(&row.path, offset) else {
+                    continue;
+                };
+                rows.push(pull::PullResultRow {
+                    path,
+                    ..row.clone()
+                });
+            }
+            items.extend(more.iter().cloned());
+            last = Some(&result.skeleton);
+        }
+        if let (Some(last), JsonValue::Object(fields)) = (last, &mut skeleton) {
+            for key in ["isDone", "continueCursor"] {
+                if let Some(value) = last.get(key) {
+                    fields.insert(key.to_owned(), value.clone());
                 }
             }
         }
-        tick
+        skeleton["page"] = JsonValue::Array(items);
+        Some(pull::PullResult { skeleton, rows })
     }
 
-    /// The page ids an inbox result lists, when it is one.
-    fn listed(result: &FunctionResult) -> Option<Vec<String>> {
-        match result {
-            FunctionResult::Value(value) => Inbox::decode(value.clone())
-                .ok()
-                .map(|inbox| inbox.page_ids),
-            _ => None,
-        }
+    /// A row path under `/page/<index>` moved `offset` items along; any other path has no place
+    /// in a later page.
+    fn shift(path: &str, offset: usize) -> Option<String> {
+        let rest = path.strip_prefix("/page/")?;
+        let (index, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let index = index.parse::<usize>().ok()?;
+        Some(format!("/page/{}{tail}", index + offset))
+    }
+
+    fn stage(
+        &self,
+        session: &Session,
+        pulls: &mut PullLane,
+        page_id: &str,
+        mut page: pull::PullPage,
+        merge: Vec<PreparedMerge>,
+        result: Option<pull::PullResult>,
+    ) -> RemoteResult<()> {
+        let key = Self::key(page_id);
+        let held = self
+            .pages
+            .get(page_id)
+            .ok_or_else(|| RemoteError::protocol("a staged page is held"))?;
+        let descriptor = result
+            .is_some()
+            .then(|| pulls.scope.get(&held.scope))
+            .flatten();
+        page.result = result.filter(|_| descriptor.is_some());
+        let record = storage::RemoteHeldPage {
+            subscription: key.clone(),
+            scope: held.scope.clone(),
+            function: held.function.clone(),
+            args: serde_json::to_string(&held.args)?,
+            position: held.position.clone(),
+            result: held.result.as_ref().map(Self::encode),
+        };
+        let (write, pull_changes) =
+            PullLane::prepare_page(session, page, merge, &key, descriptor, None)?;
+        let receipt = WriteQueue::receipt(&write)?;
+        pulls.writes.stage_last(PendingRemoteWrite {
+            pull_changes,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: key,
+            write: RemoteWrite::Held(write, receipt, record),
+        });
+        Ok(())
+    }
+
+    fn release(session: &Session, pulls: &mut PullLane, key: String) -> RemoteResult<()> {
+        let now_ms = session.clock.now_ms()?;
+        pulls.writes.stage_last(PendingRemoteWrite {
+            pull_changes: 0,
+            result: None,
+            subscription: key,
+            write: RemoteWrite::SubscriptionDelete { now_ms },
+        });
+        Ok(())
     }
 }

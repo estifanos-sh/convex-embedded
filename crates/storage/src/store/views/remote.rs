@@ -1,14 +1,15 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    remote_cursor_key_encode, AuthoritativeApplyResult, Ident, OriginKind, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
+    remote_cursor_key_encode, AuthoritativeApplyResult, Ident, OriginKind, RemoteHeldPage,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::HeldRow;
 
-scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt }
+scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage }
 
 subviews!(Remote {
     cursor: Cursor,
@@ -21,6 +22,7 @@ subviews!(Remote {
     doc: RemoteDoc,
     projection: ProjectionHead,
     page: RemotePage,
+    held: HeldPage,
 });
 
 subviews!(RemotePage {
@@ -99,6 +101,11 @@ impl Subscription<'_> {
                 txn.watermark_delete(&remote_cursor_key_encode(subscription))?;
                 txn.origin_delete(OriginKind::RemoteCursor, subscription.as_bytes())?;
                 txn.page_forget(subscription)?;
+                let identity = txn.identity_key.read();
+                txn.driver.keys(&mut |keys| {
+                    keys.held_page_delete(&identity, subscription);
+                    Ok(())
+                })?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted,
@@ -109,6 +116,31 @@ impl Subscription<'_> {
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             Ok(result)
+        })
+    }
+}
+
+impl HeldPage<'_> {
+    /// Writes a held page's rows under its receipt and the record a restarted replica knows it
+    /// by, in one transaction; deleting its subscription forgets both.
+    pub fn write(
+        &self,
+        pull: &RemotePageWrite,
+        receipt: &RemotePageReceipt,
+        page: &RemoteHeldPage,
+    ) -> Result<RemotePageWriteResult, StorageError> {
+        if page.subscription != pull.subscription {
+            return Err(StorageError::Unsatisfiable(
+                "a held page's record names another subscription".to_owned(),
+            ));
+        }
+        RemotePage { store: self.store }.apply(pull, Some(receipt), Some(page))
+    }
+
+    pub fn list(&self) -> Result<Vec<RemoteHeldPage>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.held_pages(&identity))
         })
     }
 }
@@ -347,13 +379,14 @@ impl ProjectionHead<'_> {
 
 impl RemotePage<'_> {
     pub fn write(&self, pull: &RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
-        self.apply(pull, None)
+        self.apply(pull, None, None)
     }
 
     fn apply(
         &self,
         pull: &RemotePageWrite,
         receipt: Option<&RemotePageReceipt>,
+        held: Option<&RemoteHeldPage>,
     ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             if pull.subscription.is_empty() {
@@ -393,6 +426,9 @@ impl RemotePage<'_> {
                     let identity = txn.identity_key.read();
                     txn.driver.keys(&mut |keys| {
                         keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id);
+                        if let Some(held) = held {
+                            keys.held_page_write(&identity, held);
+                        }
                         Ok(())
                     })?;
                 } else {
@@ -418,7 +454,7 @@ impl PageReceipt<'_> {
         pull: &RemotePageWrite,
         receipt: &RemotePageReceipt,
     ) -> Result<RemotePageWriteResult, StorageError> {
-        RemotePage { store: self.store }.apply(pull, Some(receipt))
+        RemotePage { store: self.store }.apply(pull, Some(receipt), None)
     }
 }
 

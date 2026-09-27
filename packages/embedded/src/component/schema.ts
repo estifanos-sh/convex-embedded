@@ -17,7 +17,12 @@ export default defineSchema({
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.
    */
-  pages: defineTable(pageValidator.fields).index("by_replicaid_and_dirty", ["replicaId", "dirty"]),
+  pages: defineTable(pageValidator.fields).index("by_replicaid_and_identity_and_epoch_and_dirty", [
+    "replicaId",
+    "identity",
+    "epoch",
+    "dirty",
+  ]),
 
   /**
    * One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there.

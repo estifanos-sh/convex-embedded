@@ -23,11 +23,7 @@ seam! {
 mod dispatch;
 mod exit;
 mod history;
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(dead_code, reason = "driven by the row-sync gates until the actor's turn runs it")
-)]
-mod rows;
+pub(crate) mod rows;
 pub(crate) mod session;
 mod subscription;
 mod uploads;
@@ -39,6 +35,7 @@ pub mod testkit;
 use dispatch::PushLane;
 use exit::ExitSender;
 pub use exit::{RemoteEnd, RemoteExit};
+use rows::RowsLane;
 use session::Session;
 use subscription::PullLane;
 use uploads::Uploads;
@@ -82,6 +79,31 @@ pub struct RemoteSubscription {
     /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
     pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
+}
+
+impl RemoteSubscription {
+    /// Whether one held page can serve this query: a first page of at most
+    /// [`crate::page::PAGE_ROWS`] rows, or an unpaginated query. A later page, named by a hosted
+    /// cursor, keeps its live subscription.
+    #[must_use]
+    pub fn paged(&self) -> bool {
+        if self.cursor.is_some() {
+            return false;
+        }
+        let Some(pagination) = self.pull_args.get("paginationOpts") else {
+            return true;
+        };
+        let first = pagination
+            .get("cursor")
+            .is_none_or(serde_json::Value::is_null);
+        let rows = pagination
+            .get("numItems")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|rows| {
+                rows.fract() == 0.0 && (1.0..=f64::from(crate::page::PAGE_ROWS)).contains(rows)
+            });
+        first && rows.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -262,6 +284,7 @@ pub struct RemoteDriver {
     session: Session,
     pushes: PushLane,
     subscriptions: PullLane,
+    rows: RowsLane,
     uploads: Uploads,
     /// The `pending` the observer was last shown. The watchdog's lane arm hangs off `pending`, and
     /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
@@ -285,6 +308,9 @@ impl RemoteDriver {
         if self.attempts_checked {
             return Ok(());
         }
+        if self.session.config.pages {
+            self.rows.restore(&self.session, &mut self.subscriptions)?;
+        }
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
@@ -300,8 +326,20 @@ impl RemoteDriver {
             Ok(resolutions)
         })?;
         for (subscription, resolution) in resolutions {
-            if resolution == Some(storage::RemotePageAttemptResolution::NotApplied) {
-                self.recovery_pending.insert(subscription);
+            if resolution != Some(storage::RemotePageAttemptResolution::NotApplied) {
+                continue;
+            }
+            match RowsLane::page_id(&subscription) {
+                Some(page_id) => {
+                    self.rows
+                        .discard(&self.session, &mut self.subscriptions, page_id)?;
+                    // Replay waits until every held query's page is written again, as it waits
+                    // for a live subscription's repull.
+                    self.recovery_pending.insert(rows::FENCE.to_owned());
+                }
+                None => {
+                    self.recovery_pending.insert(subscription);
+                }
             }
         }
         if self.scope_written {
@@ -309,7 +347,7 @@ impl RemoteDriver {
             self.subscriptions.scope_pending_removals.extend(
                 self.recovery_pending
                     .iter()
-                    .filter(|key| !desired.contains_key(*key))
+                    .filter(|key| !desired.contains_key(*key) && RowsLane::page_id(key).is_none())
                     .cloned(),
             );
         }
@@ -343,6 +381,7 @@ impl RemoteDriver {
             ),
             pushes: PushLane::default(),
             subscriptions: PullLane::default(),
+            rows: RowsLane::default(),
             uploads: Uploads::new(Box::new(uploader)),
             last_observed_pending: None,
             store_writes_before,
@@ -400,6 +439,7 @@ impl RemoteDriver {
                     .ensure_live(&mut self.session, &mut self.pushes)
                     .await?,
             );
+            tick.merge(self.rows_sync().await?);
             tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
         if should_yield() {
@@ -475,6 +515,7 @@ impl RemoteDriver {
                     .ensure_live(&mut self.session, &mut self.pushes)
                     .await?,
             );
+            tick.merge(self.rows_sync().await?);
         }
         if should_yield() {
             return self.released(tick, store_jobs_before);
@@ -540,7 +581,8 @@ impl RemoteDriver {
         }
         let has_ingress = self.subscriptions.writes.active.is_some()
             || !self.subscriptions.writes.pending.is_empty()
-            || self.subscriptions.has_unobserved_result(&self.session);
+            || self.subscriptions.has_unobserved_result(&self.session)
+            || self.rows.unobserved(&self.session);
         if !has_ingress {
             self.pushes.replay = self.pushes.replay.release_remote_write_wait();
         }
@@ -558,9 +600,58 @@ impl RemoteDriver {
         &mut self,
         admission: WriteAdmission,
     ) -> RemoteResult<RemoteTick> {
-        self.subscriptions
+        let mut tick = self
+            .subscriptions
             .queue_changed_results(&mut self.session, &mut self.pushes, admission)
+            .await?;
+        match self
+            .rows
+            .advance(&mut self.session, &mut self.pushes, &mut self.subscriptions)
             .await
+        {
+            Ok(advanced) => tick.merge(advanced),
+            // A socket lost mid re-run leaves the batch listed; the turn after the reconnect
+            // takes it up again.
+            Err(error) if error.is_transient() => {}
+            Err(error) => return Err(error),
+        }
+        self.subscriptions
+            .start_next_write(&self.session, &self.pushes, admission);
+        Ok(tick)
+    }
+
+    /// Brings the held pages in line with the scope.
+    fn rows_sync(&mut self) -> rows::Step<'_, RemoteTick> {
+        Box::pin(async move {
+            let tick = self
+                .rows
+                .sync(&mut self.session, &mut self.pushes, &mut self.subscriptions)
+                .await?;
+            self.subscriptions
+                .start_next_write(&self.session, &self.pushes, WriteAdmission::Next);
+            self.rows_fence_release();
+            Ok(tick)
+        })
+    }
+
+    /// Lifts the replay fence a lost page write set once the scope is written and every held
+    /// query's page has landed again.
+    fn rows_fence_release(&mut self) {
+        if !self.scope_written
+            || !self.recovery_pending.contains(rows::FENCE)
+            || self.subscriptions.writes.holds(rows::FENCE)
+        {
+            return;
+        }
+        let paged = self
+            .subscriptions
+            .scope
+            .iter()
+            .filter(|(_, subscription)| subscription.paged())
+            .map(|(key, _)| key);
+        if self.rows.pending(paged).0 == 0 {
+            self.recovery_pending.remove(rows::FENCE);
+        }
     }
 
     /// The tick a pull returns: its store jobs counted and the carried work merged in.
@@ -580,8 +671,18 @@ impl RemoteDriver {
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
         let mut scope = BTreeSet::new();
-        let mut refused = 0;
-        for key in self.subscriptions.scope.keys() {
+        let paging = self.session.config.pages;
+        let held = self
+            .subscriptions
+            .scope
+            .iter()
+            .filter(|(_, subscription)| paging && subscription.paged())
+            .map(|(key, _)| key);
+        let (waiting, mut refused) = self.rows.pending(held);
+        for (key, subscription) in &self.subscriptions.scope {
+            if paging && subscription.paged() {
+                continue;
+            }
             let active = self.subscriptions.active(key);
             if active.is_some_and(|active| active.last_failed_result.is_some()) {
                 refused += 1;
@@ -603,7 +704,7 @@ impl RemoteDriver {
             inflight: self.pushes.inflight.len(),
             mutations: durable.mutations,
             refused,
-            scope: scope.len(),
+            scope: scope.len() + waiting,
             settlements: durable.settlements,
             uploads: durable.uploads,
         })
@@ -646,6 +747,7 @@ impl RemoteDriver {
             self.pushes.await_progress(&mut self.session).await.ok();
         }
         self.subscriptions.clear(&mut self.session);
+        self.rows.clear(&mut self.session);
         self.session.flush_outbound().await?;
         self.session.connected = false;
         self.session.transport.close().await
@@ -662,40 +764,44 @@ impl RemoteDriver {
                 .or_insert(subscription);
         }
         self.scope_written = true;
+        let pages = self.session.config.pages;
+        let live = desired
+            .iter()
+            .filter(|(_, subscription)| !pages || !subscription.paged())
+            .map(|(key, _)| key.clone())
+            .collect::<BTreeSet<_>>();
         let persisted = self
             .session
             .store
-            .read(|store| Ok(store.remote().subscription().list()?))?;
-        let persisted_matches = persisted.len() == desired.len()
-            && persisted.iter().all(|key| desired.contains_key(key));
+            .read(|store| Ok(store.remote().subscription().list()?))?
+            .into_iter()
+            .filter(|key| RowsLane::page_id(key).is_none())
+            .collect::<Vec<_>>();
+        let persisted_matches =
+            persisted.len() == live.len() && persisted.iter().all(|key| live.contains(key));
         let active = &self.subscriptions.active;
         let active_matches =
-            active.len() == desired.len() && active.keys().all(|key| desired.contains_key(key));
+            active.len() == live.len() && active.keys().all(|key| live.contains(key));
         if self.subscriptions.scope == desired
             && persisted_matches
             && active_matches
             && self
                 .recovery_pending
                 .iter()
-                .all(|key| desired.contains_key(key))
+                .all(|key| live.contains(key) || RowsLane::page_id(key).is_some())
         {
             return Ok(());
         }
 
         let mut removed = persisted
             .into_iter()
-            .filter(|key| !desired.contains_key(key))
+            .filter(|key| !live.contains(key))
             .collect::<BTreeSet<_>>();
-        removed.extend(
-            active
-                .keys()
-                .filter(|key| !desired.contains_key(*key))
-                .cloned(),
-        );
+        removed.extend(active.keys().filter(|key| !live.contains(*key)).cloned());
         removed.extend(
             self.recovery_pending
                 .iter()
-                .filter(|key| !desired.contains_key(*key))
+                .filter(|key| !live.contains(*key) && RowsLane::page_id(key).is_none())
                 .cloned(),
         );
         self.subscriptions.scope_pending_removals.extend(removed);
@@ -877,13 +983,37 @@ impl RemoteDriver {
             self.attempts_checked = false;
             self.indeterminate = true;
         }
+        let page = subscription
+            .as_deref()
+            .and_then(RowsLane::page_id)
+            .map(str::to_owned);
+        if let (Some(page_id), Err(error)) = (&page, &applied) {
+            if !matches!(error, storage::StorageError::CommitIndeterminate(_))
+                && !error.is_transient()
+            {
+                // The store refused a page's rows: the page is dropped and its scope entry opens
+                // a fresh one, since the deployment believes this replica holds what it answered.
+                let error = RemoteError::Protocol(error.to_string());
+                self.subscriptions.writes.active = None;
+                self.rows
+                    .discard(&self.session, &mut self.subscriptions, page_id)?;
+                self.pushes.replay = self.pushes.replay.release_remote_write_wait();
+                return Ok(RemoteTick {
+                    pull_diagnostics: 1,
+                    pull_error: Some(error.describe()),
+                    ..RemoteTick::default()
+                });
+            }
+        }
         let tick = self
             .subscriptions
             .complete_write(&mut self.session, &mut self.pushes, applied)
             .await?;
         if committed {
             if let Some(subscription) = subscription {
+                self.rows.landed(&subscription);
                 self.recovery_pending.remove(&subscription);
+                self.rows_fence_release();
             }
         }
         Ok(tick)
@@ -1045,6 +1175,7 @@ impl RemoteDriver {
                             .ensure_live(&mut self.session, &mut self.pushes)
                             .await?,
                     );
+                    tick.merge(self.rows_sync().await?);
                     tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
                     tick.sent += self.session.flush_outbound().await?;
                     self.tick_release(&mut tick)?;

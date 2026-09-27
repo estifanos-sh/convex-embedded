@@ -257,7 +257,17 @@ impl Session {
         Ok(accepted.json)
     }
 
-    pub async fn mutation(
+    /// One mutation round trip, boxed so each lane that sends one shares one compiled body.
+    pub fn mutation<'a>(
+        &'a mut self,
+        pushes: &'a mut PushLane,
+        path: RemoteFunction,
+        args: ConvexArgs,
+    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick)> {
+        Box::pin(self.mutation_once(pushes, path, args))
+    }
+
+    async fn mutation_once(
         &mut self,
         pushes: &mut PushLane,
         path: RemoteFunction,
@@ -266,12 +276,13 @@ impl Session {
         let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
-        let mut result = self.base.mutation(path.into_udf_path(), args);
+        let (request_id, mut result) = self.base.mutation_with_request_id(path.into_udf_path(), args);
         tick.sent += self.flush_outbound().await?;
         let deadline = self.operation_deadline();
         loop {
             match result.try_recv() {
                 Ok(Some(result)) => {
+                    self.mutation_ts.remove(&request_id);
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     return Ok((result, tick));
                 }
@@ -280,6 +291,7 @@ impl Session {
                     continue;
                 }
                 Err(oneshot::Canceled) => {
+                    self.mutation_ts.remove(&request_id);
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     self.carry_tick(tick);
                     return Err(RemoteError::protocol("mutation response channel closed"));
@@ -292,6 +304,7 @@ impl Session {
             match received {
                 Ok(received) => tick.merge(received),
                 Err(error) => {
+                    self.mutation_ts.remove(&request_id);
                     self.record_store_jobs(&mut tick, store_jobs_before);
                     self.carry_tick(tick);
                     return Err(error);

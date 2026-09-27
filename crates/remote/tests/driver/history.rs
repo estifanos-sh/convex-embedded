@@ -262,6 +262,7 @@ fn a_throwing_subscription_is_held_until_it_returns_a_value() {
                     .expect("the result edges the last value held are released with the members");
                 assert_eq!(String::from_utf8_lossy(&result.paths), "[]");
             }
+            RemoteWrite::Held(..) => panic!("a live subscription holds no page"),
             RemoteWrite::SubscriptionDelete { .. } => panic!("the subscription itself stays"),
         }
         driver.subscriptions.writes.pending.clear();

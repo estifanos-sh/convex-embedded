@@ -134,6 +134,21 @@ describe("the inbox", () => {
     expect(measured[1]).toEqual(measured[0]);
   }, 300_000);
 
+  test("crowding: the replica id's dirty pages under 1x and 10x of another identity leave its own dirty page listed at one read", async () => {
+    const measured = [];
+    for (const others of [100, 1_000]) {
+      const app = new App();
+      await app.fill("u1", REPLICA, others, true);
+      const { issues } = await tiled(app, 2, 5);
+      await app.write("u0", { op: "rename", id: issues[7], title: "renamed" });
+      await app.fan();
+      const dirty = await app.inbox("u0");
+      measured.push({ listed: dirty.pageIds.length, cost: dirty.cost });
+    }
+    expect(measured[0]).toMatchObject({ listed: 1, cost: { documentsRead: 1 } });
+    expect(measured[1]).toEqual(measured[0]);
+  }, 300_000);
+
   test("reconnect: offline across 10^3 and 10^4 commits that leave the same 8 pages dirty, the re-runs read the same", async () => {
     const DIRTY = 8;
     const measured = [];

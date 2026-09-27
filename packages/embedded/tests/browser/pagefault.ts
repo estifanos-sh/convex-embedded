@@ -2,12 +2,13 @@
  * Dedicated worker for the remote page commit fault, and for a close whose progress report is
  * answered only once the close has begun. A scripted loopback transport stands in for
  * the deployment's socket, speaking only the sync frames the driver needs: a `Transition` that
- * answers each added query with an empty pull page, and a `MutationResponse` plus covering
- * `Transition` that applies each push. The fault arms on the `Transition` carrying the pull's
- * `QueryUpdated`; the second commit-log write after it is the page commit (the first is the
- * page attempt), and it is either cut short or reported longer than the bytes that all landed;
- * either way the engine cuts the frame from its log. Every settlement is the protocol fixture's applied
- * `MutationResponse`, filled with what the request it answers declares.
+ * answers the replica's inbox subscription with no dirty pages, an `embedded:page` answer that
+ * holds each opened page empty, and a `MutationResponse` plus covering `Transition` that applies
+ * each push. The fault arms on the answer to a page `open`; the second commit-log write after it
+ * is the page commit (the first is the page attempt), and it is either cut short or reported
+ * longer than the bytes that all landed; either way the engine cuts the frame from its log. Every
+ * settlement is the protocol fixture's applied `MutationResponse`, filled with what the request it
+ * answers declares.
  */
 import { makeFunctionReference } from "convex/server";
 
@@ -301,6 +302,8 @@ class Loopback {
   private readonly held: unknown[] = [];
   private readonly deliver: (message: unknown) => void;
   private version = 0;
+  /** Pages opened so far; a page id is apart from the sync versions. */
+  private pages = 0;
   private querySet = 0;
   private open = true;
   readonly transport: RemoteTransportHost;
@@ -335,12 +338,31 @@ class Loopback {
       send: async ({ message }) => {
         this.sent += 1;
         const parsed = JSON.parse(message) as {
-          args?: Array<{ embeddedReplay?: ReplayRequest; request?: ReplayRequest }>;
+          args?: Array<{
+            embeddedReplay?: ReplayRequest;
+            request?: ReplayRequest & PageRequest;
+          }>;
           modifications?: Array<{ queryId?: number; type?: string }>;
           newVersion?: number;
           requestId?: number;
           type: string;
         };
+        const page = parsed.args?.[0]?.request;
+        if (parsed.type === "Mutation" && page !== undefined && PAGE_KINDS.has(page.kind ?? "")) {
+          const end = this.advance();
+          if (page.kind !== "close") {
+            this.wire.push("page");
+            this.armed = true;
+          }
+          deliver({
+            ...APPLIED,
+            requestId: parsed.requestId ?? 0,
+            result: { pages: this.answer(page) },
+            ts: encodeTs(end),
+          });
+          deliver(transition(this.querySet, this.querySet, end - 1, end, []));
+          return;
+        }
         if (parsed.type === "Mutation") {
           const replay = parsed.args?.[0]?.embeddedReplay ?? parsed.args?.[0]?.request;
           const mutationId = replay?.mutationId;
@@ -388,8 +410,6 @@ class Loopback {
           for (const modification of parsed.modifications ?? []) {
             if (modification.type !== "Add" || modification.queryId === undefined) continue;
             const end = this.advance();
-            this.wire.push("page");
-            this.armed = true;
             answered = true;
             deliver(
               transition(base, this.querySet, end - 1, end, [
@@ -398,7 +418,7 @@ class Loopback {
                   logLines: [],
                   queryId: modification.queryId,
                   type: "QueryUpdated",
-                  value: { changes: [], members: [], merge: [], result: null, resultRows: [] },
+                  value: { pageIds: [] },
                 },
               ]),
             );
@@ -423,6 +443,23 @@ class Loopback {
     this.open = false;
   }
 
+  /** The deployment's answer to one `embedded:page` request: every page it names held empty. */
+  private answer(request: PageRequest): unknown[] {
+    if (request.kind === "close") return [{ pageId: request.pageId, closed: true }];
+    const pageIds =
+      request.kind === "rerun" ? (request.pageIds ?? []) : [`page-${(this.pages += 1)}`];
+    return pageIds.map((pageId) => ({
+      pageId,
+      members: [],
+      changes: [],
+      merge: [],
+      result: null,
+      resultRows: [],
+      removed: [],
+      continueCursor: null,
+    }));
+  }
+
   /** Delivers every held frame and stops holding; answers how many there were. */
   release(): number {
     this.holding = false;
@@ -435,6 +472,15 @@ class Loopback {
     this.version += 1;
     return this.version;
   }
+}
+
+/** The `embedded:page` request kinds; a push request's `kind` is `mutation` or `progress`. */
+const PAGE_KINDS = new Set(["open", "rerun", "close"]);
+
+interface PageRequest {
+  kind?: string;
+  pageId?: string;
+  pageIds?: string[];
 }
 
 interface ReplayRequest {

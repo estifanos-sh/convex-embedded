@@ -86,19 +86,22 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Up to `INBOX_PAGES` of the replica's dirty pages. One index range, so the subscription that
-   * reads it re-runs only when that replica's dirty set changes.
+   * Up to `INBOX_PAGES` of the replica's dirty pages at its identity and epoch. One index range
+   * holding only those, so pages another identity or epoch keeps under the same replica id never
+   * crowd them out, and the subscription that reads it re-runs only when that set changes.
    */
   async inbox(scope: Scope): Promise<Id<"pages">[]> {
     const dirty = await this.ctx.db
       .query("pages")
-      .withIndex("by_replicaid_and_dirty", (q) =>
-        q.eq("replicaId", scope.replicaId).eq("dirty", true),
+      .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
+        q
+          .eq("replicaId", scope.replicaId)
+          .eq("identity", scope.identity)
+          .eq("epoch", scope.epoch)
+          .eq("dirty", true),
       )
       .take(INBOX_PAGES);
-    return dirty
-      .filter((page) => page.identity === scope.identity && page.epoch === scope.epoch)
-      .map((page) => page._id);
+    return dirty.map((page) => page._id);
   }
 
   async #owned(scope: Scope, id: Id<"pages">): Promise<Doc<"pages"> | null> {

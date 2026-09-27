@@ -143,7 +143,9 @@ const inspect = {
     handler: async (ctx, { replicaId }) =>
       await ctx.db
         .query("pages")
-        .withIndex("by_replicaid_and_dirty", (q) => q.eq("replicaId", replicaId))
+        .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
+          q.eq("replicaId", replicaId),
+        )
         .collect(),
   }),
   shapes: queryGeneric({
@@ -180,10 +182,10 @@ const inspect = {
       }
     },
   }),
-  /** Adds `count` clean pages to a replica that hold nothing a write can reach. */
+  /** Adds `count` pages to a replica that hold nothing a write can reach. */
   fill: mutationGeneric({
-    args: { identity: v.string(), replicaId: v.string(), count: v.number() },
-    handler: async (ctx, { identity, replicaId, count }) => {
+    args: { identity: v.string(), replicaId: v.string(), count: v.number(), dirty: v.boolean() },
+    handler: async (ctx, { identity, replicaId, count, dirty }) => {
       for (let index = 0; index < count; index += 1) {
         await ctx.db.insert("pages", {
           identity,
@@ -194,7 +196,7 @@ const inspect = {
           cursor: null,
           endCursor: null,
           members: [],
-          dirty: false,
+          dirty,
         } as never);
       }
     },
@@ -289,14 +291,15 @@ export class App {
     });
   }
 
-  /** Adds `count` clean pages to `user`'s replica that no write reaches, in bounded slices. */
-  async fill(user: string, replicaId: string, count: number) {
+  /** Adds `count` pages to `user`'s replica that no write reaches, in bounded slices. */
+  async fill(user: string, replicaId: string, count: number, dirty = false) {
     for (let start = 0; start < count; start += 1_000) {
       await this.as(user).run(async (ctx) => {
         await ctx.runMutation(child<"mutation">("inspect/fill"), {
           identity: (await identityAttribute(ctx)) ?? "",
           replicaId,
           count: Math.min(1_000, count - start),
+          dirty,
         });
       });
     }

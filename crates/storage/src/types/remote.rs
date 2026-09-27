@@ -128,6 +128,24 @@ impl RemotePageReceipt {
     }
 }
 
+/// A page the replica holds through its row-sync inbox, as it opened it: what a restarted replica
+/// knows of the pages it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHeldPage {
+    /// The store subscription the page's rows are held under.
+    pub subscription: String,
+    /// The scope entry the page was opened for.
+    pub scope: String,
+    pub function: String,
+    /// The page's query arguments, as JSON.
+    pub args: String,
+    /// Where the page sits among its scope entry's pages, in byte order; the page the entry
+    /// opened is the empty position.
+    pub position: String,
+    /// The page's own retained result, as JSON, which the entry's result is composed from.
+    pub result: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePageAttempt {
     pub subscription: String,

@@ -15,6 +15,9 @@ use crate::{
 /// Pages one re-run mutation takes; the deployment refuses more.
 pub const PAGE_BATCH: usize = 6;
 
+/// Rows one page opens with at most, the Lexicon's `numItems` bound.
+pub const PAGE_ROWS: u32 = 64;
+
 /// Page ids one inbox result lists at most.
 pub const INBOX_PAGES: usize = 64;
 

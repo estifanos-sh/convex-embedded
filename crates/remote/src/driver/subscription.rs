@@ -41,6 +41,12 @@ pub struct PendingRemoteWrite {
 
 pub enum RemoteWrite {
     Page(storage::RemotePageWrite, storage::RemotePageReceipt),
+    /// A row-sync page's write, and the record a restarted replica knows the page by.
+    Held(
+        storage::RemotePageWrite,
+        storage::RemotePageReceipt,
+        storage::RemoteHeldPage,
+    ),
     SubscriptionDelete { now_ms: i64 },
 }
 
@@ -76,6 +82,30 @@ impl WriteQueue {
             self.order.push_back(pending.subscription.clone());
         }
         self.pending.insert(pending.subscription.clone(), pending);
+    }
+
+    /// Stages `pending` behind every write already queued, its own earlier one included, so writes
+    /// staged in turn are applied in that order.
+    pub fn stage_last(&mut self, pending: PendingRemoteWrite) {
+        if self.pending.contains_key(&pending.subscription) {
+            self.order.retain(|queued| *queued != pending.subscription);
+        }
+        self.order.push_back(pending.subscription.clone());
+        self.pending.insert(pending.subscription.clone(), pending);
+    }
+
+    /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
+    /// lookup, however many writes are queued.
+    #[must_use]
+    pub fn holds(&self, prefix: &str) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.subscription.starts_with(prefix))
+            || self
+                .pending
+                .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+                .next()
+                .is_some_and(|(key, _)| key.starts_with(prefix))
     }
 
     fn next(&mut self) -> Option<PendingRemoteWrite> {
@@ -186,11 +216,14 @@ impl PullLane {
     ) -> RemoteResult<(Vec<(String, SubscriberId)>, RemoteTick)> {
         let mut added = Vec::new();
         let mut tick = RemoteTick::default();
+        let pages = session.config.pages;
         let missing = self
             .scope
             .iter()
-            .filter(|(key, _)| {
-                !self.active.contains_key(*key) && !self.cursor_boundary_missing.contains(*key)
+            .filter(|(key, subscription)| {
+                (!pages || !subscription.paged())
+                    && !self.active.contains_key(*key)
+                    && !self.cursor_boundary_missing.contains(*key)
             })
             .map(|(key, subscription)| (key.clone(), subscription.clone()))
             .collect::<Vec<_>>();
@@ -253,8 +286,13 @@ impl PullLane {
 
     pub fn remove_retired(&mut self, session: &mut Session) -> RemoteResult<()> {
         let scope = &self.scope;
-        self.scope_pending_removals
-            .retain(|key| !scope.contains_key(key));
+        let pages = session.config.pages;
+        let live = |key: &String| {
+            scope
+                .get(key)
+                .is_some_and(|subscription| !pages || !subscription.paged())
+        };
+        self.scope_pending_removals.retain(|key| !live(key));
         self.cursor_boundary_missing
             .retain(|key| scope.contains_key(key));
         for key in std::mem::take(&mut self.scope_pending_removals) {
@@ -624,6 +662,31 @@ impl PullLane {
         result: FunctionResult,
         subscription: &str,
     ) -> RemoteResult<PendingRemoteWrite> {
+        let cursor = self
+            .active(subscription)
+            .and_then(|active| active.cursor.clone());
+        let descriptor = self.descriptor(subscription).cloned();
+        let (page, pull_changes) =
+            Self::prepare_page(session, page, merge, subscription, descriptor.as_ref(), cursor)?;
+        let receipt = WriteQueue::receipt(&page)?;
+        Ok(PendingRemoteWrite {
+            pull_changes,
+            result: Some(result),
+            subscription: subscription.to_owned(),
+            write: RemoteWrite::Page(page, receipt),
+        })
+    }
+
+    /// The store write a pulled page becomes under `subscription`, and how many rows it changes.
+    /// Its result, when it carries one, is retained under `descriptor`'s result key.
+    pub fn prepare_page(
+        session: &Session,
+        page: pull::PullPage,
+        merge: Vec<PreparedMerge>,
+        subscription: &str,
+        descriptor: Option<&RemoteSubscription>,
+        cursor: Option<String>,
+    ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
         let members = page
             .members
             .into_iter()
@@ -673,14 +736,16 @@ impl PullLane {
                 })
                 .collect::<Vec<_>>())
         })?;
-        let cursor = self
-            .active(subscription)
-            .and_then(|active| active.cursor.clone());
         let result_entry = page
             .result
             .as_ref()
             .map(|payload| {
-                self.result_entry(session, subscription, payload, &projections, pulled_at)
+                let descriptor = descriptor.ok_or_else(|| {
+                    RemoteError::protocol(
+                        "retained result has no live subscription descriptor",
+                    )
+                })?;
+                Self::result_entry(session, descriptor, payload, &projections, pulled_at)
             })
             .transpose()?;
         let pull_changes = projections.len();
@@ -694,29 +759,19 @@ impl PullLane {
             received_time: pulled_at,
             result: result_entry.map(Box::new),
         };
-        let receipt = WriteQueue::receipt(&page)?;
-        Ok(PendingRemoteWrite {
-            pull_changes,
-            result: Some(result),
-            subscription: subscription.to_owned(),
-            write: RemoteWrite::Page(page, receipt),
-        })
+        Ok((page, pull_changes))
     }
 
     /// Assemble the retained authored-result cache entry (Cut 7 §2/§3) for the writing pull page. The
     /// skeleton is the Convex-value codec with matched subtrees encoded as `null`; `paths` is the codec of `resultRows`,
     /// and `skeleton_hash` covers BOTH so a paths-only change still leaves the zero-write fast path.
     fn result_entry(
-        &self,
         session: &Session,
-        subscription: &str,
+        descriptor: &RemoteSubscription,
         payload: &pull::PullResult,
         projections: &[storage::AuthoritativeRow],
         pulled_at: i64,
     ) -> RemoteResult<storage::ResultEntry> {
-        let descriptor = self.descriptor(subscription).ok_or_else(|| {
-            RemoteError::protocol("retained result has no live subscription descriptor")
-        })?;
         let args_key = serde_json::to_string(&codec::canonical_json(&descriptor.pull_args))
             .map_err(|error| {
                 RemoteError::Protocol(format!("result args encode failed: {error}"))
@@ -787,6 +842,14 @@ impl PullLane {
                     .attempt()
                     .write(&page.subscription, &receipt.page_id)?;
                 store.remote().page().receipt().write(&page, &receipt)
+            }),
+            RemoteWrite::Held(page, receipt, held) => session.store.queue_write(move |store| {
+                store
+                    .remote()
+                    .page()
+                    .attempt()
+                    .write(&page.subscription, &receipt.page_id)?;
+                store.remote().held().write(&page, &receipt, &held)
             }),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)

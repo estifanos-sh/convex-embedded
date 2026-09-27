@@ -1,13 +1,15 @@
-//! The row-sync pull lane against a model deployment: one inbox subscription per replica, dirty
-//! pages re-run in batches of six, and a device whose pages equal a full re-run once its inbox
-//! reads empty. Every count comes from the model's counters, never the clock.
+//! Row sync through the actor's own turn, against a model deployment: the scope's replicated
+//! queries are held as pages, one inbox subscription per replica lists the dirty ones, they re-run
+//! in batches of six through the write queue, and a device whose inbox reads empty holds exactly
+//! what a full re-run of every page returns, across restarts. Every count comes from the model's
+//! counters, never the clock.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hegel::generators as gs;
 use serde_json::{json, Value as JsonValue};
 
-use remote::driver::rows::{HeldPage, RowsLane};
+use remote::driver::rows::RowsLane;
 use remote::sync::{QueryId, StateModification};
 
 use super::*;
@@ -16,6 +18,7 @@ use super::*;
 const B: usize = 1;
 /// Pieces one split writes before it leaves the rest as one dirty page.
 const PIECES: usize = 3;
+const FUNCTION: &str = "t:list";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -50,12 +53,14 @@ impl Page {
 struct Counters {
     query_adds: usize,
     inbox_results: usize,
+    opens: usize,
+    closes: usize,
     reruns: usize,
     rerun_pages: usize,
     rows_returned: usize,
 }
 
-/// The deployment: rows, the pages each replica holds, and the one inbox it publishes.
+/// The deployment: rows, the pages the replica holds, and the one inbox it publishes.
 #[derive(Default)]
 struct Model {
     rows: BTreeMap<String, Row>,
@@ -65,6 +70,8 @@ struct Model {
     revoked: BTreeSet<u8>,
     next_page: usize,
     version: Option<StateVersion>,
+    /// The newest commit timestamp, which a new session's versions continue from.
+    clock: Option<remote::sync::Timestamp>,
     events: VecDeque<TransportEvent>,
     inbox: Option<QueryId>,
     delivered: Option<Vec<String>>,
@@ -112,7 +119,7 @@ impl Model {
             Some(row) => self.rows.insert(id.to_owned(), row),
             None => self.rows.remove(id),
         };
-        self.publish(Vec::new());
+        self.publish();
     }
 
     fn access(&mut self, group: u8, granted: bool) {
@@ -126,17 +133,16 @@ impl Model {
                 page.dirty = true;
             }
         }
-        self.publish(Vec::new());
+        self.publish();
     }
 
     fn online(&mut self) {
         self.offline = false;
-        self.publish(Vec::new());
+        self.publish();
     }
 
-    /// Emits a transition carrying `leading` events first and the inbox when its value changed.
-    fn publish(&mut self, leading: Vec<TransportEvent>) {
-        self.events.extend(leading);
+    /// Emits a transition carrying the inbox when its value changed.
+    fn publish(&mut self) {
         if self.offline {
             return;
         }
@@ -167,7 +173,7 @@ impl Model {
         let start = self.version.unwrap_or_else(StateVersion::initial);
         let end = StateVersion {
             query_set: query_set.unwrap_or(start.query_set),
-            ts: start.ts.succ().unwrap(),
+            ts: self.tick(),
             ..start
         };
         self.version = Some(end);
@@ -182,19 +188,27 @@ impl Model {
         end
     }
 
+    /// The next commit timestamp.
+    fn tick(&mut self) -> remote::sync::Timestamp {
+        let next = self
+            .clock
+            .unwrap_or_else(|| StateVersion::initial().ts)
+            .succ()
+            .unwrap();
+        self.clock = Some(next);
+        next
+    }
+
     fn serve(&mut self, request: &JsonValue) -> JsonValue {
-        let answers = match request["kind"].as_str().unwrap() {
-            "open" => {
+        let answers = match request["kind"].as_str() {
+            Some("open") => {
+                self.counters.opens += 1;
                 let args = &request["args"];
                 let group = whole(&args["group"]).parse().unwrap();
                 let items = whole(&args["paginationOpts"]["numItems"]).parse().unwrap();
-                let after = request["after"]
-                    .as_str()
-                    .and_then(|after| self.pages.get(after))
-                    .and_then(|page| page.through.clone());
                 let mut page = Page {
                     group,
-                    after,
+                    after: None,
                     through: None,
                     members: Vec::new(),
                     dirty: false,
@@ -207,7 +221,7 @@ impl Model {
                 self.pages.insert(id.clone(), page);
                 self.run(&id, false)
             }
-            "rerun" => {
+            Some("rerun") => {
                 self.counters.reruns += 1;
                 let ids = request["pageIds"].as_array().unwrap().clone();
                 self.counters.rerun_pages += ids.len();
@@ -222,11 +236,13 @@ impl Model {
                     })
                     .collect()
             }
-            _ => {
+            Some("close") => {
+                self.counters.closes += 1;
                 let id = request["pageId"].as_str().unwrap();
                 self.pages.remove(id);
                 vec![json!({ "pageId": id, "closed": true })]
             }
+            _ => return JsonValue::Null,
         };
         json!({ "pages": answers })
     }
@@ -299,27 +315,14 @@ impl Model {
                 .map(|(row, value)| (row.clone(), value.hash()))
                 .collect();
             piece.dirty = false;
-            let changes = rows
-                .iter()
-                .filter(|(row, value)| prior.get(row) != Some(&value.hash()))
-                .map(|(row, value)| {
-                    json!({
-                        "op": "put",
-                        "table": "t",
-                        "rowId": row,
-                        "plainHash": value.hash(),
-                        "fields": { "group": value.group.to_string(), "title": value.title },
-                    })
-                })
-                .collect::<Vec<_>>();
-            answers.push(json!({
-                "pageId": piece_id,
-                "members": rows.iter().map(|(row, _)| json!({ "table": "t", "rowId": row })).collect::<Vec<_>>(),
-                "changes": changes,
-                "merge": [],
-                "removed": if index == 0 { removed.clone() } else { Vec::new() },
-                "continueCursor": piece.through,
-            }));
+            let removed = if index == 0 { removed.as_slice() } else { &[] };
+            answers.push(Self::answer(
+                &piece_id,
+                &rows,
+                &prior,
+                removed,
+                piece.through.as_deref(),
+            ));
             self.pages.insert(piece_id, piece);
         }
         if let Some(pending) = pending {
@@ -328,6 +331,46 @@ impl Model {
             answers.push(json!({ "pageId": pending_id, "pending": true }));
         }
         answers
+    }
+
+    /// One page's answer: every member named, full documents only for rows whose hash changed.
+    fn answer(
+        page_id: &str,
+        rows: &[(String, Row)],
+        prior: &BTreeMap<String, String>,
+        removed: &[JsonValue],
+        through: Option<&str>,
+    ) -> JsonValue {
+        let changes = rows
+            .iter()
+            .filter(|(row, value)| prior.get(row) != Some(&value.hash()))
+            .map(|(row, value)| {
+                json!({
+                    "op": "put",
+                    "table": "t",
+                    "rowId": row,
+                    "plainHash": value.hash(),
+                    "fields": { "group": value.group.to_string(), "title": value.title },
+                })
+            })
+            .collect::<Vec<_>>();
+        let paths = rows
+                .iter()
+                .enumerate()
+                .map(|(index, (row, _))| {
+                    json!({ "path": format!("/page/{index}"), "table": "t", "rowId": row })
+                })
+                .collect::<Vec<_>>();
+        json!({
+            "pageId": page_id,
+            "members": rows.iter().map(|(row, _)| json!({ "table": "t", "rowId": row })).collect::<Vec<_>>(),
+            "changes": changes,
+            "merge": [],
+            "result": { "page": rows.iter().map(|_| JsonValue::Null).collect::<Vec<_>>() },
+            "resultRows": paths,
+            "removed": removed,
+            "continueCursor": through,
+        })
     }
 
     fn receive(&mut self, message: &ClientMessage) {
@@ -358,7 +401,7 @@ impl Model {
                 }
                 self.transition(Some(*new_version), Vec::new());
                 if added {
-                    self.publish(Vec::new());
+                    self.publish();
                 }
             }
             ClientMessage::Mutation {
@@ -370,8 +413,7 @@ impl Model {
                     .map_or(&args["request"], |first| &first["request"])
                     .clone();
                 let answer = self.serve(&request);
-                let start = self.version.unwrap_or_else(StateVersion::initial);
-                let ts = start.ts.succ().unwrap();
+                let ts = self.tick();
                 self.events.push_back(TransportEvent::ServerMessage(
                     ServerMessage::MutationResponse {
                         request_id: *request_id,
@@ -381,7 +423,7 @@ impl Model {
                     },
                 ));
                 let before = self.delivered.clone();
-                self.publish(Vec::new());
+                self.publish();
                 if self.delivered == before {
                     self.transition(None, Vec::new());
                 }
@@ -441,31 +483,90 @@ impl RemoteTransport for Deployment {
     }
 }
 
-/// A device holding pages through the lane, over the model deployment.
+/// The scope entry for the first page of `group`, `items` rows long.
+fn subscription(group: u8, items: usize) -> RemoteSubscription {
+    RemoteSubscription {
+        pull_fn: FUNCTION.to_owned(),
+        pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
+        result_cache_key: format!("result:{group}:{items}"),
+        cursor: None,
+    }
+}
+
+/// A device whose app holds replicated queries: its scope is all the lane is told.
 struct Device {
-    driver: RemoteDriver,
-    lane: RowsLane,
+    driver: Option<RemoteDriver>,
+    path: std::path::PathBuf,
+    scope: Vec<RemoteSubscription>,
     model: Arc<Mutex<Model>>,
 }
 
 impl Device {
     fn new(name: &str, model: Model) -> Self {
         let model = Arc::new(Mutex::new(model));
-        let mut driver = test_driver(
-            test_store(name),
-            Deployment {
-                model: Arc::clone(&model),
-            },
-        );
-        let mut lane = RowsLane::default();
-        task::block_on(lane.subscribe(&mut driver.session)).unwrap();
+        let path = storage::testkit::Scratch::path(name);
+        let store = Self::store(&path);
         let mut device = Self {
-            driver,
-            lane,
+            driver: None,
+            path,
+            scope: Vec::new(),
             model,
         };
-        device.drain();
+        device.start(store);
         device
+    }
+
+    fn store(path: &std::path::Path) -> Arc<storage::EmbeddedStore> {
+        let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+        store.setup(&storage::testkit::schema()).unwrap();
+        store
+    }
+
+    fn start(&mut self, store: Arc<storage::EmbeddedStore>) {
+        let mut config = test_config();
+        config.pages = true;
+        let mut driver = RemoteDriver::open(
+            config,
+            NativeStore::new(store),
+            Deployment {
+                model: Arc::clone(&self.model),
+            },
+            SystemClock::default(),
+            remote::testkit::Unreachable,
+        );
+        driver
+            .scope(RemoteScope {
+                subscriptions: self.scope.clone(),
+            })
+            .unwrap();
+        self.driver = Some(driver);
+        self.settle();
+    }
+
+    /// Closes the device and opens it again over the same store; the deployment kept everything.
+    fn restart(&mut self) {
+        let driver = self.driver.take().unwrap();
+        let store = driver.db();
+        drop(driver);
+        store.close().unwrap();
+        drop(store);
+        self.restart_closed();
+    }
+
+    /// Opens the device again over its closed store.
+    fn restart_closed(&mut self) {
+        let mut model = self.model();
+        model.inbox = None;
+        model.delivered = None;
+        model.version = None;
+        model.events.clear();
+        drop(model);
+        let store = Self::store(&self.path);
+        self.start(store);
+    }
+
+    fn driver(&mut self) -> &mut RemoteDriver {
+        self.driver.as_mut().unwrap()
     }
 
     fn model(&self) -> std::sync::MutexGuard<'_, Model> {
@@ -474,48 +575,70 @@ impl Device {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Receives what the deployment sent, then re-runs until the inbox reads empty.
-    fn drain(&mut self) -> RemoteTick {
-        while !self.model().events.is_empty() {
-            task::block_on(
-                self.driver
-                    .session
-                    .receive_once(&mut self.driver.pushes, Duration::ZERO),
-            )
-            .unwrap();
+    /// Adds a replicated query to the app's scope.
+    fn hold(&mut self, group: u8, items: usize) -> RemoteTick {
+        let entry = subscription(group, items);
+        if !self.scope.contains(&entry) {
+            self.scope.push(entry);
         }
-        task::block_on(self.lane.drain(
-            &mut self.driver.session,
-            &mut self.driver.pushes,
-            &mut self.driver.subscriptions,
-        ))
-        .unwrap()
+        self.write_scope()
     }
 
-    fn open(&mut self, group: u8, items: usize, after: Option<String>) -> Vec<String> {
-        let (opened, _) = task::block_on(self.lane.open(
-            &mut self.driver.session,
-            &mut self.driver.pushes,
-            &mut self.driver.subscriptions,
-            "t:list",
-            json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
-            after,
-        ))
-        .unwrap();
-        opened.into_iter().map(|opened| opened.page_id).collect()
+    /// Drops a replicated query from the app's scope, and its retained result with it, as the
+    /// host does once the query's last watcher leaves.
+    fn drop_query(&mut self, index: usize) -> RemoteTick {
+        let entry = self.scope.remove(index);
+        self.driver()
+            .db()
+            .result()
+            .delete(&entry.result_cache_key)
+            .unwrap();
+        self.write_scope()
     }
 
-    fn close(&mut self, page_id: &str) {
-        task::block_on(
-            self.lane
-                .close(&mut self.driver.session, &mut self.driver.pushes, page_id),
-        )
-        .unwrap();
+    fn write_scope(&mut self) -> RemoteTick {
+        let scope = RemoteScope {
+            subscriptions: self.scope.clone(),
+        };
+        self.driver().scope(scope).unwrap();
+        self.settle()
+    }
+
+    fn settled(&mut self) -> bool {
+        let events = self.model().events.is_empty();
+        let driver = self.driver();
+        events
+            && driver.subscriptions.writes.active.is_none()
+            && driver.subscriptions.writes.pending.is_empty()
+            && !driver.rows.unobserved(&driver.session)
+    }
+
+    /// Runs the actor's pull turns until the deployment has nothing more to say and every page
+    /// write has landed.
+    fn settle(&mut self) -> RemoteTick {
+        let mut rows_applied = 0;
+        for _ in 0..1_000 {
+            rows_applied += task::block_on(self.driver().pull(|| false))
+                .unwrap()
+                .rows_applied;
+            if self.settled() {
+                return RemoteTick {
+                    rows_applied,
+                    ..RemoteTick::default()
+                };
+            }
+        }
+        panic!("the device never settled");
+    }
+
+    /// The pages the device holds.
+    fn pages(&mut self) -> BTreeSet<String> {
+        self.driver().rows.pages.keys().cloned().collect()
     }
 
     /// Each held page's rows in the store, by id, with their fields.
-    fn held(&self, page_id: &str) -> BTreeMap<String, Row> {
-        let store = self.driver.db();
+    fn held(&mut self, page_id: &str) -> BTreeMap<String, Row> {
+        let store = self.driver().db();
         store
             .remote()
             .member()
@@ -540,14 +663,25 @@ impl Device {
             title: json["title"].as_str()?.to_owned(),
         })
     }
+
+    /// The page the deployment holds for `group`'s first page.
+    fn page_of(&self, group: u8) -> String {
+        self.model()
+            .pages
+            .iter()
+            .find(|(_, page)| page.group == group && page.after.is_none())
+            .map(|(id, _)| id.clone())
+            .unwrap()
+    }
 }
 
+/// `groups` groups of `rows` rows each.
 fn seeded(groups: u8, rows: usize) -> Model {
     let mut model = Model::default();
     for group in 0..groups {
         for index in 0..rows {
             model.rows.insert(
-                format!("r{:06}", index * 100 + usize::from(group)),
+                format!("r{:06}", index * 1_000 + usize::from(group)),
                 Row {
                     group,
                     title: "0".to_owned(),
@@ -558,29 +692,29 @@ fn seeded(groups: u8, rows: usize) -> Model {
     model
 }
 
-/// Opens a tiling of `pages` pages of `B` rows over `group`, and answers their ids.
-fn tile(device: &mut Device, group: u8, pages: usize) -> Vec<String> {
-    let mut ids = Vec::new();
-    for _ in 0..pages {
-        ids.extend(device.open(group, B, ids.last().cloned()));
+/// A device holding one page of `B` rows over each of `groups` groups.
+fn holding(name: &str, groups: u8) -> Device {
+    let mut device = Device::new(name, seeded(groups, B));
+    for group in 0..groups {
+        device.scope.push(subscription(group, B));
     }
-    ids
+    device.write_scope();
+    device
 }
 
-fn tail(pages: usize) -> (usize, usize, usize, usize) {
-    let mut device = Device::new(&format!("rows-tail-{pages}.db"), seeded(1, pages * B));
-    let ids = tile(&mut device, 0, pages);
-    let target = ids[pages / 2].clone();
+fn tail(groups: u8) -> (usize, usize, usize, usize) {
+    let mut device = holding(&format!("rows-tail-{groups}.db"), groups);
+    let target = device.page_of(groups / 2);
     let row = device.model().pages[&target].members[0].0.clone();
     device.model().counters = Counters::default();
     device.model().write(
         &row,
         Some(Row {
-            group: 0,
+            group: groups / 2,
             title: "renamed".to_owned(),
         }),
     );
-    let tick = device.drain();
+    let tick = device.settle();
     assert_eq!(device.held(&target)[&row].title, "renamed");
     let counters = &device.model().counters;
     (
@@ -599,32 +733,31 @@ fn one_change_re_runs_its_one_page_once_whatever_the_replica_holds() {
     assert_eq!(small, large);
 }
 
-fn reconnect(commits: usize) -> (usize, usize, usize, usize, usize) {
+fn reconnect(commits: usize) -> (usize, usize, usize, usize, usize, usize) {
     const DIRTY: usize = 8;
-    let mut device = Device::new(&format!("rows-reconnect-{commits}.db"), seeded(1, 20 * B));
-    let ids = tile(&mut device, 0, 20);
-    let touched = ids
-        .iter()
-        .step_by(2)
-        .take(DIRTY)
-        .map(|id| device.model().pages[id].members[0].0.clone())
+    let mut device = holding(&format!("rows-reconnect-{commits}.db"), 20);
+    let touched = (0..DIRTY)
+        .map(|index| {
+            let page = device.page_of(u8::try_from(index * 2).unwrap());
+            device.model().pages[&page].members[0].0.clone()
+        })
         .collect::<Vec<_>>();
     let mut model = device.model();
     model.offline = true;
     model.counters = Counters::default();
     for commit in 0..commits {
         let row = &touched[commit % DIRTY];
+        let group = model.rows[row].group;
         let title = format!("{}", commit / DIRTY);
-        model.write(row, Some(Row { group: 0, title }));
+        model.write(row, Some(Row { group, title }));
     }
     model.online();
     drop(model);
-    let tick = device.drain();
-    for id in &ids {
-        assert!(!device.model().pages[id].dirty);
-    }
+    let tick = device.settle();
+    assert!(device.model().pages.values().all(|page| !page.dirty));
     let counters = &device.model().counters;
     (
+        counters.opens,
         counters.reruns,
         counters.rerun_pages,
         counters.rows_returned,
@@ -637,70 +770,241 @@ fn reconnect(commits: usize) -> (usize, usize, usize, usize, usize) {
 fn a_reconnect_re_runs_the_dirty_pages_once_however_long_it_was_offline() {
     let short = reconnect(1_000);
     let long = reconnect(10_000);
-    assert_eq!(short, (2, 8, 8, 3, 8));
+    assert_eq!(short, (0, 2, 8, 8, 3, 8));
     assert_eq!(short, long);
 }
 
-fn subscriptions(pages: usize) -> (usize, usize, usize) {
-    let mut model = seeded(1, pages * B);
-    let ids = model.rows.keys().cloned().collect::<Vec<_>>();
-    let mut held = Vec::new();
-    for chunk in ids.chunks(B) {
-        let id = model.page_id();
-        let page = Page {
-            group: 0,
-            after: held
-                .last()
-                .and_then(|last: &String| model.pages[last].through.clone()),
-            through: chunk.last().cloned(),
-            members: Vec::new(),
-            dirty: false,
-        };
-        model.pages.insert(id.clone(), page);
-        held.push(id);
-    }
-    let mut device = Device::new(&format!("rows-subscriptions-{pages}.db"), model);
-    for id in &held {
-        device.lane.pages.insert(
-            id.clone(),
-            HeldPage {
-                function: "t:list".to_owned(),
-                args: json!({ "group": 0 }),
+/// A device whose store already holds `pages` pages, restored at open, beside a deployment that
+/// holds them clean.
+fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
+    let path = storage::testkit::Scratch::path(&format!("rows-subscriptions-{pages}.db"));
+    let mut model = Model::default();
+    let mut scope = Vec::new();
+    let store = Device::store(&path);
+    for index in 0..pages {
+        let group = u8::try_from(index % 200).unwrap();
+        let items = index / 200 + 1;
+        let entry = subscription(group, items);
+        let row = format!("r{index:06}");
+        model.rows.insert(
+            row.clone(),
+            Row {
+                group,
+                title: "0".to_owned(),
             },
         );
+        let id = model.page_id();
+        model.pages.insert(
+            id.clone(),
+            Page {
+                group,
+                after: index.checked_sub(1).map(|below| format!("r{below:06}")),
+                through: Some(row),
+                members: Vec::new(),
+                dirty: false,
+            },
+        );
+        let page = storage::RemotePageWrite {
+            subscription: RowsLane::key(&id),
+            members: Vec::new(),
+            projections: Vec::new(),
+            merge: Vec::new(),
+            blobs: Vec::new(),
+            cursor: None,
+            received_time: 0,
+            result: None,
+        };
+        let receipt = WriteQueue::receipt(&page).unwrap();
+        let remote = store.remote();
+        remote
+            .page()
+            .attempt()
+            .write(&page.subscription, &receipt.page_id)
+            .unwrap();
+        remote
+            .held()
+            .write(
+                &page,
+                &receipt,
+                &storage::RemoteHeldPage {
+                    subscription: RowsLane::key(&id),
+                    scope: remote::driver::testkit::remote_subscription_key(&entry).unwrap(),
+                    function: FUNCTION.to_owned(),
+                    args: entry.pull_args.to_string(),
+                    position: String::new(),
+                    result: None,
+                },
+            )
+            .unwrap();
+        scope.push(entry);
     }
+    store.close().unwrap();
+    drop(store);
+    let store = Device::store(&path);
+    let rows = model.rows.keys().cloned().collect::<Vec<_>>();
+    let model = Arc::new(Mutex::new(model));
+    let mut device = Device {
+        driver: None,
+        path,
+        scope,
+        model,
+    };
+    device.start(store);
     let mut per_change = Vec::new();
     for change in 0..3 {
-        let row = ids[change * ids.len() / 3].clone();
+        let row = rows[change * rows.len() / 3].clone();
         let before = device.model().counters.inbox_results;
+        let group = device.model().rows[&row].group;
         device.model().write(
             &row,
             Some(Row {
-                group: 0,
+                group,
                 title: format!("{change}"),
             }),
         );
         per_change.push(device.model().counters.inbox_results - before);
-        device.drain();
+        device.settle();
     }
     assert!(per_change.iter().all(|results| *results == 1));
     let counters = &device.model().counters;
-    (counters.query_adds, counters.reruns, counters.inbox_results)
+    (
+        counters.query_adds,
+        counters.opens,
+        counters.reruns,
+        counters.inbox_results,
+    )
 }
 
 #[test]
 fn a_replica_holds_one_subscription_whatever_pages_it_holds() {
     let small = subscriptions(1_000);
     let large = subscriptions(10_000);
-    assert_eq!(small, (1, 3, 7));
+    assert_eq!(small, (1, 0, 3, 7));
+    assert_eq!(small, large);
+}
+
+/// A device reopened over the store it held pages in takes them up without re-reading one: only
+/// the pages written while it was closed re-run.
+fn restart(groups: u8) -> (usize, usize, usize, usize, usize) {
+    let mut device = holding(&format!("rows-restart-{groups}.db"), groups);
+    let dirty = [device.page_of(0), device.page_of(1)];
+    for page in &dirty {
+        let row = device.model().pages[page].members[0].0.clone();
+        let group = device.model().rows[&row].group;
+        device.model().offline = true;
+        device.model().write(
+            &row,
+            Some(Row {
+                group,
+                title: "while closed".to_owned(),
+            }),
+        );
+    }
+    device.model().offline = false;
+    device.model().counters = Counters::default();
+    device.restart();
+    for page in &dirty {
+        assert!(device
+            .held(page)
+            .values()
+            .all(|row| row.title == "while closed"));
+    }
+    let counters = &device.model().counters;
+    (
+        counters.query_adds,
+        counters.opens,
+        counters.reruns,
+        counters.rerun_pages,
+        counters.rows_returned,
+    )
+}
+
+#[test]
+fn a_restarted_device_resumes_from_its_inbox_without_re_reading_a_clean_page() {
+    let small = restart(4);
+    let large = restart(40);
+    assert_eq!(small, (1, 0, 1, 2, 2));
+    assert_eq!(small, large);
+}
+
+#[test]
+fn an_inbox_page_the_device_does_not_hold_is_closed() {
+    let mut device = holding("rows-unknown.db", 2);
+    let stranger = {
+        let mut model = device.model();
+        let id = model.page_id();
+        model.pages.insert(
+            id.clone(),
+            Page {
+                group: 0,
+                after: None,
+                through: None,
+                members: Vec::new(),
+                dirty: true,
+            },
+        );
+        model.counters = Counters::default();
+        model.publish();
+        id
+    };
+    device.settle();
+    let model = device.model();
+    assert!(!model.pages.contains_key(&stranger));
+    assert_eq!(
+        (model.counters.closes, model.counters.reruns),
+        (1, 0),
+        "the stranger is closed, never re-run"
+    );
+}
+
+#[test]
+fn a_page_answers_its_scope_entry_s_retained_result() {
+    let mut device = Device::new("rows-result.db", seeded(1, 3));
+    device.hold(0, 3);
+    let key = subscription(0, 3).result_cache_key;
+    let entry = device
+        .driver()
+        .db()
+        .result()
+        .read(&key)
+        .unwrap()
+        .expect("the page's write retains the query's result");
+    let paths = String::from_utf8_lossy(&entry.paths).into_owned();
+    assert_eq!(paths.matches("\"path\"").count(), 3, "{paths}");
+    assert_eq!(entry.function, FUNCTION);
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!(pending.scope, 0, "the entry's page has landed");
+}
+
+fn responses(changes: usize) -> usize {
+    let mut device = holding(&format!("rows-responses-{changes}.db"), 4);
+    let page = device.page_of(1);
+    let row = device.model().pages[&page].members[0].0.clone();
+    for change in 0..changes {
+        device.model().write(
+            &row,
+            Some(Row {
+                group: 1,
+                title: format!("{change}"),
+            }),
+        );
+        device.settle();
+    }
+    device.driver().session.mutation_ts.len()
+}
+
+#[test]
+fn page_mutations_leave_no_response_behind() {
+    let small = responses(10);
+    let large = responses(100);
+    assert_eq!(small, 0);
     assert_eq!(small, large);
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    Open,
-    Next,
-    Close,
+    Hold,
+    Drop,
     Insert,
     Rename,
     Move,
@@ -708,15 +1012,16 @@ enum Step {
     Revoke,
     Grant,
     Offline,
-    Drain,
+    Settle,
+    Restart,
 }
 
-const STEPS: [Step; 13] = [
-    Step::Open,
+const STEPS: [Step; 14] = [
+    Step::Hold,
+    Step::Hold,
     Step::Insert,
     Step::Insert,
-    Step::Next,
-    Step::Close,
+    Step::Drop,
     Step::Insert,
     Step::Rename,
     Step::Move,
@@ -724,7 +1029,8 @@ const STEPS: [Step; 13] = [
     Step::Revoke,
     Step::Grant,
     Step::Offline,
-    Step::Drain,
+    Step::Settle,
+    Step::Restart,
 ];
 
 /// One drawn step of the consistency law.
@@ -734,29 +1040,13 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
     let offline = device.model().offline;
     let rows = device.model().rows.keys().cloned().collect::<Vec<_>>();
     match step {
-        Step::Open if !offline => {
+        Step::Hold if !offline => {
             let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
-            device.open(group, items, None);
+            device.hold(group, items);
         }
-        Step::Next if !offline => {
-            let continued = device
-                .model()
-                .pages
-                .iter()
-                .filter(|(_, page)| page.through.is_some())
-                .map(|(id, page)| (id.clone(), page.group))
-                .collect::<Vec<_>>();
-            if !continued.is_empty() {
-                let (after, group) = tc.draw(gs::sampled_from(continued));
-                let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-                device.open(group, items, Some(after));
-            }
-        }
-        Step::Close if !offline => {
-            let held = device.lane.pages.keys().cloned().collect::<Vec<_>>();
-            if !held.is_empty() {
-                device.close(&tc.draw(gs::sampled_from(held)));
-            }
+        Step::Drop if !offline && !device.scope.is_empty() => {
+            let index = tc.draw(gs::integers::<usize>().max_value(device.scope.len() - 1));
+            device.drop_query(index);
         }
         Step::Insert => {
             let slot = tc.draw(gs::integers::<u32>().max_value(499));
@@ -790,15 +1080,17 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
                 model.offline = true;
             }
         }
-        Step::Drain if !offline => {
-            device.drain();
+        Step::Settle if !offline => {
+            device.settle();
         }
+        Step::Restart if !offline => device.restart(),
         _ => {}
     }
 }
 
-/// Once the inbox reads empty, every page the device holds holds exactly what a full re-run of
-/// it returns, and no row outlives every page that returned it.
+/// Once the inbox reads empty, the device holds a page for every replicated query its app holds,
+/// every page holds exactly what a full re-run of it returns, and no row outlives every page that
+/// returned it, across restarts.
 #[test]
 fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
@@ -808,17 +1100,75 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             step(&mut device, &tc);
         }
         device.model().online();
-        device.drain();
-        let model = device.model();
+        device.settle();
+        let held = device.pages();
+        let model_pages = device.model().pages.clone();
         assert_eq!(
-            device.lane.pages.keys().cloned().collect::<BTreeSet<_>>(),
-            model.pages.keys().cloned().collect::<BTreeSet<_>>(),
+            held,
+            model_pages.keys().cloned().collect::<BTreeSet<_>>(),
             "the device holds exactly the pages the deployment holds for it"
         );
+        let scopes = device
+            .driver()
+            .rows
+            .pages
+            .values()
+            .map(|page| page.scope.clone())
+            .collect::<BTreeSet<_>>();
+        let wanted = device
+            .scope
+            .iter()
+            .map(|entry| remote::driver::testkit::remote_subscription_key(entry).unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            scopes, wanted,
+            "every held query has a page, and only those"
+        );
+        for entry in device.scope.clone() {
+            let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
+            let mut windows = device
+                .driver()
+                .rows
+                .pages
+                .iter()
+                .filter(|(_, page)| page.scope == key)
+                .map(|(id, _)| model_pages[id].clone())
+                .collect::<Vec<_>>();
+            windows.sort_by(|left, right| left.after.cmp(&right.after));
+            let expected = windows
+                .iter()
+                .flat_map(|page| device.model().window(page))
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            let retained = device
+                .driver()
+                .db()
+                .result()
+                .read(&entry.result_cache_key)
+                .unwrap()
+                .map(|result| {
+                    let paths: JsonValue = serde_json::from_slice(&result.paths).unwrap();
+                    paths["rows"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| row["rowId"].as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                retained, expected,
+                "the entry's result spans all of its pages"
+            );
+        }
         let mut returned = BTreeMap::new();
-        for (id, page) in &model.pages {
+        for (id, page) in &model_pages {
             assert!(!page.dirty, "page {id} is dirty behind an empty inbox");
-            let expected = model.window(page).into_iter().collect::<BTreeMap<_, _>>();
+            let expected = device
+                .model()
+                .window(page)
+                .into_iter()
+                .collect::<BTreeMap<_, _>>();
             assert_eq!(
                 device.held(id),
                 expected,
@@ -826,8 +1176,9 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             );
             returned.extend(expected);
         }
-        let store = device.driver.db();
-        for id in &model.ever {
+        let store = device.driver().db();
+        let ever = device.model().ever.clone();
+        for id in &ever {
             assert_eq!(
                 Device::row(&store, id),
                 returned.get(id).cloned(),
@@ -849,7 +1200,8 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
 #[test]
 fn a_split_hands_its_rows_to_its_pieces() {
     let mut device = Device::new("rows-split.db", seeded(1, 3));
-    let [page] = device.open(0, 3, None).try_into().unwrap();
+    device.hold(0, 3);
+    let page = device.page_of(0);
     for index in 1..=9 {
         device.model().write(
             &format!("r0002{index:02}"),
@@ -859,14 +1211,100 @@ fn a_split_hands_its_rows_to_its_pieces() {
             }),
         );
     }
-    device.drain();
-    let model = device.model();
-    assert!(model.pages.len() > PIECES, "the page split past its pieces");
+    device.settle();
+    let pieces = device.model().pages.clone();
+    assert!(pieces.len() > PIECES, "the page split past its pieces");
     let mut held = BTreeMap::new();
-    for (id, piece) in &model.pages {
-        let expected = model.window(piece).into_iter().collect::<BTreeMap<_, _>>();
+    for (id, piece) in &pieces {
+        let expected = device
+            .model()
+            .window(piece)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
         assert_eq!(device.held(id), expected, "piece {id} of {page}");
         held.extend(expected);
     }
     assert_eq!(held.len(), 12);
+}
+
+/// A split entry's retained result spans every piece, in order: watchers see all of its rows.
+#[test]
+fn a_split_entry_s_retained_result_names_every_piece_s_rows() {
+    let mut device = Device::new("rows-split-result.db", seeded(1, 3));
+    device.hold(0, 3);
+    for index in 1..=9 {
+        device.model().write(
+            &format!("r0002{index:02}"),
+            Some(Row {
+                group: 0,
+                title: "new".to_owned(),
+            }),
+        );
+        device.settle();
+    }
+    let expected = device.model().rows.keys().cloned().collect::<Vec<_>>();
+    let entry = device
+        .driver()
+        .db()
+        .result()
+        .read(&subscription(0, 3).result_cache_key)
+        .unwrap()
+        .unwrap();
+    let paths: JsonValue = serde_json::from_slice(&entry.paths).unwrap();
+    let rows = paths["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["path"].as_str().unwrap().to_owned(),
+                row["rowId"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let named = (0..expected.len())
+        .map(|index| (format!("/page/{index}"), expected[index].clone()))
+        .collect::<Vec<_>>();
+    assert!(device.model().pages.len() > 1, "the entry split");
+    assert_eq!(rows, named, "the result names every piece's rows in order");
+    let skeleton: JsonValue = serde_json::from_slice(&entry.skeleton).unwrap();
+    assert_eq!(skeleton["page"].as_array().unwrap().len(), expected.len());
+}
+
+/// A page write a crash cut short is dropped at reopen: the deployment forgets the page, its
+/// query opens a fresh one, and the device holds exactly the deployment's pages again.
+#[test]
+fn a_page_write_lost_to_a_crash_reopens_its_query() {
+    let mut device = holding("rows-lost.db", 2);
+    let lost = device.page_of(0);
+    let key = RowsLane::key(&lost);
+    let store = device.driver().db();
+    let receipt = store.remote().page().receipt().read(&key).unwrap().unwrap();
+    store.close().unwrap();
+    let store = Device::store(&device.path);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&key, &receipt.page_id.replace(['0', '1'], "2"))
+        .unwrap();
+    store.close().unwrap();
+    drop(store);
+    device.driver = None;
+    device.model().counters = Counters::default();
+    device.restart_closed();
+    let model = device.model();
+    assert!(!model.pages.contains_key(&lost), "the lost page is closed");
+    assert_eq!((model.counters.closes, model.counters.opens), (1, 1));
+    drop(model);
+    assert_eq!(
+        device.pages(),
+        device
+            .model()
+            .pages
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(device.driver().read_pending().unwrap().scope, 0);
 }
