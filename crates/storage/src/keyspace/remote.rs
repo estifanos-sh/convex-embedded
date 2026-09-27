@@ -113,12 +113,18 @@ impl Keys<'_> {
             .table(Table::Remote)
             .text(identity)
             .fixed(prefix.as_bytes());
-        self.range(&range, None, lsm::Order::Asc, usize::MAX, &mut |mut fields: Fields<'_>, value| {
-            let mut watermark = prefix.to_owned();
-            watermark.push_str(&fields.text()?);
-            visit(watermark, Watermark::decode(value)?)?;
-            Ok(true)
-        })
+        self.range(
+            &range,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields: Fields<'_>, value| {
+                let mut watermark = prefix.to_owned();
+                watermark.push_str(&fields.text()?);
+                visit(watermark, Watermark::decode(value)?)?;
+                Ok(true)
+            },
+        )
     }
 
     /// Every watermark starting with `prefix` that holds a cursor, by commit sequence and then
@@ -219,7 +225,9 @@ impl Keys<'_> {
     }
 
     pub(crate) fn page_attempt_write(&mut self, identity: &str, attempt: &RemotePageAttempt) {
-        let key = self.attempt_key(identity, &attempt.subscription).into_bytes();
+        let key = self
+            .attempt_key(identity, &attempt.subscription)
+            .into_bytes();
         let record = Record::default()
             .text(&attempt.page_id)
             .opt_text(attempt.previous_page_id.as_deref())
@@ -243,10 +251,16 @@ impl Keys<'_> {
         let prefix = self.table(Table::RemotePageAttempts).text(identity);
         let after = after.map(|after| prefix.clone().text(after).into_bytes());
         let mut out = Vec::new();
-        self.range(&prefix, after.as_deref(), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            out.push(attempt_decode(fields.text()?, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                out.push(attempt_decode(fields.text()?, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -256,7 +270,9 @@ impl Keys<'_> {
         identity: &str,
     ) -> Result<Option<RemotePageAttempt>, StorageError> {
         for attempt in self.page_attempts(identity, None, usize::MAX)? {
-            if self.page_receipt_read(identity, &attempt.subscription)?.as_deref()
+            if self
+                .page_receipt_read(identity, &attempt.subscription)?
+                .as_deref()
                 != Some(attempt.page_id.as_str())
             {
                 return Ok(Some(attempt));

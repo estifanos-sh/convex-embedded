@@ -1,20 +1,19 @@
-use crate::keyspace::merge::Place;
-use crate::keyspace::memberships::Range;
-use crate::types::RemoteMember;
-use crate::keyspace::ledger::MutationRow;
-use crate::types::MutationStatus;
 use crate::keyspace::documents::{Doc, Stored};
-use crate::sql;
+use crate::keyspace::ledger::MutationRow;
+use crate::keyspace::memberships::Range;
+use crate::keyspace::merge::Place;
 use crate::store::{
     decode_base64_field, json_decode, json_f64, json_i64, json_optional_i64, json_optional_str,
     json_str, json_value, millis, origin_cursor_json, origin_decode, origin_disposition_decode,
-    origin_hash, remote_cursor_key_encode, remote_result_content_hash, text_value, Arc, Digest,
-    DocWrite, FieldAt, FileMetadata, FxHashSet, IdMapping, IdMappingContent, MigrationStep,
-    OriginCursor, OriginKind, OriginRecord, PendingUpload, ResultEntry, RevKey, RevState,
-    RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState, Sha256, StorageError, StoreSchema,
-    TableDef, TablePlacement, Txn, UploadLease, Value, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
+    origin_hash, remote_cursor_key_encode, remote_result_content_hash, Arc, Digest, DocWrite,
+    FieldAt, FileMetadata, FxHashSet, IdMapping, IdMappingContent, MigrationStep, OriginCursor,
+    OriginKind, OriginRecord, PendingUpload, ResultEntry, RevKey, RevState, RowChangeOp, RowHead,
+    RowKey, ScheduledJob, ScheduledState, Sha256, StorageError, StoreSchema, TableDef,
+    TablePlacement, Txn, UploadLease, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use crate::types::MutationStatus;
+use crate::types::RemoteMember;
 use base64::Engine as _;
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
@@ -27,7 +26,7 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         match self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
         {
             Some(b"complete") => {
@@ -40,7 +39,7 @@ impl Txn<'_> {
             _ => {}
         }
         let cursor = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -58,8 +57,11 @@ impl Txn<'_> {
         let page = self.origin_page_read(generation, &cursor, 512)?;
         if page.is_empty() {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"devices")?;
-                self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                    b"devices",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -84,8 +86,14 @@ impl Txn<'_> {
             for record in &page {
                 self.materialize_checked_origin_record(record)?;
             }
-            self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
-            self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                b"running",
+            )?;
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+                &encoded,
+            )
         });
         *self.store().candidate_seed_source.lock() = None;
         written?;
@@ -99,7 +107,9 @@ impl Txn<'_> {
         &self,
         generation: i64,
     ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
-        let Some(source) = self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)? else {
+        let Some(source) =
+            self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
+        else {
             return Ok(None);
         };
         if source == generation {
@@ -238,15 +248,18 @@ impl Txn<'_> {
         let generation = self.driver.generation();
         let source = self.devices_source(generation)?;
         let cursor = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| DeviceCursor::decode(&bytes))
             .transpose()?;
         let Some((table, identity, rows, data)) =
             self.devices_page_read(source, cursor.as_ref())?
         else {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
-                self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                    b"complete",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: true,
@@ -275,7 +288,7 @@ impl Txn<'_> {
             self.identity_key.write(previous_identity);
             written?;
             self.write_bootstrap(
-                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
                 &next.encode(),
             )
         })?;
@@ -290,17 +303,17 @@ impl Txn<'_> {
     /// setup's writes and are laid out again in place under the target.
     fn devices_source(&self, generation: i64) -> Result<i64, StorageError> {
         let setup_ran = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
             .as_deref()
             == Some(b"complete");
         let finalizing = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
             .as_deref()
             == Some(b"running");
         if setup_ran && finalizing {
             return Ok(generation);
         }
-        self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
+        self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "candidate has no source generation; the active store was preserved".to_owned(),
@@ -763,9 +776,9 @@ impl Txn<'_> {
             .origin_payload_read(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
         self.driver.keys(|keys| {
-                keys.blob_write(&record.identity_key, storage_id, bytes);
-                Ok(())
-            })?;
+            keys.blob_write(&record.identity_key, storage_id, bytes);
+            Ok(())
+        })?;
         self.file_meta_write(&FileMetadata {
             storage_id: storage_id.to_owned(),
             sha256: json_str(value, "sha256")?.to_owned(),

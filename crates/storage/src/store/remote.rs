@@ -1,19 +1,19 @@
-use crate::keyspace::remote::Watermark;
-use crate::keyspace::memberships::Range;
-use crate::keyspace::ledger::Outcome;
 use super::{
     hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
     merge_effect_reference_encode, merge_hydrated_field_key, origin_key, remote_cursor_key_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
-    result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
-    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
-    Ident, LocalEditBase, MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping,
-    RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
-    RowHead, Sha256, StorageError, SubscriptionState, SubscriptionStateDigest, TableDef, Txn,
-    Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev, AuthoritativeApplyResult,
+    AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite,
+    EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
+    MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp, RowHead, Sha256,
+    StorageError, SubscriptionState, SubscriptionStateDigest, TableDef, Txn, WriteBatch,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use crate::keyspace::ledger::{Outcome, Seq};
+use crate::keyspace::memberships::Range;
+use crate::keyspace::remote::Watermark;
 use std::sync::Arc;
 
 use crate::types::Sha256Hex;
@@ -876,7 +876,7 @@ impl Txn<'_> {
                             status: MutationStatus::Rejected,
                             result: None,
                             error: Some(rejection.code()),
-                            commit_seq: None,
+                            commit_seq: Seq::Keep,
                         },
                     )
                 })?;
@@ -2169,7 +2169,13 @@ impl Txn<'_> {
         Ident::decode(held.table)?;
         let Some((document_id, root, base)) = self
             .remote_projection_read(held.table, held.server_document_id)?
-            .map(|head| (head.local_document_id, head.current_root_id, head.server_base))
+            .map(|head| {
+                (
+                    head.local_document_id,
+                    head.current_root_id,
+                    head.server_base,
+                )
+            })
         else {
             return Ok(false);
         };
@@ -2346,9 +2352,13 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn watermark_read(&self, watermark: &str) -> Result<Option<Watermark>, StorageError> {
+    pub(super) fn watermark_read(
+        &self,
+        watermark: &str,
+    ) -> Result<Option<Watermark>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| keys.remote_read(&identity, watermark))
+        self.driver
+            .keys(|keys| keys.remote_read(&identity, watermark))
     }
 
     pub(super) fn watermark_delete(&self, watermark: &str) -> Result<(), StorageError> {

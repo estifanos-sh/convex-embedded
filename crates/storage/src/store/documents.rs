@@ -3,10 +3,10 @@ use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
 use super::{
-    hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms, wall_ns, Arc,
-    ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt,
-    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError,
-    TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    hex, millis, origin_key, resolve_pending_commit_ts, wall_ms, wall_ns, Arc, ColValue,
+    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
+    Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError, TableDef,
+    TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
@@ -346,9 +346,9 @@ impl Txn<'_> {
                     "cursor and resume_after_key are mutually exclusive".to_owned(),
                 ));
             }
-            (Some(cursor), None) => Some(sql::documents::decode_cursor(
+            (Some(cursor), None) => Some(super::cursor::decode_cursor(
                 cursor,
-                &sql::documents::read_page_shape(spec),
+                &super::cursor::read_page_shape(spec),
             )?),
             (None, Some(key)) => Some(key.clone()),
             (None, None) => None,
@@ -371,8 +371,8 @@ impl Txn<'_> {
         let more = hits.len() > page_size;
         let cursor = if more {
             let (last, _) = &hits[page_size - 1];
-            Some(sql::documents::encode_cursor(
-                &sql::documents::read_page_shape(spec),
+            Some(super::cursor::encode_cursor(
+                &super::cursor::read_page_shape(spec),
                 &last.columns,
             ))
         } else {
@@ -481,13 +481,12 @@ impl Txn<'_> {
         self.driver.keys(|keys| {
             for local_id in sorted {
                 keys.local_fields(&identity, table, local_id, &mut |field, json| {
-                    let value = serde_json::from_str(json).map_err(|error| {
-                        StorageError::Decode {
+                    let value =
+                        serde_json::from_str(json).map_err(|error| StorageError::Decode {
                             expected: "device field JSON",
                             index: 2,
                             got: error.to_string(),
-                        }
-                    })?;
+                        })?;
                     fields
                         .entry(local_id.to_owned())
                         .or_default()
@@ -512,11 +511,16 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver.keys(|keys| {
-            keys.projection_clocks(&identity, table, local_ids, &mut |local_id, logical_clock| {
-                if logical_clock.is_finite() {
-                    versions.insert(local_id.to_owned(), millis(logical_clock));
-                }
-            })
+            keys.projection_clocks(
+                &identity,
+                table,
+                local_ids,
+                &mut |local_id, logical_clock| {
+                    if logical_clock.is_finite() {
+                        versions.insert(local_id.to_owned(), millis(logical_clock));
+                    }
+                },
+            )
         })?;
         Ok(versions)
     }
@@ -650,14 +654,14 @@ impl Txn<'_> {
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
         let floor = self
-            .bootstrap_i64_read(sql::bootstrap::COMMIT_TS_FLOOR_KEY)?
+            .bootstrap_i64_read(crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY)?
             .unwrap_or(0);
         let next =
             wall_ns()?.max(floor.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("commit timestamp overflow".to_owned())
             })?);
         self.write_bootstrap(
-            sql::bootstrap::COMMIT_TS_FLOOR_KEY,
+            crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY,
             next.to_string().as_bytes(),
         )?;
         Ok(next)
@@ -733,7 +737,7 @@ impl Txn<'_> {
         };
         // A setup writes into a bound candidate, whose finalization rebuilds its device fields
         // from its origin log: there, and only there, each write keeps its origin record.
-        let setup = self.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+        let setup = self.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation());
         for write in &batch.local_field_writes {
             let value_json =

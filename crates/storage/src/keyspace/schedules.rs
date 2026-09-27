@@ -70,7 +70,9 @@ impl Keys<'_> {
     }
 
     fn schedule_state_prefix(&self, identity: &str, state: &str) -> Key {
-        self.table(Table::SchedulesByState).text(identity).text(state)
+        self.table(Table::SchedulesByState)
+            .text(identity)
+            .text(state)
     }
 
     fn schedule_index_key(&self, identity: &str, job: &ScheduledJob) -> Vec<u8> {
@@ -154,10 +156,16 @@ impl Keys<'_> {
     ) -> Result<Vec<ScheduledJob>, StorageError> {
         let prefix = self.table(Table::Schedules).text(identity);
         let mut jobs = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            jobs.push(decode(fields.text()?, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                jobs.push(decode(fields.text()?, value)?);
+                Ok(true)
+            },
+        )?;
         jobs.sort_by(|a, b| (a.due_time, &a.job_id).cmp(&(b.due_time, &b.job_id)));
         Ok(jobs)
     }
@@ -175,13 +183,19 @@ impl Keys<'_> {
             (ScheduledState::RUNNING, now_ms.saturating_sub(1)),
         ] {
             let prefix = self.schedule_state_prefix(identity, state);
-            self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-                if fields.int()? > last {
-                    return Ok(false);
-                }
-                ids.push(fields.text()?);
-                Ok(true)
-            })?;
+            self.range(
+                &prefix,
+                None,
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |mut fields, _| {
+                    if fields.int()? > last {
+                        return Ok(false);
+                    }
+                    ids.push(fields.text()?);
+                    Ok(true)
+                },
+            )?;
         }
         let mut jobs = Vec::with_capacity(ids.len());
         for id in ids {

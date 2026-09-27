@@ -1,4 +1,3 @@
-use crate::row::Row;
 use crate::StorageError;
 use std::cmp::Ordering;
 
@@ -29,25 +28,6 @@ pub struct RowHead {
     pub server_row: Option<String>,
     pub logical_clock: f64,
     pub updated_time: i64,
-}
-
-impl RowHead {
-    /// One projection row as every projection read selects it.
-    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
-        Ok(Self {
-            table: row.text(0)?,
-            server_document_id: row.text(1)?,
-            local_document_id: row.text(2)?,
-            current_rev_id: row.text(3)?,
-            projection_hash: row.text(4)?,
-            current_root_id: row.optional_text(5)?,
-            current_node_id: row.optional_text(6)?,
-            server_base: row.optional_text(7)?,
-            server_row: row.optional_text(8)?,
-            logical_clock: row.real(9)?,
-            updated_time: row.int(10)?,
-        })
-    }
 }
 
 /// One row a pull delivered, as the store is asked whether it already holds it.
@@ -158,33 +138,6 @@ pub struct RemotePageAttempt {
 }
 
 impl RemotePageAttempt {
-    pub(crate) fn decode_row(row: Row<'_>) -> Result<Self, StorageError> {
-        let opened_by: [u8; 16] = row.blob(3)?.try_into().map_err(|_| StorageError::Decode {
-            expected: "16-byte store open id",
-            index: 3,
-            got: "wrong byte length".to_owned(),
-        })?;
-        let attempt = Self {
-            subscription: row.text(0)?,
-            page_id: row.text(1)?,
-            previous_page_id: row.optional_text(2)?,
-            opened_by,
-            ready_to_repull: match row.int(4)? {
-                0 => false,
-                1 => true,
-                _ => {
-                    return Err(StorageError::IncompatibleStore(
-                        "invalid remote page attempt state".to_owned(),
-                    ))
-                }
-            },
-        };
-        attempt.decode().map_err(|_| {
-            StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
-        })?;
-        Ok(attempt)
-    }
-
     pub(crate) fn decode(&self) -> Result<(), StorageError> {
         if self.subscription.is_empty() {
             return Err(StorageError::Unsatisfiable(

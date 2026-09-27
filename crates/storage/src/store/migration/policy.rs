@@ -1,7 +1,7 @@
 use crate::store::{
     decode_base64_field, json_array_values, json_decode, json_i64, json_str, origin_cursor_json,
-    origin_hash, origin_key, sql, text_value, OriginCursor, OriginKind, OriginRecord, StorageError,
-    Txn, Value, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    origin_hash, origin_key, OriginCursor, OriginKind, OriginRecord, StorageError, Txn,
+    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use base64::Engine as _;
 
@@ -160,7 +160,7 @@ impl Txn<'_> {
     }
 
     pub(crate) fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
-        self.bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
+        self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
             .map(|bytes| {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| json_decode(&error.to_string()))?;
@@ -197,16 +197,19 @@ impl Txn<'_> {
         }
         let encoded = serde_json::to_vec(&value)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
+            &encoded,
+        )
     }
 
     fn queue_policy_phase_write(&self, phase: &str) -> Result<(), StorageError> {
         self.atomic(|| {
             self.write_bootstrap(
-                sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                 phase.as_bytes(),
             )?;
-            self.bootstrap_delete(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)
+            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)
         })
     }
 
@@ -403,11 +406,7 @@ impl Txn<'_> {
     pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
         let deleted = self.atomic(|| {
             self.driver.keys(|keys| {
-                keys.origin_delete_page(
-                    generation,
-                    Some(OriginKind::CandidatePolicy as i64),
-                    256,
-                )
+                keys.origin_delete_page(generation, Some(OriginKind::CandidatePolicy as i64), 256)
             })
         })?;
         if deleted != 0 {
@@ -419,14 +418,14 @@ impl Txn<'_> {
 
     pub(crate) fn ensure_candidate(&self, generation: i64) -> Result<(), StorageError> {
         let active_generation = self
-            .bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
                 )
             })?;
         if self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
             .as_deref()
             == Some(b"authorized")
         {
@@ -434,8 +433,9 @@ impl Txn<'_> {
                 "candidate generation is authorized only for deletion".to_owned(),
             ));
         }
-        if self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_GENERATION_KEY)? == Some(generation)
-            && self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
+        if self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_GENERATION_KEY)?
+            == Some(generation)
+            && self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
                 == Some(active_generation)
         {
             return Ok(());

@@ -2,10 +2,10 @@ use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
 use super::owner_lease;
 use super::{
-    contract_matches_current_layout, sql, text_value, Arc, Clock, CommitResult, Driver,
-    EmbeddedStore, FxHashMap, Guarded, Ordering, StorageError, StoreContract, StoreSchema,
-    TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
-    NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    contract_matches_current_layout, Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap,
+    Guarded, Ordering, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn,
+    Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
+    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;
@@ -166,7 +166,8 @@ impl EmbeddedStore {
         let active = txn.active_contract()?;
         let requested = StoreContract::for_schema(schema);
         txn.leader_fence_read()?;
-        let active_setup = txn.setup_hash_read(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
+        let active_setup =
+            txn.setup_hash_read(crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let requested_setup = Self::target_setup_hash(&active_setup, schema);
         if !active.has_same_candidate_identity(&requested) || requested_setup != active_setup {
             return Err(StorageError::IncompatibleStore(
@@ -187,24 +188,18 @@ impl EmbeddedStore {
         }
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
     pub(super) fn layout(&self) -> Result<Layout, StorageError> {
         self.driver.keys(|keys| keys.layout())
-    }
-
-    pub(super) fn read_tables(&self) -> Result<Vec<String>, StorageError> {
-        let mut names = Vec::new();
-        self.driver
-            .run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
-                names.push(row.text(0)?);
-                Ok(())
-            })?;
-        Ok(names)
     }
 
     pub(super) fn creation_time_floor_key(&self) -> String {
         format!(
             "{}{}",
-            sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
+            crate::keyspace::bootstrap::CREATION_TIME_FLOOR_PREFIX,
             self.identity_key.read()
         )
     }
@@ -273,7 +268,7 @@ impl Txn<'_> {
     /// The active contract, refused unless it names the current exact physical layout.
     pub(super) fn active_contract(&self) -> Result<StoreContract, StorageError> {
         let active = self
-            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active contract; the store was preserved".to_owned(),
@@ -289,7 +284,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn active_generation(&self) -> Result<i64, StorageError> {
-        self.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+        self.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
@@ -317,37 +312,27 @@ impl Txn<'_> {
         schema_signature: &str,
         schema_manifest: &str,
     ) -> Result<(), StorageError> {
-        let existing_tables = self.store().read_tables()?;
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
-            for table in &existing_tables {
-                self.driver
-                    .execute(&sql::documents::drop_table(table), Vec::new())?;
-            }
             self.driver.keys(|keys| {
                 keys.documents_drop_all();
                 keys.tables_drop_all();
                 Ok(())
             })?;
-            self.driver
-                .execute(sql::bootstrap::CREATE_ORIGIN, Vec::new())?;
-            self.driver
-                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
-            self.write_bootstrap(sql::bootstrap::NEXT_GENERATION_KEY, b"2")?;
+            self.write_bootstrap(crate::keyspace::bootstrap::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
-            self.create_system_schema()?;
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature)?;
             self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
-            self.write_bootstrap(sql::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
+            self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
             self.write_bootstrap(
-                sql::bootstrap::ACTIVE_SETUP_HASH_KEY,
+                crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY,
                 schema.setup_hash.as_bytes(),
             )?;
-            self.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, b"0")?;
+            self.write_bootstrap(crate::keyspace::bootstrap::LEADER_FENCE_KEY, b"0")?;
             let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            self.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
+            self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             Ok(())
         })();
         match written {
@@ -361,7 +346,6 @@ impl Txn<'_> {
         *self.store().replica_id.lock() = None;
         self.store().reset_commit_seq_cache(0);
         self.store().remote_state_cache.lock().clear();
-        self.driver.clear_statements();
         Ok(())
     }
 
@@ -381,7 +365,7 @@ impl Txn<'_> {
 
     pub(super) fn leader_fence_read(&self) -> Result<i64, StorageError> {
         let bytes = self
-            .bootstrap_read(sql::bootstrap::LEADER_FENCE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::LEADER_FENCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "leader fence is missing; the store was preserved".to_owned(),
@@ -535,32 +519,16 @@ impl Txn<'_> {
         }
     }
 
-    pub(super) fn create_system_schema(&self) -> Result<(), StorageError> {
-        for statement in sql::bootstrap::generation_layout_manifest() {
-            self.driver.execute(statement, Vec::new())?;
-        }
-        Ok(())
-    }
-
     pub(super) fn reset_candidate_projection(
         &self,
         schema: &StoreSchema,
         generation: i64,
     ) -> Result<(), StorageError> {
-        let prefix = format!("g{generation}__");
-        let repository = sql::bootstrap::merge_repository_tables(generation);
-        let replicas = sql::bootstrap::replica_table(generation);
-        for table in self.store().read_tables()? {
-            if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
-                self.driver
-                    .execute(&sql::documents::drop_table(&table), Vec::new())?;
-            }
-        }
         // Once the setup ran, the candidate's device documents are the source's with the setup's
         // writes over them, and no other copy holds those writes: they are kept for
         // materialization to lay out again under the target.
         let setup_ran = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
             .as_deref()
             == Some(b"complete");
         let kept: Vec<&str> = if setup_ran {
@@ -586,15 +554,20 @@ impl Txn<'_> {
             );
             keys.documents_drop_except(generation, &kept)
         })?;
-        self.create_system_schema()?;
         let manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
         self.write_meta(SCHEMA_MANIFEST_KEY, &manifest)?;
-        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
-        self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?;
-        self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-        self.bootstrap_delete(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
+            b"pending",
+        )?;
+        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?;
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+            b"pending",
+        )?;
+        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {

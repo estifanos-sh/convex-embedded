@@ -1,5 +1,5 @@
 use crate::keyspace::origin::Reference;
-use crate::store::{origin_payload_references, sql, MigrationStep, StorageError, Txn};
+use crate::store::{origin_payload_references, MigrationStep, StorageError, Txn};
 
 /// Where a payload sweep's marking stands: the origin key it reached and how many of that
 /// record's references it has marked.
@@ -14,18 +14,14 @@ struct OriginPayloadMarkPage {
 impl Txn<'_> {
     fn origin_payload_mark_page_collect(
         records: Vec<Reference>,
-        cursor: Cursor,
+        cursor: &Cursor,
     ) -> Result<OriginPayloadMarkPage, StorageError> {
         let mut hashes = Vec::with_capacity(512);
         let mut next = cursor.clone();
         let mut touched = 0;
         for record in records {
             let references = origin_payload_references(record.kind, record.flags, &record.payload)?;
-            let start = if record.key == cursor.0 {
-                cursor.1
-            } else {
-                0
-            };
+            let start = if record.key == cursor.0 { cursor.1 } else { 0 };
             if start > references.len() {
                 return Err(StorageError::IncompatibleStore(
                     "payload cleanup reference offset exceeds its origin record".to_owned(),
@@ -58,7 +54,7 @@ impl Txn<'_> {
             if records.is_empty() {
                 break;
             }
-            let page = Self::origin_payload_mark_page_collect(records, cursor)?;
+            let page = Self::origin_payload_mark_page_collect(records, &cursor)?;
             self.origin_reachable_mark(&page.hashes)?;
             cursor = page.cursor;
         }
@@ -118,7 +114,7 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let cleanup_generation =
-            self.bootstrap_i64_read(sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY)?;
+            self.bootstrap_i64_read(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY)?;
         if let Some(active) = cleanup_generation {
             if active != generation {
                 return Err(StorageError::Unsatisfiable(format!(
@@ -126,20 +122,21 @@ impl Txn<'_> {
                 )));
             }
         }
-        let state = self.bootstrap_read(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY)?;
-        let has_sentinel = self
-            .driver
-            .keys(|keys| keys.origin_reachable_has(&[]))?;
+        let state = self.bootstrap_read(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY)?;
+        let has_sentinel = self.driver.keys(|keys| keys.origin_reachable_has(&[]))?;
         if cleanup_generation.is_none() {
             self.atomic(|| {
                 self.origin_reachable_reset(true)?;
                 self.write_bootstrap(
-                    sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
                     generation.to_string().as_bytes(),
                 )?;
-                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
                 self.write_bootstrap(
-                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                    b"mark",
+                )?;
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
                     &[0; 8],
                 )
             })?;
@@ -157,9 +154,12 @@ impl Txn<'_> {
         if !has_sentinel {
             self.atomic(|| {
                 self.origin_reachable_reset(true)?;
-                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
                 self.write_bootstrap(
-                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                    b"mark",
+                )?;
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
                     &[0; 8],
                 )
             })?;
@@ -173,8 +173,11 @@ impl Txn<'_> {
         let records = self.origin_payload_reference_page_read(&cursor)?;
         if records.is_empty() {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"delete")?;
-                self.bootstrap_delete(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                    b"delete",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -185,12 +188,15 @@ impl Txn<'_> {
             hashes,
             cursor: (key, offset),
             touched,
-        } = Self::origin_payload_mark_page_collect(records, cursor)?;
+        } = Self::origin_payload_mark_page_collect(records, &cursor)?;
         let mut encoded = (offset as u64).to_le_bytes().to_vec();
         encoded.extend_from_slice(&key);
         self.atomic(|| {
             self.origin_reachable_mark(&hashes)?;
-            self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
+                &encoded,
+            )
         })?;
         Ok(MigrationStep {
             done: false,
@@ -199,7 +205,9 @@ impl Txn<'_> {
     }
 
     fn origin_payload_cleanup_cursor_read(&self) -> Result<Cursor, StorageError> {
-        let Some(bytes) = self.bootstrap_read(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)? else {
+        let Some(bytes) =
+            self.bootstrap_read(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?
+        else {
             return Ok((Vec::new(), 0));
         };
         let (offset, key) = bytes.split_first_chunk::<8>().ok_or_else(|| {
@@ -220,19 +228,20 @@ impl Txn<'_> {
     }
 
     fn origin_payload_cleanup_delete_step(&self) -> Result<MigrationStep, StorageError> {
-        let deleted = self.atomic(|| {
-            self.driver
-                .keys(|keys| keys.origin_unreachable_delete(512))
-        })?;
+        let deleted =
+            self.atomic(|| self.driver.keys(|keys| keys.origin_unreachable_delete(512)))?;
         if deleted > 0 {
             return Ok(MigrationStep {
                 done: false,
-                records: usize::try_from(deleted).unwrap_or(usize::MAX),
+                records: deleted,
             });
         }
         self.atomic(|| {
-            self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
-            self.bootstrap_delete(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                b"complete",
+            )?;
+            self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
         })?;
         Ok(MigrationStep {
             done: false,

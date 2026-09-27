@@ -11,6 +11,9 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::{ResultEntry, RowHead};
 
+/// What a result-path read hands each retained result's key and paths to.
+pub(crate) type PathVisit<'v> = dyn FnMut(&str, &[u8]) -> Result<(), StorageError> + 'v;
+
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
@@ -25,7 +28,11 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
         .into_bytes()
 }
 
-fn head_decode(table: &str, local_document_id: &str, bytes: &[u8]) -> Result<RowHead, StorageError> {
+fn head_decode(
+    table: &str,
+    local_document_id: &str,
+    bytes: &[u8],
+) -> Result<RowHead, StorageError> {
     let mut values = Values::new(bytes);
     Ok(RowHead {
         table: table.to_owned(),
@@ -83,7 +90,10 @@ impl Keys<'_> {
         order.sort_by(|&left, &right| local_ids[left].cmp(local_ids[right]));
         let keys: Vec<Vec<u8>> = order
             .iter()
-            .map(|&at| self.projection_key(identity, table, local_ids[at]).into_bytes())
+            .map(|&at| {
+                self.projection_key(identity, table, local_ids[at])
+                    .into_bytes()
+            })
             .collect();
         let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
         let mut failed = None;
@@ -144,10 +154,16 @@ impl Keys<'_> {
             .text(table)
             .text(server_document_id);
         let mut local_ids = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            local_ids.push(fields.text()?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                local_ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
         let mut out = Vec::with_capacity(local_ids.len());
         for local_id in &local_ids {
             if let Some(head) = self.projection_read(identity, table, local_id)? {
@@ -206,18 +222,24 @@ impl Keys<'_> {
     pub(crate) fn result_paths(
         &mut self,
         identity: &str,
-        visit: &mut dyn FnMut(&str, &[u8]) -> Result<(), StorageError>,
+        visit: &mut PathVisit<'_>,
     ) -> Result<(), StorageError> {
         let prefix = self.table(Table::Results).text(identity);
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            let key = fields.text()?;
-            let mut values = Values::new(value);
-            for _ in 0..4 {
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let key = fields.text()?;
+                let mut values = Values::new(value);
+                for _ in 0..4 {
+                    values.bytes()?;
+                }
                 values.bytes()?;
-            }
-            values.bytes()?;
-            visit(&key, values.bytes()?)?;
-            Ok(true)
-        })
+                visit(&key, values.bytes()?)?;
+                Ok(true)
+            },
+        )
     }
 }

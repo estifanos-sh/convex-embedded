@@ -15,6 +15,10 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 
+/// How a test rewrites each value of a table.
+#[cfg(feature = "testkit")]
+type Rewrite<'r> = dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError> + 'r;
+
 /// A projection root as stored: epoch, version, layout and root.
 pub(crate) type Root = (i64, i64, String, String);
 
@@ -41,7 +45,9 @@ impl Keys<'_> {
         place: Place<'_>,
         container: &str,
     ) -> Result<Option<Root>, StorageError> {
-        let key = self.place_key(Table::ProjectionRoots, place).text(container);
+        let key = self
+            .place_key(Table::ProjectionRoots, place)
+            .text(container);
         let Some(bytes) = self.read(key.as_bytes())? else {
             return Ok(None);
         };
@@ -77,7 +83,12 @@ impl Keys<'_> {
         self.read(key.as_bytes())
     }
 
-    pub(crate) fn projection_page_write(&mut self, place: Place<'_>, digest: &[u8], bytes: Vec<u8>) {
+    pub(crate) fn projection_page_write(
+        &mut self,
+        place: Place<'_>,
+        digest: &[u8],
+        bytes: Vec<u8>,
+    ) {
         let key = self
             .place_key(Table::ProjectionPages, place)
             .fixed(digest)
@@ -105,11 +116,17 @@ impl Keys<'_> {
             .checked_add(1)
             .map(|past| prefix.clone().int(past).into_bytes());
         let mut found = None;
-        self.range(&prefix, after.as_deref(), lsm::Order::Desc, 1, &mut |_, value| {
-            let mut values = Values::new(value);
-            found = Some((values.text()?, values.int()?));
-            Ok(false)
-        })?;
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Desc,
+            1,
+            &mut |_, value| {
+                let mut values = Values::new(value);
+                found = Some((values.text()?, values.int()?));
+                Ok(false)
+            },
+        )?;
         Ok(found)
     }
 
@@ -142,12 +159,20 @@ impl Keys<'_> {
         place: Place<'_>,
         label: &str,
     ) -> Result<(), StorageError> {
-        let prefix = self.place_key(Table::ProjectionIndexByLabel, place).text(label);
+        let prefix = self
+            .place_key(Table::ProjectionIndexByLabel, place)
+            .text(label);
         let mut rows = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            rows.push((fields.text()?, fields.int()?));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                rows.push((fields.text()?, fields.int()?));
+                Ok(true)
+            },
+        )?;
         for (insert, start) in rows {
             let key = self
                 .place_key(Table::ProjectionIndex, place)
@@ -194,11 +219,17 @@ impl Keys<'_> {
         visit: &mut dyn FnMut(&str, &str) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let prefix = self.local_row(identity, table, id);
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            let field = fields.text()?;
-            visit(&field, Values::new(value).text_ref()?)?;
-            Ok(true)
-        })
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let field = fields.text()?;
+                visit(&field, Values::new(value).text_ref()?)?;
+                Ok(true)
+            },
+        )
     }
 
     pub(crate) fn local_fields_delete(&mut self, identity: &str, table: &str, id: &str) {
@@ -216,12 +247,21 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let prefix = self.local_row(identity, table, from_id);
         let mut held = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            held.push((fields.text()?, value.to_vec()));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                held.push((fields.text()?, value.to_vec()));
+                Ok(true)
+            },
+        )?;
         for (field, value) in held {
-            let key = self.local_row(identity, table, to_id).text(&field).into_bytes();
+            let key = self
+                .local_row(identity, table, to_id)
+                .text(&field)
+                .into_bytes();
             if self.read(&key)?.is_none() {
                 self.write(key, value);
             }
@@ -244,16 +284,22 @@ impl Keys<'_> {
             .text(after.3)
             .into_bytes();
         let mut out = Vec::new();
-        self.range(&prefix, Some(&after), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            out.push(LocalField {
-                identity: fields.text()?,
-                table: fields.text()?,
-                id: fields.text()?,
-                field: fields.text()?,
-                value: Values::new(value).text()?,
-            });
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            Some(&after),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                out.push(LocalField {
+                    identity: fields.text()?,
+                    table: fields.text()?,
+                    id: fields.text()?,
+                    field: fields.text()?,
+                    value: Values::new(value).text()?,
+                });
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -290,16 +336,22 @@ impl Keys<'_> {
     fn table_rewrite(
         &mut self,
         table: Table,
-        rewrite: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError>,
+        rewrite: &mut Rewrite<'_>,
     ) -> Result<(), StorageError> {
         let prefix = self.table(table);
         let mut rewritten = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |fields, value| {
-            let mut key = prefix.as_bytes().to_vec();
-            key.extend_from_slice(fields.rest());
-            rewritten.push((key, rewrite(value)?));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |fields, value| {
+                let mut key = prefix.as_bytes().to_vec();
+                key.extend_from_slice(fields.rest());
+                rewritten.push((key, rewrite(value)?));
+                Ok(true)
+            },
+        )?;
         for (key, value) in rewritten {
             self.write(key, value);
         }

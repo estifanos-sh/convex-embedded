@@ -1,8 +1,6 @@
 use super::{scoped, subviews};
-use crate::sql;
 use crate::store::{
-    text_value, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLease,
-    UploadLeaseWrite,
+    IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLeaseWrite,
 };
 
 scoped! { Upload, Lease }

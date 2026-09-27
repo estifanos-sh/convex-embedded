@@ -249,9 +249,7 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
     let tampers: [(Tamper, &str); 3] = [
         (
             |store| {
-                store.projection_roots_rewrite(&|version, layout| {
-                    (version - 1, layout.to_owned())
-                })
+                store.projection_roots_rewrite(&|version, layout| (version - 1, layout.to_owned()))
             },
             "a root of an older version",
         ),

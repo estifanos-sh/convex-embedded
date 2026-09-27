@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
-pub use crate::cell::Value as Cell;
 pub use crate::field::testkit as field;
 pub use crate::types::{LAYOUT_DIGESTS, MANIFEST_PARSES};
 
-use super::{merge_hydrated_field_key, text_value, OriginKind, Value, REMOTE_PUSH_ENVELOPE_PREFIX};
+use super::{merge_hydrated_field_key, OriginKind, REMOTE_PUSH_ENVELOPE_PREFIX};
 use crate::{
     ColumnDef, EmbeddedStore, IndexDef, MergeEffectRecord, MergeFieldManifest,
     MergeRepositoryIntent, MergeRepositoryIntentKind, Page, StorageError, StoreSchema, TableDef,
@@ -255,21 +254,8 @@ pub fn active_contract_rotate(store: &EmbeddedStore) -> Result<(), StorageError>
             let bytes = serde_json::to_vec(&contract).map_err(|error| {
                 StorageError::Unsatisfiable(format!("store contract does not encode: {error}"))
             })?;
-            txn.write_bootstrap(crate::sql::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
+            txn.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
         })
-    })
-}
-
-/// Every row `sql` answers, run through the store's own backend, so a test can compare what two
-/// backends hold.
-pub fn rows(store: &EmbeddedStore, sql: &str) -> Result<Vec<Vec<Value>>, StorageError> {
-    store.read(|txn| {
-        let mut out = Vec::new();
-        txn.driver.run_rows(sql, Vec::new(), |row| {
-            out.push((0..row.len()).map(|at| row.value(at).clone()).collect());
-            Ok(())
-        })?;
-        Ok(out)
     })
 }
 
@@ -387,7 +373,10 @@ impl EmbeddedStore {
         &self,
         rewrite: &dyn Fn(i64, &str) -> (i64, String),
     ) -> Result<(), StorageError> {
-        self.read(|txn| txn.driver.keys(|keys| keys.projection_roots_rewrite(rewrite)))
+        self.read(|txn| {
+            txn.driver
+                .keys(|keys| keys.projection_roots_rewrite(rewrite))
+        })
     }
 
     /// Rewrites every projection page's bytes, so a test can corrupt them.
@@ -395,12 +384,29 @@ impl EmbeddedStore {
         &self,
         rewrite: &dyn Fn(&[u8]) -> Vec<u8>,
     ) -> Result<(), StorageError> {
-        self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_rewrite(rewrite)))
+        self.read(|txn| {
+            txn.driver
+                .keys(|keys| keys.projection_pages_rewrite(rewrite))
+        })
     }
 
     /// How many projection pages the store holds.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
     pub fn projection_pages_count(&self) -> Result<usize, StorageError> {
         self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_count()))
+    }
+
+    /// Every entry the store's engine holds, in key order, each labelled with the keyspace or
+    /// table it belongs to, so a test can digest what a sequence of writes left.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn entries(&self) -> Result<Vec<crate::keyspace::table::Entry>, StorageError> {
+        self.read(|txn| txn.driver.keys(|keys| keys.entries()))
     }
 
     /// How many origin records of `kind` the store holds, in every generation.

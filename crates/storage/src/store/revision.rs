@@ -1,7 +1,6 @@
 use super::{
-    origin_key, sql, text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult,
-    CommitSource, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError,
-    Txn, Value, WriteBatch,
+    origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
 };
 
 impl Txn<'_> {

@@ -145,10 +145,16 @@ impl Keys<'_> {
     ) -> Result<Vec<PendingUpload>, StorageError> {
         let prefix = self.table(Table::Uploads).text(identity);
         let mut uploads = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            uploads.push(upload_decode(fields.text()?, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                uploads.push(upload_decode(fields.text()?, value)?);
+                Ok(true)
+            },
+        )?;
         uploads.sort_by(|a, b| {
             (a.created_time, &a.local_storage_id).cmp(&(b.created_time, &b.local_storage_id))
         });

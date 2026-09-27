@@ -121,8 +121,7 @@ fn reopened(rows: usize) -> Opened {
     store.wal().write().expect("checkpoint");
     drop(store);
 
-    let (engine, ()) =
-        HEAP.measure(|| storage::testkit::engine_open(&path).expect("engine open"));
+    let (engine, ()) = HEAP.measure(|| storage::testkit::engine_open(&path).expect("engine open"));
     let (usage, store) = HEAP.measure(|| {
         let store = EmbeddedStore::open(&path, "", "").expect("reopen");
         store.setup(&schema()).expect("setup");
@@ -193,6 +192,17 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
             "{label} grows with the store: 1k={small} 10k={large}"
         );
     }
+    assert!(
+        small.point_steps == large.point_steps && large.point_steps <= 3,
+        "a point read is its row's key and the names it resolves, typed: 1k={} 10k={}",
+        small.point_steps,
+        large.point_steps
+    );
+    assert!(
+        large.page_steps <= 4 * FIRST_PAGE as u64 + 8,
+        "a first page reads its entries and rows, typed: 10k={}",
+        large.page_steps
+    );
     for opened in [&small, &large] {
         assert!(
             opened.engine_bytes <= 3 * opened.indexes,

@@ -105,13 +105,19 @@ impl Keys<'_> {
             .origin_key(generation, after.0, after.1, after.2)
             .into_bytes();
         let mut out = Vec::new();
-        self.range(&prefix, Some(&after), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let identity = fields.text()?;
-            let kind = fields.int()?;
-            let record_key = fields.bytes()?;
-            out.push(record_decode(identity, kind, record_key, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            Some(&after),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let identity = fields.text()?;
+                let kind = fields.int()?;
+                let record_key = fields.bytes()?;
+                out.push(record_decode(identity, kind, record_key, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -125,14 +131,20 @@ impl Keys<'_> {
     ) -> Result<usize, StorageError> {
         let prefix = self.origin_generation(generation);
         let mut doomed = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            let identity = fields.text()?;
-            let held = fields.int()?;
-            if kind.is_none_or(|kind| kind == held) {
-                doomed.push((identity, held, fields.bytes()?));
-            }
-            Ok(doomed.len() < limit)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let identity = fields.text()?;
+                let held = fields.int()?;
+                if kind.is_none_or(|kind| kind == held) {
+                    doomed.push((identity, held, fields.bytes()?));
+                }
+                Ok(doomed.len() < limit)
+            },
+        )?;
         for (identity, held, record_key) in &doomed {
             self.origin_delete(generation, identity, *held, record_key);
         }
@@ -140,14 +152,24 @@ impl Keys<'_> {
     }
 
     /// Whether `generation` holds a record of `kind`.
-    pub(crate) fn origin_kind_has(&mut self, generation: i64, kind: i64) -> Result<bool, StorageError> {
+    pub(crate) fn origin_kind_has(
+        &mut self,
+        generation: i64,
+        kind: i64,
+    ) -> Result<bool, StorageError> {
         let prefix = self.origin_generation(generation);
         let mut held = false;
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            fields.text()?;
-            held = fields.int()? == kind;
-            Ok(!held)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                fields.text()?;
+                held = fields.int()? == kind;
+                Ok(!held)
+            },
+        )?;
         Ok(held)
     }
 
@@ -204,21 +226,27 @@ impl Keys<'_> {
             return Ok(out);
         }
         let after = (!after.is_empty()).then_some(after);
-        self.range(&table, after, lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let mut key = table.as_bytes().to_vec();
-            key.extend_from_slice(fields.rest());
-            fields.int()?;
-            fields.text()?;
-            let kind = fields.int()?;
-            let mut values = Values::new(value);
-            out.push(Reference {
-                key,
-                kind,
-                flags: values.int()?,
-                payload: values.bytes()?.to_vec(),
-            });
-            Ok(true)
-        })?;
+        self.range(
+            &table,
+            after,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let mut key = table.as_bytes().to_vec();
+                key.extend_from_slice(fields.rest());
+                fields.int()?;
+                fields.text()?;
+                let kind = fields.int()?;
+                let mut values = Values::new(value);
+                out.push(Reference {
+                    key,
+                    kind,
+                    flags: values.int()?,
+                    payload: values.bytes()?.to_vec(),
+                });
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -227,12 +255,18 @@ impl Keys<'_> {
     pub(crate) fn origin_count(&mut self, kind: i64) -> Result<usize, StorageError> {
         let table = self.table(Table::Origin);
         let mut count = 0;
-        self.range(&table, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            fields.int()?;
-            fields.text()?;
-            count += usize::from(fields.int()? == kind);
-            Ok(true)
-        })?;
+        self.range(
+            &table,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                fields.int()?;
+                fields.text()?;
+                count += usize::from(fields.int()? == kind);
+                Ok(true)
+            },
+        )?;
         Ok(count)
     }
 
@@ -266,7 +300,10 @@ impl Keys<'_> {
     }
 
     /// Deletes up to `limit` payloads no mark reaches; answers how many.
-    pub(crate) fn origin_unreachable_delete(&mut self, limit: usize) -> Result<usize, StorageError> {
+    pub(crate) fn origin_unreachable_delete(
+        &mut self,
+        limit: usize,
+    ) -> Result<usize, StorageError> {
         let hashes = self.origin_unreachable(limit)?;
         for hash in &hashes {
             let key = self.table(Table::OriginPayload).bytes(hash).into_bytes();
@@ -276,13 +313,22 @@ impl Keys<'_> {
     }
 
     /// Up to `limit` payload hashes no mark reaches.
-    pub(crate) fn origin_unreachable(&mut self, limit: usize) -> Result<Vec<Vec<u8>>, StorageError> {
+    pub(crate) fn origin_unreachable(
+        &mut self,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>, StorageError> {
         let prefix = self.table(Table::OriginPayload);
         let mut hashes = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            hashes.push(fields.bytes()?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                hashes.push(fields.bytes()?);
+                Ok(true)
+            },
+        )?;
         let mut out = Vec::new();
         for hash in hashes {
             if out.len() == limit {

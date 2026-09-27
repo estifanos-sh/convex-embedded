@@ -19,8 +19,7 @@ impl Txn<'_> {
 
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver
-            .keys(|keys| keys.schedule_write(&identity, job))
+        self.driver.keys(|keys| keys.schedule_write(&identity, job))
     }
 
     pub(super) fn schedule_read(&self, job_id: &str) -> Result<Option<ScheduledJob>, StorageError> {
@@ -93,11 +92,9 @@ impl Txn<'_> {
                 self.id_write(&mapping)?;
                 self.origin_id_mapping_write(&mapping)?;
             }
-            let job = self
-                .schedule_read(job_id)?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
-                })?;
+            let job = self.schedule_read(job_id)?.ok_or_else(|| {
+                StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
+            })?;
             self.origin_schedule_write(&job)?;
             completed.push(job);
         }
@@ -138,8 +135,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(|keys| {
-            keys.schedule_transition(&identity, job_id, expected, state, now_ms)
-        })
+        self.driver
+            .keys(|keys| keys.schedule_transition(&identity, job_id, expected, state, now_ms))
     }
 }

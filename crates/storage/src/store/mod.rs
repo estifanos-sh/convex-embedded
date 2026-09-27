@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
-use crate::cell::Value;
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -13,10 +11,11 @@ use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::row::Row;
-use crate::sql;
-use crate::sql::documents::Projection;
-use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
+use cursor::Projection;
+
+pub(crate) const READ_CAP: usize = 32_768;
+
+pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
     ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn,
@@ -36,6 +35,7 @@ mod batch;
 mod blob;
 mod change;
 mod core;
+pub(crate) mod cursor;
 mod dirty;
 mod documents;
 mod effects;
@@ -77,15 +77,10 @@ const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
 const STORE_META_IDENTITY: &str = "";
 const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
-const REMOTE_PUSH_ENVELOPE_PREFIX_END: &str = "push_envelope;";
 const IDENTITY_STATE_META: &str = "identity_state";
 const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
 const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
-/// Row ids per batched page-read statement. Chunking keeps the `IN` list well under the engine's
-/// bound-variable limit while collapsing a page's per-row reads into a few statements.
-const PAGE_READ_BATCH_IDS: usize = 256;
-
 /// Manifests for one page's rows, keyed by row id then field.
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
@@ -388,8 +383,6 @@ use codec::{
 };
 use writer_state::MergeWriterState;
 
-pub(crate) use crate::driver::text_value;
-use crate::row::count;
 use crate::types::Ident;
 use core::commit_seq_key;
 use merge::bytes::hex;

@@ -1,30 +1,16 @@
-use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
-
-use crate::cell::Value;
-use rustc_hash::FxHashMap;
 
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys};
-use crate::kv::exec::Exec;
-use crate::kv::shape::Shape;
-use crate::kv::sql::Statement;
-use crate::row::Row;
-use crate::sql::PlanRef;
-use crate::sql::Query;
 
 /// A checkpoint the store asks for: one bounded step of folding and merging, or all of it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Checkpoint {
     Step { frames: u64 },
     Truncate,
-}
-
-pub(crate) fn text_value(value: impl Into<String>) -> Value {
-    Value::build_text(value.into())
 }
 
 /// Log bytes one WAL frame stands for, so the host's frame budget reads the engine's backlog: the
@@ -35,7 +21,7 @@ const FRAME: u64 = 2048;
 /// The file system a store opens over.
 pub(crate) use lsm::Io as Files;
 
-/// The store over the log-structured engine: typed work and statements run inside the open
+/// The store over the log-structured engine: typed keyspace work runs inside the open
 /// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
@@ -44,17 +30,13 @@ pub(crate) struct Driver {
     ended: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
-    changes: AtomicI64,
-    /// Engine keys every statement read and wrote: the work a cost gate counts.
+    /// Engine keys the store read and wrote: the work a cost gate counts.
     work: std::sync::atomic::AtomicU64,
 }
 
 struct Open {
     txn: Option<lsm::Transaction>,
     names: Names,
-    catalog: FxHashMap<String, Arc<Shape>>,
-    /// Each statement's SQL as the engine read it, by its text.
-    statements: FxHashMap<String, Arc<Statement>>,
 }
 
 impl Driver {
@@ -115,13 +97,10 @@ impl Driver {
             open: Guarded::new(Open {
                 txn: None,
                 names: Names::default(),
-                catalog: FxHashMap::default(),
-                statements: FxHashMap::default(),
             }),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
-            changes: AtomicI64::new(0),
             work: std::sync::atomic::AtomicU64::new(0),
         })
     }
@@ -221,141 +200,6 @@ impl Driver {
         self.open.lock().txn.is_some()
     }
 
-    pub(crate) fn execute<I>(&self, query: impl Query, params: I) -> Result<(), StorageError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        self.run_rows(query, params, |_| Ok(()))
-    }
-
-    pub(crate) fn run_rows<I>(
-        &self,
-        query: impl Query,
-        params: I,
-        mut on_row: impl FnMut(Row<'_>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        self.run_rows_until(query, params, |row| {
-            on_row(row)?;
-            Ok(ControlFlow::Continue(()))
-        })
-    }
-
-    /// Runs the statement's plan, then hands its rows to `on_row` with no lock held, so a
-    /// caller may run other statements while it decodes.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "statements are copied constants, passed by value at every call"
-    )]
-    pub(crate) fn run_rows_until<I>(
-        &self,
-        query: impl Query,
-        params: I,
-        mut on_row: impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
-    ) -> Result<(), StorageError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        self.live()?;
-        let params: Vec<Value> = params.into_iter().collect();
-        let rows = self.step(&query, &params)?;
-        for row in &rows {
-            if on_row(Row::new(row))?.is_break() {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    fn step(&self, query: &impl Query, params: &[Value]) -> Result<Vec<Vec<Value>>, StorageError> {
-        let mut open = self.open.lock();
-        let Open {
-            txn,
-            names,
-            catalog,
-            statements,
-        } = &mut *open;
-        let plan = query.plan();
-        let control = match plan {
-            PlanRef::Raw => {
-                let sql = query.sql();
-                if let Some(statement) = statements.get(sql) {
-                    Some(Arc::clone(statement))
-                } else {
-                    let statement = Arc::new(Statement::read(sql)?);
-                    statements.insert(sql.to_owned(), Arc::clone(&statement));
-                    Some(statement)
-                }
-            }
-            PlanRef::Plan(_) => None,
-        };
-        match control.as_deref() {
-            Some(Statement::Begin) => {
-                if txn.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "cannot start a transaction within a transaction".into(),
-                    ));
-                }
-                *txn = Some(self.engine.transaction());
-                return Ok(Vec::new());
-            }
-            Some(Statement::Commit) => {
-                let staged = txn.take().ok_or_else(|| {
-                    StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
-                })?;
-                if let Err(error) = staged.commit(self.durable()) {
-                    names.rollback();
-                    return Err(self.failed(error));
-                }
-                names.commit();
-                return Ok(Vec::new());
-            }
-            Some(Statement::Rollback) => {
-                if txn.take().is_none() {
-                    return Err(StorageError::Unsatisfiable(
-                        "cannot rollback - no transaction is active".into(),
-                    ));
-                }
-                catalog.clear();
-                names.rollback();
-                return Ok(Vec::new());
-            }
-            _ => {}
-        }
-        let generation = self.generation();
-        let run = |exec: &mut Exec<'_>| match &control {
-            Some(statement) => statement.run(exec, params),
-            None => crate::kv::plan::run(exec, plan, params),
-        };
-        let (rows, changes) = if let Some(open) = txn {
-            let mut exec = Exec::new(open, catalog, statements, generation);
-            let ran = run(&mut exec);
-            self.work.fetch_add(exec.work, Ordering::Relaxed);
-            ran?;
-            (exec.rows, exec.changes)
-        } else {
-            {
-                let mut alone = self.engine.transaction();
-                let mut exec = Exec::new(&mut alone, catalog, statements, generation);
-                let ran = run(&mut exec);
-                self.work.fetch_add(exec.work, Ordering::Relaxed);
-                let (rows, changes) = (exec.rows, exec.changes);
-                if let Err(error) = ran {
-                    catalog.clear();
-                    return Err(error);
-                }
-                alone
-                    .commit(self.durable())
-                    .map_err(|error| self.failed(error))?;
-                (rows, changes)
-            }
-        };
-        self.changes.store(changes, Ordering::Release);
-        Ok(rows)
-    }
-
     pub(crate) fn begin(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
@@ -390,7 +234,6 @@ impl Driver {
                 "cannot rollback - no transaction is active".into(),
             ));
         }
-        open.catalog.clear();
         open.names.rollback();
         Ok(())
     }
@@ -442,39 +285,10 @@ impl Driver {
         committed
     }
 
-    pub(crate) fn run_row<T, I>(
-        &self,
-        query: impl Query,
-        params: I,
-        decode: impl FnOnce(Row<'_>) -> Result<T, StorageError>,
-    ) -> Result<Option<T>, StorageError>
-    where
-        I: IntoIterator<Item = Value>,
-    {
-        let mut decode = Some(decode);
-        let mut out = None;
-        self.run_rows_until(query, params, |row| {
-            if let Some(decode) = decode.take() {
-                out = Some(decode(row)?);
-            }
-            Ok(ControlFlow::Break(()))
-        })?;
-        Ok(out)
-    }
-
-    pub(crate) fn changes(&self) -> i64 {
-        self.changes.load(Ordering::Acquire)
-    }
-
     /// Counts `rows` a commit examined outside the engine, such as a batch's rows it looked
     /// through, as work a cost gate counts.
     pub(crate) fn note(&self, rows: u64) {
         self.work.fetch_add(rows, Ordering::Relaxed);
-    }
-
-    /// Forgets the tables the last schema change described; the catalog rereads them.
-    pub(crate) fn clear_statements(&self) {
-        self.open.lock().catalog.clear();
     }
 
     #[cfg(feature = "testkit")]

@@ -1,5 +1,5 @@
 use super::scoped;
-use crate::store::{sql, StorageError};
+use crate::store::StorageError;
 
 scoped! { Fence }
 
@@ -15,7 +15,10 @@ impl Fence<'_> {
                     )
                 })?;
                 let encoded = next.to_string();
-                txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
+                txn.write_bootstrap(
+                    crate::keyspace::bootstrap::LEADER_FENCE_KEY,
+                    encoded.as_bytes(),
+                )?;
                 Ok(encoded)
             })
         })

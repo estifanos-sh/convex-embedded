@@ -1,8 +1,7 @@
-use crate::sql;
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json,
-    origin_record_reencode, replica_id_decode, text_value, Deserialize, MigrationStep,
-    OriginCursor, OriginKind, OriginRecord, Serialize, StorageError, StoreSchema, Txn, Value,
+    origin_record_reencode, replica_id_decode, Deserialize, MigrationStep, OriginCursor,
+    OriginKind, Serialize, StorageError, StoreSchema, Txn,
 };
 use crate::store::{origin_encode, origin_key};
 
@@ -118,7 +117,7 @@ impl Txn<'_> {
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         match self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
         {
             Some(b"origins" | b"complete") => {}
@@ -135,11 +134,14 @@ impl Txn<'_> {
             });
         }
         let cursor = self.candidate_origin_copy_cursor_read()?;
-        let mut page = self.candidate_origin_copy_page_read(source_generation, cursor)?;
+        let mut page = self.origin_page_read(source_generation, &cursor, 512)?;
         if page.is_empty() {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"fields")?;
-                self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                    b"fields",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: false,
@@ -167,7 +169,10 @@ impl Txn<'_> {
             for record in &page {
                 self.origin_record_write(candidate_generation, record)?;
             }
-            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &encoded)
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
+                &encoded,
+            )
         })?;
         Ok(MigrationStep {
             done: false,
@@ -270,8 +275,11 @@ impl Txn<'_> {
         phase: &str,
     ) -> Result<MigrationStep, StorageError> {
         self.atomic(|| {
-            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-            self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                phase.as_bytes(),
+            )?;
+            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -281,7 +289,7 @@ impl Txn<'_> {
 
     fn candidate_merge_copy_phase_read(&self) -> Result<String, StorageError> {
         let bytes = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .unwrap_or_else(|| b"pending".to_vec());
         let phase = std::str::from_utf8(&bytes).map_err(|error| {
             StorageError::IncompatibleStore(format!(
@@ -327,7 +335,7 @@ impl Txn<'_> {
     }
 
     fn candidate_merge_copy_cursor_read(&self) -> Result<CandidateMergeCursor, StorageError> {
-        self.bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+        self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| {
                 serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -346,8 +354,14 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let bytes = serde_json::to_vec(cursor)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &bytes)
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
+            phase.as_bytes(),
+        )?;
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
+            &bytes,
+        )
     }
 
     fn candidate_merge_checkpoints_read(
@@ -436,7 +450,7 @@ impl Txn<'_> {
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         let cursor = self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| serde_json::from_slice::<LocalFieldCursor>(&bytes))
             .transpose()
             .map_err(|error| {
@@ -452,8 +466,11 @@ impl Txn<'_> {
         let page = page?;
         let Some(last) = page.last() else {
             self.atomic(|| {
-                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"complete")?;
-                self.bootstrap_delete(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
+                self.write_bootstrap(
+                    crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                    b"complete",
+                )?;
+                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
             return Ok(MigrationStep {
                 done: true,
@@ -484,7 +501,7 @@ impl Txn<'_> {
                     }))?,
                 )?;
             }
-            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
+            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -517,14 +534,14 @@ impl Txn<'_> {
 
     fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {
         Ok(self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
             == Some(b"complete"))
     }
 
     fn candidate_origin_copy_cursor_read(&self) -> Result<OriginCursor, StorageError> {
         Ok(self
-            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -539,13 +556,5 @@ impl Txn<'_> {
             })
             .transpose()?
             .unwrap_or_default())
-    }
-
-    fn candidate_origin_copy_page_read(
-        &self,
-        source_generation: i64,
-        cursor: OriginCursor,
-    ) -> Result<Vec<OriginRecord>, StorageError> {
-        self.origin_page_read(source_generation, &cursor, 512)
     }
 }

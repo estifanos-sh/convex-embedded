@@ -1,17 +1,16 @@
 use crate::keyspace::bootstrap::Layout;
-use crate::sql::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY,
-    CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
-    CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
-    CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
-    CANDIDATE_QUEUE_POLICY_CURSOR_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_HASH_KEY,
-    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY,
-    NEXT_GENERATION_KEY,
+use crate::keyspace::bootstrap::{
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
+    CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY,
+    CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY,
+    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
+    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_HASH_KEY, CANDIDATE_SETUP_STATE_KEY,
+    CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
 };
 use crate::store::documents::TableRuntime;
 use crate::store::{
-    contract_matches_current_layout, text_value, Arc, EmbeddedStore, MigrationCandidate,
-    StorageError, StoreContract, StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    contract_matches_current_layout, Arc, EmbeddedStore, MigrationCandidate, StorageError,
+    StoreContract, StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
 };
 
 /// The active generation as every prepared candidate reports it.
@@ -46,10 +45,7 @@ pub(crate) struct ActiveStore {
 
 impl Txn<'_> {
     /// Lay out an empty store for `schema` without its setup hash; the schema as stored.
-    pub(crate) fn store_create(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<StoreSchema, StorageError> {
+    pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<StoreSchema, StorageError> {
         let mut base_schema = schema.clone();
         base_schema.setup_hash.clear();
         let signature = base_schema.hash.clone();
@@ -61,10 +57,7 @@ impl Txn<'_> {
     }
 
     /// Bind the driver to the bootstrapped active generation and read what it holds.
-    pub(crate) fn active_store(
-        &self,
-        layout: Layout,
-    ) -> Result<ActiveStore, StorageError> {
+    pub(crate) fn active_store(&self, layout: Layout) -> Result<ActiveStore, StorageError> {
         if layout != Layout::Bootstrapped {
             return Err(StorageError::IncompatibleStore(
                 "the store has no current bootstrap layout; the store was preserved".to_owned(),
@@ -202,7 +195,6 @@ impl Txn<'_> {
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
             self.driver.generation_write(candidate_generation);
-            self.create_system_schema()?;
             self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
             self.write_meta(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
             self.write_bootstrap(
@@ -333,7 +325,6 @@ impl Txn<'_> {
             .reset_commit_seq_cache(candidate_max_commit_seq);
         self.store().clock.lock().observe(candidate_high);
         *self.store().replica_id.lock() = None;
-        self.driver.clear_statements();
         Ok(())
     }
 

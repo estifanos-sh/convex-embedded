@@ -1,9 +1,8 @@
-use crate::keyspace::ledger::{MutationRow, Outcome};
 use super::{scoped, subviews};
-use crate::sql;
+use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
 use crate::store::{
-    text_value, Disposition, MutationCall, MutationRecord, MutationStatus, OriginKind,
-    StorageError, Value, REMOTE_PUSH_ENVELOPE_PREFIX,
+    Disposition, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 
 scoped! { Mutation, Cache }
@@ -48,7 +47,7 @@ impl Mutation<'_> {
                             status: MutationStatus::Failed,
                             result: None,
                             error: Some(error),
-                            commit_seq: Some(None),
+                            commit_seq: Seq::Write(None),
                         },
                     )
                 })?;

@@ -114,8 +114,8 @@ impl Layout {
             return layout;
         }
         let layout: &'static Self = Box::leak(Box::new(Self {
-            bootstrap: manifest_hash(&crate::sql::bootstrap::bootstrap_layout_manifest()),
-            generation: manifest_hash(&crate::sql::bootstrap::generation_contract_manifest()),
+            bootstrap: manifest_hash(&crate::keyspace::bootstrap::manifest()),
+            generation: manifest_hash(&crate::keyspace::table::Table::generation_manifest()),
             origin_writer: manifest_hash(&origin_writer_manifest()),
         }));
         *current = Some(layout);

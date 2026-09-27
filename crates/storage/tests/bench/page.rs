@@ -150,7 +150,6 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
 
 mod rows {
     use sha2::{Digest, Sha256};
-    use storage::testkit::Cell as Value;
     use storage::{EmbeddedStore, ReadSpec, StoreSchema};
 
     /// JSON payloads are compared by content, and the origin journal's payload hash is left out:
@@ -186,61 +185,51 @@ mod rows {
         }
     }
 
-    fn text_of(value: &Value) -> String {
-        match value {
-            Value::Text(text) => text.as_str().to_owned(),
-            Value::Blob(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
-                Ok(json) if json.is_object() => {
-                    let mut out = String::new();
-                    canonical(&json, &mut out);
-                    out
-                }
-                _ => format!("{bytes:?}"),
-            },
-            other => format!("{other:?}"),
+    fn payload(bytes: &[u8]) -> String {
+        match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(json) if json.is_object() => {
+                let mut out = String::new();
+                canonical(&json, &mut out);
+                out
+            }
+            _ => format!("{bytes:?}"),
         }
     }
 
-    fn rows(store: &EmbeddedStore, sql: &str) -> Vec<Vec<String>> {
-        storage::testkit::rows(store, sql)
-            .expect("rows")
-            .iter()
-            .map(|row| row.iter().map(text_of).collect())
-            .collect()
-    }
-
-    /// Every row of every table, sorted, as one digest: the physical outcome of a sequence of
-    /// page writes, independent of the statements that produced it. The replica identity is
-    /// drawn at random on open and the active contract names the layout; neither is an outcome.
+    /// Every entry the store holds, as one digest: the physical outcome of a sequence of page
+    /// writes, independent of the calls that produced it. The replica identity is drawn at
+    /// random on open and the active contract names the layout; neither is an outcome. The
+    /// origin log is digested record by record, its payloads as canonical JSON.
     pub(crate) fn digest(path: &std::path::Path, schema: &StoreSchema) -> String {
         let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
         store.setup(schema).expect("setup");
-        let mut tables = rows(
-            &store,
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-        );
-        tables.sort();
         let mut hash = Sha256::new();
-        for table in tables.into_iter().flatten() {
-            if table.ends_with("__embedded_replicas") {
+        for (label, key, value) in store.entries().expect("entries") {
+            if label == "Replicas" || label == "Origin" || key.ends_with(b"active_contract\0") {
                 continue;
             }
-            let columns = if table == "__embedded_origin" {
-                "generation, identity_key, kind, record_key, flags, payload"
-            } else {
-                "*"
-            };
-            let mut lines = rows(&store, &format!("SELECT {columns} FROM \"{table}\""));
-            lines.sort();
-            hash.update(table.as_bytes());
-            hash.update(lines.len().to_string().as_bytes());
-            for line in lines {
-                if line.first().is_some_and(|key| key == "active_contract") {
-                    continue;
-                }
-                hash.update(line.join("\u{1f}").as_bytes());
-                hash.update(b"\n");
+            hash.update(label.as_bytes());
+            hash.update(&key);
+            hash.update(&value);
+        }
+        let mut after = None;
+        loop {
+            let page = store
+                .origin()
+                .page()
+                .read(1, after.as_ref(), 512)
+                .expect("origin page");
+            for record in &page.records {
+                hash.update(record.identity_key.as_bytes());
+                hash.update(record.kind.to_le_bytes());
+                hash.update(&record.record_key);
+                hash.update(record.flags.to_le_bytes());
+                hash.update(payload(&record.payload).as_bytes());
             }
+            if page.records.len() < 512 {
+                break;
+            }
+            after = page.cursor;
         }
         for table in &schema.tables {
             let mut lines = Vec::new();

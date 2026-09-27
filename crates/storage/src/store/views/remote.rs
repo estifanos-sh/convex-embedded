@@ -1,12 +1,10 @@
 use super::{scoped, subviews};
-use crate::sql;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
-    OriginKind, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn, Value,
-    REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    remote_cursor_key_encode, AuthoritativeApplyResult, Ident, OriginKind, RemoteMember,
+    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
+    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::HeldRow;
 

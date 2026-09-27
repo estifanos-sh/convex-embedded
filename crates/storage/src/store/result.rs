@@ -1,5 +1,4 @@
-use super::{text_value, OriginKind, Txn, Value};
-use crate::sql;
+use super::{OriginKind, Txn};
 
 use rustc_hash::FxHashSet;
 

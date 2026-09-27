@@ -1,9 +1,8 @@
-use crate::keyspace::revisions::Base;
 use super::{
-    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, sql, text_value,
-    wall_ms, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn,
-    Value, WriteBatch,
+    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, wall_ms, DirtyHead,
+    MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn, WriteBatch,
 };
+use crate::keyspace::revisions::Base;
 
 /// Who a row is materialized for: a caller, who is answered the typed `limitExceeded` in place of
 /// an inline merge field past a Convex document's bounds, or the store itself, which reads what

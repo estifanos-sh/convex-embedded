@@ -1,30 +1,16 @@
+//! A page read's cursor: the shape of the scan it continues and the key values it stopped at,
+//! so a cursor minted for one scan is refused by another.
+
 use crate::error::StorageError;
-use crate::types::{Bound, ColValue, Ident, Order, ReadSpec, TableDef};
+use crate::types::{Bound, ColValue, Order, ReadSpec};
 
-const ID: &str = "id";
-const IDENTITY_KEY: &str = "identity_key";
-const CREATION_TIME: &str = "creation_time_ms";
-const DATA: &str = "data";
-const BY_ID: &str = "by_id";
-
-pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
+/// Columns every document table keeps, which no declared column may take.
+pub(crate) const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Projection {
     Docs,
     Keys,
-}
-
-fn quoted(name: &str) -> String {
-    format!("\"{name}\"")
-}
-
-fn quoted_list<S: AsRef<str>>(names: &[S]) -> String {
-    names
-        .iter()
-        .map(|name| quoted(name.as_ref()))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn bounds_values(bounds: Option<&[Bound]>) -> String {
@@ -98,74 +84,6 @@ fn bounds_shape(bounds: Option<&[Bound]>) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
-}
-
-fn doc_table(table: &str) -> String {
-    format!("doc__{table}")
-}
-
-fn index_name(table: &str, index: &str) -> String {
-    if index == BY_ID {
-        return primary_key(table);
-    }
-    format!("ix__{table}__{index}")
-}
-
-/// The index the table's `PRIMARY KEY (identity_key, id)` builds, which `by_id` reads name. Point
-/// statements pin it: the planner would otherwise seek only `identity_key` through a secondary
-/// index that shares it and filter the whole partition for the id.
-fn primary_key(table: &str) -> String {
-    format!("sqlite_autoindex_{}_1", doc_table(table))
-}
-
-pub(crate) fn drop_table(table: &str) -> String {
-    format!("DROP TABLE IF EXISTS {}", quoted(table))
-}
-
-pub(crate) fn create_doc_table(def: &TableDef) -> String {
-    let mut columns = vec![
-        format!("{} TEXT NOT NULL", quoted(ID)),
-        format!("{} TEXT NOT NULL", quoted(IDENTITY_KEY)),
-        format!("{} REAL NOT NULL", quoted(CREATION_TIME)),
-        format!("{} TEXT NOT NULL", quoted(DATA)),
-    ];
-    columns.extend(
-        def.columns
-            .iter()
-            .map(|c| format!("{} BLOB NOT NULL", quoted(&c.name))),
-    );
-    format!(
-        "CREATE TABLE IF NOT EXISTS {} ( {}, PRIMARY KEY ({}, {}) ) STRICT",
-        quoted(&doc_table(&def.name)),
-        columns.join(", "),
-        quoted(IDENTITY_KEY),
-        quoted(ID)
-    )
-}
-
-pub(crate) fn create_doc_index(
-    table: &str,
-    index: &str,
-    columns: &[String],
-) -> Result<String, StorageError> {
-    Ident::decode(table)?;
-    Ident::decode(index)?;
-    let name = index_name(table, index);
-    let table = doc_table(table);
-    Ident::decode(&name)?;
-    Ident::decode(&table)?;
-    let mut indexed_columns = Vec::with_capacity(columns.len() + 1);
-    indexed_columns.push(IDENTITY_KEY);
-    for column in columns {
-        Ident::decode(column)?;
-        indexed_columns.push(column);
-    }
-    Ok(format!(
-        "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-        quoted(&name),
-        quoted(&table),
-        quoted_list(&indexed_columns)
-    ))
 }
 
 #[must_use]

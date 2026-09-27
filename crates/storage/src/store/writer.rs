@@ -1,7 +1,4 @@
-use super::{
-    hex, sql, text_value, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn,
-    Value,
-};
+use super::{hex, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
 
 impl Txn<'_> {
     pub(super) fn merge_fork_replica(&self) -> Result<String, StorageError> {

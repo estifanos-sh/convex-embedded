@@ -1,8 +1,7 @@
 use super::{scoped, subviews};
-use crate::sql;
 use crate::store::{
-    millis, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
-    PendingUpload, StorageError, UploadLease, Value,
+    millis, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
+    PendingUpload, StorageError, UploadLease,
 };
 
 scoped! { File, Meta }
@@ -13,7 +12,8 @@ impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            txn.driver.keys(|keys| keys.file_read(&identity, storage_id))
+            txn.driver
+                .keys(|keys| keys.file_read(&identity, storage_id))
         })
     }
 
@@ -36,9 +36,9 @@ impl File<'_> {
             };
             txn.atomic(|| {
                 txn.driver.keys(|keys| {
-                keys.blob_delete(&txn.identity_key.read(), storage_id);
-                Ok(())
-            })?;
+                    keys.blob_delete(&txn.identity_key.read(), storage_id);
+                    Ok(())
+                })?;
                 let identity = txn.identity_key.read();
                 txn.driver.keys(|keys| {
                     keys.file_delete(&identity, storage_id);
@@ -75,9 +75,13 @@ impl File<'_> {
 
             txn.atomic(|| {
                 txn.driver.keys(|keys| {
-                keys.blob_write(&txn.identity_key.read(), &input.metadata.storage_id, input.bytes.clone());
-                Ok(())
-            })?;
+                    keys.blob_write(
+                        &txn.identity_key.read(),
+                        &input.metadata.storage_id,
+                        input.bytes.clone(),
+                    );
+                    Ok(())
+                })?;
                 txn.file_meta_write(&input.metadata)?;
                 txn.id_write(&mapping)?;
                 txn.upload_write(&upload)?;

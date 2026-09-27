@@ -41,13 +41,17 @@ impl Keys<'_> {
         member: &RemoteMember,
         range: Range<'_>,
     ) {
-        let key = self.membership_key(identity, subscription, member).into_bytes();
+        let key = self
+            .membership_key(identity, subscription, member)
+            .into_bytes();
         let record = Record::default()
             .opt_text(range.lower)
             .opt_text(range.upper)
             .opt_text(range.order);
         self.write(key, record.into_bytes());
-        let row = self.membership_row_key(identity, subscription, member).into_bytes();
+        let row = self
+            .membership_row_key(identity, subscription, member)
+            .into_bytes();
         self.write(row, Vec::new());
     }
 
@@ -57,9 +61,13 @@ impl Keys<'_> {
         subscription: &str,
         member: &RemoteMember,
     ) {
-        let key = self.membership_key(identity, subscription, member).into_bytes();
+        let key = self
+            .membership_key(identity, subscription, member)
+            .into_bytes();
         self.delete(key);
-        let row = self.membership_row_key(identity, subscription, member).into_bytes();
+        let row = self
+            .membership_row_key(identity, subscription, member)
+            .into_bytes();
         self.delete(row);
     }
 
@@ -74,13 +82,19 @@ impl Keys<'_> {
             .text(identity)
             .text(subscription);
         let mut out = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            out.push(RemoteMember {
-                table: fields.text()?,
-                server_document_id: fields.text()?,
-            });
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                out.push(RemoteMember {
+                    table: fields.text()?,
+                    server_document_id: fields.text()?,
+                });
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -92,14 +106,18 @@ impl Keys<'_> {
         let prefix = self.table(Table::Memberships).text(identity);
         let mut out: Vec<String> = Vec::new();
         loop {
-            let after = out
-                .last()
-                .map(|last| prefix.clone().text(last).end());
+            let after = out.last().map(|last| prefix.clone().text(last).end());
             let mut next = None;
-            self.range(&prefix, after.as_deref(), lsm::Order::Asc, 1, &mut |mut fields, _| {
-                next = Some(fields.text()?);
-                Ok(false)
-            })?;
+            self.range(
+                &prefix,
+                after.as_deref(),
+                lsm::Order::Asc,
+                1,
+                &mut |mut fields, _| {
+                    next = Some(fields.text()?);
+                    Ok(false)
+                },
+            )?;
             match next {
                 Some(subscription) => out.push(subscription),
                 None => return Ok(out),
@@ -121,10 +139,16 @@ impl Keys<'_> {
             .text(table)
             .text(server_document_id);
         let mut out = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, limit, &mut |mut fields, _| {
-            out.push(fields.text()?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                out.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 }

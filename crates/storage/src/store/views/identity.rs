@@ -1,8 +1,6 @@
-use crate::keyspace::bootstrap::Layout;
 use super::scoped;
-use crate::store::{
-    commit_seq_key, sql, text_value, Clock, OriginKind, StorageError, IDENTITY_STATE_META,
-};
+use crate::keyspace::bootstrap::Layout;
+use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
 
 scoped! { Identity }
 
@@ -83,7 +81,7 @@ impl Identity<'_> {
     pub fn clear(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
-            if txn.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            if txn.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
                 != Some(txn.driver.generation())
             {
                 return Err(StorageError::Unsatisfiable(

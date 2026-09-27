@@ -1,9 +1,7 @@
 use crate::keyspace::merge::{ChangeRecord, Place};
-use crate::cell::Value;
-use crate::sql;
 use sha2::{Digest, Sha256};
 
-use super::{text_value, FieldAt, Txn};
+use super::{FieldAt, Txn};
 use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,

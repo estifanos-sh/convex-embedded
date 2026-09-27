@@ -1,8 +1,3 @@
-#[cfg_attr(
-    not(feature = "testkit"),
-    expect(unreachable_pub, reason = "reachable only as storage::testkit::Cell")
-)]
-mod cell;
 pub mod clock;
 mod contract;
 mod data;
@@ -12,11 +7,8 @@ mod field;
 mod guarded;
 pub mod json;
 mod keyspace;
-mod kv;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
-mod row;
-mod sql;
 mod store;
 mod types;
 pub use clock::{wall_ms, wall_ns};

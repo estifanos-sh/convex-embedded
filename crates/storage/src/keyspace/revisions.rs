@@ -171,7 +171,9 @@ impl Keys<'_> {
     }
 
     pub(crate) fn dirty_has(&mut self, identity: &str, row: &RowKey) -> Result<bool, StorageError> {
-        Ok(self.read(self.dirty_key(identity, row).as_bytes())?.is_some())
+        Ok(self
+            .read(self.dirty_key(identity, row).as_bytes())?
+            .is_some())
     }
 
     /// Records a change to `row` at `commit_seq`: a row with no pending change starts one, and one
@@ -223,7 +225,11 @@ impl Keys<'_> {
         Ok(())
     }
 
-    pub(crate) fn dirty_delete(&mut self, identity: &str, row: &RowKey) -> Result<(), StorageError> {
+    pub(crate) fn dirty_delete(
+        &mut self,
+        identity: &str,
+        row: &RowKey,
+    ) -> Result<(), StorageError> {
         if let Some(held) = self.dirty_read(identity, row)? {
             let index = self.dirty_seq_key(identity, &held);
             self.delete(index);
@@ -238,14 +244,20 @@ impl Keys<'_> {
     pub(crate) fn dirty_list(&mut self, identity: &str) -> Result<Vec<Dirty>, StorageError> {
         let prefix = self.table(Table::DirtyHeadsBySeq).text(identity);
         let mut rows = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            fields.int()?;
-            rows.push(RowKey {
-                table: fields.text()?,
-                document_id: fields.text()?,
-            });
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                fields.int()?;
+                rows.push(RowKey {
+                    table: fields.text()?,
+                    document_id: fields.text()?,
+                });
+                Ok(true)
+            },
+        )?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             if let Some(dirty) = self.dirty_read(identity, row)? {

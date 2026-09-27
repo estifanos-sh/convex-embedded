@@ -24,12 +24,19 @@ pub(crate) struct MutationRow<'a> {
     pub(crate) commit_seq: Option<i64>,
 }
 
-/// What settling a mutation writes over it; a commit sequence of `None` keeps the stored one.
+/// What settling a mutation writes over it.
 pub(crate) struct Outcome<'a> {
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a str>,
     pub(crate) error: Option<&'a str>,
-    pub(crate) commit_seq: Option<Option<i64>>,
+    pub(crate) commit_seq: Seq,
+}
+
+/// Whether a settlement keeps the mutation's commit sequence or writes another.
+#[derive(Clone, Copy)]
+pub(crate) enum Seq {
+    Keep,
+    Write(Option<i64>),
 }
 
 /// A stored mutation row, decoded.
@@ -102,7 +109,10 @@ impl Stored {
 
 impl Keys<'_> {
     fn meta_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.table(Table::Meta).text(identity).text(key).into_bytes()
+        self.table(Table::Meta)
+            .text(identity)
+            .text(key)
+            .into_bytes()
     }
 
     pub(crate) fn meta_read(
@@ -140,7 +150,10 @@ impl Keys<'_> {
             return Err(held("__embedded_commits.commit_seq"));
         }
         if let Some(mutation_id) = mutation_id {
-            let index = self.table(Table::CommitsByMutation).text(identity).text(mutation_id);
+            let index = self
+                .table(Table::CommitsByMutation)
+                .text(identity)
+                .text(mutation_id);
             let mut taken = false;
             self.range(&index, None, lsm::Order::Asc, 1, &mut |_, _| {
                 taken = true;
@@ -179,16 +192,22 @@ impl Keys<'_> {
     ) -> Result<i64, StorageError> {
         let prefix = self.table(Table::Commits).text(identity);
         let mut doomed = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            let seq = fields.int()?;
-            if seq > bound {
-                return Ok(false);
-            }
-            let mut values = Values::new(value);
-            values.text_ref()?;
-            doomed.push((seq, values.opt_text()?));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let seq = fields.int()?;
+                if seq > bound {
+                    return Ok(false);
+                }
+                let mut values = Values::new(value);
+                values.text_ref()?;
+                doomed.push((seq, values.opt_text()?));
+                Ok(true)
+            },
+        )?;
         for (seq, mutation_id) in &doomed {
             if let Some(mutation_id) = mutation_id {
                 let index = self
@@ -205,7 +224,9 @@ impl Keys<'_> {
     }
 
     fn mutation_key(&self, identity: &str, mutation_id: &str) -> Key {
-        self.table(Table::Mutations).text(identity).text(mutation_id)
+        self.table(Table::Mutations)
+            .text(identity)
+            .text(mutation_id)
     }
 
     fn mutation_stored(
@@ -278,7 +299,10 @@ impl Keys<'_> {
             status: outcome.status,
             result: outcome.result,
             error: outcome.error,
-            commit_seq: outcome.commit_seq.unwrap_or(stored.commit_seq),
+            commit_seq: match outcome.commit_seq {
+                Seq::Keep => stored.commit_seq,
+                Seq::Write(seq) => seq,
+            },
             ..stored.row()
         };
         let key = self.mutation_key(identity, mutation_id);
@@ -290,12 +314,18 @@ impl Keys<'_> {
     pub(crate) fn mutations_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let prefix = self.table(Table::Mutations).text(identity);
         let mut high = 0;
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, value| {
-            if let Some(seq) = Stored::decode(value)?.commit_seq {
-                high = high.max(seq);
-            }
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| {
+                if let Some(seq) = Stored::decode(value)?.commit_seq {
+                    high = high.max(seq);
+                }
+                Ok(true)
+            },
+        )?;
         Ok(high)
     }
 
@@ -307,12 +337,21 @@ impl Keys<'_> {
     ) -> Result<i64, StorageError> {
         let prefix = self.table(Table::Mutations).text(identity);
         let mut doomed = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            if Stored::decode(value)?.commit_seq.is_some_and(|seq| seq <= bound) {
-                doomed.push(fields.text()?);
-            }
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                if Stored::decode(value)?
+                    .commit_seq
+                    .is_some_and(|seq| seq <= bound)
+                {
+                    doomed.push(fields.text()?);
+                }
+                Ok(true)
+            },
+        )?;
         for mutation_id in &doomed {
             let key = self.mutation_key(identity, mutation_id);
             self.delete(key.into_bytes());
@@ -321,7 +360,10 @@ impl Keys<'_> {
     }
 
     fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.table(Table::Blobs).text(identity).text(key).into_bytes()
+        self.table(Table::Blobs)
+            .text(identity)
+            .text(key)
+            .into_bytes()
     }
 
     pub(crate) fn blob_read(

@@ -1,4 +1,3 @@
-use crate::row;
 use rustc_hash::FxHashSet;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
@@ -199,19 +198,6 @@ impl<'de> Deserialize<'de> for ColValue {
 
 fn null_value() -> ColValue {
     ColValue::Null
-}
-
-impl From<ColValue> for crate::cell::Value {
-    fn from(v: ColValue) -> Self {
-        match v {
-            ColValue::Undefined | ColValue::Null => crate::cell::Value::Null,
-            ColValue::Text(s) => crate::cell::Value::Text(s),
-            ColValue::Real(n) => crate::cell::Value::from_f64(n),
-            ColValue::Integer(n) => crate::cell::Value::from_i64(n),
-            ColValue::PendingCommitTs => crate::cell::Value::from_i64(i64::MAX),
-            ColValue::Bool(b) => crate::cell::Value::from_i64(i64::from(b)),
-        }
-    }
 }
 
 /// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
@@ -956,26 +942,6 @@ pub struct IdMapping {
     pub updated_time: i64,
 }
 
-impl IdMapping {
-    pub(crate) fn decode(row: row::Row<'_>) -> Result<Self, StorageError> {
-        let state_text = row.text(3)?;
-        let convex_id = row.optional_text(2)?;
-        let mapping =
-            IdMappingContent::decode(&state_text, convex_id).ok_or(StorageError::Decode {
-                expected: "id mapping state",
-                index: 3,
-                got: state_text,
-            })?;
-        Ok(Self {
-            table: row.text(0)?,
-            local_id: row.text(1)?,
-            mapping,
-            created_time: row.int(4)?,
-            updated_time: row.int(5)?,
-        })
-    }
-}
-
 impl<'de> Deserialize<'de> for IdMapping {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -1180,7 +1146,7 @@ impl TableDef {
         let mut columns = FxHashSet::default();
         for column in &self.columns {
             Ident::decode(&column.name)?;
-            if crate::sql::documents::RESERVED.contains(&column.name.as_str()) {
+            if crate::store::cursor::RESERVED.contains(&column.name.as_str()) {
                 return Err(StorageError::ReservedColumn(column.name.clone()));
             }
             if !columns.insert(column.name.as_str()) {

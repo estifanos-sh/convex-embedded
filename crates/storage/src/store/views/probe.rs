@@ -1,6 +1,5 @@
 use super::scoped;
-use crate::sql;
-use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
+use crate::store::{DirtyHead, DirtyHeadDebug, StorageError};
 scoped! {
     Probe,
 }

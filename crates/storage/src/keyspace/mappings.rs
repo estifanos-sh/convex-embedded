@@ -127,10 +127,16 @@ impl Keys<'_> {
     ) -> Result<Vec<IdMapping>, StorageError> {
         let prefix = self.table(Table::IdMappings).text(identity).text(table);
         let mut out = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            out.push(decode(table.to_owned(), fields.text()?, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                out.push(decode(table.to_owned(), fields.text()?, value)?);
+                Ok(true)
+            },
+        )?;
         out.sort_by(|left, right| {
             (left.created_time, &left.local_id).cmp(&(right.created_time, &right.local_id))
         });
@@ -144,16 +150,18 @@ impl Keys<'_> {
         table: &str,
         convex_id: &str,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self
-            .table(space)
-            .text(identity)
-            .text(table)
-            .text(convex_id);
+        let prefix = self.table(space).text(identity).text(table).text(convex_id);
         let mut local_ids = Vec::new();
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, _| {
-            local_ids.push(fields.text()?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                local_ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
         let mut out = Vec::with_capacity(local_ids.len());
         for local_id in local_ids {
             if let Some(mapping) = self.id_mapping_read(identity, table, &local_id)? {

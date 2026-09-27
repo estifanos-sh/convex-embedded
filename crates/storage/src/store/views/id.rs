@@ -1,6 +1,5 @@
 use super::{scoped, subviews};
-use crate::sql;
-use crate::store::{origin_key, text_value, IdMapping, Ident, OriginKind, StorageError};
+use crate::store::{origin_key, IdMapping, Ident, OriginKind, StorageError};
 
 scoped! { Id, Local }
 

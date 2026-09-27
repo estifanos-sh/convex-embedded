@@ -66,14 +66,6 @@ impl Key {
         self.fixed(&(value.cast_unsigned() ^ SIGN).to_be_bytes())
     }
 
-    /// A real in order: its IEEE bits, flipped so they order as numbers.
-    #[must_use]
-    pub(crate) fn real(self, value: f64) -> Self {
-        let bits = value.to_bits();
-        let ordered = if bits & SIGN == 0 { bits ^ SIGN } else { !bits };
-        self.fixed(&ordered.to_be_bytes())
-    }
-
     /// One tag byte, for a field whose values are few and fixed.
     #[must_use]
     pub(crate) fn tag(mut self, tag: u8) -> Self {
@@ -152,16 +144,6 @@ impl<'a> Fields<'a> {
         Ok((self.word()? ^ SIGN).cast_signed())
     }
 
-    /// A field [`Key::real`] wrote.
-    pub(crate) fn real(&mut self) -> Result<f64, StorageError> {
-        let ordered = self.word()?;
-        Ok(f64::from_bits(if ordered & SIGN == 0 {
-            !ordered
-        } else {
-            ordered ^ SIGN
-        }))
-    }
-
     fn word(&mut self) -> Result<u64, StorageError> {
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(self.fixed(8)?);
@@ -176,11 +158,6 @@ impl<'a> Fields<'a> {
     /// The bytes not read yet.
     pub(crate) fn rest(&self) -> &'a [u8] {
         self.0
-    }
-
-    /// Whether every field has been read.
-    pub(crate) fn done(&self) -> bool {
-        self.0.is_empty()
     }
 
     pub(crate) fn tag(&mut self) -> Result<u8, StorageError> {

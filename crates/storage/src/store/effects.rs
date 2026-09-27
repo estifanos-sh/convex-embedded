@@ -1,6 +1,5 @@
-use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value, READ_CAP};
+use super::{json_decode, json_map_str, FieldAt, StorageError, Txn, READ_CAP};
 use crate::keyspace::merge::Place;
-
 
 impl Txn<'_> {
     pub(super) fn merge_effect_payload_read(
@@ -320,7 +319,14 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         self.driver.keys(|keys| {
-            keys.effect_settle(Place::new(&identity, at), epoch, effect_id, from, status, cursor)
+            keys.effect_settle(
+                Place::new(&identity, at),
+                epoch,
+                effect_id,
+                from,
+                status,
+                cursor,
+            )
         })
     }
 }

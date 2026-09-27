@@ -1,8 +1,5 @@
 use super::{scoped, subviews};
-use crate::store::{
-    origin_hash, sql, text_value, OriginCursor, OriginPage, OriginRecord, StorageError, Value,
-    READ_CAP,
-};
+use crate::store::{origin_hash, OriginCursor, OriginPage, StorageError, READ_CAP};
 
 scoped! {
     Origin,

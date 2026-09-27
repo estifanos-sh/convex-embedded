@@ -6,15 +6,15 @@
 //!   and `[MergeEffectsById]…[epoch][effect id]` → its created time, so an effect is found by id;
 //! - change versions: `[MergeChangeVersions]…[version]` → the version's items and image.
 
-use super::key::{Fields, Key};
+use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::store::FieldAt;
 use crate::types::{
-    MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
-    MergeFieldKind, MergeFieldManifest,
+    MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldKind,
+    MergeFieldManifest,
 };
 
 /// Where a field's records sit: its identity, table, row and field.
@@ -285,26 +285,39 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Every manifest of one row, by field.
+    /// The manifests of one row whose field `select` admits, by field.
     pub(crate) fn manifests_row(
         &mut self,
         identity: &str,
         table: &str,
         row: &str,
-        visit: &mut dyn FnMut(&str, &dyn Fn() -> Result<MergeFieldManifest, StorageError>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
+        select: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<MergeFieldManifest>, StorageError> {
         let prefix = self
             .table(Table::MergeManifest)
             .text(identity)
             .text(table)
             .text(row);
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |mut fields, value| {
-            let field = fields.text()?;
-            visit(&field, &|| {
-                manifest_decode(table.to_owned(), row.to_owned(), field.clone(), value)
-            })?;
-            Ok(true)
-        })
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let field = fields.text()?;
+                if select(&field) {
+                    out.push(manifest_decode(
+                        table.to_owned(),
+                        row.to_owned(),
+                        field,
+                        value,
+                    )?);
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     pub(crate) fn manifest_delete(&mut self, place: Place<'_>) {
@@ -321,14 +334,25 @@ impl Keys<'_> {
     ) -> Result<Vec<MergeFieldManifest>, StorageError> {
         let prefix = self.table(Table::MergeManifest).text(identity);
         let after = after.map(|(table, row, field)| {
-            prefix.clone().text(table).text(row).text(field).into_bytes()
+            prefix
+                .clone()
+                .text(table)
+                .text(row)
+                .text(field)
+                .into_bytes()
         });
         let mut out = Vec::new();
-        self.range(&prefix, after.as_deref(), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let (table, row, field) = (fields.text()?, fields.text()?, fields.text()?);
-            out.push(manifest_decode(table, row, field, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let (table, row, field) = (fields.text()?, fields.text()?, fields.text()?);
+                out.push(manifest_decode(table, row, field, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -392,12 +416,18 @@ impl Keys<'_> {
             .int(after.3)
             .into_bytes();
         let mut out = Vec::new();
-        self.range(&prefix, Some(&after), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let place = (fields.text()?, fields.text()?, fields.text()?);
-            let epoch = fields.int()?;
-            out.push(checkpoint_decode(place, epoch, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            Some(&after),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let place = (fields.text()?, fields.text()?, fields.text()?);
+                let epoch = fields.int()?;
+                out.push(checkpoint_decode(place, epoch, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -438,13 +468,19 @@ impl Keys<'_> {
             row: &effect.row_id,
             field: &effect.field,
         };
-        if self.effect_time(place, effect.epoch, &effect.effect_id)?.is_some() {
+        if self
+            .effect_time(place, effect.epoch, &effect.effect_id)?
+            .is_some()
+        {
             return Err(duplicate("merge effect"));
         }
         let by_id = self
             .effect_id_key(place, effect.epoch, &effect.effect_id)
             .into_bytes();
-        self.write(by_id, Record::default().int(effect.created_time).into_bytes());
+        self.write(
+            by_id,
+            Record::default().int(effect.created_time).into_bytes(),
+        );
         let key = self
             .effect_key(place, effect.epoch, effect.created_time, &effect.effect_id)
             .into_bytes();
@@ -526,12 +562,18 @@ impl Keys<'_> {
         let prefix = self.field_key(Table::MergeEffects, place).int(epoch);
         let after = after.map(|(time, id)| prefix.clone().int(time).text(id).into_bytes());
         let mut out = Vec::new();
-        self.range(&prefix, after.as_deref(), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let created_time = fields.int()?;
-            let effect_id = fields.text()?;
-            out.push(effect_decode(place, epoch, created_time, effect_id, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let created_time = fields.int()?;
+                let effect_id = fields.text()?;
+                out.push(effect_decode(place, epoch, created_time, effect_id, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -544,12 +586,16 @@ impl Keys<'_> {
         visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
     ) -> Result<(), StorageError> {
         let prefix = self.field_key(Table::MergeEffects, place).int(epoch);
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, value| {
-            match effect_pending(value)? {
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| match effect_pending(value)? {
                 Some(payload) => visit(payload),
                 None => Ok(true),
-            }
-        })
+            },
+        )
     }
 
     /// Up to `limit` of `identity`'s effects in (table, row, field, epoch, id) order, strictly
@@ -570,13 +616,19 @@ impl Keys<'_> {
             .text(after.4)
             .into_bytes();
         let mut found = Vec::new();
-        self.range(&prefix, Some(&after), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            let place = (fields.text()?, fields.text()?, fields.text()?);
-            let epoch = fields.int()?;
-            let effect_id = fields.text()?;
-            found.push((place, epoch, effect_id, Values::new(value).int()?));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            Some(&after),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                let place = (fields.text()?, fields.text()?, fields.text()?);
+                let epoch = fields.int()?;
+                let effect_id = fields.text()?;
+                found.push((place, epoch, effect_id, Values::new(value).int()?));
+                Ok(true)
+            },
+        )?;
         let mut out = Vec::with_capacity(found.len());
         for ((table, row, field), epoch, effect_id, created_time) in found {
             let place = Place {
@@ -589,7 +641,13 @@ impl Keys<'_> {
             let bytes = self
                 .read(key.as_bytes())?
                 .ok_or_else(|| invalid("merge effect by id"))?;
-            out.push(effect_decode(place, epoch, created_time, effect_id, &bytes)?);
+            out.push(effect_decode(
+                place,
+                epoch,
+                created_time,
+                effect_id,
+                &bytes,
+            )?);
         }
         Ok(out)
     }
@@ -633,13 +691,19 @@ impl Keys<'_> {
     pub(crate) fn change_baseline_has(&mut self, place: Place<'_>) -> Result<bool, StorageError> {
         let prefix = self.field_key(Table::MergeChangeVersions, place);
         let mut held = false;
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, value| {
-            let mut values = Values::new(value);
-            values.text_ref()?;
-            values.int()?;
-            held = values.opt_bytes()?.is_some();
-            Ok(!held)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| {
+                let mut values = Values::new(value);
+                values.text_ref()?;
+                values.int()?;
+                held = values.opt_bytes()?.is_some();
+                Ok(!held)
+            },
+        )?;
         Ok(held)
     }
 
@@ -655,10 +719,16 @@ impl Keys<'_> {
             .checked_sub(1)
             .map(|before| prefix.clone().int(before).into_bytes());
         let mut out = Vec::new();
-        self.range(&prefix, after.as_deref(), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            out.push(change_decode(fields.int()?, value)?);
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                out.push(change_decode(fields.int()?, value)?);
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -672,14 +742,20 @@ impl Keys<'_> {
     ) -> Result<Vec<(i64, i64)>, StorageError> {
         let prefix = self.field_key(Table::MergeChangeVersions, place);
         let mut out = Vec::new();
-        self.range(&prefix, None, lsm::Order::Desc, limit, &mut |mut fields, value| {
-            let version = fields.int()?;
-            if version < from {
-                return Ok(false);
-            }
-            out.push((version, change_decode(version, value)?.item_bytes));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Desc,
+            limit,
+            &mut |mut fields, value| {
+                let version = fields.int()?;
+                if version < from {
+                    return Ok(false);
+                }
+                out.push((version, change_decode(version, value)?.item_bytes));
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 
@@ -689,4 +765,3 @@ impl Keys<'_> {
         self.delete_range(prefix.into_bytes(), upper);
     }
 }
-

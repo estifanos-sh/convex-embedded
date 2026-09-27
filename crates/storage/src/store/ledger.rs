@@ -1,7 +1,7 @@
 use super::{
     CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange, StorageError, Txn,
 };
-use crate::keyspace::ledger::{MutationRow, Outcome};
+use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
 
 impl Txn<'_> {
     pub(super) fn write_commit(
@@ -66,7 +66,7 @@ impl Txn<'_> {
                             status: MutationStatus::Committed,
                             result: options.mutation_result(),
                             error: None,
-                            commit_seq: Some(Some(commit_seq)),
+                            commit_seq: Seq::Write(Some(commit_seq)),
                         },
                     )
                 })?;

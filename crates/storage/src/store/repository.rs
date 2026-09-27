@@ -1,10 +1,9 @@
 use super::{
-    json_decode, merge_hydrated_field_key, merge_hydration_effects, millis, text_value, wall_ms,
-    FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
-    READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
+    merge_hydrated_field_key, merge_hydration_effects, millis, wall_ms, FieldAt, MergeField,
+    MergeOp, StorageError, Txn, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP,
+    REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use crate::keyspace::merge::Place;
-use crate::sql;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
@@ -15,7 +14,6 @@ fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
         (_, None) => false,
     }
 }
-
 
 impl Txn<'_> {
     /// The checkpoint a manifest references, verified to be the one it describes.
@@ -111,17 +109,15 @@ impl Txn<'_> {
         sorted.dedup();
         self.driver.keys(|keys| {
             for row_id in sorted {
-                keys.manifests_row(&identity, table, row_id, &mut |field, manifest| {
-                    if selected.contains(field) {
-                        let manifest = manifest()?;
-                        crate::types::MergeFieldManifest::decode(&manifest)?;
-                        manifests
-                            .entry(row_id.clone())
-                            .or_default()
-                            .insert(field.to_owned(), manifest);
-                    }
-                    Ok(())
-                })?;
+                for manifest in
+                    keys.manifests_row(&identity, table, row_id, &|field| selected.contains(field))?
+                {
+                    crate::types::MergeFieldManifest::decode(&manifest)?;
+                    manifests
+                        .entry(row_id.clone())
+                        .or_default()
+                        .insert(manifest.field.clone(), manifest);
+                }
             }
             Ok(())
         })?;
@@ -476,10 +472,14 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let mut pending = false;
         self.driver.keys(|keys| {
-            keys.effects_pending(Place::new(&identity, &manifest.at()), manifest.epoch, &mut |_| {
-                pending = true;
-                Ok(false)
-            })
+            keys.effects_pending(
+                Place::new(&identity, &manifest.at()),
+                manifest.epoch,
+                &mut |_| {
+                    pending = true;
+                    Ok(false)
+                },
+            )
         })?;
         Ok(pending)
     }

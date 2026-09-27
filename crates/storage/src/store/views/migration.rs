@@ -1,22 +1,21 @@
-use crate::keyspace::bootstrap::Layout;
 use super::{scoped, subviews};
-use crate::sql::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY,
-    CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
-    CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY,
-    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY,
-    PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
+use crate::keyspace::bootstrap::Layout;
+use crate::keyspace::bootstrap::{
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
+    CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
+    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_STATE_KEY,
+    CANDIDATE_SOURCE_KEY, PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY,
+    PAYLOAD_CLEANUP_STATE_KEY,
 };
-use crate::sql::documents::drop_table;
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
 use crate::store::migration::policy::{
     Disposition, QUEUE_POLICY_MAX_REQUEST_BYTES, QUEUE_POLICY_PAGE_SIZE,
 };
 use crate::store::{
-    decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json, sql, text_value, Arc,
-    BTreeMap, EmbeddedStore, MigrationCandidate, MigrationStep, OriginCursor, OriginKind,
-    StorageError, StoreContract, StoreSchema, Txn, Value,
+    decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json, Arc, BTreeMap,
+    EmbeddedStore, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
+    StoreContract, StoreSchema, Txn,
 };
 
 scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, RecordDisposition, Policy }
@@ -286,7 +285,7 @@ impl DeletePhase<'_> {
             if deleted > 0 {
                 return Ok(MigrationStep {
                     done: false,
-                    records: usize::try_from(deleted).unwrap_or(usize::MAX),
+                    records: deleted,
                 });
             }
             txn.atomic(|| {
@@ -296,19 +295,6 @@ impl DeletePhase<'_> {
                     Ok(())
                 })
             })?;
-            let prefix = format!("g{generation}__");
-            if let Some(table) = txn
-                .store()
-                .read_tables()?
-                .into_iter()
-                .find(|table| table.starts_with(&prefix))
-            {
-                txn.atomic(|| txn.driver.execute(&drop_table(&table), Vec::new()))?;
-                return Ok(MigrationStep {
-                    done: false,
-                    records: 1,
-                });
-            }
             let payload = txn.origin_payload_cleanup_step(generation)?;
             if !payload.done {
                 return Ok(payload);
@@ -430,7 +416,7 @@ impl Policy<'_> {
             })
             .transpose()?;
         let state = txn
-            .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
             .unwrap_or_else(|| "collecting".to_owned());
         if state == "complete" {
@@ -451,7 +437,7 @@ impl Policy<'_> {
                     keys.origin_kind_has(generation, OriginKind::CandidatePolicy as i64)
                 })?;
                 txn.write_bootstrap(
-                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                    crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                     if complete { b"complete" } else { b"associate" },
                 )?;
                 Ok(complete)
@@ -479,7 +465,7 @@ impl Policy<'_> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
             let state = txn
-                .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+                .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
                 .and_then(|value| String::from_utf8(value).ok())
                 .unwrap_or_else(|| "collecting".to_owned());
             let cursor = txn.queue_policy_cursor_read()?;

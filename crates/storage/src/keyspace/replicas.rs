@@ -24,10 +24,16 @@ impl Keys<'_> {
         let prefix = self.table(Table::Replicas);
         let after = prefix.clone().text(after).into_bytes();
         let mut out = Vec::new();
-        self.range(&prefix, Some(&after), lsm::Order::Asc, limit, &mut |mut fields, value| {
-            out.push((fields.text()?, value.to_vec()));
-            Ok(true)
-        })?;
+        self.range(
+            &prefix,
+            Some(&after),
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, value| {
+                out.push((fields.text()?, value.to_vec()));
+                Ok(true)
+            },
+        )?;
         Ok(out)
     }
 }
