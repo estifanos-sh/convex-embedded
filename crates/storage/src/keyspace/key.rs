@@ -174,7 +174,6 @@ impl<'a> Fields<'a> {
     }
 
     /// The bytes not read yet.
-    #[cfg(feature = "testkit")]
     pub(crate) fn rest(&self) -> &'a [u8] {
         self.0
     }

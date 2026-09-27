@@ -403,8 +403,8 @@ impl EmbeddedStore {
         self.read(|txn| txn.driver.keys(|keys| keys.projection_pages_count()))
     }
 
-    /// The first column of `sql`'s first row as an integer, read in a read transaction.
-    pub fn sql_count(&self, sql: &str) -> Result<Option<i64>, StorageError> {
-        self.read(|txn| txn.driver.run_row(sql, Vec::new(), |row| row.int(0)))
+    /// How many origin records of `kind` the store holds, in every generation.
+    pub fn origin_count(&self, kind: i64) -> Result<usize, StorageError> {
+        self.read(|txn| txn.driver.keys(|keys| keys.origin_count(kind)))
     }
 }

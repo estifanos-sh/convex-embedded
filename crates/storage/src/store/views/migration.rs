@@ -4,8 +4,7 @@ use crate::sql::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY,
     CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
     CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY,
-    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY, CLEAR_ORIGIN_PAYLOAD_REACHABLE,
-    DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION,
+    CANDIDATE_SETUP_STATE_KEY, CANDIDATE_SOURCE_KEY,
     PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
 use crate::sql::documents::drop_table;
@@ -280,22 +279,11 @@ impl DeletePhase<'_> {
                     "live candidate generation cannot be deleted".to_owned(),
                 ));
             }
-            let has_origins = txn
-                .driver
-                .run_row(
-                    HAS_ORIGIN_GENERATION,
-                    vec![Value::from_i64(generation)],
-                    |_| Ok(()),
-                )?
-                .is_some();
-            if has_origins {
-                let deleted = txn.atomic(|| {
-                    txn.driver.execute(
-                        DELETE_ORIGIN_GENERATION_PAGE,
-                        vec![Value::from_i64(generation)],
-                    )?;
-                    Ok(txn.driver.changes())
-                })?;
+            let deleted = txn.atomic(|| {
+                txn.driver
+                    .keys(|keys| keys.origin_delete_page(generation, None, 512))
+            })?;
+            if deleted > 0 {
                 return Ok(MigrationStep {
                     done: false,
                     records: usize::try_from(deleted).unwrap_or(usize::MAX),
@@ -345,8 +333,10 @@ impl DeletePhase<'_> {
                 ] {
                     txn.bootstrap_delete(key)?;
                 }
-                txn.driver
-                    .execute(CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
+                txn.driver.keys(|keys| {
+                    keys.origin_reachable_clear();
+                    Ok(())
+                })
             })?;
             Ok(MigrationStep {
                 done: true,
@@ -457,15 +447,9 @@ impl Policy<'_> {
                 if !collect_complete {
                     return Ok(false);
                 }
-                let has_threshold = txn.driver.run_row(
-                    sql::bootstrap::HAS_ORIGIN_KIND,
-                    vec![
-                        Value::from_i64(generation),
-                        Value::from_i64(OriginKind::CandidatePolicy as i64),
-                    ],
-                    |_| Ok(()),
-                )?;
-                let complete = has_threshold.is_none();
+                let complete = !txn.driver.keys(|keys| {
+                    keys.origin_kind_has(generation, OriginKind::CandidatePolicy as i64)
+                })?;
                 txn.write_bootstrap(
                     sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                     if complete { b"complete" } else { b"associate" },

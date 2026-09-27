@@ -91,8 +91,6 @@ impl Identity<'_> {
                 ));
             }
             let replica_id = crate::store::writer::replica_id_create()?;
-            txn.driver
-                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
             txn.atomic(|| {
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
@@ -102,15 +100,9 @@ impl Identity<'_> {
                     )]
                     txn.documents(&table, |documents| documents.clear())?;
                 }
-                for sql in [
-                    sql::bootstrap::CLEAR_ORIGIN,
-                ] {
-                    txn.driver
-                        .execute(sql, vec![text_value(txn.identity_key)])?;
-                }
                 txn.driver.keys(|keys| {
                     keys.identity_clear(&identity_key);
-                    Ok(())
+                    keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.membership_cache_clear();
                 txn.origin_payload_orphan_delete()?;

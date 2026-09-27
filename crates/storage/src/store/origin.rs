@@ -1,3 +1,4 @@
+use crate::types::OriginRecord;
 use super::{
     origin_encode, origin_hash, origin_key, remote_result_content_hash, sql, text_value,
     CommitOptions, CommitResult, Digest, FileStore, IdMapping, MutationCall, MutationStatus,
@@ -42,18 +43,28 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let kind = kind as i64;
         let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
-        self.driver.execute(
-            sql::bootstrap::WRITE_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-                Value::from_i64(ORIGIN_FLAGS_NONE),
-                Value::Blob(payload.to_vec()),
-                Value::Blob(payload_hash),
-            ],
+        self.origin_record_write(
+            generation,
+            &OriginRecord {
+                identity_key: identity_key.to_owned(),
+                kind,
+                record_key: record_key.to_vec(),
+                flags: ORIGIN_FLAGS_NONE,
+                payload: payload.to_vec(),
+                payload_hash,
+            },
         )
+    }
+
+    pub(super) fn origin_record_write(
+        &self,
+        generation: i64,
+        record: &OriginRecord,
+    ) -> Result<(), StorageError> {
+        self.driver.keys(|keys| {
+            keys.origin_write(generation, record);
+            Ok(())
+        })
     }
 
     pub(super) fn origin_delete(
@@ -61,15 +72,11 @@ impl Txn<'_> {
         kind: OriginKind,
         record_key: &[u8],
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::bootstrap::DELETE_ORIGIN,
-            vec![
-                Value::from_i64(self.driver.generation()),
-                text_value(self.identity_key),
-                Value::from_i64(kind as i64),
-                Value::Blob(record_key.to_vec()),
-            ],
-        )
+        let identity = self.identity_key.read();
+        self.driver.keys(|keys| {
+            keys.origin_delete(keys.generation, &identity, kind as i64, record_key);
+            Ok(())
+        })
     }
 
     pub(super) fn origin_json_write(
@@ -110,48 +117,47 @@ impl Txn<'_> {
         subscription: &str,
         members: &[RemoteMember],
     ) -> Result<(), StorageError> {
-        const CHUNK_SIZE: usize = 256;
         let generation = self.driver.generation();
         let identity_key = self.identity_key.read();
         let kind = OriginKind::RemoteMembership;
-        for chunk in members.chunks(CHUNK_SIZE) {
-            let mut params = Vec::with_capacity(chunk.len() * 7);
-            for member in chunk {
-                let record_key = origin_key(&[
-                    subscription.as_bytes(),
-                    member.table.as_bytes(),
-                    member.server_document_id.as_bytes(),
-                ]);
-                let value = serde_json::json!({
-                    "subscription": subscription,
-                    "table": member.table,
-                    "serverDocumentId": member.server_document_id,
-                    "rangeLower": null,
-                    "rangeUpper": null,
-                    "rangeOrder": null,
-                });
-                let payload = origin_encode(&value)?;
-                let payload_hash = origin_hash(
-                    &identity_key,
-                    kind as i64,
-                    &record_key,
-                    ORIGIN_FLAGS_NONE,
-                    &payload,
-                );
-                params.extend([
-                    Value::from_i64(generation),
-                    text_value(&identity_key),
-                    Value::from_i64(kind as i64),
-                    Value::Blob(record_key),
-                    Value::from_i64(ORIGIN_FLAGS_NONE),
-                    Value::Blob(payload),
-                    Value::Blob(payload_hash),
-                ]);
-            }
-            self.driver
-                .execute(&sql::bootstrap::write_origins(chunk.len()), params)?;
+        let mut records = Vec::with_capacity(members.len());
+        for member in members {
+            let record_key = origin_key(&[
+                subscription.as_bytes(),
+                member.table.as_bytes(),
+                member.server_document_id.as_bytes(),
+            ]);
+            let value = serde_json::json!({
+                "subscription": subscription,
+                "table": member.table,
+                "serverDocumentId": member.server_document_id,
+                "rangeLower": null,
+                "rangeUpper": null,
+                "rangeOrder": null,
+            });
+            let payload = origin_encode(&value)?;
+            let payload_hash = origin_hash(
+                &identity_key,
+                kind as i64,
+                &record_key,
+                ORIGIN_FLAGS_NONE,
+                &payload,
+            );
+            records.push(OriginRecord {
+                identity_key: identity_key.clone(),
+                kind: kind as i64,
+                record_key,
+                flags: ORIGIN_FLAGS_NONE,
+                payload,
+                payload_hash,
+            });
         }
-        Ok(())
+        self.driver.keys(|keys| {
+            for record in &records {
+                keys.origin_write(generation, record);
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn origin_remote_result_write(
@@ -354,10 +360,10 @@ impl Txn<'_> {
 
     pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
         let hash = Sha256::digest(bytes).to_vec();
-        self.driver.execute(
-            sql::bootstrap::WRITE_ORIGIN_PAYLOAD,
-            vec![Value::Blob(hash.clone()), Value::Blob(bytes.to_vec())],
-        )?;
+        self.driver.keys(|keys| {
+            keys.origin_payload_write(&hash, bytes);
+            Ok(())
+        })?;
         Ok(hash)
     }
 }

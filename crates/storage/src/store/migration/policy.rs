@@ -64,17 +64,16 @@ impl Txn<'_> {
         }))
         .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
-        self.driver.execute(
-            sql::bootstrap::WRITE_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-                Value::from_i64(flags),
-                Value::Blob(payload),
-                Value::Blob(payload_hash),
-            ],
+        self.origin_record_write(
+            generation,
+            &OriginRecord {
+                identity_key: identity_key.to_owned(),
+                kind,
+                record_key: record_key.to_vec(),
+                flags,
+                payload,
+                payload_hash,
+            },
         )
     }
 
@@ -403,14 +402,13 @@ impl Txn<'_> {
 
     pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
         let deleted = self.atomic(|| {
-            self.driver.execute(
-                sql::bootstrap::DELETE_ORIGIN_KIND_PAGE,
-                vec![
-                    Value::from_i64(generation),
-                    Value::from_i64(OriginKind::CandidatePolicy as i64),
-                ],
-            )?;
-            Ok(self.driver.changes())
+            self.driver.keys(|keys| {
+                keys.origin_delete_page(
+                    generation,
+                    Some(OriginKind::CandidatePolicy as i64),
+                    256,
+                )
+            })
         })?;
         if deleted != 0 {
             return Ok(false);
@@ -454,24 +452,7 @@ impl Txn<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
-        self.driver.run_row(
-            sql::bootstrap::READ_ORIGIN_ONE,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-            ],
-            |row| {
-                Ok(OriginRecord {
-                    identity_key: row.text(0)?,
-                    kind: row.int(1)?,
-                    record_key: row.blob(2)?.to_vec(),
-                    flags: row.int(3)?,
-                    payload: row.blob(4)?.to_vec(),
-                    payload_hash: row.blob(5)?.to_vec(),
-                })
-            },
-        )
+        self.driver
+            .keys(|keys| keys.origin_read(generation, identity_key, kind, record_key))
     }
 }

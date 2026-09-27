@@ -164,19 +164,8 @@ impl Txn<'_> {
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let records = page.len();
         self.atomic(|| {
-            for record in page {
-                self.driver.execute(
-                    sql::bootstrap::WRITE_ORIGIN,
-                    vec![
-                        Value::from_i64(candidate_generation),
-                        text_value(record.identity_key),
-                        Value::from_i64(record.kind),
-                        Value::Blob(record.record_key),
-                        Value::from_i64(record.flags),
-                        Value::Blob(record.payload),
-                        Value::Blob(record.payload_hash),
-                    ],
-                )?;
+            for record in &page {
+                self.origin_record_write(candidate_generation, record)?;
             }
             self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &encoded)
         })?;
@@ -557,31 +546,6 @@ impl Txn<'_> {
         source_generation: i64,
         cursor: OriginCursor,
     ) -> Result<Vec<OriginRecord>, StorageError> {
-        let mut page = Vec::with_capacity(512);
-        self.driver.run_rows(
-            sql::bootstrap::READ_ORIGIN,
-            vec![
-                Value::from_i64(source_generation),
-                text_value(&cursor.identity_key),
-                text_value(&cursor.identity_key),
-                Value::from_i64(cursor.kind),
-                text_value(&cursor.identity_key),
-                Value::from_i64(cursor.kind),
-                Value::Blob(cursor.record_key),
-                Value::from_i64(512),
-            ],
-            |row| {
-                page.push(OriginRecord {
-                    identity_key: row.text(0)?,
-                    kind: row.int(1)?,
-                    record_key: row.blob(2)?.to_vec(),
-                    flags: row.int(3)?,
-                    payload: row.blob(4)?.to_vec(),
-                    payload_hash: row.blob(5)?.to_vec(),
-                });
-                Ok(())
-            },
-        )?;
-        Ok(page)
+        self.origin_page_read(source_generation, &cursor, 512)
     }
 }

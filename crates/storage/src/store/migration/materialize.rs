@@ -152,32 +152,13 @@ impl Txn<'_> {
         after: &OriginCursor,
         page_size: usize,
     ) -> Result<Vec<OriginRecord>, StorageError> {
-        let mut records = Vec::with_capacity(page_size);
-        self.driver.run_rows(
-            sql::bootstrap::READ_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(&after.identity_key),
-                text_value(&after.identity_key),
-                Value::from_i64(after.kind),
-                text_value(&after.identity_key),
-                Value::from_i64(after.kind),
-                Value::Blob(after.record_key.clone()),
-                Value::from_i64(sql::page_limit(page_size)?),
-            ],
-            |row| {
-                records.push(OriginRecord {
-                    identity_key: row.text(0)?,
-                    kind: row.int(1)?,
-                    record_key: row.blob(2)?.to_vec(),
-                    flags: row.int(3)?,
-                    payload: row.blob(4)?.to_vec(),
-                    payload_hash: row.blob(5)?.to_vec(),
-                });
-                Ok(())
-            },
-        )?;
-        Ok(records)
+        self.driver.keys(|keys| {
+            keys.origin_page(
+                generation,
+                (&after.identity_key, after.kind, &after.record_key),
+                page_size,
+            )
+        })
     }
 
     fn materialize_checked_origin_record(&self, record: &OriginRecord) -> Result<(), StorageError> {
@@ -723,11 +704,7 @@ impl Txn<'_> {
         &self,
         hash: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let bytes = self.driver.run_row(
-            sql::bootstrap::READ_ORIGIN_PAYLOAD,
-            vec![Value::Blob(hash.to_vec())],
-            |row| Ok(row.blob(0)?.to_vec()),
-        )?;
+        let bytes = self.driver.keys(|keys| keys.origin_payload_read(hash))?;
         if bytes
             .as_ref()
             .is_some_and(|bytes| Sha256::digest(bytes).as_slice() != hash)

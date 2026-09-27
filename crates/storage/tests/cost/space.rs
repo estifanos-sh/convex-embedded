@@ -15,10 +15,7 @@ fn a_linear_load_is_stored_within_its_json() {
     store.setup(&schema()).expect("setup");
     let app = load(&store, ISSUES);
     store.wal().write().expect("checkpoint");
-    let origins = store
-        .sql_count("SELECT COUNT(*) FROM __embedded_origin WHERE kind = 2")
-        .expect("count")
-        .unwrap_or(0);
+    let origins = store.origin_count(2).expect("count");
     let stored = stored_bytes(&path);
     let hundredths = stored * 100 / app;
     println!(
@@ -141,10 +138,7 @@ fn a_local_field_is_stored_once() {
             &device_options(),
         )
         .expect("commit");
-    let origins = store
-        .sql_count("SELECT COUNT(*) FROM __embedded_origin WHERE kind = 3")
-        .expect("count")
-        .unwrap_or(0);
+    let origins = store.origin_count(3).expect("count");
     println!("SPACE 1000 local fields: {origins} origin records");
     assert_eq!(origins, 0, "local fields were copied into the origin log");
 }

@@ -57,13 +57,6 @@ CREATE TABLE IF NOT EXISTS __embedded_origin_payload (\
 hash BLOB PRIMARY KEY NOT NULL,\
 bytes BLOB NOT NULL\
 )";
-pub(crate) const WRITE_ORIGIN: &str = "\
-INSERT INTO __embedded_origin \
-(generation, identity_key, kind, record_key, flags, payload, payload_hash) \
-VALUES (?, ?, ?, ?, ?, ?, ?) \
-ON CONFLICT(generation, identity_key, kind, record_key) DO UPDATE SET \
-flags = excluded.flags, payload = excluded.payload, \
-payload_hash = excluded.payload_hash";
 
 pub(crate) fn write_origins(count: usize) -> String {
     let values = std::iter::repeat_n("(?, ?, ?, ?, ?, ?, ?)", count)
@@ -78,81 +71,6 @@ pub(crate) fn write_origins(count: usize) -> String {
          payload_hash = excluded.payload_hash"
     )
 }
-pub(crate) const DELETE_ORIGIN: &str = "\
-DELETE FROM __embedded_origin \
-WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
-pub(crate) const CLEAR_ORIGIN: &str = "DELETE FROM __embedded_origin WHERE identity_key = ?";
-pub(crate) const READ_ORIGIN: &str = "\
-SELECT identity_key, kind, record_key, flags, payload, payload_hash \
-FROM __embedded_origin \
-WHERE generation = ? AND \
-(identity_key > ? OR (identity_key = ? AND kind > ?) OR \
-(identity_key = ? AND kind = ? AND record_key > ?)) \
-ORDER BY identity_key, kind, record_key LIMIT ?";
-pub(crate) const READ_ORIGIN_ONE: &str = "\
-SELECT identity_key, kind, record_key, flags, payload, payload_hash \
-FROM __embedded_origin \
-WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
-pub(crate) const DELETE_ORIGIN_GENERATION_PAGE: Stmt = Stmt::new(
-    "\
-DELETE FROM __embedded_origin WHERE rowid IN (\
-SELECT rowid FROM __embedded_origin WHERE generation = ? LIMIT 512\
-)",
-    Plan::DeleteOriginGenerationPage,
-);
-pub(crate) const HAS_ORIGIN_GENERATION: &str =
-    "SELECT 1 FROM __embedded_origin WHERE generation = ? LIMIT 1";
-pub(crate) const DELETE_ORIGIN_KIND_PAGE: Stmt = Stmt::new(
-    "\
-DELETE FROM __embedded_origin WHERE rowid IN (\
-SELECT rowid FROM __embedded_origin WHERE generation = ? AND kind = ? LIMIT 256\
-)",
-    Plan::DeleteOriginKindPage,
-);
-pub(crate) const HAS_ORIGIN_KIND: &str = "\
-SELECT 1 FROM __embedded_origin WHERE generation = ? AND kind = ? LIMIT 1";
-pub(crate) const WRITE_ORIGIN_PAYLOAD: &str = "\
-INSERT INTO __embedded_origin_payload (hash, bytes) VALUES (?, ?) \
-ON CONFLICT(hash) DO NOTHING";
-pub(crate) const READ_ORIGIN_PAYLOAD: &str =
-    "SELECT bytes FROM __embedded_origin_payload WHERE hash = ?";
-pub(crate) const CREATE_ORIGIN_PAYLOAD_REACHABLE: &str = "\
-CREATE TEMP TABLE IF NOT EXISTS __embedded_origin_payload_reachable (\
-hash BLOB PRIMARY KEY NOT NULL\
-)";
-pub(crate) const CLEAR_ORIGIN_PAYLOAD_REACHABLE: &str =
-    "DELETE FROM temp.__embedded_origin_payload_reachable";
-pub(crate) const WRITE_ORIGIN_PAYLOAD_REACHABLE: &str = "\
-INSERT INTO temp.__embedded_origin_payload_reachable (hash) VALUES (?) \
-ON CONFLICT(hash) DO NOTHING";
-pub(crate) const WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL: &str = "\
-INSERT INTO temp.__embedded_origin_payload_reachable (hash) VALUES (X'') \
-ON CONFLICT(hash) DO NOTHING";
-pub(crate) const HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL: &str = "\
-SELECT 1 FROM temp.__embedded_origin_payload_reachable WHERE hash = X''";
-pub(crate) const READ_ORIGIN_PAYLOAD_REFERENCE_PAGE: &str = "\
-SELECT rowid, kind, flags, payload FROM __embedded_origin \
-WHERE rowid > ? ORDER BY rowid LIMIT 512";
-pub(crate) const READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT: &str = "\
-SELECT rowid, kind, flags, payload FROM __embedded_origin WHERE rowid = ?";
-pub(crate) const DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE: Stmt = Stmt::new(
-    "\
-DELETE FROM __embedded_origin_payload WHERE rowid IN (\
-SELECT payload.rowid FROM __embedded_origin_payload AS payload \
-LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
-ON reachable.hash = payload.hash \
-WHERE reachable.hash IS NULL LIMIT 512\
-)",
-    Plan::DeleteUnreachablePayloadPage,
-);
-pub(crate) const HAS_UNREACHABLE_ORIGIN_PAYLOAD: Stmt = Stmt::new(
-    "\
-SELECT 1 FROM __embedded_origin_payload AS payload \
-LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
-ON reachable.hash = payload.hash \
-WHERE reachable.hash IS NULL LIMIT 1",
-    Plan::HasUnreachablePayload,
-);
 
 pub(crate) fn bootstrap_layout_manifest() -> Vec<String> {
     let mut manifest = vec![
