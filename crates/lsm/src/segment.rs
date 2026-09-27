@@ -356,7 +356,9 @@ impl Block {
         };
         let end = bytes.len();
         let body = bytes.as_slice();
-        let mut slots = Vec::new();
+        // A row's entry takes hundreds of bytes and an index entry tens: sized for the rows, the
+        // slots grow a few times fewer than from empty, and a cached row block wastes little.
+        let mut slots = Vec::with_capacity((end - at) / 256 + 1);
         let mut keys = Vec::with_capacity(end - at);
         let mut previous = (0usize, 0usize);
         while at < end {

@@ -147,20 +147,26 @@ export class Reader {
   str(): string {
     const start = this.at;
     const length = this.count();
-    const message = this.message;
     const from = this.at;
     const end = from + length;
     this.at = end;
-    if (length <= SHORT_TEXT) {
-      let text = "";
-      let index = from;
-      for (; index < end && message[index] < 0x80; index++) {
-        text += String.fromCharCode(message[index]);
-      }
-      if (index === end) return text;
+    return length > SHORT_TEXT ? this.text(from, end, start) : this.ascii(from, end, start);
+  }
+
+  /** Short text: ASCII read without a call into the decoder. */
+  private ascii(from: number, end: number, start: number): string {
+    const message = this.message;
+    let text = "";
+    let index = from;
+    for (; index < end && message[index] < 0x80; index++) {
+      text += String.fromCharCode(message[index]);
     }
+    return index === end ? text : this.text(from, end, start);
+  }
+
+  private text(from: number, end: number, start: number): string {
     try {
-      return decoder.decode(message.subarray(from, end));
+      return decoder.decode(this.message.subarray(from, end));
     } catch {
       this.at = start;
       return this.refuse("UTF-8 text");
@@ -201,8 +207,30 @@ export class Reader {
     return this.nested(0);
   }
 
-  /** A value one level inside a document, as a stored row holds its fields. */
+  /**
+   * A value one level inside a document, as a stored row holds its fields. A row's fields are
+   * mostly strings and numbers, read here without the calls the general path makes for each,
+   * which a first read in a fresh worker pays in full.
+   */
   field(): ConvexValue {
+    const message = this.message;
+    const at = this.at;
+    const tag = message[at];
+    if (tag === Tag.STRING) {
+      const length = message[at + 1];
+      const from = at + 2;
+      const end = from + length;
+      if (length < 0x80 && end <= message.length) {
+        this.at = end;
+        return length > SHORT_TEXT ? this.text(from, end, at) : this.ascii(from, end, at);
+      }
+    } else if (tag === Tag.FLOAT64 && at + 9 <= message.length) {
+      const value = this.view.getFloat64(at + 1, true);
+      if (value === value) {
+        this.at = at + 9;
+        return value;
+      }
+    }
     return this.nested(1);
   }
 

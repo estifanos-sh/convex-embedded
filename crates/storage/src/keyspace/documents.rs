@@ -722,12 +722,12 @@ impl Documents<'_, '_> {
             .transpose()
     }
 
-    /// The documents a scan finds, in its order, with their bodies when `bodies`.
+    /// The documents a scan finds, in its order, the first `bodies` of them with their bodies.
     pub(crate) fn scan(
         &mut self,
         def: &TableDef,
         scan: &Scan,
-        bodies: bool,
+        bodies: usize,
     ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(Vec::new());
@@ -764,8 +764,8 @@ impl Documents<'_, '_> {
                     return;
                 }
                 let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
-                    let doc = match (bodies, path) {
-                        (true, Path::Ids) => Some(Doc::decode(value)?),
+                    let doc = match path {
+                        Path::Ids if bodies > 0 => Some(Doc::decode(value)?),
                         _ => None,
                     };
                     Ok((hit, doc))
@@ -779,8 +779,9 @@ impl Documents<'_, '_> {
         if let Some(error) = failed {
             return Err(error);
         }
-        if bodies && path != Path::Ids {
-            self.bodies(&prefix, &mut out)?;
+        if path != Path::Ids {
+            let read = bodies.min(out.len());
+            self.bodies(&prefix, &mut out[..read])?;
         }
         Ok(out)
     }
@@ -897,6 +898,9 @@ impl Documents<'_, '_> {
     /// neighbouring rows share their engine seeks. The keys share one buffer, so a row costs no
     /// allocation of its own here.
     fn bodies(&mut self, prefix: &Key, out: &mut [(Hit, Option<Doc>)]) -> Result<(), StorageError> {
+        if out.is_empty() {
+            return Ok(());
+        }
         let mut key = prefix.clone().tag(ROWS);
         let width = key.as_bytes().len();
         let mut bytes = Vec::with_capacity(out.len() * (width + 20));

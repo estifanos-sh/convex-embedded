@@ -35,7 +35,12 @@ interface Row {
   scale: number;
   subject: string;
   workload: string;
-  phase: "cold" | "warm" | "once";
+  /**
+   * `cold` runs first in a fresh worker and pays compiling the code it reaches; `cold-excl-compile`
+   * runs after a warm-up query of another shape that reads none of its blocks, so its code is
+   * compiled and none of its data cached.
+   */
+  phase: "cold" | "cold-excl-compile" | "warm" | "once";
   ops: number;
   ms: number;
   io: IoCount | undefined;
@@ -159,6 +164,12 @@ async function measureSubject(
     await record(workload, "warm", ops, work);
     await subject.close();
   }
+  if (wanted("first-list")) {
+    await subject.open();
+    await subject.detail(warmup(dataset, team));
+    await record("first-list", "cold-excl-compile", 1, () => subject.list(team, state, LIMIT));
+    await subject.close();
+  }
   if (!wanted("write")) return;
   await subject.open();
   await record("write", "once", plan.writes.length, () =>
@@ -185,6 +196,14 @@ async function measureSubject(
       await variant.close();
     }
   }
+}
+
+/**
+ * The issue whose detail compiles the first list's code: the last one outside the list's team, so
+ * its row, labels and comments share no block with the list's index range or its rows.
+ */
+function warmup(dataset: Dataset, team: string): number {
+  return dataset.issues.findLastIndex((issue) => issue.team !== team);
 }
 
 function wanted(workload: string): boolean {

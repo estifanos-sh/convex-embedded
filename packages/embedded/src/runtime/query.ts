@@ -469,21 +469,28 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const firstPage =
       hint === undefined
         ? FIRST_PAGE
-        : Math.min(Math.max(hint + slack + 1, MIN_PAGE), DEFAULT_READ_PAGE);
+        : Math.min(
+            Math.max(hint + slack + (after === undefined ? 0 : 1), MIN_PAGE),
+            DEFAULT_READ_PAGE,
+          );
 
     let emitted = 0;
     const limit = this.limitCount;
     const last = after?.at(-1);
     const afterId = typeof last === "string" ? last : undefined;
-    const passes = (doc: StoredDoc): boolean =>
-      this.matchesBounds(doc) &&
+    const beyond = (doc: StoredDoc): boolean =>
       doc._id !== afterId &&
       (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
       this.predicates.every((predicate) => predicate(doc));
+    const passes = (doc: StoredDoc): boolean => this.matchesBounds(doc) && beyond(doc);
 
     const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
     const pendingBound = boundsPending(bounds);
+    // A store with exact bounds answers only rows its index holds within them, so its own rows
+    // skip the check; a pending or undefined endpoint, and a row a draft or device field
+    // rewrote, are checked.
+    const exact = this.store.capabilities?.hasExactBounds === true && boundsExact(bounds);
     const hidden = this.hidden();
     const merge =
       this.disclosure === undefined
@@ -513,6 +520,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         page = read.docs.map((doc) => shown(def, doc, local?.[doc._id], this.disclosure));
         if (!hidden) Value.freeze(page);
       }
+      const stored = exact && page === read.docs ? beyond : passes;
       const out: StoredDoc[] = [];
       for (const doc of page) {
         for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
@@ -525,7 +533,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
           }
         }
         if (overlay?.deleted.has(doc._id) || overlay?.has(doc._id)) continue;
-        if (passes(doc)) {
+        if (stored(doc)) {
           out.push(doc);
           if (limit !== undefined && ++emitted >= limit) {
             yield out;

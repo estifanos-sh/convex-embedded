@@ -59,6 +59,26 @@ const issues = {
       return { row, peers, others };
     },
   }),
+  top: local.query({
+    args: { limit: v.number() },
+    handler: (ctx, { limit }) =>
+      ctx.db
+        .query("issues")
+        .withIndex("by_priority", (q) => q.eq("priority", 0))
+        .take(limit),
+  }),
+  swap: local.mutation({
+    args: { out: v.id("issues"), into: v.id("issues") },
+    handler: async (ctx, { out, into }) => {
+      await ctx.db.patch(out, { priority: 3 });
+      await ctx.db.patch(into, { priority: 0 });
+      const rows = await ctx.db
+        .query("issues")
+        .withIndex("by_priority", (q) => q.eq("priority", 0))
+        .take(1_000);
+      return rows.map((row) => row._id);
+    },
+  }),
   prioritize: local.mutation({
     args: { id: v.id("issues"), priority: v.number() },
     handler: async (ctx, { id, priority }) => {
@@ -302,5 +322,50 @@ describe("the promises a local query makes", () => {
     const [, one = 0, ten = 0] = made;
     expect(one).toBeLessThanOrEqual(57);
     expect(ten - one).toBeLessThanOrEqual(9 * 5);
+  });
+});
+
+/**
+ * A `take(n)` asks the store for the `n` rows it returns: every row a page holds is decoded, so a
+ * row past the limit is work no one reads (it asked for `n + 1` before). The store answers only
+ * rows within the index bounds, so no stored row is compared against them again (two compares a
+ * row before).
+ */
+describe("the rows a local take reads", () => {
+  test("take(20) and take(200) each ask for their rows and compare none of them", async () => {
+    const { runner: counted, store } = await runner();
+    await counted.mutation(issues.insert, { rows: rows(1_100) }, crossing(0));
+    const read = vi.spyOn(store.doc.page, "read");
+    const compare = vi.spyOn(Value, "compare");
+    try {
+      for (const limit of [20, 200]) {
+        store.clearReadCacheForBench();
+        read.mockClear();
+        compare.mockClear();
+        const result = await counted.query(issues.top, { limit });
+        expect(result).toHaveLength(limit);
+        expect(read.mock.calls.map(([spec]) => spec.pageSize)).toEqual([limit]);
+        expect(compare.mock.calls.length).toBe(0);
+      }
+    } finally {
+      compare.mockRestore();
+    }
+  });
+});
+
+/**
+ * The bounds check a stored row skips holds only for the rows the store answered: a row the
+ * mutation's own draft moved out of the range leaves the result, and one it moved in joins it,
+ * though the store still holds each at its old place.
+ */
+describe("the rows a draft moves across index bounds", () => {
+  test("a take inside a mutation sees its own moves out of and into the range", async () => {
+    const { runner: counted } = await runner();
+    const inserted = await counted.mutation(issues.insert, { rows: rows(10) }, crossing(0));
+    const ids = Array.isArray(inserted) ? inserted.map(String) : [];
+    const [out, into] = [ids[0], ids[3]];
+    const seen = await counted.mutation(issues.swap, { out, into }, crossing(1));
+    const expected = ids.filter((_, at) => at % 5 === 0 && at !== 0).concat([into ?? ""]);
+    expect(Array.isArray(seen) ? [...seen].sort() : seen).toEqual([...expected].sort());
   });
 });

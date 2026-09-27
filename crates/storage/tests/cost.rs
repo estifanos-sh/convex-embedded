@@ -17,6 +17,8 @@ mod dirty;
 mod edges;
 #[path = "cost/ledger.rs"]
 mod ledger;
+#[path = "cost/list.rs"]
+mod list;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]

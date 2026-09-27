@@ -117,7 +117,7 @@ impl Count<'_> {
                 scan,
                 filter.as_deref(),
                 usize::MAX,
-                false,
+                0,
             )?;
             Ok(Some(i64::try_from(hits.len()).unwrap_or(i64::MAX)))
         })

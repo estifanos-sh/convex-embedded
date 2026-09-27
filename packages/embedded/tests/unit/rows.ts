@@ -137,3 +137,34 @@ test("the read cache sizes a point read's row without walking it, at 10 and 100 
     expect(bytes).toBe(Value.freeze(Value.clone(doc)).bytes);
   }
 });
+
+test("a row's strings and numbers read the same on the field fast path as off it", () => {
+  const docs = [
+    {
+      _id: "t|1",
+      _creationTime: 1,
+      a: "",
+      b: "twelve chars",
+      c: "thirteen char",
+      d: "é",
+      e: "x".repeat(127),
+      f: "y".repeat(128),
+      g: "ü".repeat(40),
+      h: Number.NaN,
+      i: -0,
+      j: Number.POSITIVE_INFINITY,
+      k: 1.5,
+      l: null,
+      m: 7n,
+    },
+  ];
+  const [doc] = decodePage(rowPage(docs)).docs;
+  expect(doc).toEqual(docs[0]);
+  expect(Object.is(doc?.i, -0)).toBe(true);
+});
+
+test("a document whose field sorts before the system fields keeps ascending name order", () => {
+  const docs = [{ _id: "t|1", _creationTime: 1, Alpha: 1, beta: "b" }];
+  const [doc] = decodePage(rowPage(docs)).docs;
+  expect(Object.keys(doc ?? {})).toEqual(["Alpha", "_creationTime", "_id", "beta"]);
+});

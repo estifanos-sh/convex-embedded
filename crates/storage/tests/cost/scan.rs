@@ -336,17 +336,27 @@ fn bounded(rows: u32) -> (u64, u64, u64, u64, u64) {
     assert_eq!(later.len(), 5);
     assert!(ids.iter().all(|id| !later.contains(id)));
     let count = |index: Option<&str>| {
+        let bounds = Some(vec![span(rows)]);
         let before = store.work();
-        let counted = store
-            .doc()
-            .count()
-            .read(&CountSpec {
+        let (usage, counted) = crate::HEAP.measure(|| {
+            store.doc().count().read(&CountSpec {
                 table: "issues".to_owned(),
                 index: index.map(str::to_owned),
-                bounds: Some(vec![span(rows)]),
+                bounds,
             })
-            .expect("count");
-        assert_eq!(counted, Some(i64::try_from(SPAN).expect("span")));
+        });
+        assert_eq!(
+            counted.expect("count"),
+            Some(i64::try_from(SPAN).expect("span"))
+        );
+        // A count reads no row's body (74 and 290 heap blocks at either size; a body is one more
+        // per row).
+        let bound = if index.is_some() { 80 } else { 300 };
+        assert!(
+            usage.blocks <= bound,
+            "a count of {SPAN} rows allocated {} heap blocks",
+            usage.blocks
+        );
         store.work() - before
     };
     let before = store.work();

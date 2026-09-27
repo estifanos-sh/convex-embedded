@@ -250,14 +250,14 @@ fn id_admits(bound: &Bound, id: &str) -> bool {
     }
 }
 
-/// The documents `scan` finds, up to `limit`, with their bodies when `bodies`.
+/// The documents `scan` finds, up to `limit`, the first `bodies` of them with their bodies.
 pub(super) fn doc_scan_run(
     txn: &Txn<'_>,
     runtime: &TableRuntime,
     mut scan: Scan,
     filter: Option<&[Bound]>,
     limit: usize,
-    bodies: bool,
+    bodies: usize,
 ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
     scan.limit = limit;
     let identity = txn.identity_key.read();
@@ -288,7 +288,7 @@ pub(super) fn doc_scan_run(
                 lower.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
                 upper.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
                 &admits,
-                bodies,
+                bodies > 0,
             )
     })
 }
@@ -388,13 +388,18 @@ impl Txn<'_> {
             spec.order == crate::types::Order::Desc,
         )?;
         scan.after = cursor_values;
+        // The hit past the page only tells whether more follow, so its body is never read.
         let hits = doc_scan_run(
             self,
             &runtime,
             scan,
             filter.as_deref(),
             page_size + 1,
-            projection == Projection::Docs,
+            if projection == Projection::Docs {
+                page_size
+            } else {
+                0
+            },
         )?;
         let more = hits.len() > page_size;
         let cursor = if more {
