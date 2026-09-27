@@ -66,6 +66,10 @@ class Task:
             self.row.done(self)
             return
         self.screen.hide(self)
+        # Off a terminal only a failure is worth a line: a caller reading stderr (a script, a
+        # test, an agent) gets silence for work that went well; TOOL_VERBOSE shows every line.
+        if ok and not self.screen.chatty:
+            return
         mark = ("⧗ ", "wait") if self.waiting else ("✓ ", "ok") if ok else ("✗ ", "fail")
         note = f"  {self.note}" if self.note else ""
         self.screen.line(

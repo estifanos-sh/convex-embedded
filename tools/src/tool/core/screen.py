@@ -65,6 +65,7 @@ class Screen:
         self.fancy = not colorless and self.terminal(self.err)
         self.colored = not colorless and self.terminal(self.out)
         self.animated = self.fancy and not env.get("TOOL_VERBOSE")
+        self.verbose = bool(env.get("TOOL_VERBOSE"))
         self.lock = threading.RLock()
         self.shown: list[Shown] = []
         self.live: Live | None = None
@@ -81,6 +82,11 @@ class Screen:
     @property
     def err(self) -> TextIO:
         return self._err or sys.stderr
+
+    @property
+    def chatty(self) -> bool:
+        """Whether work that went well is shown: on a terminal, or when TOOL_VERBOSE asks."""
+        return self.terminal(self.err) or self.verbose
 
     @staticmethod
     def terminal(stream: TextIO) -> bool:

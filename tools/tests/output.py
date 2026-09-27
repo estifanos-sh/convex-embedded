@@ -20,13 +20,23 @@ class Terminal(io.StringIO):
         return True
 
 
-def _plain() -> tuple[Output, io.StringIO, io.StringIO]:
+def _plain(env: dict[str, str] | None = None) -> tuple[Output, io.StringIO, io.StringIO]:
     out, err = io.StringIO(), io.StringIO()
-    return Output(Screen({}, out=out, err=err)), out, err
+    return Output(Screen(env or {}, out=out, err=err)), out, err
+
+
+def test_off_a_terminal_only_a_failed_step_is_shown() -> None:
+    output, out, err = _plain()
+    output.start("cargo rustc node").done(ok=True)
+    output.start("vp test run").done(ok=False)
+
+    [line] = err.getvalue().splitlines()
+    assert line.startswith("✗ vp test run")
+    assert out.getvalue() == ""
 
 
 def test_a_step_line_says_how_the_work_went_and_how_long_it_took() -> None:
-    output, out, err = _plain()
+    output, out, err = _plain({"TOOL_VERBOSE": "1"})
     output.start("cargo rustc node").done(ok=True)
     failed = output.start("vp test run")
     failed.update("3 files · 12 tests · 1 failed")
@@ -39,7 +49,7 @@ def test_a_step_line_says_how_the_work_went_and_how_long_it_took() -> None:
 
 
 def test_a_wait_names_what_it_waits_for_when_it_starts_and_ends() -> None:
-    output, _, err = _plain()
+    output, _, err = _plain({"TOOL_VERBOSE": "1"})
     with output.wait("dist: generate waits for the test runs"):
         pass
 
