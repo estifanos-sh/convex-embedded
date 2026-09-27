@@ -19,6 +19,8 @@ class Generate(Command):
     )
 
     LOCAL = "anonymous:anonymous-embedded"
+    # What `convex dev` writes into a package that lacks it; the package keeps none of it.
+    SCAFFOLD = ("convex/tsconfig.json",)
 
     @override
     @classmethod
@@ -33,15 +35,35 @@ class Generate(Command):
         with Dist.open(self.workspace).write(self.shell, "generate") as shell:
             self.rewrite(shell)
 
+    def local(self, shell: Shell) -> None:
+        """Create this checkout's local deployment the first time codegen needs it."""
+        package = self.workspace.package
+        if (package / ".convex/local").is_dir():
+            return
+        present = {name for name in self.SCAFFOLD if (package / name).exists()}
+        shell.run(
+            self.workspace.bin("convex"),
+            "dev",
+            "--once",
+            "--typecheck",
+            "disable",
+            cwd=package,
+            env={"CONVEX_DEPLOYMENT": self.LOCAL, "CONVEX_AGENT_MODE": "anonymous"},
+        )
+        for name in self.SCAFFOLD:
+            if name not in present:
+                (package / name).unlink(missing_ok=True)
+
     def rewrite(self, shell: Shell) -> None:
         workspace = self.workspace
         [generated] = Contract.open(workspace, shell)
         generated.write(workspace, shell)
-        # Component codegen pushes a synthetic app to a deployment for analysis. It goes to the
-        # package's local anonymous backend, never the shared cloud deployment (whose pushes every
-        # lane would otherwise touch); lanes share that one backend, so they take it in turn.
+        # Component codegen pushes a synthetic app to a deployment for analysis. It goes to this
+        # checkout's own local anonymous backend, never the shared cloud deployment; the backends
+        # of every checkout listen on one port, so they take it in turn.
         lock = Lock.open(Budget.open(shell.env).directory / "codegen.lock")
         try:
+            self.local(shell)
             shell.run(
                 workspace.bin("convex"),
                 "codegen",
