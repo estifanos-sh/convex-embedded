@@ -8,8 +8,8 @@
 //!
 //! The browser module is built for size (`opt-level = "z"`), which leaves both loops a call per
 //! hash, insert and copy. Each is compiled for speed instead, its helpers inlined into it and kept
-//! out of its size-built callers; a decoded literal run of at most sixteen bytes, and a match at
-//! least eight bytes back, is copied in fixed-size steps rather than by a copy call.
+//! out of its size-built callers; decoding copies short literal runs and matches in fixed-size
+//! steps rather than by a copy call.
 
 /// The shortest match worth a sequence: a token and an offset cost three bytes.
 const MIN: usize = 4;
@@ -19,8 +19,8 @@ const HASH_BITS: u32 = 12;
 /// Earlier positions of one hash a search tries before it settles for the longest found.
 const DEPTH: usize = 16;
 /// Bytes a decoder's output holds past the block, so literals and matches copy in fixed-size
-/// steps that may overrun what they need.
-const SLACK: usize = 16;
+/// steps that may overrun what they need: at most twenty-four bytes of a match.
+const SLACK: usize = 32;
 
 /// A compressor's scratch, kept across blocks so each one allocates nothing new. The hash heads
 /// hold positions counted across every block compressed, so a block starts with no memset of the
@@ -179,6 +179,12 @@ impl Codec {
     }
 
     /// `input` decompressed, when it decodes to exactly `size` bytes; `None` for anything else.
+    ///
+    /// Most sequences are short (a literal run under 15 bytes and a match under 19, about 430
+    /// sequences to a 4 KiB block), so they take a fixed-size path: sixteen literal bytes and, a
+    /// match at least sixteen bytes back, sixteen or twenty-four match bytes, each copied whole
+    /// into the slack past what the sequence needs. Any other sequence, and the last ones of the
+    /// input, take the general path.
     #[optimize(speed)]
     #[inline(never)]
     pub(crate) fn decompress(input: &[u8], size: usize) -> Option<Vec<u8>> {
@@ -187,16 +193,44 @@ impl Codec {
         while at < input.len() {
             let token = input[at];
             at += 1;
-            let literals = Self::length(input, &mut at, usize::from(token >> 4))?;
+            let (literals, matched) = (usize::from(token >> 4), usize::from(token & 0x0f));
+            if literals < 15 && matched < 15 && at + 18 <= input.len() {
+                if literals > size - written {
+                    return None;
+                }
+                let chunk: [u8; 16] = input[at..at + 16].try_into().ok()?;
+                out[written..written + 16].copy_from_slice(&chunk);
+                written += literals;
+                at += literals;
+                if at == input.len() {
+                    break;
+                }
+                let offset = usize::from(u16::from_le_bytes([input[at], input[at + 1]]));
+                at += 2;
+                let length = matched + MIN;
+                if offset == 0 || offset > written || length > size - written {
+                    return None;
+                }
+                let from = written - offset;
+                if offset >= 16 {
+                    let chunk: [u8; 16] = out[from..from + 16].try_into().ok()?;
+                    out[written..written + 16].copy_from_slice(&chunk);
+                    if length > 16 {
+                        let chunk: [u8; 8] = out[from + 16..from + 24].try_into().ok()?;
+                        out[written + 16..written + 24].copy_from_slice(&chunk);
+                    }
+                } else {
+                    Self::repeat(&mut out, from, written, length)?;
+                }
+                written += length;
+                continue;
+            }
+            let literals = Self::length(input, &mut at, literals)?;
             let end = at.checked_add(literals)?;
             if end > input.len() || literals > size - written {
                 return None;
             }
-            if let (true, Some(chunk)) = (literals <= 16, input.get(at..at + 16)) {
-                out[written..written + 16].copy_from_slice(chunk);
-            } else {
-                out[written..written + literals].copy_from_slice(&input[at..end]);
-            }
+            out[written..written + literals].copy_from_slice(&input[at..end]);
             written += literals;
             at = end;
             if at == input.len() {
@@ -204,34 +238,40 @@ impl Codec {
             }
             let offset = usize::from(u16::from_le_bytes([*input.get(at)?, *input.get(at + 1)?]));
             at += 2;
-            let length = Self::length(input, &mut at, usize::from(token & 0x0f))? + MIN;
+            let length = Self::length(input, &mut at, matched)? + MIN;
             if offset == 0 || offset > written || length > size - written {
                 return None;
             }
-            let from = written - offset;
-            if offset >= 8 {
-                // Eight bytes a step, each read from output already written; the last step may
-                // write up to seven bytes past the match, into the slack or what comes next.
-                let mut copied = 0;
-                while copied < length {
-                    let chunk: [u8; 8] = out[from + copied..from + copied + 8].try_into().ok()?;
-                    out[written + copied..written + copied + 8].copy_from_slice(&chunk);
-                    copied += 8;
-                }
-            } else {
-                // The match repeats the `offset` bytes before it: copy what is already there,
-                // which doubles each round, so a long run of one byte costs a few copies.
-                let mut copied = 0;
-                while copied < length {
-                    let step = (length - copied).min(offset + copied);
-                    out.copy_within(from..from + step, written + copied);
-                    copied += step;
-                }
-            }
+            Self::repeat(&mut out, written - offset, written, length)?;
             written += length;
         }
         out.truncate(size);
         (written == size).then_some(out)
+    }
+
+    /// Copies the `length` bytes a match names from `from` to `written`, reading output already
+    /// written: eight bytes a step when the match reaches back at least that far (the last step
+    /// may write up to seven bytes past it, into the slack or what comes next), else the bytes
+    /// before it repeated, doubling each round, so a long run of one byte costs a few copies.
+    #[optimize(speed)]
+    #[inline(never)]
+    fn repeat(out: &mut [u8], from: usize, written: usize, length: usize) -> Option<()> {
+        let offset = written - from;
+        let mut copied = 0;
+        if offset >= 8 {
+            while copied < length {
+                let chunk: [u8; 8] = out[from + copied..from + copied + 8].try_into().ok()?;
+                out[written + copied..written + copied + 8].copy_from_slice(&chunk);
+                copied += 8;
+            }
+        } else {
+            while copied < length {
+                let step = (length - copied).min(offset + copied);
+                out.copy_within(from..from + step, written + copied);
+                copied += step;
+            }
+        }
+        Some(())
     }
 
     #[inline(always)]
@@ -343,6 +383,11 @@ mod tests {
             (vec![0xf0, 255], 400),
             (vec![0x10, b'a', 1, 0, 0x30, b'b', b'c', b'd'], 6),
             (valid.clone(), 200),
+            // The fixed-size path: a literal run past the output, a match reaching before it,
+            // and a match past its end, each with a full sixteen bytes of input after the token.
+            ([vec![0x50], vec![b'a'; 20]].concat(), 3),
+            ([vec![0x10, b'a', 2, 0], vec![0; 16]].concat(), 40),
+            ([vec![0x1e, b'a', 1, 0], vec![0; 16]].concat(), 10),
             (valid[..valid.len() - 1].to_vec(), 1400),
         ] {
             assert_eq!(
