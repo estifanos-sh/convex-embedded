@@ -23,7 +23,7 @@ import {
 import type { Read } from "./reads";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
-/** Rows per page, the Lexicon's `numItems` bound; a page past twice this splits. */
+/** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = 64;
 /** Pages one re-run mutation takes. */
 export const PAGE_BATCH = 6;
@@ -150,7 +150,7 @@ export class Page {
       await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
       return { pages: [{ pageId: request.pageId, closed: true }] };
     }
-    if (request.kind === "open") return { pages: [await this.open(ctx, scope, request)] };
+    if (request.kind === "open") return { pages: await this.open(ctx, scope, request) };
     if (request.pageIds.length > PAGE_BATCH) {
       throw new Error(`An embedded page re-run takes at most ${PAGE_BATCH} pages.`);
     }
@@ -164,11 +164,17 @@ export class Page {
     return { pages: results };
   }
 
+  /**
+   * Opens a page and registers what it read. A result past twice `PAGE_ROWS` rows opens in the
+   * pieces a re-run split would leave: it is read `PAGE_ROWS` at a time, each run a piece, and the
+   * runs that together fit twice `PAGE_ROWS` at its end are run again as one last piece pinned
+   * where the whole result ends. Every row is read once, and the last piece at most twice.
+   */
   private async open(
     ctx: Ctx,
     scope: Scope,
     request: Extract<PageRequest, { kind: "open" }>,
-  ): Promise<PageResult> {
+  ): Promise<PageResult[]> {
     assertReplicated(this.installation.manifest, request.functionName, "query");
     const args = record(request.args);
     if (args === undefined) throw new Error("Embedded page arguments must be an object.");
@@ -177,12 +183,9 @@ export class Page {
     const cursor = typeof pagination?.cursor === "string" ? pagination.cursor : null;
     if (
       pagination !== undefined &&
-      (typeof numItems !== "number" ||
-        !Number.isSafeInteger(numItems) ||
-        numItems < 1 ||
-        numItems > PAGE_ROWS)
+      (typeof numItems !== "number" || !Number.isSafeInteger(numItems) || numItems < 1)
     ) {
-      throw new Error(`An embedded page reads 1 to ${PAGE_ROWS} items.`);
+      throw new Error("An embedded page reads at least one item.");
     }
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
@@ -202,15 +205,97 @@ export class Page {
       order = before?.order;
     }
     const span: Span = { query: request.functionName, args, cursor, order, near, end: undefined };
-    const run = await this.run(ctx, span, typeof numItems === "number" ? numItems : undefined);
-    const piece = await this.piece(span, run, run.isDone ? null : run.continueCursor);
-    const [pageId] = await ctx.runMutation(this.installation.component.rows.write, {
+    const pieces = await this.tile(ctx, span, typeof numItems === "number" ? numItems : undefined);
+    const ids = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
-      pages: [piece],
+      pages: pieces.map(({ input }) => input),
     });
-    if (run.refused !== undefined)
-      return { pageId: pageId ?? "", refused: run.refused, removed: [] };
-    return await this.answer(ctx, request.runtime, pageId ?? "", run, piece.members, new Map(), []);
+    const results: PageResult[] = [];
+    for (const [index, { input, run }] of pieces.entries()) {
+      const pageId = ids[index] ?? "";
+      results.push(
+        run.refused === undefined
+          ? await this.answer(ctx, request.runtime, pageId, run, input.members, new Map(), [])
+          : { pageId, refused: run.refused, removed: [] },
+      );
+    }
+    return results;
+  }
+
+  /** The pieces an opened span of `numItems` rows is held in. */
+  private async tile(
+    ctx: Ctx,
+    span: Span,
+    numItems: number | undefined,
+  ): Promise<Array<{ input: PageInput; run: Run }>> {
+    const runs: Array<{ span: Span; run: Run }> = [];
+    let at = span;
+    let left = numItems;
+    for (;;) {
+      const run = await this.run(
+        ctx,
+        at,
+        left === undefined ? undefined : Math.min(left, PAGE_ROWS),
+      );
+      runs.push({ span: at, run });
+      left = left === undefined ? undefined : left - run.count;
+      if (
+        left === undefined ||
+        left <= 0 ||
+        run.count === 0 ||
+        run.isDone ||
+        run.continueCursor === null ||
+        run.paged === undefined ||
+        run.refused !== undefined
+      ) {
+        break;
+      }
+      at = {
+        ...at,
+        cursor: run.continueCursor,
+        order: run.paged.order,
+        near: run.paged.edge ?? undefined,
+      };
+    }
+    let tail = runs.length;
+    let rest = 0;
+    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= 2 * PAGE_ROWS) {
+      tail -= 1;
+      rest += runs[tail]?.run.count ?? 0;
+    }
+    const last = runs.at(-1);
+    const from = runs[tail];
+    if (
+      last !== undefined &&
+      from !== undefined &&
+      tail < runs.length - 1 &&
+      last.run.refused === undefined
+    ) {
+      const { paged, continueCursor, isDone } = last.run;
+      const end =
+        isDone || paged === undefined || continueCursor === null
+          ? undefined
+          : {
+              endCursor: continueCursor,
+              far: paged.order === "asc" ? paged.hi : paged.lo,
+              edge: paged.edge,
+            };
+      const merged = { ...from.span, end };
+      runs.splice(tail, runs.length - tail, {
+        span: merged,
+        run: await this.run(ctx, merged, end === undefined ? 2 * PAGE_ROWS + 1 : undefined),
+      });
+    }
+    return await Promise.all(
+      runs.map(async ({ span: piece, run }) => ({
+        input: await this.piece(
+          piece,
+          run,
+          piece.end?.endCursor ?? (run.isDone ? null : run.continueCursor),
+        ),
+        run,
+      })),
+    );
   }
 
   /**

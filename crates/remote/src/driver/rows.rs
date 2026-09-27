@@ -893,9 +893,16 @@ impl RowsLane {
                 pages.push((page_id, scope, page, merge));
             }
         }
+        let mut firsts = BTreeMap::new();
+        for (index, (_, scope, _, _)) in pages.iter().enumerate() {
+            firsts.entry(scope.clone()).or_insert(index);
+        }
         while let Some((page_id, scope, page, merge)) = pages.pop() {
-            let first = !pages.iter().any(|(_, earlier, _, _)| *earlier == scope);
-            let result = if first { self.compose(&scope) } else { None };
+            let result = if firsts.get(&scope) == Some(&pages.len()) {
+                self.compose(&scope)
+            } else {
+                None
+            };
             tick.pull_attempted += 1;
             self.stage(session, pulls, &page_id, page, merge, result)?;
         }

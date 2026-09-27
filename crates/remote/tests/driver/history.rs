@@ -367,6 +367,7 @@ fn a_prefetch_error_unsubscribes_every_outstanding_request() {
 fn a_stale_causal_field_restarts_from_the_current_membership() {
     let rows = ["srv0", "srv1", "srv2", "srv3"];
     let mut model = documents_model(&rows);
+    model.bound = remote::page::PAGE_ROWS;
     for row in rows {
         model.merge.insert(
             row.to_owned(),

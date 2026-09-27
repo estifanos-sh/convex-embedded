@@ -24,7 +24,8 @@ use remote::driver::{
     session::{function_result_error, parse_identity_response},
     subscription::{ActiveRemoteWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
-    RemoteCommand, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription, WriteAdmission,
+    RemoteCommand, RemoteCursor, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription,
+    WriteAdmission,
 };
 
 use remote::push::{PushEnvelope, PushOutcome};

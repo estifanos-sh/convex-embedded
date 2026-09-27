@@ -232,6 +232,96 @@ describe("embedded:page", () => {
     }
   }, 60_000);
 
+  test("open: a first page past 2B rows answers the pieces a re-run split leaves, tiling the query in order", async () => {
+    for (const [rows, numItems, sizes] of [
+      [65, 65, [65]],
+      [128, 128, [128]],
+      [129, 129, [64, 65]],
+      [300, 300, [64, 64, 64, 108]],
+      [400, 129, [64, 65]],
+      [90, 300, [90]],
+    ] as const) {
+      const app = new App();
+      await seed(app, ["a"], rows);
+      const { answered } = await app.page("u", {
+        kind: "open",
+        functionName: "app:issues",
+        args: { team: "a", paginationOpts: { numItems, cursor: null } },
+      });
+      expect(answered.pages.map(issues)).toEqual(sizes);
+      const query = await app.capture("u", "app:issues", {
+        team: "a",
+        paginationOpts: { numItems, cursor: null },
+      });
+      const ids = (page: PageResult) =>
+        page.members.filter((member) => member.table === "issues").map((member) => member.rowId);
+      expect(answered.pages.flatMap(ids)).toEqual(
+        query.rows.filter((row) => row.table === "issues").map((row) => row.rowId),
+      );
+      const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+      const byId = new Map(held.map((page) => [page._id, page]));
+      const chain = answered.pages.map((page) => byId.get(page.pageId));
+      expect(chain.every((page) => page !== undefined && !page.dirty)).toBe(true);
+      expect(chain[0]?.cursor).toBeNull();
+      for (let index = 1; index < chain.length; index += 1) {
+        expect(chain[index]?.cursor).toBe(chain[index - 1]?.endCursor);
+        expect(hex(chain[index]?.lo ?? new ArrayBuffer(1))).toBe(
+          hex(chain[index - 1]?.hi ?? new ArrayBuffer(2)),
+        );
+      }
+      expect(chain.at(-1)?.endCursor).toBe(
+        query.result.isDone ? null : query.result.continueCursor,
+      );
+      const last = answered.pages.at(-1);
+      const rerun = await app.page("u", { kind: "rerun", pageIds: [last?.pageId ?? ""] });
+      expect(rerun.answered.pages.map(issues)).toEqual([sizes.at(-1)]);
+      expect(rerun.answered.pages[0]?.changes).toEqual([]);
+    }
+  }, 60_000);
+
+  test("open: a 300-row first page tiles as a page grown to 300 rows re-runs into", async () => {
+    const opened = new App();
+    await seed(opened, ["a"], 300);
+    const { answered } = await opened.page("u", {
+      kind: "open",
+      functionName: "app:issues",
+      args: { team: "a", paginationOpts: { numItems: 300, cursor: null } },
+    });
+    const grown = new App();
+    await seed(grown, ["a"], 10);
+    const { page } = await open(grown, "a");
+    await grown.seed(async (ctx) => {
+      for (let row = 10; row < 300; row += 1) {
+        await ctx.db.insert("issues", { team: "a", title: `a-${row}` });
+      }
+    });
+    const rerun = await grown.page("u", { kind: "rerun", pageIds: [page.pageId] });
+    expect(answered.pages.map(issues)).toEqual(rerun.answered.pages.map(issues));
+  });
+
+  test("open: a first page of 200 and 2,000 rows reads and writes the same per row, under every limit", async () => {
+    const perRow: Array<{ read: number; written: number }> = [];
+    for (const rows of [200, 2_000]) {
+      const app = new App();
+      await seed(app, ["a"], rows);
+      const { answered, cost } = await app.page("u", {
+        kind: "open",
+        functionName: "app:issues",
+        args: { team: "a", paginationOpts: { numItems: rows, cursor: null } },
+      });
+      expect(answered.pages.reduce((sum, page) => sum + issues(page), 0)).toBe(rows);
+      // Every row once, the last piece's rows again, and a few documents per piece.
+      const pieces = answered.pages.length;
+      expect(cost.documentsRead).toBeLessThanOrEqual(rows + 2 * PAGE_ROWS + 8 * pieces);
+      expect(cost.documentsWritten).toBeLessThanOrEqual(rows + 8 * pieces);
+      expect(cost.documentsRead).toBeLessThanOrEqual(16_000);
+      perRow.push({ read: cost.documentsRead / rows, written: cost.documentsWritten / rows });
+    }
+    const [small, large] = perRow;
+    expect(large?.read).toBeLessThanOrEqual(small?.read ?? 0);
+    expect(large?.written).toBeLessThanOrEqual(small?.written ?? 0);
+  }, 120_000);
+
   test("limits: a full re-run batch of pages at 2B rows stays under every transaction limit", async () => {
     const app = new App();
     const teams = Array.from({ length: PAGE_BATCH }, (_, index) => `t${index}`);

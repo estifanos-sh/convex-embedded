@@ -228,3 +228,39 @@ fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
         );
     });
 }
+
+/// Pages serve an unpaginated query and a first page of any whole number of rows; a later page,
+/// or a page size no query can ask for, keeps its live subscription.
+#[test]
+fn pages_serve_every_first_page_and_no_later_one() {
+    let entry = |args: serde_json::Value, cursor: Option<RemoteCursor>| RemoteSubscription {
+        pull_fn: "t:list".to_owned(),
+        pull_args: args,
+        result_cache_key: "result".to_owned(),
+        cursor,
+    };
+    let first = |items: serde_json::Value| {
+        entry(
+            serde_json::json!({ "paginationOpts": { "numItems": items, "cursor": null } }),
+            None,
+        )
+    };
+    assert!(entry(serde_json::json!({ "team": "a" }), None).paged());
+    for items in [1, 64, 65, 129, 3_000] {
+        assert!(first(serde_json::json!(items)).paged(), "{items} rows");
+    }
+    for items in [
+        serde_json::json!(0),
+        serde_json::json!(2.5),
+        serde_json::json!(0.5),
+    ] {
+        assert!(!first(items.clone()).paged(), "{items} rows");
+    }
+    let later = serde_json::json!({ "paginationOpts": { "numItems": 8, "cursor": "c" } });
+    assert!(!entry(later, None).paged());
+    let resolved = RemoteCursor {
+        path: "t:list".to_owned(),
+        boundary: serde_json::Value::Null,
+    };
+    assert!(!entry(serde_json::json!({ "team": "a" }), Some(resolved)).paged());
+}

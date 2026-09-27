@@ -386,6 +386,7 @@ fn page_mutations_leave_no_response_behind() {
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Hold,
+    Bulk,
     Drop,
     Insert,
     Rename,
@@ -399,8 +400,9 @@ enum Step {
     Rotate,
 }
 
-const STEPS: [Step; 15] = [
+const STEPS: [Step; 16] = [
     Step::Hold,
+    Step::Bulk,
     Step::Hold,
     Step::Insert,
     Step::Insert,
@@ -425,8 +427,25 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
     let rows = device.model().rows.keys().cloned().collect::<Vec<_>>();
     match step {
         Step::Hold if !offline => {
-            let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+            // A first page past the page bound opens in pieces, like any other.
+            let items = if tc.draw(gs::booleans()) {
+                tc.draw(gs::integers::<usize>().min_value(1).max_value(4))
+            } else {
+                tc.draw(
+                    gs::integers::<usize>()
+                        .min_value(PAGE + 1)
+                        .max_value(3 * PAGE),
+                )
+            };
             device.hold(group, items);
+        }
+        Step::Bulk => {
+            let first = tc.draw(gs::integers::<u32>().max_value(499));
+            let count = tc.draw(gs::integers::<u32>().min_value(1).max_value(40));
+            let mut model = device.model();
+            for slot in first..first + count {
+                model.write(&format!("r{slot:06}"), Some(Row::new(group, "bulk")));
+            }
         }
         Step::Drop if !offline && !device.scope.is_empty() => {
             let index = tc.draw(gs::integers::<usize>().max_value(device.scope.len() - 1));
@@ -525,24 +544,9 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
                 .flat_map(|page| device.model().window(page))
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>();
-            let retained = device
-                .driver()
-                .db()
-                .result()
-                .read(&entry.result_cache_key)
-                .unwrap()
-                .map(|result| {
-                    let paths: JsonValue = serde_json::from_slice(&result.paths).unwrap();
-                    paths["rows"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|row| row["rowId"].as_str().unwrap().to_owned())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
             assert_eq!(
-                retained, expected,
+                retained(&mut device, &entry),
+                expected,
                 "the entry's result spans all of its pages"
             );
         }
@@ -654,6 +658,123 @@ fn a_split_entry_s_retained_result_names_every_piece_s_rows() {
     assert_eq!(rows, named, "the result names every piece's rows in order");
     let skeleton: JsonValue = serde_json::from_slice(&entry.skeleton).unwrap();
     assert_eq!(skeleton["page"].as_array().unwrap().len(), expected.len());
+}
+
+/// Rows per page on the deployment itself, past twice which a page splits.
+const PAGE: usize = remote::page::PAGE_ROWS;
+
+/// The row ids an entry's retained result names, in order.
+fn retained(device: &mut Device, entry: &RemoteSubscription) -> Vec<String> {
+    device
+        .driver()
+        .db()
+        .result()
+        .read(&entry.result_cache_key)
+        .unwrap()
+        .map(|result| {
+            let paths: JsonValue = serde_json::from_slice(&result.paths).unwrap();
+            paths["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["rowId"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// Opens the first page of `items` over `rows` rows at the deployment's own bound, and checks
+/// the device holds exactly the query's rows, in order, in pieces of at most twice the bound
+/// that tile it. Answers the pieces and the turn's tick.
+fn first(name: &str, rows: usize, items: usize) -> (usize, RemoteTick) {
+    let mut model = seeded(1, rows);
+    model.bound = PAGE;
+    let mut device = Device::new(name, model);
+    let tick = device.hold(0, items);
+    let query = device
+        .model()
+        .rows
+        .keys()
+        .take(items)
+        .cloned()
+        .collect::<Vec<_>>();
+    let pages = device.model().pages.clone();
+    let model = device.model();
+    let counters = (model.counters.opens, model.counters.query_adds);
+    drop(model);
+    assert_eq!(
+        counters,
+        (1, 1),
+        "one open and the inbox, never a live subscription"
+    );
+    assert_eq!(
+        device.pages(),
+        pages.keys().cloned().collect::<BTreeSet<_>>()
+    );
+    let mut tiled = Vec::new();
+    let mut windows = pages.values().collect::<Vec<_>>();
+    windows.sort_by(|left, right| left.after.cmp(&right.after));
+    for page in windows {
+        assert!(
+            !page.dirty && page.members.len() <= 2 * PAGE,
+            "a piece past the bound"
+        );
+        tiled.extend(page.members.iter().map(|(id, _)| id.clone()));
+    }
+    assert_eq!(tiled, query, "the pieces tile the query's rows");
+    for (id, page) in &pages {
+        let expected = device
+            .model()
+            .window(page)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(device.held(id), expected, "piece {id} holds its window");
+    }
+    assert_eq!(retained(&mut device, &subscription(0, items)), query);
+    assert_eq!(device.driver().read_pending().unwrap().scope, 0);
+    (pages.len(), tick)
+}
+
+/// A first page past the page bound opens in pieces by the split rule: whole up to twice the
+/// bound, and past it pieces of the bound until what remains fits.
+#[test]
+fn a_first_page_over_the_bound_opens_in_pieces_that_tile_it() {
+    for (rows, pieces) in [(65, 1), (128, 1), (129, 2), (300, 4), (1_000, 15)] {
+        let name = format!("rows-first-{rows}.db");
+        assert_eq!(first(&name, rows, rows).0, pieces, "{rows} rows");
+    }
+    assert_eq!(first("rows-first-pinned.db", 400, 129).0, 2);
+}
+
+#[test]
+fn a_first_page_of_any_drawn_size_opens_as_its_rows() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let rows = tc.draw(gs::integers::<usize>().min_value(1).max_value(3_000));
+        let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(3_000));
+        first("rows-first-drawn.db", rows, items);
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(64)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// An open's work on the device grows with the rows it returns: one open, every row once, and
+/// the same store writes per piece at 1x and 10x.
+#[test]
+fn a_first_page_open_costs_what_it_returns() {
+    let (small, small_tick) = first("rows-first-cost-200.db", 200, 200);
+    let (large, large_tick) = first("rows-first-cost-2000.db", 2_000, 2_000);
+    assert_eq!((small, large), (3, 31));
+    assert_eq!(small_tick.pull_attempted, small);
+    assert_eq!(large_tick.pull_attempted, large);
+    assert_eq!(
+        small_tick.store_writes / small,
+        large_tick.store_writes / large
+    );
 }
 
 /// A page write a crash cut short is dropped at reopen: the deployment forgets the page, its

@@ -13,7 +13,7 @@ use remote::sync::{QueryId, StateModification};
 
 use super::*;
 
-/// Rows per page past which a re-run splits the page, at twice this.
+/// Rows per page past which a page splits, at twice this: a model's `bound` unless it sets its own.
 pub(crate) const B: usize = 1;
 /// Pieces one split writes before it leaves the rest as one dirty page.
 pub(crate) const PIECES: usize = 3;
@@ -77,6 +77,8 @@ pub(crate) struct Counters {
 pub(crate) struct Model {
     /// The table every row belongs to.
     pub(crate) table: String,
+    /// Rows per page: an open or re-run past twice this splits.
+    pub(crate) bound: usize,
     pub(crate) rows: BTreeMap<String, Row>,
     /// Every row id ever written, deleted ones included.
     pub(crate) ever: BTreeSet<String>,
@@ -127,6 +129,7 @@ impl Model {
     pub(crate) fn new(table: &str) -> Self {
         Self {
             table: table.to_owned(),
+            bound: B,
             rows: BTreeMap::new(),
             ever: BTreeSet::new(),
             pages: BTreeMap::new(),
@@ -327,7 +330,7 @@ impl Model {
                 }
                 let id = self.page_id();
                 self.pages.insert(id.clone(), page);
-                self.run(&id, false)
+                self.run(&id, usize::MAX)
             }
             Some("rerun") => {
                 self.counters.reruns += 1;
@@ -338,7 +341,7 @@ impl Model {
                     .flat_map(|id| {
                         let id = id.as_str().unwrap();
                         if self.pages.contains_key(id) {
-                            self.run(id, true)
+                            self.run(id, PIECES)
                         } else {
                             vec![json!({ "pageId": id, "closed": true })]
                         }
@@ -360,8 +363,9 @@ impl Model {
         json!({ "pages": answers })
     }
 
-    /// Runs a held page over its window, splitting one past `2B` rows.
-    fn run(&mut self, id: &str, split: bool) -> Vec<JsonValue> {
+    /// Runs a held page over its window, splitting one past twice the bound into at most `cap`
+    /// pieces: an open writes every piece, a re-run `PIECES` and leaves the rest pending.
+    fn run(&mut self, id: &str, cap: usize) -> Vec<JsonValue> {
         let page = self.pages[id].clone();
         let prior = page.members.iter().cloned().collect::<BTreeMap<_, _>>();
         if self.revoked.contains(&page.group) {
@@ -380,11 +384,11 @@ impl Model {
         let mut rest = window.as_slice();
         let mut after = page.after.clone();
         loop {
-            if !split || rest.len() <= 2 * B {
+            if rest.len() <= 2 * self.bound {
                 pieces.push((Page { after, ..page }, rest.to_vec()));
                 break;
             }
-            if pieces.len() == PIECES - 1 {
+            if pieces.len() == cap - 1 {
                 pending = Some(Page {
                     after,
                     members: Vec::new(),
@@ -393,7 +397,7 @@ impl Model {
                 });
                 break;
             }
-            let (head, tail) = rest.split_at(B);
+            let (head, tail) = rest.split_at(self.bound);
             let through = head.last().map(|(row, _)| row.clone());
             pieces.push((
                 Page {

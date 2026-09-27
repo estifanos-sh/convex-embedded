@@ -82,9 +82,9 @@ pub struct RemoteSubscription {
 }
 
 impl RemoteSubscription {
-    /// Whether one held page can serve this query: a first page of at most
-    /// [`crate::page::PAGE_ROWS`] rows, or an unpaginated query. A later page, named by a hosted
-    /// cursor, keeps its live subscription.
+    /// Whether held pages serve this query: an unpaginated query, or a first page of any size,
+    /// which the deployment opens in pieces. A later page, named by a hosted cursor, keeps its
+    /// live subscription.
     #[must_use]
     pub fn paged(&self) -> bool {
         if self.cursor.is_some() {
@@ -99,9 +99,7 @@ impl RemoteSubscription {
         let rows = pagination
             .get("numItems")
             .and_then(serde_json::Value::as_f64)
-            .filter(|rows| {
-                rows.fract() == 0.0 && (1.0..=f64::from(crate::page::PAGE_ROWS)).contains(rows)
-            });
+            .filter(|rows| rows.fract() == 0.0 && *rows >= 1.0);
         first && rows.is_some()
     }
 }
