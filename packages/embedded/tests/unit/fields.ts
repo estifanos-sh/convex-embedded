@@ -549,7 +549,9 @@ describe("merge maintenance", () => {
           finalKey: expect.any(String),
         },
       },
-      // The epoch this restore closed is scheduled for collection, which removes nothing now.
+      // The epoch this restore closed is retired and scheduled for collection, which removes
+      // nothing now.
+      { table: "retired", value: { fieldId: "field:1", epoch: 1 } },
       { table: "passes", value: { fieldId: "field:1", limit: 256 } },
       // The restored frames are carried into the new epoch, so the checkpoint is a new blob.
       { table: "blobs", value: expect.objectContaining({ hash: carriedHash }) },
@@ -732,7 +734,7 @@ describe("merge maintenance", () => {
           blobId: "blob:1",
         },
       ],
-      blobs: [{ _id: "blob:1", state: "ready" }],
+      blobs: [{ _id: "blob:1", chunks: 1, state: "ready" }],
       chunks: [{ _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7]).buffer }],
       effects: [
         {

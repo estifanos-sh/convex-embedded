@@ -125,6 +125,38 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
+   * The field's clock without its history: the one its checkpoint stores, carried over the groups
+   * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
+   * checkpoint's frames releases.
+   */
+  async clock(field: Field): Promise<Clock | undefined> {
+    const checkpoint = await this.checkpoint(field);
+    const after = checkpoint?.throughCursor;
+    const tail = await new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1);
+    if (tail.length > MAX_SOURCE_EFFECTS) {
+      throw new Error("merge field tail exceeds its bounded source.");
+    }
+    if (checkpoint === undefined && tail.length === 0) return new Clock(BigInt(field.epoch));
+    const through = tail.at(-1)?.appendCursor;
+    const { frames } = await this.#appended(
+      field,
+      after,
+      typeof through === "bigint" ? through : undefined,
+      tail.map((effect) => ({
+        effectId: effect.effectId,
+        frames: Update.decode(new Uint8Array(effect.bytes)).frames,
+      })),
+    );
+    const stored = Clock.extend(
+      checkpoint?.clock,
+      frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
+    );
+    if (stored === undefined) return undefined;
+    const clock = Clock.decode(stored, []);
+    return clock.usable ? clock : undefined;
+  }
+
+  /**
    * A slice of a field's tail folded onto its checkpoint, off the push path. A push only appends
    * and schedules a fold; the fold reads the checkpoint row, its blob's last chunk, and at most
    * {@link FOLD_OPERATIONS} of the tail at one snapshot, and writes through a mutation that reads
@@ -184,12 +216,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
     if (checkpoint !== undefined && !blob) throw new Error("merge checkpoint blob is unavailable.");
     const from = blob ? blob.chunks - 1 : 0;
-    const [chunk] = blob
-      ? await this.ctx.db
-          .query("chunks")
-          .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blob._id).eq("ordinal", from))
-          .take(1)
-      : [];
+    const [chunk] = blob ? await new Blobs(this.ctx).slice(blob, from, from + 1) : [];
     if (blob && !chunk) throw new Error("merge checkpoint blob is incomplete.");
     const state = blob && (blob.state ?? (await this.#state(blob._id, from)));
     // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
@@ -361,13 +388,23 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const current = await this.checkpoint(field);
     if ((current?._id ?? null) !== args.supersedes) return false;
     if (!Arena.same(current?.arena, args.stood ?? undefined)) return false;
+    const retention = new Retention(this.ctx);
+    // A superseded checkpoint someone still reads stays, so its blob is shared, never rewritten.
+    const kept = current !== undefined && (await retention.protects(current));
     const blobs = new Blobs(this.ctx);
     const blobId = await blobs.extend(
-      current === undefined ? null : { blobId: current.blobId, holder: current._id },
+      current === undefined ? null : { blobId: current.blobId, holder: kept ? null : current._id },
       args,
     );
     if (blobId === null) return false;
     const arena = await new Arena(this.ctx).write(field, args.arena);
+    const stopped =
+      current?.arena !== undefined &&
+      "build" in current.arena &&
+      current.arena.values !== undefined &&
+      arena !== undefined &&
+      "build" in arena &&
+      arena.values === undefined;
     await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       blobId,
@@ -378,14 +415,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       clock: args.clock,
       ...(arena === undefined ? {} : { arena }),
     });
-    // A superseded checkpoint someone still reads stays for collection to take once released.
-    const retention = new Retention(this.ctx);
-    if (current && !(await retention.protects(current))) {
+    // It stays for collection to take once released, as do the values pages of an index that
+    // stopped here.
+    if (current && !kept) {
       const superseded = await this.ctx.db.get("blobs", current.blobId);
       await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
-    } else if (current) {
-      await retention.schedule(field._id);
     }
+    if (kept || stopped) await retention.schedule(field._id);
     return true;
   }
 

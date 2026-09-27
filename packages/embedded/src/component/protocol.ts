@@ -261,10 +261,10 @@ export const arenaBuild = internalMutation({
 
 /** Retire expired replay envelopes off the push path, where a sweep would conflict with every push. */
 export const replaySweep = internalMutation({
-  args: {},
+  args: { pass: v.optional(v.literal(true)) },
   returns: v.null(),
-  handler: async (ctx) => {
-    await new Ledger(ctx).sweep();
+  handler: async (ctx, args) => {
+    await new Ledger(ctx).sweep(args.pass === true);
     return null;
   },
 });

@@ -89,6 +89,9 @@ export default defineSchema({
     .index("by_tokenhash", ["tokenHash"])
     .index("by_expiresat", ["expiresAt"]),
 
+  /** The replay sweep in flight, so the cron starts no second chain of passes beside it. */
+  sweeps: defineTable({ name: v.literal("replays") }).index("by_name", ["name"]),
+
   /**
    * The provenance of a row a replica inserted: who inserted it, under which mutation and
    * ordinal. Every merge field of the row is canonical under the provisional key it derives,
@@ -285,6 +288,15 @@ export default defineSchema({
     .index("by_fieldid_and_epoch_and_expiresat", ["fieldId", "epoch", "expiresAt"])
     .index("by_checkpointid", ["checkpointId"]),
 
+  /**
+   * An epoch its field left whose rows collection may still take: entered when a restore closes
+   * it or a snapshot that kept its groups goes, and left once nothing more of it is collectable.
+   */
+  retired: defineTable({ fieldId: v.id("fields"), epoch: v.number() }).index(
+    "by_fieldid_and_epoch",
+    ["fieldId", "epoch"],
+  ),
+
   /** One field's collection pass in flight, so a second schedule starts no second pass. */
   passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
     "fieldId",
@@ -325,9 +337,18 @@ export default defineSchema({
      * Derived, so a blob stored without it has it rebuilt by the first fold that extends it.
      */
     state: v.bytes().optional(),
+    /**
+     * The blob holding this one's first `shared` chunks, whole and at the same ordinals: a fold
+     * extending a blob another holder keeps writes only the chunks it changes. `base` holds at
+     * least chunk `shared - 1` itself, so a read walks at most one base per chunk.
+     */
+    base: v.id("blobs").optional(),
+    shared: v.number().optional(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_hash", ["hash"]),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_base", ["base"]),
 
   chunks: defineTable({
     blobId: v.id("blobs"),

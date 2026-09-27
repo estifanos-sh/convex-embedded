@@ -503,13 +503,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
     };
     tree("groups", groups);
+    // Where the values index stops, no root names its pages any more, and collection takes them.
     if (values !== undefined) tree("values", values);
-    else if (stood.values !== undefined) {
-      // The values index stops here, and its pages go with it: none outlives the root naming it.
-      for (const held of await this.#range(fieldId, build, "values").collect()) {
-        removed.push(held._id);
-      }
-    }
     const causal = clock === undefined ? undefined : Arena.causal(clock);
     if (causal !== undefined) page("root", "causal", causal.bytes);
     return {
@@ -623,7 +618,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    * with the checkpoint, publish it there. A checkpoint's bytes are its frames in delivery order
    * and only ever grow within an epoch, so the build chases a checkpoint that folds keep extending.
    * A build whose field left the marker's epoch, or whose checkpoint has an arena, is abandoned
-   * to collection.
+   * to collection. Whether collection has pages to take: a published build leaves the old ones
+   * dead, and a step where the values index stops leaves its pages.
    */
   async build(
     this: Arena<MutationCtx>,
@@ -701,20 +697,21 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         values: advanced.root.values,
         count: advanced.root.count,
       });
+      await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
+      return root?.values !== undefined && advanced.root.values === undefined;
     } catch (error) {
       if (!(error instanceof Finding)) throw error;
       console.error(`merge arena finding: ${error.message}`);
       await this.ctx.db.delete("builds", marker._id);
       return false;
     }
-    await this.ctx.scheduler.runAfter(0, ARENA_BUILD, { fieldId: field._id });
-    return false;
   }
 
   /**
    * One bounded step of collecting a field's dead arena pages: those of every build but the one
    * its current checkpoint names, the one a rebuild in flight writes, and the one a first fold
-   * starts. At most `limit` rows a call; `isDone` once none remain.
+   * starts, and the values pages of a live build whose values index stopped. At most `limit` rows
+   * a call; `isDone` once none remain.
    */
   async collect(
     this: Arena<MutationCtx>,
@@ -732,7 +729,23 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       ...(marker === null ? [] : [marker._id]),
       ...(current === undefined ? [`${field.epoch}`] : []),
     ]);
+    const stopped = [
+      ...(stood !== undefined && "build" in stood && stood.values === undefined
+        ? [stood.build]
+        : []),
+      ...(marker !== null && marker.groups !== undefined && marker.values === undefined
+        ? [marker._id]
+        : []),
+    ];
     let deleted = 0;
+    for (const build of stopped) {
+      const dead = await this.#range(field._id, build, "values").take(limit - deleted + 1);
+      for (const held of dead.slice(0, limit - deleted)) {
+        await this.ctx.db.delete("arenaPages", held._id);
+      }
+      if (dead.length > limit - deleted) return { deleted: limit, isDone: false };
+      deleted += dead.length;
+    }
     let after: string | undefined;
     for (;;) {
       const next = await this.ctx.db

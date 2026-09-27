@@ -12,23 +12,47 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
 
   /** The blob's chunks in order, or `undefined` when there are more than `bound`. */
   async chunks(blobId: Id<"blobs">, bound: number): Promise<Chunk[] | undefined> {
-    const chunks = await this.ctx.db
-      .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-      .take(bound + 1);
-    return chunks.length > bound ? undefined : chunks;
+    const blob = await this.ctx.db.get("blobs", blobId);
+    if (blob === null) return [];
+    if (blob.chunks > bound) return undefined;
+    return await this.slice(blob, 0, blob.chunks);
+  }
+
+  /**
+   * The blob's chunks from ordinal `from` up to `to`, each read where it is stored: its own rows,
+   * then its base's below what it shares, and so on down.
+   */
+  async slice(blob: Doc<"blobs">, from: number, to: number): Promise<Chunk[]> {
+    const levels: Chunk[][] = [];
+    let level: Doc<"blobs"> | null = blob;
+    let top = Math.min(to, blob.chunks);
+    while (level !== null && top > from) {
+      const own = level.base === undefined ? 0 : (level.shared ?? 0);
+      const low = Math.max(from, own);
+      const id = level._id;
+      if (top > low) {
+        levels.push(
+          await this.ctx.db
+            .query("chunks")
+            .withIndex("by_blobid_and_ordinal", (q) =>
+              q.eq("blobId", id).gte("ordinal", low).lt("ordinal", top),
+            )
+            .collect(),
+        );
+      }
+      top = Math.min(top, own);
+      level =
+        top > from && level.base !== undefined ? await this.ctx.db.get("blobs", level.base) : null;
+    }
+    return levels.reverse().flat();
   }
 
   /** `length` bytes of the blob from `offset`, read from only the chunks holding them, each checked. */
   async range(blobId: Id<"blobs">, offset: number, length: number): Promise<Uint8Array> {
     const from = Math.floor(offset / WIRE_BLOB_CHUNK_BYTES);
     const to = Math.ceil((offset + length) / WIRE_BLOB_CHUNK_BYTES);
-    const chunks = await this.ctx.db
-      .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) =>
-        q.eq("blobId", blobId).gte("ordinal", from).lt("ordinal", to),
-      )
-      .collect();
+    const blob = await this.ctx.db.get("blobs", blobId);
+    const chunks = blob === null ? [] : await this.slice(blob, from, to);
     if (chunks.length !== to - from) throw new Error("merge checkpoint blob is incomplete.");
     for (const chunk of chunks) {
       if ((await bytesHash(chunk.bytes)) !== chunk.hash) {
@@ -147,12 +171,13 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   /**
    * The blob holding `base`'s first `from` chunks followed by `chunks`. `base` itself is rewritten
    * from `from` on when `holder` alone holds it, so a checkpoint growing by a fold rewrites its last
-   * chunk rather than every chunk; a blob another holder shares is copied. `null` when the digest
-   * names a blob holding other bytes.
+   * chunk rather than every chunk. A blob another holder keeps is shared: the new blob names it as
+   * its base for the first `from` chunks, which are whole and never rewritten, and stores only
+   * `chunks`. `null` when the digest names a blob holding other bytes.
    */
   async extend(
     this: Blobs<MutationCtx>,
-    base: { blobId: Id<"blobs">; holder: Id<"checkpoints"> } | null,
+    base: { blobId: Id<"blobs">; holder: Id<"checkpoints"> | null } | null,
     next: {
       from: number;
       chunks: readonly { bytes: ArrayBuffer; hash: string }[];
@@ -172,7 +197,13 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     if (existing) {
       return existing.bytes === bytes && existing.chunks === count ? existing._id : null;
     }
-    if (base !== null && (await this.#holders(base.blobId)).every((id) => id === base.holder)) {
+    // A blob another blob names as its base keeps only chunks below `from`, which stay whole, so
+    // rewriting from `from` on leaves every blob standing on it as it was.
+    if (
+      base !== null &&
+      base.holder !== null &&
+      (await this.#holders(base.blobId)).every((id) => id === base.holder)
+    ) {
       const stale = await this.ctx.db
         .query("chunks")
         .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", base.blobId).gte("ordinal", from))
@@ -194,19 +225,30 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
       });
       return base.blobId;
     }
-    const kept = base === null ? [] : ((await this.chunks(base.blobId, from)) ?? []).slice(0, from);
-    if (kept.length !== from) throw new Error("merge checkpoint blob is incomplete.");
+    let home = base === null || from === 0 ? null : await this.ctx.db.get("blobs", base.blobId);
+    if (from > 0 && (home === null || home.chunks < from)) {
+      throw new Error("merge checkpoint blob is incomplete.");
+    }
+    while (home?.base !== undefined && (home.shared ?? 0) >= from) {
+      home = await this.ctx.db.get("blobs", home.base);
+    }
     const now = readTime();
     const blobId = await this.ctx.db.insert("blobs", {
       hash,
       bytes,
       chunks: count,
       state,
+      ...(home === null ? {} : { base: home._id, shared: from }),
       createdAt: now,
       updatedAt: now,
     });
-    for (const [ordinal, chunk] of [...kept, ...chunks].entries()) {
-      await this.ctx.db.insert("chunks", { blobId, ordinal, bytes: chunk.bytes, hash: chunk.hash });
+    for (const [index, chunk] of chunks.entries()) {
+      await this.ctx.db.insert("chunks", {
+        blobId,
+        ordinal: from + index,
+        bytes: chunk.bytes,
+        hash: chunk.hash,
+      });
     }
     return blobId;
   }
@@ -225,30 +267,49 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     return [...checkpoints, ...snapshots].map((row) => row._id);
   }
 
+  /** Whether another blob names this one as its base, so its chunks below that share stay. */
+  async based(blobId: Id<"blobs">): Promise<boolean> {
+    const standing = await this.ctx.db
+      .query("blobs")
+      .withIndex("by_base", (q) => q.eq("base", blobId))
+      .first();
+    return standing !== null;
+  }
+
   /**
-   * Release the blob `holder` references: nothing when another checkpoint or snapshot still
-   * holds it, else the blob row and up to `limit` rows of its chunks; `isDone` once none remain.
+   * Release the blob `holder` references: nothing when another checkpoint, snapshot or blob still
+   * holds it, else the blob row, the base it stands on in turn, and up to `limit` rows of its
+   * chunks; `isDone` once none remain. The row goes first, so no digest lookup finds a blob whose
+   * chunks are going; chunks a release leaves behind are the orphan sweep's.
    */
   async remove(
     this: Blobs<MutationCtx>,
     blobId: Id<"blobs">,
-    holder: Id<"checkpoints"> | Id<"snapshots">,
+    holder: Id<"checkpoints"> | Id<"snapshots"> | null,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
-    if ((await this.#holders(blobId)).some((id) => id !== holder)) {
+    if ((await this.#holders(blobId)).some((id) => id !== holder) || (await this.based(blobId))) {
       return { deleted: 0, isDone: true };
     }
     let deleted = 0;
-    if (await this.ctx.db.get("blobs", blobId)) {
+    let isDone = true;
+    const blob = await this.ctx.db.get("blobs", blobId);
+    if (blob !== null) {
       await this.ctx.db.delete("blobs", blobId);
       deleted = 1;
+      if (blob.base !== undefined) {
+        const released = await this.remove(blob.base, null, Math.max(0, limit - deleted));
+        deleted += released.deleted;
+        isDone = released.isDone;
+      }
     }
+    const budget = Math.max(0, limit - deleted);
     const chunks = await this.ctx.db
       .query("chunks")
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-      .take(Math.max(0, limit - deleted) + 1);
-    const page = chunks.slice(0, Math.max(0, limit - deleted));
+      .take(budget + 1);
+    const page = chunks.slice(0, budget);
     for (const chunk of page) await this.ctx.db.delete("chunks", chunk._id);
-    return { deleted: deleted + page.length, isDone: chunks.length <= page.length };
+    return { deleted: deleted + page.length, isDone: isDone && chunks.length <= page.length };
   }
 }

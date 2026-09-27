@@ -240,7 +240,10 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     return id;
   }
 
-  /** Record placed groups on the field's clock. */
+  /**
+   * Record placed groups on the field's clock. Groups without a cursor are a restore's, placed in
+   * the epoch it opens, which holds no context yet.
+   */
   async append(
     this: Effects<MutationCtx>,
     field: Field,
@@ -263,12 +266,15 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       });
       if (written.has(root)) continue;
       written.add(root);
-      const held = await this.ctx.db
-        .query("contexts")
-        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-        )
-        .first();
+      const held =
+        appendCursor === undefined
+          ? null
+          : await this.ctx.db
+              .query("contexts")
+              .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+                q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
+              )
+              .first();
       if (held === null) {
         await this.ctx.db.insert("contexts", {
           fieldId: field._id,

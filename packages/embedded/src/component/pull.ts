@@ -2,6 +2,7 @@ import type { Infer } from "convex/values";
 
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
+import { Blobs } from "./blob";
 import { Effects, LISTED_TAIL, OPENED_TAIL } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { pullMergeValidator, rowInputValidator } from "./model";
@@ -80,14 +81,13 @@ export class Pull {
       const ordinal = Number(cursor.slice("chunks:".length));
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw new Error("merge checkpoint chunk cursor is invalid.");
-      const page = await this.ctx.db
-        .query("chunks")
-        .withIndex("by_blobid_and_ordinal", (q) =>
-          ordinal === 0
-            ? q.eq("blobId", checkpoint.blobId)
-            : q.eq("blobId", checkpoint.blobId).gt("ordinal", ordinal - 1),
-        )
-        .take(MAX_PULL_CHECKPOINT_CHUNKS + 1);
+      const blob = await this.ctx.db.get("blobs", checkpoint.blobId);
+      if (blob === null) return { kind: "stale" as const };
+      const page = await new Blobs(this.ctx).slice(
+        blob,
+        ordinal,
+        ordinal + MAX_PULL_CHECKPOINT_CHUNKS + 1,
+      );
       const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
       if (chunks.some((chunk, index) => chunk.ordinal !== ordinal + index))
         return { kind: "stale" as const };

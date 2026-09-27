@@ -5,6 +5,7 @@ import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import type { Frame } from "../merge/frame";
 import { unhex } from "../merge/identity";
+import { pagination } from "../merge/wire";
 import { Blobs } from "./blob";
 import { Retention } from "./retention";
 import { Effects } from "./merge/effect";
@@ -48,6 +49,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async list(where: Where, paginationOpts: PaginationOptions) {
+    pagination(paginationOpts);
     const page = await this.#page(where, paginationOpts);
     return {
       page: await Promise.all(page.page.map((row) => this.#value(row))),
@@ -213,9 +215,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
           detached: false,
           updatedAt: readTime(),
         });
-        field = { ...field, epoch, detached: false };
         // The epoch this restore closed is collectable history from the moment it commits.
-        await new Retention(this.ctx).schedule(field._id);
+        const retention = new Retention(this.ctx);
+        await retention.retire(field._id, field.epoch);
+        await retention.schedule(field._id);
+        field = { ...field, epoch, detached: false };
       } else field = await fields.create(address, link.kind, epoch);
       const blobId = await blobs.write(await Blobs.split(bytes), hash);
       if (blobId === null) throw new Error("Revision blob is unavailable.");
@@ -243,14 +247,27 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const frames: readonly Frame[] = typed(() => Update.decode(new Uint8Array(kept)).frames);
     const epochs = new Set(frames.map((frame) => frame.epoch));
     if (epochs.size > 1) throw inadmissible("foreignEpoch");
+    if (field === null) throw inadmissible("unadmitted");
+    const epoch = Number(frames[0]?.epoch ?? 0n);
+    // A snapshot holds every group its field had placed at its epoch when it was taken, which is a
+    // prefix of that epoch's log (a restore's own groups sort first), so one range answers an
+    // honest snapshot; a frame outside it is looked up alone.
+    const prefix = await this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", epoch),
+      )
+      .take(frames.length);
+    const held = new Map(prefix.map((row) => [row.groupId, row]));
     for (const frame of frames) {
-      if (field === null) throw inadmissible("unadmitted");
-      const row = await this.ctx.db
-        .query("groups")
-        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", Number(frame.epoch)).eq("groupId", frame.group.id),
-        )
-        .unique();
+      const row =
+        held.get(frame.group.id) ??
+        (await this.ctx.db
+          .query("groups")
+          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+            q.eq("fieldId", field._id).eq("epoch", epoch).eq("groupId", frame.group.id),
+          )
+          .unique());
       // A row written before digests were recorded cannot vouch for bytes; the store is rebuilt.
       if (row === null || row.digest === undefined) throw inadmissible("unadmitted");
       if (row.digest !== knownOf(frame).digest) throw inadmissible("duplicateIdentity");
@@ -291,7 +308,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
       await this.ctx.db.delete("snapshots", link._id);
       deleted += 1;
-      if (link.fieldId !== undefined) await new Retention(this.ctx).schedule(link.fieldId);
+      if (link.fieldId !== undefined) {
+        const retention = new Retention(this.ctx);
+        if (link.epoch !== undefined) await retention.retire(link.fieldId, link.epoch);
+        await retention.schedule(link.fieldId);
+      }
     }
     return { deleted, isDone: false };
   }

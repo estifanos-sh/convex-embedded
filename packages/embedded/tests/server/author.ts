@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import { Admission } from "../../src/component/merge/admission";
@@ -11,6 +11,8 @@ import { Frame } from "../../src/merge/frame";
 import { hex, unhex, hostedWriter, hostedActor } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { ACTOR, frame } from "../testkit/merge/requirement";
+
+vi.setConfig({ testTimeout: 300_000 });
 
 const counter: Address = { table: "documents", rowId: "documents:job", field: "views" };
 const tags: Address = { table: "documents", rowId: "documents:job", field: "tags" };
@@ -258,4 +260,49 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
     expect(retried.counter).toBe("2");
     expect(Number(await value(host, counter, "count"))).toBe(10);
   });
+
+  test.each([
+    ["count", counter, { op: "add", delta: 1 }],
+    ["set", tags, { op: "add", value: "tag" }],
+  ] as const)(
+    "a %s job authors from the checkpoint's clock and the tail, in the same reads at 1x and 10x history, as the folded field would",
+    async (kind, at, intent) => {
+      const job = async (history: number) => {
+        const host = new Host();
+        for (let run = 0; run < history; run += 1) {
+          await author(host, at, kind, `history:${run}`, {
+            ...intent,
+            ...("value" in intent ? { value: `v${run}` } : {}),
+          });
+        }
+        await host.folds();
+        const hosted = unhex(await hostedWriter(at, 0));
+        const expected = await host.convex.run(async (ctx) => {
+          const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
+          if (field === null) throw new Error("field missing");
+          const engine = (await new Fields(ctx).fold(field)).engine;
+          return hex((await engine.author(kind, hosted, intent))?.bytes ?? new Uint8Array());
+        });
+        const authored = await host.measure((ctx) =>
+          ctx.runMutation(api.protocol.author, { ...at, kind, action: "measured", intent }),
+        );
+        expect(authored.result.applied).toBe(true);
+        const bytes = await host.convex.run(async (ctx) => {
+          const effect = await ctx.db
+            .query("effects")
+            .withIndex("by_actorid", (q) => q.eq("actorId", hex(hosted)))
+            .order("desc")
+            .first();
+          return hex(new Uint8Array(effect?.bytes ?? new ArrayBuffer(0)));
+        });
+        expect(bytes).toBe(expected);
+        return authored.cost;
+      };
+      const small = await job(64);
+      const large = await job(640);
+      console.log(JSON.stringify({ kind, small, large }));
+      expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
+      expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
+    },
+  );
 });

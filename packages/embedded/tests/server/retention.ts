@@ -2,7 +2,9 @@ import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
+import { Blobs } from "../../src/component/blob";
 import { Fields } from "../../src/component/merge/field";
+import { bytesHash } from "../../src/lib/hash";
 import { Retention } from "../../src/component/retention";
 import { Host, type Address } from "../testkit/hosted";
 
@@ -42,13 +44,14 @@ async function checkpoints(host: Host, epoch?: number) {
   });
 }
 
-/** Bump the field to a new epoch, leaving epoch 0's history behind it. */
+/** Bump the field to a new epoch as a restore does, leaving the epoch's history behind it. */
 async function rotate(host: Host) {
   await host.convex.run(async (ctx) => {
     const fieldId = await host.fieldIdIn(ctx, views);
     const field = await ctx.db.get(fieldId);
     if (field === null) throw new Error("field missing");
     await ctx.db.patch(fieldId, { epoch: field.epoch + 1 });
+    await new Retention(ctx).retire(fieldId, field.epoch);
   });
 }
 
@@ -106,6 +109,13 @@ describe("history retention", () => {
     for (let run = 32; run < 64; run += 1) await add(host, run);
     await host.folds();
     expect((await checkpoints(host, 0)).map((row) => row.id)).toContain(first.id);
+    // The fold shared the held checkpoint's blob rather than rewrite it under its reader.
+    const intact = await host.convex.run(async (ctx) => {
+      const held = await ctx.db.get(first.id);
+      if (held === null) throw new Error("held checkpoint missing");
+      return (await bytesHash(await new Blobs(ctx).read(held.blobId))) === held.hash;
+    });
+    expect(intact).toBe(true);
 
     const refused = await collect(host);
     expect(refused.deleted).toBe(0);
@@ -427,5 +437,30 @@ describe("scheduled collection and orphan blobs", () => {
     const large = await expired(200);
     expect(large.collect).toBe(small.collect);
     expect(large.protects).toBe(small.protects);
+  });
+
+  test("a collection pass reads what is left to collect, not every epoch the field ever opened", async () => {
+    const opened = async (epochs: number) => {
+      const host = new Host();
+      await folded(host);
+      for (let epoch = 0; epoch < epochs; epoch += 1) {
+        await rotate(host);
+        let collected = await collect(host);
+        while (!collected.isDone) collected = await collect(host);
+      }
+      await add(host, 1_000);
+      await rotate(host);
+      const fieldId = await host.fieldId(views);
+      const pass = await host.measure((ctx) =>
+        ctx.runMutation(api.protocol.collect, { fieldId, limit: 1024 }),
+      );
+      expect(pass.result.isDone).toBe(true);
+      expect(await rows(host, "effects", epochs)).toBe(0);
+      return pass.cost;
+    };
+    const small = await opened(4);
+    const large = await opened(40);
+    expect(large.queries).toBe(small.queries);
+    expect(large.documentsRead).toBe(small.documentsRead);
   });
 });

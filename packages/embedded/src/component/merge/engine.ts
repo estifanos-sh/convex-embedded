@@ -765,19 +765,39 @@ export class FieldEngine implements History {
   #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
     // The seed commits to the clock this working copy holds — the same clock the client's own
     // engine derived it against — so every group standing on the seed resolves here too.
-    const { root, context } = this.#clock;
-    const authored = new Frame(
-      {
-        groupId: groupId(actor, this.#nextCounter(hex(actor))),
-        epoch: this.#epoch,
-        authorContextRoot: unhex(root),
-        lineage: this.#lineage,
-        authorContext: context.leaves,
-      },
+    const authored = FieldEngine.frame(
+      this.#clock,
+      this.#lineage,
+      actor,
+      this.#nextCounter(hex(actor)),
       operations,
     );
     this.#admit(authored);
     return authored;
+  }
+
+  /**
+   * The group `operations` author as `actor` at `counter`, standing on the whole of `clock`: what
+   * this engine authors from its own clock, and a hosted job from the one its field stores.
+   */
+  static frame(
+    clock: Clock,
+    lineage: Uint8Array,
+    actor: Uint8Array,
+    counter: bigint,
+    operations: readonly AuthoredOperation[],
+  ): Frame {
+    const { root, context } = clock;
+    return new Frame(
+      {
+        groupId: groupId(actor, counter),
+        epoch: clock.epoch,
+        authorContextRoot: unhex(root),
+        lineage,
+        authorContext: context.leaves,
+      },
+      operations,
+    );
   }
 
   /**

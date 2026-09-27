@@ -4,7 +4,7 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { SEED_ACTOR, unhex, hostedWriter, hostedActor } from "../merge/identity";
+import { SEED_ACTOR, hex, unhex, hostedWriter, hostedActor } from "../merge/identity";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
@@ -234,12 +234,9 @@ export class Commit {
       const { group } = Frame.decode(new Uint8Array(prior.bytes));
       return { groupId: group.id, actorId, counter: group.counter, applied: false };
     }
-    const engine = found
-      ? (await this.#fields.fold(found)).engine
-      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
     let authored: Frame | undefined;
     try {
-      authored = await engine.author(request.kind, unhex(actorId), request.intent);
+      authored = await this.#authored(found, at, epoch, actorId, request);
     } catch (error) {
       if (error instanceof Refusal) throw inadmissible("intentMismatch");
       throw error;
@@ -271,6 +268,41 @@ export class Commit {
     }
     const { group } = authored;
     return { groupId: group.id, actorId, counter: group.counter, applied: true };
+  }
+
+  /**
+   * The group a job's intent authors. A count or set intent authors the same operations whatever
+   * the field holds, so it stands on the field's stored clock and never reads its history; a
+   * splice reads the text it edits, from the folded field.
+   */
+  async #authored(
+    found: Field | null,
+    at: { table: string; rowId: string; field: string },
+    epoch: number,
+    actorId: string,
+    request: AuthorRequest,
+  ): Promise<Frame | undefined> {
+    const actor = unhex(actorId);
+    const stateless = FieldEngine.stateless(request.kind, request.intent);
+    const clock =
+      stateless === undefined || stateless === null || found === null
+        ? undefined
+        : await this.#fields.clock(found);
+    if (stateless === null || stateless?.length === 0) return undefined;
+    if (stateless !== undefined && clock !== undefined && found !== null) {
+      const held = clock.context.leaves.find((leaf) => hex(leaf.actor) === actorId);
+      return FieldEngine.frame(
+        clock,
+        unhex(await this.#fields.canonical(found)),
+        actor,
+        held === undefined ? 0n : held.counter + 1n,
+        stateless,
+      );
+    }
+    const engine = found
+      ? (await this.#fields.fold(found)).engine
+      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
+    return await engine.author(request.kind, actor, request.intent);
   }
 
   #bounds(request: Request): void {

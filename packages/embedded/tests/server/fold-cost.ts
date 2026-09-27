@@ -8,17 +8,18 @@ import { unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { finalLineage, hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
+import { Blobs } from "../../src/component/blob";
 import { sha256Bytes } from "../../src/lib/sha";
 import { Arena } from "../../src/component/merge/arena";
 import { LEAF_BYTES, Tree } from "../../src/component/merge/tree";
 
 const FOLD_EVERY_HEIGHT = 32;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
-// 16k groups adds over a minute to the lane (80 s against 4096's 19 s), so it runs beside 100k on
-// demand.
+// A decade apart, so a cost that grows with the history shows tenfold. 16k groups adds over a
+// minute to the lane (80 s against 4096's 19 s), so it runs beside 100k on demand.
 const sizes = [
-  1_024,
-  4_096,
+  512,
+  5_120,
   ...(process.env.EMBEDDED_FOLD_COST_LARGE === "1" ? [16_384] : []),
   ...(process.env.EMBEDDED_FOLD_COST_100K === "1" ? [100_000] : []),
 ];
@@ -46,7 +47,7 @@ class Author {
     this.#clock = new Clock(epoch);
   }
 
-  async next(): Promise<MergeEffect> {
+  async next(value = this.value): Promise<MergeEffect> {
     const groupId = new Uint8Array(24);
     groupId.set(this.#actor);
     new DataView(groupId.buffer).setBigUint64(16, this.#counter, false);
@@ -64,7 +65,7 @@ class Author {
           address: null,
           // A field projects into its row, whose objects hold at most 1024 keys.
           key: new TextEncoder().encode(`key-${this.#counter % 1_000n}`),
-          value: { kind: "string", value: this.value },
+          value: { kind: "string", value },
         },
       ],
     );
@@ -157,10 +158,7 @@ async function stored(host: Host, at: Address, epoch = 0) {
       .take(1);
     if (checkpoint === undefined) throw new Error("checkpoint missing");
     const blob = await ctx.db.get("blobs", checkpoint.blobId);
-    const chunks = await ctx.db
-      .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId))
-      .collect();
+    const chunks = (await new Blobs(ctx).chunks(checkpoint.blobId, 64)) ?? [];
     const bytes = new Uint8Array(
       chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
     );
@@ -729,4 +727,100 @@ test("a restore opens an epoch whose arena is rebuilt; collection takes the old 
   const after = await stored(host, at, 1);
   expect(after.arena.root).toEqual(folded.arena.root);
   expect(after.arena.pages).toBe(folded.arena.live);
+});
+
+test("the fold that stops the values index writes what it folds, and collection takes the index after", async () => {
+  const stop = async (keys: number) => {
+    const at: Address = { table: "documents", rowId: "documents:stop", field: "body" };
+    const host = new Host();
+    const author = new Author(at, "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", "x".repeat(400));
+    for (let placed = 0; placed < keys; placed += 16) {
+      const effects = [];
+      for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+      expect((await host.push(effects)).result.outcome).toBe("applied");
+      await host.folds();
+    }
+    expect((await host.arena(at)).root).toHaveProperty("values");
+    // An operation past what one values entry keeps.
+    expect((await host.push([await author.next("y".repeat(140_000))])).result.outcome).toBe(
+      "applied",
+    );
+    for (let index = 0; index < 4; index += 1) {
+      expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+    }
+    const executions = await host.fold(at);
+    expect(executions.length).toBeGreaterThan(0);
+    const stopped = await host.arena(at);
+    expect(stopped.root).not.toHaveProperty("values");
+    const fieldId = await host.fieldId(at);
+    let collected = await host.convex.mutation(api.protocol.collect, { fieldId, limit: 16 });
+    let passes = 1;
+    while (!collected.isDone) {
+      expect(collected.deleted).toBeLessThanOrEqual(16);
+      collected = await host.convex.mutation(api.protocol.collect, { fieldId, limit: 16 });
+      passes += 1;
+    }
+    const left = await host.arena(at);
+    expect(left.pages).toBe(left.live);
+    return {
+      written: Math.max(...executions.map(({ write }) => write.documentsWritten)),
+      passes,
+    };
+  };
+  const small = await stop(96);
+  const large = await stop(960);
+  console.log(JSON.stringify({ small, large }));
+  expect(large.written).toBeLessThanOrEqual(small.written + 8);
+  expect(large.passes).toBeGreaterThan(small.passes);
+});
+
+test("a fold extending a checkpoint a snapshot shares writes what it changes, and both still read whole", async () => {
+  const shared = async (groups: number) => {
+    const at: Address = { table: "documents", rowId: "documents:shared", field: "body" };
+    const host = new Host();
+    const author = new Author(at, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "x".repeat(400));
+    for (let placed = 0; placed < groups; placed += 16) {
+      const effects = [];
+      for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+      expect((await host.push(effects)).result.outcome).toBe("applied");
+      await host.folds();
+    }
+    const before = await stored(host, at);
+    const revision = await host.convex.mutation(api.rev.create, {
+      table: at.table,
+      rowId: at.rowId,
+      deleted: false,
+    });
+    const snapshot = await host.convex.run(async (ctx) =>
+      ctx.db
+        .query("snapshots")
+        .withIndex("by_revid", (q) => q.eq("revId", revision.revId))
+        .unique(),
+    );
+    expect(snapshot?.blobId).toBe(before.checkpoint.blobId);
+    for (let placed = 0; placed < 32; placed += 16) {
+      const effects = [];
+      for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+      expect((await host.push(effects)).result.outcome).toBe("applied");
+    }
+    const [execution] = await host.fold(at);
+    if (execution === undefined) throw new Error("no fold was due");
+    const after = await stored(host, at);
+    expect(after.pages).toBe(true);
+    expect(new Uint8Array(after.bytes)).toEqual(
+      new Uint8Array(after.canonical.bytes ?? new ArrayBuffer(0)),
+    );
+    expect(sha256Bytes(new Uint8Array(after.bytes))).toBe(after.checkpoint.hash);
+    const kept = await host.convex.run(async (ctx) =>
+      new Blobs(ctx).read(snapshot?.blobId ?? before.checkpoint.blobId),
+    );
+    expect(new Uint8Array(kept)).toEqual(new Uint8Array(before.bytes));
+    return { chunks: before.chunks, written: execution.write.bytesWritten };
+  };
+  const small = await shared(512);
+  const large = await shared(5_120);
+  console.log(JSON.stringify({ small, large }));
+  // A decade of groups is several times the chunks: the smaller checkpoint's last one is partial.
+  expect(large.chunks).toBeGreaterThanOrEqual(5 * small.chunks);
+  expect(large.written).toBeLessThanOrEqual(small.written + WIRE_BLOB_CHUNK_BYTES);
 });

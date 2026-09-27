@@ -2,6 +2,7 @@ import type { Infer } from "convex/values";
 
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
+import { Blobs } from "./blob";
 import { Arena } from "./merge/arena";
 import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
@@ -88,7 +89,7 @@ export class Retention {
   }
 
   /**
-   * Delete blobs no checkpoint or snapshot names, then chunks whose blob row is gone, at most
+   * Delete blobs no checkpoint, snapshot or other blob names, then chunks whose blob row is gone, at most
    * `limit` rows a call. A blob a hold protects is named by the checkpoint the hold names, so it is
    * never an orphan. The cursor names the phase and the creation time swept through; a blob whose
    * chunks outlast one call is revisited, since its row goes first and its chunks are then found by
@@ -119,7 +120,11 @@ export class Retention {
             .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
             .first(),
         ]);
-        if (checkpoint === null && snapshot === null) {
+        if (
+          checkpoint === null &&
+          snapshot === null &&
+          !(await new Blobs(this.ctx).based(blob._id))
+        ) {
           await this.ctx.db.delete("blobs", blob._id);
           budget -= 1;
         }
@@ -176,74 +181,122 @@ export class Retention {
     );
   }
 
+  /**
+   * Record that the field left `epoch`, or that what kept its history has gone: the field's
+   * collection reads the epochs it holds a row for, never every epoch the field ever opened.
+   */
+  async retire(fieldId: Id<"fields">, epoch: number): Promise<void> {
+    const field = await this.ctx.db.get("fields", fieldId);
+    if (field === null || epoch >= field.epoch) return;
+    const held = await this.ctx.db
+      .query("retired")
+      .withIndex("by_fieldid_and_epoch", (q) => q.eq("fieldId", fieldId).eq("epoch", epoch))
+      .first();
+    if (held === null) await this.ctx.db.insert("retired", { fieldId, epoch });
+  }
+
   async collect(fieldId: Id<"fields">, limit: number): Promise<Collected> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) {
       throw new Error("A collection limit must be an integer from 1 to 4096.");
     }
     const field = await this.ctx.db.get("fields", fieldId);
     if (field === null) return { deleted: 0, isDone: true, held: [], invalidated: [] };
-    let budget = limit;
-    const held: Collected["held"] = [];
-    const invalidated: Collected["invalidated"] = [];
-    for (let epoch = 0; epoch <= field.epoch; epoch += 1) {
-      const holds = await this.holds(fieldId, epoch);
-      const whole = holds.filter((hold) => hold.checkpointId === undefined);
-      const pinned = new Set(holds.flatMap((hold) => hold.checkpointId ?? []));
-      for (const hold of holds) {
-        held.push({
-          epoch,
-          reason: hold.reason,
-          ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
-        });
-      }
-      if (whole.length > 0) continue;
-      const current = epoch === field.epoch;
-      const latest = current ? await this.#fields.checkpoint(field) : undefined;
-      const checkpoints = await this.ctx.db
-        .query("checkpoints")
-        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-          q.eq("fieldId", fieldId).eq("epoch", epoch),
+    const spent = {
+      budget: limit,
+      held: [] as Collected["held"],
+      invalidated: [] as Collected["invalidated"],
+    };
+    // An epoch stays retired while something still keeps rows of it that collection may take.
+    for (let after = -1; ;) {
+      const entry = await this.ctx.db
+        .query("retired")
+        .withIndex("by_fieldid_and_epoch", (q) =>
+          q.eq("fieldId", fieldId).gt("epoch", after).lt("epoch", field.epoch),
         )
-        .collect();
-      for (const checkpoint of checkpoints) {
-        if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
-        if (budget <= 0) return this.#result(limit, budget, false, held, invalidated);
-        const removed = await this.#fields.checkpointRemove(checkpoint, budget);
-        budget -= removed.deleted;
-        if (!removed.isDone) return this.#result(limit, budget, false, held, invalidated);
-        invalidated.push(checkpoint._id);
-      }
-      // The current epoch's log and clock are canonical: a pull, a replay, and admission read them.
-      if (current || pinned.size > 0) continue;
-      for (const table of ["effects", "groups"] as const) {
-        if (table === "groups" && (await this.#snapshotted(fieldId, epoch))) continue;
-        if (budget <= 0) return this.#result(limit, budget, false, held, invalidated);
-        const removed =
-          table === "effects"
-            ? await this.#effects.remove(fieldId, epoch, budget)
-            : await this.#groups(fieldId, epoch, budget);
-        budget -= removed.deleted;
-        if (!removed.isDone) return this.#result(limit, budget, false, held, invalidated);
-      }
+        .first();
+      if (entry === null) break;
+      after = entry.epoch;
+      const step = await this.#epoch(field, entry.epoch, spent);
+      if (step === "starved") return this.#result(limit, spent, false);
+      if (step === "done") await this.ctx.db.delete("retired", entry._id);
     }
-    if (budget <= 0) return this.#result(limit, budget, false, held, invalidated);
+    if ((await this.#epoch(field, field.epoch, spent)) === "starved") {
+      return this.#result(limit, spent, false);
+    }
+    if (spent.budget <= 0) return this.#result(limit, spent, false);
     const arena = await new Arena(this.ctx).collect(
       field,
       await this.#fields.checkpoint(field),
-      budget,
+      spent.budget,
     );
-    budget -= arena.deleted;
-    return this.#result(limit, budget, arena.isDone, held, invalidated);
+    spent.budget -= arena.deleted;
+    return this.#result(limit, spent, arena.isDone);
+  }
+
+  /**
+   * Collect what one epoch holds that nothing keeps: every checkpoint but the current epoch's
+   * latest and those a hold names, and for an earlier epoch nothing holds, its log and clock too.
+   * `held` when something keeps rows collection may take later, `starved` when the budget ran out.
+   */
+  async #epoch(
+    field: Doc<"fields">,
+    epoch: number,
+    spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
+  ): Promise<"done" | "held" | "starved"> {
+    const holds = await this.holds(field._id, epoch);
+    const pinned = new Set(holds.flatMap((hold) => hold.checkpointId ?? []));
+    for (const hold of holds) {
+      spent.held.push({
+        epoch,
+        reason: hold.reason,
+        ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
+      });
+    }
+    if (holds.some((hold) => hold.checkpointId === undefined)) return "held";
+    const current = epoch === field.epoch;
+    const latest = current ? await this.#fields.checkpoint(field) : undefined;
+    const checkpoints = await this.ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", epoch),
+      )
+      .take(pinned.size + spent.budget + 2);
+    for (const checkpoint of checkpoints) {
+      if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
+      if (spent.budget <= 0) return "starved";
+      const removed = await this.#fields.checkpointRemove(checkpoint, spent.budget);
+      spent.budget -= removed.deleted;
+      if (!removed.isDone) return "starved";
+      spent.invalidated.push(checkpoint._id);
+    }
+    // The current epoch's log and clock are canonical: a pull, a replay, and admission read them.
+    if (current) return "done";
+    if (pinned.size > 0) return "held";
+    for (const table of ["effects", "groups"] as const) {
+      // A snapshot's removal retires its epoch again, so its groups are found once it goes.
+      if (table === "groups" && (await this.#snapshotted(field._id, epoch))) continue;
+      if (spent.budget <= 0) return "starved";
+      const removed =
+        table === "effects"
+          ? await this.#effects.remove(field._id, epoch, spent.budget)
+          : await this.#groups(field._id, epoch, spent.budget);
+      spent.budget -= removed.deleted;
+      if (!removed.isDone) return "starved";
+    }
+    return "done";
   }
 
   #result(
     limit: number,
-    budget: number,
+    spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
     isDone: boolean,
-    held: Collected["held"],
-    invalidated: Collected["invalidated"],
   ): Collected {
-    return { deleted: limit - budget, isDone, held, invalidated };
+    return {
+      deleted: limit - spent.budget,
+      isDone,
+      held: spent.held,
+      invalidated: spent.invalidated,
+    };
   }
 
   /** Whether a retained revision's snapshot was admitted at this epoch: restoring it reads its groups. */
