@@ -135,11 +135,11 @@ class Report:
         """Run each body as a step, its output logged to the step's own file.
 
         A step starts once every step it needs has passed, so independent steps run at once; the
-        budget, the jobserver and the `dist` lock bound what they do concurrently. A step whose
-        dependency failed is recorded as failed without running. With `cache`, a step whose input
-        key, taken when the step would start (after the steps it needs), matches the verdict of its
-        last pass is recorded as a hit without running; with `refresh`, every step runs and its
-        verdict is still recorded.
+        budget, the jobserver and the `dist` and tree locks bound what they do concurrently. A step
+        whose dependency failed is recorded as failed without running. With `cache`, a step whose
+        input key, taken when the step would start (after the steps it needs), matches the verdict
+        of its last pass is recorded as a hit without running; with `refresh`, every step runs and
+        its verdict is still recorded.
         """
         graph = {
             name: tuple(n for n in (needs or {}).get(name, ()) if n in bodies) for name in bodies

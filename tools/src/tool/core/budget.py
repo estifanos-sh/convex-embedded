@@ -176,7 +176,7 @@ class Budget:
         if Lease.decode(shell.env) is not None:
             yield shell
             return
-        count = min(max(1, slots), self.slots)
+        count = self.granted(slots)
         with contextlib.ExitStack() as waits:
             wait = self._waiting(shell, what, waits)
             locks = self._one(wait) if count == 1 else self._many(wait, count)
@@ -196,6 +196,10 @@ class Budget:
         finally:
             for lock in locks.values():
                 lock.close()
+
+    def granted(self, slots: int) -> int:
+        """Return how many slots a request for `slots` holds: at least one, at most every one."""
+        return min(max(1, slots), self.slots)
 
     @contextlib.contextmanager
     def exclusive(

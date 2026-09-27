@@ -1,4 +1,4 @@
-"""A separate process that holds a budget lease or the dist lock, to contend across processes.
+"""A separate process holding a budget lease, the dist lock or the tree, to contend with.
 
 It says `held` on stdout once it holds, and holds until its stdin closes.
 """
@@ -12,6 +12,7 @@ import sys
 from tool.core.budget import Budget
 from tool.core.dist import Dist
 from tool.core.shell import Shell
+from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 
@@ -23,7 +24,7 @@ class Holder:
     @classmethod
     def decode(cls, argv: list[str]) -> Holder | None:
         match argv:
-            case [("compile" | "slot" | "read" | "write") as kind, record]:
+            case [("compile" | "slot" | "read" | "write" | "mutate") as kind, record]:
                 return cls(kind, Path(record))
             case _:
                 return None
@@ -39,8 +40,10 @@ class Holder:
                 acquire = budget.acquire(shell)
             case "read":
                 acquire = dist.read(shell, "a test run")
-            case _:
+            case "write":
                 acquire = dist.write(shell, "a build")
+            case _:
+                acquire = Tree.open(Workspace(Path.cwd())).write(shell, "a mutants pass in place")
         with acquire as leased:
             shell.output.result("held")
             sys.stdin.read()
@@ -52,5 +55,5 @@ class Holder:
 if __name__ == "__main__":
     holder = Holder.decode(sys.argv[1:])
     if holder is None:
-        sys.exit("usage: holder.py compile|slot|read|write <record>")
+        sys.exit("usage: holder.py compile|slot|read|write|mutate <record>")
     holder.run()

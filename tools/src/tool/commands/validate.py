@@ -21,15 +21,18 @@ from tool.core.meter import Meter
 from tool.core.outcome import Outcome
 from tool.core.report import Report
 from tool.core.tally import Tally
+from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
 from tool.suite.rust import Rust
 
 if TYPE_CHECKING:
     from tool.core.report import Body
+    from tool.core.shell import Shell
 
 
 class Validate(Command):
     name = "validate"
+    reads = False
     LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit")
     BROWSER = Test.BROWSER
     STEPS = (
@@ -100,11 +103,16 @@ class Validate(Command):
     }
     # What a whole-tree step never reads: Rust tests, benches and fuzz targets reach no artifact.
     UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/(fuzz/|[^/]+/(tests|benches)/)")
+    # Whole-tree steps that read those too: the ast-grep rules and the test layout check.
+    WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
     # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
-    # Nothing waits on anything else: the lane already generated, and mutants assume green tests.
+    # The lane already generated, so the checks and tests run at once. Mutants run last: they
+    # assume green tests, and a pass small enough to score in place rewrites the sources every
+    # other step reads, where a pass in tree copies copies about 1.2 GB and builds cold each time.
     CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
+    AFTER: ClassVar[dict[str, tuple[str, ...]]] = {"mutants": CHANGED[:-1]}
     # The last lines of a failed step's log its failure block shows.
     TAIL = 15
     summary = "Run every step as a graph; skip steps whose inputs passed."
@@ -194,12 +202,18 @@ class Validate(Command):
             return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
 
         cache = (Verdicts(self.workspace.scratch / "validate/cache"), key)
+        tree = Tree.open(self.workspace)
+        # A mutants step takes the tree itself: alone in place, shared across copies.
+        chosen = {
+            step: body if step == "mutants" else self.reading(tree, step, body)
+            for step, body in chosen.items()
+        }
         # The development loop runs the limits certifications at a tenth of their size.
         shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
         report.run(
             chosen,
             shell,
-            {} if changed else self.NEEDS,
+            self.AFTER if changed else self.NEEDS,
             cache,
             refresh=no_cache,
         )
@@ -208,6 +222,14 @@ class Validate(Command):
         return Outcome(
             problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",),
         )
+
+    @staticmethod
+    def reading(tree: Tree, step: str, body: Body) -> Body:
+        def held(shell: Shell) -> Outcome | None:
+            with tree.read(shell, step) as reading:
+                return body(reading)
+
+        return held
 
     def show(self, report: Report) -> None:
         """Show the run's table, then a block for each step that failed on its own."""
@@ -235,7 +257,7 @@ class Validate(Command):
         return fingerprint.of(
             *inputs,
             masked=step not in self.ARTIFACTS,
-            without=None if inputs else self.UNREAD,
+            without=None if inputs or step in self.WHOLE else self.UNREAD,
         )
 
     def full(self) -> dict[str, Body]:

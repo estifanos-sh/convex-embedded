@@ -4,18 +4,20 @@ from typing import Annotated
 
 import typer
 
+from tool.commands.build import Build
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import RefusalError
 from tool.core.lock import Lock
 from tool.core.table import Table
+from tool.core.workspace import Workspace
 
 
 class Lane(Command):
     """`tool lane`: a jj workspace for a lane, ready to build."""
 
     name = "lane"
-    summary = "Add a lane: a jj workspace, env files copied, installed."
+    summary = "Add a lane: a jj workspace with env files, installed, built."
     panel = "Set up"
     examples = (
         ("tool lane toolux", "a lane on this checkout's change, at w-toolux"),
@@ -37,7 +39,7 @@ class Lane(Command):
             ),
         ] = None,
     ) -> None:
-        """Add the lane's workspace: its env files, its install, its own change."""
+        """Add the lane's workspace: its env files, its install and `dist`, its own change."""
         path = (path or self.home / f"w-{name}").resolve()
         if path.exists():
             raise RefusalError(
@@ -53,6 +55,9 @@ class Lane(Command):
             shutil.copy2(self.workspace.root / relative, path / relative)
         lane = self.shell.at(path)
         lane.run("pnpm", "install", "--offline")
+        # `vp check` resolves the package's own entrypoints through `dist/`, which the lane's
+        # tracked generated files already match, so the cached `build:ts` is all it needs.
+        Build(Workspace(path), lane, self.output).ts()
         # `workspace add` already gave the lane a fresh change of its own on the base; naming it is
         # what `jj new -m` would do without stacking a second empty change.
         lane.run("jj", "describe", "-m", f"rift: {name}")

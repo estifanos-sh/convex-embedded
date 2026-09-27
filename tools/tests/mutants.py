@@ -12,6 +12,7 @@ from tool.commands.validate import Validate
 from tool.core.budget import Budget, Lease
 from tool.core.output import Output
 from tool.core.shell import Shell
+from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ class Recorder(Shell):
     statuses: list[int] = field(default_factory=list)
     calls: list[tuple[list[str], dict[str, str]]] = field(default_factory=list)
     held: list[int] = field(default_factory=list)
+    listed: int = 2
 
     @override
     def read(
@@ -40,8 +42,7 @@ class Recorder(Shell):
         env: Env | None = None,
         check: bool = True,
     ) -> str:
-        self.held.append(len(Budget.open(self.env).holders()))
-        return json.dumps([{"name": "a"}, {"name": "b"}])
+        return json.dumps([{"name": str(each)} for each in range(self.listed)])
 
     @override
     def run(
@@ -54,6 +55,7 @@ class Recorder(Shell):
         meter: Meter | None = None,
     ) -> int:
         merged = self.merge(self.env, env or {})
+        self.held.append(len(Budget.open(merged).holders()))
         self.calls.append(([str(arg) for arg in args], merged))
         missed = self.cwd / "target/mutants.out/missed.txt"
         missed.parent.mkdir(parents=True, exist_ok=True)
@@ -72,7 +74,7 @@ def env(tmp_path: Path) -> dict[str, str]:
         "CONVEX_EMBEDDED_BUDGET_SLOTS": "6",
         "CONVEX_EMBEDDED_BUDGET_CORES": "3",
     }
-    for name in ("CONVEX_EMBEDDED_BUDGET_LEASE", "MAKEFLAGS"):
+    for name in ("CONVEX_EMBEDDED_BUDGET_LEASE", "MAKEFLAGS", Tree.HELD):
         values.pop(name, None)
     return values
 
@@ -82,8 +84,9 @@ def _score(
     env: dict[str, str],
     statuses: list[int],
     jobs: int | None = None,
+    listed: int = 2,
 ) -> Recorder:
-    shell = Recorder(tmp_path, env, statuses=statuses)
+    shell = Recorder(tmp_path, env, statuses=statuses, listed=listed)
     Mutants(Workspace(tmp_path), shell, Output()).score(["-f", "crates/merge/src/a.rs"], [], jobs)
     return shell
 
@@ -97,6 +100,20 @@ def test_mutants_hold_half_the_budget_by_default(tmp_path: Path, env: dict[str, 
     assert shell.held == [3]
     assert Lease.decode(shell.calls[0][1]) == Lease(9)
     assert _score(tmp_path, env, [0], jobs=2).held == [2]
+
+
+def test_an_in_place_pass_holds_the_tree_alone_and_copies_share_it(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    tree = Tree.open(Workspace(tmp_path)).path
+    # Half of six slots of three cores is nine cores: three copies, so two mutants go in place.
+    in_place = _score(tmp_path, env, [0])
+    assert "--in-place" in in_place.calls[0][0]
+    assert in_place.calls[0][1][Tree.HELD] == f"write:{tree}"
+    copies = _score(tmp_path, env, [0], listed=4)
+    assert "--in-place" not in copies.calls[0][0]
+    assert copies.calls[0][1][Tree.HELD] == f"read:{tree}"
 
 
 def test_the_cost_and_bench_binaries_judge_only_what_every_other_pass_missed(

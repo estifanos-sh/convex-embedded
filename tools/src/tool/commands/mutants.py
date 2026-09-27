@@ -10,10 +10,12 @@ from tool.core.budget import Budget, Lease
 from tool.core.command import Command
 from tool.core.error import FailureError
 from tool.core.table import Table
+from tool.core.tree import Tree
 
 
 class Mutants(Command):
     name = "mutants"
+    reads = False
     CONTRACT: ClassVar[str] = "crates/storage/src/contract.rs"
     FORK: ClassVar[str] = "heads(::@ & ::default@)"
     summary = "Score the change's tests with cargo-mutants."
@@ -160,35 +162,48 @@ class Mutants(Command):
         """Score `scope`, assuming its tests are green: `tool verify` runs them first.
 
         It holds `jobs` of the budget's slots, half by default, so other lanes keep testing; the
-        jobserver bounds its builds.
+        jobserver bounds its builds. A small change is scored in place, a larger one across tree
+        copies, so the test phase does not starve the builds; in place it holds the checkout's
+        tree alone, and across copies it shares it, as their copying reads it.
         """
-        budget = Budget.open(self.shell.env)
-        slots = jobs or max(1, budget.slots // 2)
-        with (
-            budget.acquire(self.shell, "mutants", slots=slots) as leased,
-            budget.jobserver.acquire(leased, "mutants") as built,
-        ):
-            Mutants(self.workspace, built, self.output).judge(scope, extra)
-
-    def judge(self, scope: list[str], extra: list[str]) -> None:
-        shell = self.shell
-        # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only workspace crates,
-        # so dependencies still come from the cache and a mutant rebuilds in seconds.
-        mutants = shell.with_env({"CARGO_BUILD_INCREMENTAL": "true"})
         # With nothing to mutate in a diff, cargo-mutants prints no JSON at all rather than `[]`.
-        listed = mutants.read("cargo", "mutants", "--list", "--json", *scope).strip()
+        listed = self.shell.read("cargo", "mutants", "--list", "--json", *scope).strip()
         count = len(json.loads(listed)) if listed else 0
         if count == 0:
-            shell.say("No mutants in scope.")
+            self.shell.say("No mutants in scope.")
             return
-        # A small change is scored in place, a larger one across copies, so the test phase does not
-        # starve the builds. Every copy's cargo draws its build jobs from the jobserver; the lease
-        # bounds the copies' test threads.
+        budget = Budget.open(self.shell.env)
+        slots = jobs or max(1, budget.slots // 2)
+        lease = Lease.decode(self.shell.env)
+        cores = lease.cores if lease else budget.cores * budget.granted(slots)
+        copies = max(1, cores // self.COPY_CORES)
+        tree = Tree.open(self.workspace)
+        hold = (
+            tree.write(self.shell, "mutants in place")
+            if count <= copies
+            else tree.read(self.shell, "mutants in copies")
+        )
+        with (
+            hold as held,
+            budget.acquire(held, "mutants", slots=slots) as leased,
+            budget.jobserver.acquire(leased, "mutants") as built,
+        ):
+            Mutants(self.workspace, built, self.output).judge(scope, extra, count, copies)
+
+    def judge(self, scope: list[str], extra: list[str], count: int, copies: int) -> None:
+        shell = self.shell
+        # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only workspace crates,
+        # so dependencies still come from the cache and a mutant rebuilds in seconds. Every copy's
+        # cargo draws its build jobs from the jobserver; the lease bounds the copies' test threads.
         lease = Lease.decode(shell.env)
         cores = lease.cores if lease else 1
-        copies = max(1, cores // self.COPY_CORES)
         placement = ["--in-place"] if count <= copies else ["--jobs", str(copies)]
-        mutants = mutants.with_env({"NEXTEST_TEST_THREADS": str(max(1, cores // copies))})
+        mutants = shell.with_env(
+            {
+                "CARGO_BUILD_INCREMENTAL": "true",
+                "NEXTEST_TEST_THREADS": str(max(1, cores // copies)),
+            },
+        )
         shell.say(f"{count} mutants, {'in place' if count <= copies else f'{copies} copies'}")
 
         def run(profile: str, *judge: str) -> int:
