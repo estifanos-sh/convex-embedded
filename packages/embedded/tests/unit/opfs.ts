@@ -34,7 +34,7 @@ describe("OPFS ownership", () => {
     const opfs = new Opfs(undefined, async () => unsupported);
 
     await expect(opfs.open("documents.db")).rejects.toThrow(
-      /requires OPFS createSyncAccessHandle support/,
+      expect.objectContaining({ code: "EMBEDDED_STORAGE" }),
     );
     expect(opfs.file("documents.db")).toBeUndefined();
   });

@@ -74,14 +74,14 @@ describe("retained-result skeleton codec", () => {
 
   test("decodePaths rejects a result path payload outside the current object shape", () => {
     const bytes = new TextEncoder().encode(JSON.stringify([]));
-    expect(() => paths(bytes)).toThrow("retained result paths must be an object");
+    expect(() => paths(bytes)).toThrow(expect.objectContaining({ code: "EMBEDDED_INVARIANT" }));
   });
 
   test("decodePaths rejects malformed result row fields", () => {
     const bytes = new TextEncoder().encode(
       JSON.stringify({ rows: [{ path: "/latest", table: "documents", rowId: 1 }], members: [] }),
     );
-    expect(() => paths(bytes)).toThrow("retained result paths.rows entry.rowId must be a string");
+    expect(() => paths(bytes)).toThrow(expect.objectContaining({ code: "EMBEDDED_INVARIANT" }));
   });
 
   test("decodePaths rejects malformed member fields", () => {

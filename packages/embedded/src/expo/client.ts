@@ -6,6 +6,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { EmbeddedClient } from "../runtime/client";
 import { ExpoCrypto } from "./crypto";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { ExpoRuntime, type NativeModule } from "./runtime";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
@@ -44,7 +45,9 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const path = options.path ?? DEFAULT_PATH;
     if (path.length === 0 || path.includes("\0")) {
-      throw new Error("Convex Embedded Expo database path must be a non-empty string.");
+      throw new EmbeddedInvalidArgumentError(
+        "Convex Embedded Expo database path must be a non-empty string.",
+      );
     }
     ExpoCrypto.open(globalThis, {
       digest: async (_algorithm, data) =>

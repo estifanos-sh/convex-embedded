@@ -7,6 +7,7 @@
  *
  * @packageDocumentation
  */
+import { EmbeddedDefinitionError, hostedError } from "../lib/error";
 import {
   defineSchema,
   defineTable,
@@ -364,10 +365,10 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     for (const [field, validator] of Object.entries(fields)) {
       const meta = fieldMeta.decode(validator);
       if (placement === "local" && meta !== undefined) {
-        throw new Error(`localTable field ${field} cannot use an e.* annotation`);
+        throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
       }
       if (hasNestedEmbeddedAnnotation(validator)) {
-        throw new Error(`embedded field annotation must be top-level: ${field}`);
+        throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
       }
     }
     return tableMark.write(table, placement);
@@ -425,7 +426,7 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
 function hostedTable(tables: GenericSchema, name: string): TableDefinition {
   const table = tables[name];
   if (table === undefined) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       `Table "${name}" is not in this schema. Tables in this schema: ${Object.keys(tables).join(", ")}`,
     );
   }
@@ -454,7 +455,10 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 /** @internal */
 export function assertReplicatedTable(tables: readonly string[], table: string): void {
   if (!tables.includes(table)) {
-    throw new Error(`Replicated functions cannot access non-replicated table ${table}.`);
+    throw hostedError(
+      "EMBEDDED_UNSUPPORTED",
+      `Replicated functions cannot access non-replicated table ${table}.`,
+    );
   }
 }
 
@@ -465,7 +469,10 @@ export function assertReplicatedIndex(
   index: unknown,
 ): void {
   if (typeof index === "string" && placements.indexes[table]?.remote.includes(index) === true) {
-    throw new Error(`Replicated functions cannot access remote index ${table}.${index}.`);
+    throw hostedError(
+      "EMBEDDED_UNSUPPORTED",
+      `Replicated functions cannot access remote index ${table}.${index}.`,
+    );
   }
 }
 
@@ -513,7 +520,8 @@ function exportedIndexes(exported: ExportedTableDefinition): Array<{
   // A stored index always names at least one field; Convex types that as a non-empty tuple.
   const named = (index: IndexShape): [string, ...string[]] => {
     const [first, ...rest] = index.fields;
-    if (first === undefined) throw new Error(`Index ${index.indexDescriptor} has no fields.`);
+    if (first === undefined)
+      throw new EmbeddedDefinitionError(`Index ${index.indexDescriptor} has no fields.`);
     return [first, ...rest];
   };
   return [
@@ -591,10 +599,12 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);
       if (meta?.placement === "local") {
-        throw new Error(`index ${name}.${index.name} cannot contain local field ${field}`);
+        throw new EmbeddedDefinitionError(
+          `index ${name}.${index.name} cannot contain local field ${field}`,
+        );
       }
       if (meta?.placement === "replicated") {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `index ${name}.${index.name} cannot contain collaborative field ${field}; index an explicit derived field instead`,
         );
       }
@@ -606,7 +616,8 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
 
 function objectFields(table: TableDefinition, name: string): Record<string, GenericValidator> {
   const fields = tryObjectFields(table);
-  if (fields === undefined) throw new Error(`${name} must use an object field map`);
+  if (fields === undefined)
+    throw new EmbeddedDefinitionError(`${name} must use an object field map`);
   return fields;
 }
 
@@ -640,7 +651,7 @@ function projectValidator(validator: ValidatorJSON, omitted: readonly string[]):
 /** Convex keeps `export()` off its declared surface; the definition's own method prints it. */
 function exportDefinition<Shape>(definition: object): Shape {
   const method: unknown = Reflect.get(definition, "export");
-  if (typeof method !== "function") throw new Error("definition has no export()");
+  if (typeof method !== "function") throw new EmbeddedDefinitionError("definition has no export()");
   return method.call(definition);
 }
 
@@ -662,7 +673,9 @@ function storeTable(
     (index) => index.kind !== "database" && !remoteIndexes.includes(index.name),
   );
   if (unsupported) {
-    throw new Error(`embedded storage does not support ${unsupported.kind} indexes on ${name}`);
+    throw new EmbeddedDefinitionError(
+      `embedded storage does not support ${unsupported.kind} indexes on ${name}`,
+    );
   }
   const merge = new Set(mergeFields.map((field) => field.field));
   const indexes = [
@@ -670,11 +683,13 @@ function storeTable(
       .filter((index) => !remoteIndexes.includes(index.indexDescriptor))
       .map((index) => {
         if (index.indexDescriptor === "by_id" || index.indexDescriptor === "by_creation_time") {
-          throw new Error(`index name ${name}.${index.indexDescriptor} is reserved`);
+          throw new EmbeddedDefinitionError(
+            `index name ${name}.${index.indexDescriptor} is reserved`,
+          );
         }
         const collaborative = index.fields.find((field) => merge.has(root(field)));
         if (collaborative !== undefined) {
-          throw new Error(
+          throw new EmbeddedDefinitionError(
             `index ${name}.${index.indexDescriptor} cannot contain collaborative field ${collaborative}; index an explicit derived field instead`,
           );
         }
@@ -695,7 +710,9 @@ function storeTable(
     const known = columns.get(field);
     if (known !== undefined) return known;
     if (!declaresPath(document, field.split("."))) {
-      throw new Error(`index field ${name}.${field} is not present in the table schema`);
+      throw new EmbeddedDefinitionError(
+        `index field ${name}.${field} is not present in the table schema`,
+      );
     }
     const preferred = `idx_${sanitize(field)}`;
     const taken = new Set(columns.values());
@@ -732,7 +749,7 @@ function assertPhysicalIdentifiers(table: TableDef): void {
     ...table.indexes.map((index) => `ix__${table.name}__${index.name}`),
   ]) {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(identifier)) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `embedded storage physical identifier must be valid and at most 64 bytes: ${identifier}`,
       );
     }
@@ -772,7 +789,7 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
 function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
   const missing = requiredPath(projection, field);
   if (missing !== undefined) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
     );
   }

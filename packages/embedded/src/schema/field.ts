@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import type { EmbeddedMergeKind } from "./meta";
 import type { DocFieldCapability } from "./document";
@@ -125,13 +126,19 @@ export function assertIntentField(
   kind: EmbeddedMergeKind,
   declared: EmbeddedMergeKind | undefined,
 ): void {
-  if (declared === undefined) throw new Error(`${table}.${field} is not an embedded ${kind} field`);
-  if (declared !== kind) throw new Error(`${table}.${field} is embedded ${declared}, not ${kind}`);
+  if (declared === undefined)
+    throw new EmbeddedInvalidArgumentError(`${table}.${field} is not an embedded ${kind} field`);
+  if (declared !== kind)
+    throw new EmbeddedInvalidArgumentError(
+      `${table}.${field} is embedded ${declared}, not ${kind}`,
+    );
 }
 
 export function assertFiniteDelta(table: string, field: string, delta: number): void {
   if (!Number.isFinite(delta)) {
-    throw new Error(`count.add: ${table}.${field} delta must be a finite number`);
+    throw new EmbeddedInvalidArgumentError(
+      `count.add: ${table}.${field} delta must be a finite number`,
+    );
   }
 }
 
@@ -172,15 +179,17 @@ export function validateCountAdd(
   delta: number,
 ): CountAddDecision {
   assertFiniteDelta(table, field, delta);
-  if (!document) throw new Error(`count.add: document not found: ${id}`);
+  if (!document) throw new EmbeddedInvalidArgumentError(`count.add: document not found: ${id}`);
   const currentValue = fieldValue(document, field);
   if (currentValue !== undefined && typeof currentValue !== "number") {
-    throw new Error(`count.add: ${table}.${field} is not a number`);
+    throw new EmbeddedInvalidArgumentError(`count.add: ${table}.${field} is not a number`);
   }
   if (delta === 0) return { consume: false };
   const next = (currentValue ?? 0) + delta;
   if (!Number.isFinite(next)) {
-    throw new Error(`count.add: ${table}.${field} result must be a finite number`);
+    throw new EmbeddedInvalidArgumentError(
+      `count.add: ${table}.${field} result must be a finite number`,
+    );
   }
   return { consume: true, next };
 }
@@ -192,10 +201,10 @@ export function validateSetField(
   field: string,
   document: Record<string, unknown> | null,
 ): unknown[] {
-  if (!document) throw new Error(`${operation}: document not found: ${id}`);
+  if (!document) throw new EmbeddedInvalidArgumentError(`${operation}: document not found: ${id}`);
   const currentValue = fieldValue(document, field);
   if (currentValue !== undefined && !Array.isArray(currentValue)) {
-    throw new Error(`${operation}: ${table}.${field} is not an array`);
+    throw new EmbeddedInvalidArgumentError(`${operation}: ${table}.${field} is not an array`);
   }
   return (currentValue as unknown[] | undefined) ?? [];
 }
@@ -208,11 +217,13 @@ export function validateTextSplice(
   change: { delete: number; index: number; insert: string },
 ): string {
   if (Object.keys(change).some((key) => key !== "index" && key !== "delete" && key !== "insert"))
-    throw new Error("text.splice: a change carries only index, delete and insert");
-  if (!document) throw new Error(`text.splice: document not found: ${id}`);
+    throw new EmbeddedInvalidArgumentError(
+      "text.splice: a change carries only index, delete and insert",
+    );
+  if (!document) throw new EmbeddedInvalidArgumentError(`text.splice: document not found: ${id}`);
   const currentValue = fieldValue(document, field);
   if (currentValue !== undefined && typeof currentValue !== "string") {
-    throw new Error(`text.splice: ${table}.${field} is not a string`);
+    throw new EmbeddedInvalidArgumentError(`text.splice: ${table}.${field} is not a string`);
   }
   const source = (currentValue as string | undefined) ?? "";
   const end = change.index + change.delete;
@@ -222,13 +233,19 @@ export function validateTextSplice(
     change.index > source.length ||
     end > source.length
   ) {
-    throw new Error("text.splice: change range is outside the current value");
+    throw new EmbeddedInvalidArgumentError(
+      "text.splice: change range is outside the current value",
+    );
   }
   if (splitsSurrogatePair(source, change.index) || splitsSurrogatePair(source, end)) {
-    throw new Error("text.splice: change range must start and end on a Unicode scalar boundary");
+    throw new EmbeddedInvalidArgumentError(
+      "text.splice: change range must start and end on a Unicode scalar boundary",
+    );
   }
   if (hasUnpairedSurrogate(change.insert)) {
-    throw new Error("text.splice: insert is not valid Unicode (contains an unpaired surrogate)");
+    throw new EmbeddedInvalidArgumentError(
+      "text.splice: insert is not valid Unicode (contains an unpaired surrogate)",
+    );
   }
   return source;
 }

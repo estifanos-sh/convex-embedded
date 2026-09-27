@@ -1,4 +1,5 @@
 import { ConvexError, type JSONValue } from "convex/values";
+import { EMBEDDED_ERROR_CODES, EmbeddedError, type EmbeddedErrorCode } from "../lib/error";
 import { Value } from "./value";
 
 /** A handler's failure as the store records it, and back. */
@@ -8,6 +9,14 @@ export class Failure {
       try {
         return JSON.stringify({ data: Value.json(error.data), kind: "convex" });
       } catch {}
+    }
+    if (error instanceof EmbeddedError) {
+      return JSON.stringify({
+        code: error.code,
+        kind: "error",
+        message: error.message,
+        name: error.name,
+      });
     }
     if (error instanceof Error) {
       return JSON.stringify({ kind: "error", message: error.message, name: error.name });
@@ -20,12 +29,18 @@ export class Failure {
     try {
       value = Value.parse(encoded);
     } catch {
-      return new Error(encoded);
+      return new EmbeddedError("EMBEDDED_RUNTIME", encoded);
     }
     const parsed =
       typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
     if (parsed.kind === "convex") return new ConvexError(Value.convex(parsed.data ?? null));
-    const error = new Error(typeof parsed.message === "string" ? parsed.message : encoded);
+    const message = typeof parsed.message === "string" ? parsed.message : encoded;
+    const code = Object.keys(EMBEDDED_ERROR_CODES).find(
+      (known): known is EmbeddedErrorCode => known === parsed.code,
+    );
+    // An application's own error is the application's to type; it answers a retry as it was thrown.
+    // ast-grep-ignore: no-untyped-error
+    const error = code === undefined ? new Error(message) : new EmbeddedError(code, message);
     if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
     return error;
   }

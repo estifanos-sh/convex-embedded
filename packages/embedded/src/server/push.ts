@@ -1,4 +1,5 @@
 import { ConvexError, v, type Infer } from "convex/values";
+import { hostedError } from "../lib/error";
 import {
   makeFunctionReference,
   mutationGeneric,
@@ -103,7 +104,10 @@ export class Push {
       assertReplicated(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);
       if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
-        throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `Embedded mutation argument ${REPLAY_FIELD} is reserved.`,
+        );
       }
       const settlement = replayedSettlement(
         await ctx.runMutation(target, { ...authoredArgs, [REPLAY_FIELD]: replay }),
@@ -188,14 +192,19 @@ export class Push {
   ): Promise<Change[]> {
     const { tableNames } = this.installation;
     if (targets.length > MAX_TRACKED_ROWS) {
-      throw new Error(`Embedded failure settlement accepts at most ${MAX_TRACKED_ROWS} targets.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Embedded failure settlement accepts at most ${MAX_TRACKED_ROWS} targets.`,
+      );
     }
     const allowed = new Set(tableNames);
     const changes: Change[] = [];
     for (const { table, rowId } of targets) {
-      if (!allowed.has(table)) throw new Error(`Unknown Embedded table ${table}.`);
+      if (!allowed.has(table))
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown Embedded table ${table}.`);
       const known = ctx.db.normalizeId(table, rowId);
-      if (known === null) throw new Error(`Invalid Embedded row ID for ${table}.`);
+      if (known === null)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Invalid Embedded row ID for ${table}.`);
       changes.push(
         await wireChange(this.installation, table, rowId, await ctx.db.get(table, known)),
       );
@@ -231,8 +240,11 @@ export class Push {
   }
 }
 
-function replicaIdRefused(): Error {
-  return new Error("Replica ID must be a nonzero lowercase 32-hex value.");
+function replicaIdRefused(): ConvexError<{ code: string; message: string }> {
+  return new ConvexError({
+    code: "EMBEDDED_INVALID_REPLICA_ID",
+    message: "Replica ID must be a nonzero lowercase 32-hex value.",
+  });
 }
 
 function failureSettlement(

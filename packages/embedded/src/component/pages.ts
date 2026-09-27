@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { IndexKey } from "../server/key";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 
@@ -142,7 +143,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       .query("holders")
       .withIndex("by_pageid", (q) => q.eq("pageId", id))
       .take(MAX_HOLDERS + 1);
-    if (held.length > MAX_HOLDERS) throw new Error("An embedded page holds too many topics.");
+    if (held.length > MAX_HOLDERS)
+      throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
     return held;
   }
 
@@ -164,7 +166,10 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       const existing =
         index === 0 && replaces !== undefined ? await this.#owned(scope, replaces) : null;
       if (index === 0 && replaces !== undefined && existing === null) {
-        throw new Error("An embedded page re-ran a page its replica does not hold.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An embedded page re-ran a page its replica does not hold.",
+        );
       }
       if (existing === null) {
         const id = await this.ctx.db.insert("pages", document);

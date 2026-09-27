@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -81,7 +82,8 @@ class Metro {
       write(metro.identityPath, bundle.virtual.identity()),
       ...Object.entries(bundle.localModules).map(async ([moduleId, module]) => {
         const facade = bundle.virtual.facade(module.file);
-        if (facade === undefined) throw new Error(`Missing local facade for ${moduleId}.`);
+        if (facade === undefined)
+          throw new EmbeddedInvariantError(`Missing local facade for ${moduleId}.`);
         await write(metro.shim(moduleId), facade);
       }),
       // A facade left behind by a device-only module the project no longer has would still
@@ -102,7 +104,9 @@ class Metro {
     if (moduleName.startsWith(Virtual.source.prefix)) {
       const source = Virtual.source.decode(moduleName);
       if (source === undefined || !this.files.has(source)) {
-        throw new Error(`Rejected an embedded Convex source outside the generated module graph.`);
+        throw new EmbeddedDefinitionError(
+          `Rejected an embedded Convex source outside the generated module graph.`,
+        );
       }
       return this.forward(context, source, platform);
     }

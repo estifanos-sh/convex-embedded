@@ -3,6 +3,7 @@ import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../storage/typ
 import { Reference } from "../lib/reference";
 import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import type { FunctionReference } from "./functions";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 export interface RuntimeCalls {
   kind(ref: FunctionReference): Promise<ScheduledFunctionKind>;
@@ -26,6 +27,7 @@ export function functionName(ref: FunctionReference): string {
   const local = Local.decode(ref)?.[EMBEDDED_LOCAL_REFERENCE];
   if (local !== undefined) return local;
   if (typeof ref === "string") return ref;
-  if ("kind" in ref) throw new Error("Expected a registered local function reference.");
+  if ("kind" in ref)
+    throw new EmbeddedInvalidArgumentError("Expected a registered local function reference.");
   return Reference.read(ref);
 }

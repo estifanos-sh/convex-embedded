@@ -1,3 +1,5 @@
+import { ConvexError } from "convex/values";
+
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES } from "../merge/refusal";
 
@@ -41,6 +43,9 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
   EMBEDDED_LINEAGE_PENDING:
     "a field awaits its canonical lineage from a pull before it can be authored",
+  EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
+  EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
+  EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
 } as const;
 
 /**
@@ -190,6 +195,58 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
     super("EMBEDDED_UNSUPPORTED", message);
     this.name = "ConvexEmbeddedUnsupportedError";
   }
+}
+
+/**
+ * Input a developer passed that the called API does not accept: a missing document, an ID of
+ * another table, a system field written, a value its validator refuses, a malformed plan.
+ *
+ * @remarks Where Convex answers the same input with a documented error, the message keeps
+ * Convex's text.
+ * @internal
+ */
+export class EmbeddedInvalidArgumentError extends EmbeddedError {
+  constructor(message: string, options?: ErrorOptions) {
+    super("EMBEDDED_INVALID_ARGUMENT", message, options);
+    this.name = "ConvexEmbeddedInvalidArgumentError";
+  }
+}
+
+/**
+ * A broken engine or binding assumption no caller can reach; its message names what broke.
+ *
+ * @internal
+ */
+export class EmbeddedInvariantError extends EmbeddedError {
+  constructor(message: string, options?: ErrorOptions) {
+    super("EMBEDDED_INVARIANT", message, options);
+    this.name = "ConvexEmbeddedInvariantError";
+  }
+}
+
+/**
+ * A schema definition the runtime cannot use, or an application the bundler cannot build.
+ *
+ * @internal
+ */
+export class EmbeddedDefinitionError extends EmbeddedError {
+  constructor(message: string, options?: ErrorOptions) {
+    super("EMBEDDED_DEFINITION", message, options);
+    this.name = "ConvexEmbeddedDefinitionError";
+  }
+}
+
+/**
+ * The error deployment code throws: Convex forwards a `ConvexError`'s data to the caller, and
+ * redacts any other error, so the code crosses the wire only this way.
+ *
+ * @internal
+ */
+export function hostedError(
+  code: EmbeddedErrorCode,
+  message: string,
+): ConvexError<{ code: EmbeddedErrorCode; message: string }> {
+  return new ConvexError({ code, message });
 }
 
 /** The closed code a deployment settled a local write with instead of applying it. */

@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { GenericId } from "convex/values";
 import { fieldValue } from "../schema/field";
 import {
@@ -67,19 +68,26 @@ export function assertNoSystemFieldConflict(
   target?: { id: string; creationTime: number },
 ): void {
   if ("_id" in value) {
-    if (!target) throw new Error(`${method}: document must not contain the system field "_id"`);
+    if (!target)
+      throw new EmbeddedInvalidArgumentError(
+        `${method}: document must not contain the system field "_id"`,
+      );
     if (value._id !== target.id) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `${method}: "_id" (${String(value._id)}) does not match the document id ${target.id}`,
       );
     }
   }
   if ("_creationTime" in value) {
     if (!target) {
-      throw new Error(`${method}: document must not contain the system field "_creationTime"`);
+      throw new EmbeddedInvalidArgumentError(
+        `${method}: document must not contain the system field "_creationTime"`,
+      );
     }
     if (value._creationTime !== target.creationTime) {
-      throw new Error(`${method}: "_creationTime" does not match the stored document`);
+      throw new EmbeddedInvalidArgumentError(
+        `${method}: "_creationTime" does not match the stored document`,
+      );
     }
   }
 }
@@ -100,6 +108,8 @@ export function column(value: unknown, what = "indexed column value"): ColValue 
     case "boolean":
       return value;
     default:
-      throw new Error(`${what} is not supported: ${JSON.stringify(value) ?? typeof value}`);
+      throw new EmbeddedInvalidArgumentError(
+        `${what} is not supported: ${JSON.stringify(value) ?? typeof value}`,
+      );
   }
 }

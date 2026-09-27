@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -48,7 +49,7 @@ export class Resolver implements ProjectResolver {
   resolve(importer: string, specifier: string): string | undefined {
     const { covered, file } = projectImport(importer, specifier, this);
     if (covered && file === undefined) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Could not resolve project import ${JSON.stringify(specifier)} from ${importer}`,
       );
     }

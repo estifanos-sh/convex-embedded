@@ -1,3 +1,4 @@
+import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { Reader } from "../storage/reader";
 import { Writer } from "../storage/writer";
 
@@ -55,7 +56,7 @@ export class WasmInstance {
     const bind = (name: keyof Exports): Export => {
       const found = instance.exports[name];
       if (typeof found !== "function") {
-        throw new Error(`browser WASM artifact did not export ${name}`);
+        throw new EmbeddedError("EMBEDDED_RUNTIME", `browser WASM artifact did not export ${name}`);
       }
       return (...args) => {
         const result: unknown = Reflect.apply(found, undefined, args);
@@ -118,7 +119,9 @@ export class WasmInstance {
 
   /** The reply a call left at `block`, awaited through the host queue when it is pending. */
   reply(block: number): Uint8Array | Promise<Uint8Array> {
-    const reply = this.take(block) ?? Writer.failure(new Error("browser WASM call left no reply"));
+    const reply =
+      this.take(block) ??
+      Writer.failure(new EmbeddedInvariantError("browser WASM call left no reply"));
     if (reply[0] !== PENDING) return reply;
     const input = new Reader(reply);
     input.byte();
@@ -176,7 +179,8 @@ export class WasmInstance {
 
   private async answer(request: Uint8Array): Promise<Uint8Array> {
     const handler = this.handler;
-    if (handler === undefined) return Writer.failure(new Error("no host is serving this store"));
+    if (handler === undefined)
+      return Writer.failure(new EmbeddedInvariantError("no host is serving this store"));
     return handler(request);
   }
 }

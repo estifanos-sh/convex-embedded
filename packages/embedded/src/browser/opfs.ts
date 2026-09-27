@@ -1,3 +1,4 @@
+import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { Attributes } from "../runtime/trace";
@@ -91,7 +92,10 @@ export class Opfs {
     const directory = await this.root();
     const removeEntry = directory.removeEntry;
     if (removeEntry === undefined) {
-      throw new Error("ConvexEmbeddedClient browser storage requires OPFS removeEntry support.");
+      throw new EmbeddedError(
+        "EMBEDDED_STORAGE",
+        "ConvexEmbeddedClient browser storage requires OPFS removeEntry support.",
+      );
     }
     await Promise.all(
       STORE_SUFFIXES.map(async (suffix) => {
@@ -225,7 +229,7 @@ export class Opfs {
 
   private held(handle: number): SyncAccessHandle {
     const sync = this.byHandle.get(handle);
-    if (sync === undefined) throw new Error(`unknown OPFS file handle: ${handle}`);
+    if (sync === undefined) throw new EmbeddedInvariantError(`unknown OPFS file handle: ${handle}`);
     return sync;
   }
 
@@ -249,10 +253,9 @@ export class Opfs {
       } catch (error) {
         if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
         if (getTimerTime() >= deadline) {
-          throw Object.assign(
-            new Error(
-              "ConvexEmbeddedClient browser storage could not acquire OPFS. Close or reload other contexts using this embedded database, then try again.",
-            ),
+          throw new EmbeddedError(
+            "EMBEDDED_STORAGE",
+            "ConvexEmbeddedClient browser storage could not acquire OPFS. Close or reload other contexts using this embedded database, then try again.",
             { cause: error },
           );
         }
@@ -274,7 +277,8 @@ export class Opfs {
 
 async function navigatorRoot(): Promise<DirectoryHandle> {
   if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") {
-    throw new Error(
+    throw new EmbeddedError(
+      "EMBEDDED_STORAGE",
       "ConvexEmbeddedClient browser storage requires navigator.storage.getDirectory.",
     );
   }
@@ -282,10 +286,9 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
     return await navigator.storage.getDirectory();
   } catch (cause) {
     if (errorName(cause) !== "UnknownError") throw cause;
-    throw Object.assign(
-      new Error(
-        "ConvexEmbeddedClient browser storage is unavailable in this browsing context. Open the site in a context that provides OPFS, then reload and try again.",
-      ),
+    throw new EmbeddedError(
+      "EMBEDDED_STORAGE",
+      "ConvexEmbeddedClient browser storage is unavailable in this browsing context. Open the site in a context that provides OPFS, then reload and try again.",
       { cause },
     );
   }
@@ -294,7 +297,8 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
 async function fileHandle(root: DirectoryHandle, path: string): Promise<FileHandle> {
   const file = await root.getFileHandle(path, { create: true });
   if (typeof file.createSyncAccessHandle !== "function") {
-    throw new Error(
+    throw new EmbeddedError(
+      "EMBEDDED_STORAGE",
       "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
     );
   }

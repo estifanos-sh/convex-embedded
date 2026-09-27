@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
 import { Blobs } from "./blob";
 import { Commit } from "./commit";
@@ -187,7 +188,10 @@ export const detach = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     if (args.rows.length > MAX_ROWS) {
-      throw new Error(`Embedded detach accepts at most ${MAX_ROWS} rows.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Embedded detach accepts at most ${MAX_ROWS} rows.`,
+      );
     }
     await new Fields(ctx).detach(args.rows);
     return null;

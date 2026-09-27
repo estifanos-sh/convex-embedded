@@ -1,4 +1,5 @@
 import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
+import { hostedError } from "../lib/error";
 import type { GenericDataModel, GenericDatabaseWriter } from "convex/server";
 
 import type { mergeEffectValidator } from "../component/model";
@@ -190,11 +191,17 @@ export class EffectCursor {
         ) => {
           const declared = this.mergeFields.get(table)?.get(field);
           if (declared === undefined)
-            throw new Error(`${table}.${field} is not an embedded merge field`);
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              `${table}.${field} is not an embedded merge field`,
+            );
           const kind = declared.kind;
           if (declared.kind === "set") memberCheck(declared.member, change.update, table, id);
           if (!(await this.current(table, id))) {
-            throw new Error(`field.merge: document not found: ${id}`);
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              `field.merge: document not found: ${id}`,
+            );
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {

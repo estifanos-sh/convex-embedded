@@ -1,3 +1,4 @@
+import { EmbeddedError } from "../lib/error";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
@@ -58,7 +59,7 @@ function trap(candidate: unknown): Error | undefined {
     candidate instanceof Error
       ? candidate
       : typeof candidate === "string"
-        ? new Error(candidate)
+        ? new EmbeddedError("EMBEDDED_RUNTIME", candidate)
         : undefined;
   if (error === undefined) return undefined;
   const runtimeError = record(Reflect.get(globalThis, "WebAssembly"))?.RuntimeError;
@@ -134,7 +135,9 @@ export class Recovery {
   private trapped(error: Error): void {
     if (this.state.kind === "closed") return;
     const stderr = this.worker.wasm?.stderr;
-    this.fail(new Error(`embedded store panicked: ${stderr || error.message}`));
+    this.fail(
+      new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${stderr || error.message}`),
+    );
   }
 
   /** Holds `lane` until the returned disarm runs; a lane already held keeps its older deadline. */
@@ -214,7 +217,10 @@ export class Recovery {
     }
     const context = this.worker.wasm?.stderr;
     this.fail(
-      new Error(`embedded store instance wedged on ${lane} lane${context ? `: ${context}` : ""}`),
+      new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `embedded store instance wedged on ${lane} lane${context ? `: ${context}` : ""}`,
+      ),
     );
   }
 

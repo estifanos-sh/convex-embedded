@@ -4,6 +4,7 @@ import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
+import { hostedError } from "../lib/error";
 import { WIRE_REPLAY_WINDOW_MS } from "../contract/generated";
 import { read as readTime } from "./time";
 
@@ -37,7 +38,10 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
 
   replica(identity: string | undefined, replicaId: string): Promise<Doc<"replicas"> | null> {
     if (ReplicaId.decode(replicaId) === undefined) {
-      throw new Error("Replica ID must be a nonzero lowercase 32-hex value.");
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_REPLICA_ID",
+        message: "Replica ID must be a nonzero lowercase 32-hex value.",
+      });
     }
     return this.ctx.db
       .query("replicas")
@@ -121,10 +125,16 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     consumedSeq: bigint,
   ): Promise<void> {
     if (consumedSeq < 0n || (seenSeq !== undefined && seenSeq < 0n)) {
-      throw new Error("Replica progress sequences must be non-negative.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Replica progress sequences must be non-negative.",
+      );
     }
     if (seenSeq !== undefined && consumedSeq >= seenSeq) {
-      throw new Error("Replica consumed sequence cannot include the current mutation.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Replica consumed sequence cannot include the current mutation.",
+      );
     }
     const replica = await this.replica(identity, replicaId);
     if (replica === null && seenSeq === undefined) return;
@@ -150,7 +160,10 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
         )
         .take(MAX_SETTLEMENT_PRUNE);
       if (retained.length >= MAX_SETTLEMENT_PRUNE) {
-        throw new Error("Replica progress exceeds the supported in-flight window.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "Replica progress exceeds the supported in-flight window.",
+        );
       }
     }
     if (replica === null) {

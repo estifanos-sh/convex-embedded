@@ -1,6 +1,8 @@
 import {
   EmbeddedClosedError,
   EmbeddedError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
   reportListenerError,
   storageError,
 } from "../lib/error";
@@ -220,13 +222,15 @@ function nativeAuthorResult(value: unknown): unknown {
 }
 
 function manifestVersion(value: MergeManifest): bigint {
-  if (value.version < 0) throw new Error("Authorized merge field has an invalid version");
+  if (value.version < 0)
+    throw new EmbeddedInvalidArgumentError("Authorized merge field has an invalid version");
   return BigInt(value.version);
 }
 
 function manifestEpoch(value: MergeManifest | undefined): bigint {
   const epoch = value?.epoch ?? 0;
-  if (epoch < 0) throw new Error("Authorized merge field has an invalid epoch");
+  if (epoch < 0)
+    throw new EmbeddedInvalidArgumentError("Authorized merge field has an invalid epoch");
   return BigInt(epoch);
 }
 
@@ -313,7 +317,10 @@ export class Field<
     let manifest = await port.manifest.read(at);
     while (manifest !== undefined && !manifest.held) {
       if (committed === undefined) {
-        throw new Error("Authorized merge field's history has not been replicated to this device");
+        throw new EmbeddedError(
+          "EMBEDDED_REPLICATION",
+          "Authorized merge field's history has not been replicated to this device",
+        );
       }
       // The disclosing page lands as a commit on the field's table. A page the store refused lands
       // as a replication error instead; the field is read again and, if it is still not held, the
@@ -369,7 +376,7 @@ export class Field<
         "then" in returned &&
         typeof returned.then === "function"
       )
-        throw new Error("Group callback must be synchronous");
+        throw new EmbeddedInvalidArgumentError("Group callback must be synchronous");
       const executed = await this.#field.author(
         this.address.kind,
         JSON.stringify(plan.commands(result)),
@@ -392,7 +399,8 @@ export class Field<
     visibility: Object.freeze({
       assign: ({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) =>
         this.#publish(async () => {
-          if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
+          if (typeof visible !== "boolean")
+            throw new EmbeddedInvalidArgumentError("Visibility must be boolean");
           const id = wire.encodeIdentity(targetGroupId);
           const encoded = await this.#field.visibility(
             this.address.kind,
@@ -417,7 +425,7 @@ export class Field<
       { state: "active"; handle: ContainerHandle<S, Kind> } | { state: "dormant" } | null
     > => {
       if (!ref || !CONTAINER_KINDS.includes(ref.kind))
-        throw new Error("container.get requires a dynamic ref");
+        throw new EmbeddedInvalidArgumentError("container.get requires a dynamic ref");
       const captured = { id: copied<S, `container:${Kind}`>(ref.id), kind: ref.kind };
       const address: wire.Address<S> = { kind: ref.kind, ref: captured };
       const state = await this.#read({ address, method: "activity", args: {} });
@@ -587,7 +595,9 @@ export class Field<
         this.#field.read(opened.requests).then(
           (answers) => {
             if (answers.length !== opened.settle.length) {
-              const error = new Error("The store answered a read batch with the wrong shape");
+              const error = new EmbeddedInvariantError(
+                "The store answered a read batch with the wrong shape",
+              );
               for (const pending of opened.settle) pending.reject(error);
               return;
             }
@@ -628,7 +638,7 @@ export class Field<
   #publish<T>(run: () => Promise<T>): Promise<T> {
     try {
       this.#ready();
-      if (this.#pending) throw new Error("A group is already in progress");
+      if (this.#pending) throw new EmbeddedInvalidArgumentError("A group is already in progress");
     } catch (error) {
       return Promise.reject(error);
     }

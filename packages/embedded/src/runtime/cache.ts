@@ -6,6 +6,7 @@ import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
+import { EmbeddedInvariantError } from "../lib/error";
 
 export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -15,13 +16,13 @@ export class UnattributableIdError extends Error {}
 
 function fields(value: unknown, name: string): Record<string, unknown> {
   const found = record(value);
-  if (found === undefined) throw new Error(`${name} must be an object`);
+  if (found === undefined) throw new EmbeddedInvariantError(`${name} must be an object`);
   return found;
 }
 
 function string(value: unknown, name: string): string {
   const found = text(value);
-  if (found === undefined) throw new Error(`${name} must be a string`);
+  if (found === undefined) throw new EmbeddedInvariantError(`${name} must be a string`);
   return found;
 }
 
@@ -39,16 +40,17 @@ export class Retained {
       Value.parse(new TextDecoder().decode(entry.paths)),
       "retained result paths",
     );
-    if (!Array.isArray(paths.rows)) throw new Error("retained result paths.rows must be an array");
+    if (!Array.isArray(paths.rows))
+      throw new EmbeddedInvariantError("retained result paths.rows must be an array");
     if (!Array.isArray(paths.members)) {
-      throw new Error("retained result paths.members must be an array");
+      throw new EmbeddedInvariantError("retained result paths.members must be an array");
     }
     for (const entry of paths.members) {
       const member = fields(entry, "retained result paths.members entry");
       const table = string(member.table, "retained result paths.members entry.table");
       const rowId = string(member.rowId, "retained result paths.members entry.rowId");
       if (this.members.has(rowId)) {
-        throw new Error(`retained result paths has duplicate member ${rowId}`);
+        throw new EmbeddedInvariantError(`retained result paths has duplicate member ${rowId}`);
       }
       this.members.set(rowId, table);
     }
@@ -72,7 +74,7 @@ export class Retained {
     for (const row of this.rows) {
       const localId = (await this.local(row.table, row.rowId))?.localId;
       if (localId === undefined) {
-        throw new Error(
+        throw new EmbeddedInvariantError(
           `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
         );
       }
@@ -80,7 +82,7 @@ export class Retained {
         (await this.store.doc.read(row.table, localId)) ??
         (await this.store.doc.base?.read(row.table, localId));
       if (current === undefined) {
-        throw new Error(
+        throw new EmbeddedInvariantError(
           `retained result references absent non-dirty-deleted row ${row.table}/${localId}: storage invariant`,
         );
       }
@@ -168,7 +170,7 @@ export class Retained {
             `retained result carries an id no disclosure names, ${position.id} at ${position.path || "/"}`,
           );
         }
-        throw new Error(
+        throw new EmbeddedInvariantError(
           `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,
         );
       }

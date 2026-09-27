@@ -108,7 +108,9 @@ describe("worker runner death surfacing", () => {
     expect(held()).toBe(false);
     expect(worker.terminated).toBe(true);
     expect(watchErrors).toHaveLength(1);
-    await expect(runner.query("documents:read", {})).rejects.toThrow("worker died");
+    await expect(runner.query("documents:read", {})).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
   });
 
   test("an owner page posts its init before its compile settles and hands the module over after", async () => {
@@ -398,7 +400,7 @@ describe("worker runner death surfacing", () => {
     runner.terminate();
 
     expect(worker.terminated).toBe(true);
-    await expect(opened).rejects.toThrow("terminated during page teardown");
+    await expect(opened).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 
   test("uses the dedicated initialization timeout instead of the ordinary request timeout", async () => {
@@ -407,7 +409,7 @@ describe("worker runner death surfacing", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(worker.terminated).toBe(false);
-    await expect(opened).rejects.toThrow('request "init" timed out after 40ms');
+    await expect(opened).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(worker.terminated).toBe(true);
   });
 
@@ -429,9 +431,7 @@ describe("worker runner death surfacing", () => {
       });
       await vi.advanceTimersByTimeAsync(100);
 
-      await expect(opened).rejects.toThrow(
-        'request "init" timed out after 15000ms without progress',
-      );
+      await expect(opened).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
       expect(worker.terminated).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -452,7 +452,7 @@ describe("worker runner death surfacing", () => {
 
       const read = runner.identity.read();
       const rejected = expect(read).rejects.toThrow(
-        'request "identity.read" timed out after 50ms.',
+        expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
       );
       await vi.advanceTimersByTimeAsync(0);
       expect(worker.requests).toHaveLength(2);

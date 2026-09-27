@@ -1,4 +1,5 @@
 import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "convex/server";
+import { hostedError } from "../lib/error";
 
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
@@ -46,7 +47,10 @@ export class RevisionCapture {
   ) {
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
       if (this.checkpoints.has(checkpoint.ordinal)) {
-        throw new Error(`Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`);
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`,
+        );
       }
       this.checkpoints.set(checkpoint.ordinal, checkpoint);
     }
@@ -71,7 +75,8 @@ export class RevisionCapture {
     const path = componentPath(ref);
     if (path === undefined) {
       assertReplicated(this.installation.manifest, ref, "mutation");
-      throw new Error(
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
         "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
       );
     }
@@ -79,7 +84,10 @@ export class RevisionCapture {
     if (operation === "create" || operation === "retain") {
       const requested = this.projected(this.expectation(args));
       if (operation === "create" && !same(await this.current(args), requested)) {
-        throw new Error("rev.create must match the document visible in the current transaction.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "rev.create must match the document visible in the current transaction.",
+        );
       }
       const ordinal = this.nextOrdinal++;
       const replay =
@@ -102,7 +110,8 @@ export class RevisionCapture {
     const selected = record(
       this.project(await this.inspect(this.installation.component.rev.get, args)),
     );
-    if (selected === undefined) throw new Error("Revision not found.");
+    if (selected === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     const target = this.expectation(selected);
     if (!same(displaced, target)) {
       const snapshots = this.captured("retain", displaced);
@@ -120,11 +129,15 @@ export class RevisionCapture {
 
   async finish(): Promise<void> {
     if (this.checkpoints.size > 0) {
-      throw new Error("Mutation carried unconsumed revision checkpoints.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Mutation carried unconsumed revision checkpoints.",
+      );
     }
     for (const expectation of this.expectations) {
       if (!same(await this.current(expectation), expectation)) {
-        throw new Error(
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
           expectation.deleted
             ? "rev.restore must be followed by the matching document delete."
             : "rev.restore must be followed by the matching document replace.",
@@ -156,7 +169,8 @@ export class RevisionCapture {
   private projected(revision: RevisionExpectation): RevisionExpectation {
     if (revision.deleted) return revision;
     if (!this.installation.tableNames.includes(revision.table)) {
-      throw new Error(
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
         `Replicated functions cannot access revisions for non-replicated table ${revision.table}.`,
       );
     }
@@ -186,24 +200,40 @@ export class RevisionCapture {
     if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal++;
     const checkpoint = this.checkpoints.get(ordinal);
-    if (!checkpoint) throw new Error(`Missing revision checkpoint ordinal ${ordinal}.`);
+    if (!checkpoint)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Missing revision checkpoint ordinal ${ordinal}.`,
+      );
     this.checkpoints.delete(ordinal);
     if (checkpoint.operation !== operation) {
-      throw new Error(`Revision checkpoint ${ordinal} has the wrong operation.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Revision checkpoint ${ordinal} has the wrong operation.`,
+      );
     }
     if (checkpoint.table !== revision.table || checkpoint.rowId !== revision.rowId) {
-      throw new Error(`Revision checkpoint ${ordinal} targets the wrong row.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Revision checkpoint ${ordinal} targets the wrong row.`,
+      );
     }
     if (revision.deleted && checkpoint.snapshots.length > 0) {
-      throw new Error("A deleted revision cannot carry merge checkpoints.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A deleted revision cannot carry merge checkpoints.",
+      );
     }
     if (checkpoint.snapshots.length > 1_024) {
-      throw new Error("Revision has too many merge fields.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision has too many merge fields.");
     }
     const fields = new Set<string>();
     for (const snapshot of checkpoint.snapshots) {
       if (fields.has(snapshot.field)) {
-        throw new Error(`Duplicate revision checkpoint field ${snapshot.field}.`);
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `Duplicate revision checkpoint field ${snapshot.field}.`,
+        );
       }
       fields.add(snapshot.field);
     }

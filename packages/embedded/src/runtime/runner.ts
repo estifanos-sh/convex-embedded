@@ -35,6 +35,11 @@ import {
   type OnUpdateErrorCallback,
   type StopOnUpdate,
 } from "./watch";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -230,7 +235,8 @@ export class LocalRunner implements Runner {
     this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
     this.pump?.wake(0);
     const { manifest, field, change, wal } = store.merge;
-    if (field && change && !wal) throw new Error("Merge field has no WAL durability port");
+    if (field && change && !wal)
+      throw new EmbeddedInvariantError("Merge field has no WAL durability port");
     const port = field && change && wal ? { manifest, field, change, wal } : undefined;
     this.merge = port;
     this.field = port && {
@@ -286,12 +292,13 @@ export class LocalRunner implements Runner {
         resolved.scope.instancePath === ROOT_INSTANCE &&
         !declared
       ) {
-        throw new Error(`unknown embedded function: ${resolved.name}`);
+        throw new EmbeddedInvalidArgumentError(`unknown embedded function: ${resolved.name}`);
       }
       if (declared) {
-        if (declared.kind !== kind) throw new Error(`${Registry.describe(ref)} is not a ${kind}`);
+        if (declared.kind !== kind)
+          throw new EmbeddedInvalidArgumentError(`${Registry.describe(ref)} is not a ${kind}`);
         if (declared.visibility !== "public") {
-          throw new Error(
+          throw new EmbeddedInvalidArgumentError(
             `${Registry.describe(ref)} is internal and cannot be called from the public client.`,
           );
         }
@@ -361,7 +368,10 @@ export class LocalRunner implements Runner {
 
   private partition(): NonNullable<RuntimeStorageWriter["identity"]> {
     const identity = this.store.identity;
-    if (!identity) throw new Error("This runtime storage does not support identity partitions.");
+    if (!identity)
+      throw new EmbeddedUnsupportedError(
+        "This runtime storage does not support identity partitions.",
+      );
     return identity;
   }
 
@@ -369,10 +379,14 @@ export class LocalRunner implements Runner {
     const resolved = this.core.registry.address(ref, this.core.scope);
     const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
     if (fn.placement === "local") {
-      throw new Error(`${Registry.describe(ref)} is a local function and cannot be scheduled.`);
+      throw new EmbeddedInvalidArgumentError(
+        `${Registry.describe(ref)} is a local function and cannot be scheduled.`,
+      );
     }
     if (fn.kind !== "mutation" && fn.kind !== "action") {
-      throw new Error(`${Registry.describe(ref)} cannot be scheduled locally.`);
+      throw new EmbeddedInvalidArgumentError(
+        `${Registry.describe(ref)} cannot be scheduled locally.`,
+      );
     }
     return fn.kind;
   }
@@ -407,13 +421,15 @@ export class LocalRunner implements Runner {
         meta: {},
         runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
           fn.placement === "local"
-            ? Promise.reject(new Error("Local actions cannot call nested actions."))
+            ? Promise.reject(
+                new EmbeddedUnsupportedError("Local actions cannot call nested actions."),
+              )
             : this.act(childRef, childArgs, resolved.scope, child),
         runMutation: nested.mutation,
         runQuery: nested.query,
         get scheduler() {
           if (fn.placement === "local") {
-            throw new Error("Local actions cannot schedule functions.");
+            throw new EmbeddedUnsupportedError("Local actions cannot schedule functions.");
           }
           return new Scheduler(
             core,
@@ -423,7 +439,7 @@ export class LocalRunner implements Runner {
         },
         get storage() {
           if (fn.placement === "local") {
-            throw new Error("Local actions cannot access file storage.");
+            throw new EmbeddedUnsupportedError("Local actions cannot access file storage.");
           }
           return new FileActions(core);
         },

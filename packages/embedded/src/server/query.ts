@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError, hostedError } from "../lib/error";
 import { record } from "../lib/record";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
@@ -12,6 +13,7 @@ import type {
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import {
   asObjectValidator,
+  ConvexError,
   v,
   type GenericValidator,
   type Infer,
@@ -147,10 +149,10 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     const disclosure = checkedDisclosure(definition.merge, mergeFields);
     const args = asObjectValidator(definition.args ?? {});
     if (args.kind !== "object") {
-      throw new Error("Embedded query arguments must be an object validator.");
+      throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
     }
     if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
-      throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+      throw new EmbeddedDefinitionError(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
     }
     const registered = base({
       args: args.extend({ [TRANSPORT_FIELD]: transportValidator.optional() }),
@@ -195,17 +197,17 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                     await runQuery(ctx, reference, withTransport(args, { ...transport, stack })),
                   );
                   if (nested === undefined || nested.embeddedResult === "ineligible") {
-                    throw new Error(
+                    throw ineligibleQuery(
                       "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
                     );
                   }
                   if (nested.installation !== transport.installation) {
-                    throw new Error(
+                    throw ineligibleQuery(
                       "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
                     );
                   }
                   capture.reads?.add(nested.reads);
-                  if (nested.embeddedResult === "refused") throw new Error(nested.message);
+                  if (nested.embeddedResult === "refused") throw nestedRefusal(nested.message);
                   capture.add(nested.rows);
                   return nested.result;
                 },
@@ -279,13 +281,13 @@ export async function invokeQueryCapture(
     ),
   );
   if (result === undefined) {
-    throw new Error("EMBEDDED_QUERY_INELIGIBLE: target is not an Embedded query.");
+    throw ineligibleQuery("EMBEDDED_QUERY_INELIGIBLE: target is not an Embedded query.");
   }
   if (result.embeddedResult === "ineligible") {
-    throw new Error(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
+    throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
   }
   if (result.installation !== installation) {
-    throw new Error("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
+    throw ineligibleQuery("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
   }
   if (result.embeddedResult === "refused") {
     return { result: null, rows: [], reads: result.reads, refused: result.message };
@@ -295,10 +297,13 @@ export async function invokeQueryCapture(
 
 function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
-    throw new Error("Embedded query arguments must be an object.");
+    throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded query arguments must be an object.");
   }
   if (Object.hasOwn(args, TRANSPORT_FIELD)) {
-    throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+    throw hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      `Embedded query argument ${TRANSPORT_FIELD} is reserved.`,
+    );
   }
   return { ...args, [TRANSPORT_FIELD]: transport };
 }
@@ -306,7 +311,10 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 function componentIdentity(component: EmbeddedComponent): string {
   const path = referencePath(component.protocol.pull);
   if (path === undefined) {
-    throw new Error("Embedded component pull reference has no component path.");
+    throw hostedError(
+      "EMBEDDED_INVARIANT",
+      "Embedded component pull reference has no component path.",
+    );
   }
   return path;
 }
@@ -318,6 +326,26 @@ async function runQuery(
   limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
 ): Promise<unknown> {
   return await ctx.runQuery(reference, args, { transactionLimits: limits });
+}
+
+function ineligibleQuery(message: string): ConvexError<{ code: string; message: string }> {
+  return new ConvexError({ code: "EMBEDDED_INELIGIBLE_FUNCTION", message });
+}
+
+/** A nested query's refusal rethrown with its own code when it carried one. */
+function nestedRefusal(message: string): ConvexError<{ code: string; message: string }> {
+  let data: unknown;
+  try {
+    data = JSON.parse(message);
+  } catch {
+    data = undefined;
+  }
+  const fields = record(data);
+  if (fields !== undefined && typeof fields.code === "string") {
+    const text = typeof fields.message === "string" ? fields.message : message;
+    return new ConvexError({ code: fields.code, message: text });
+  }
+  return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 }
 
 function ineligible(
@@ -353,12 +381,14 @@ export function assertReplicated(
   const declared = manifest?.[moduleId]?.[exportName];
   if (declared === undefined) {
     if (typeof target === "string") return;
-    throw new Error(
+    throw hostedError(
+      "EMBEDDED_UNSUPPORTED",
       `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
     );
   }
   if (declared.kind !== kind || declared.placement !== "replicated") {
-    throw new Error(
+    throw hostedError(
+      "EMBEDDED_UNSUPPORTED",
       typeof target === "string"
         ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
         : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
@@ -404,7 +434,10 @@ export function projectComponentQueryResult(
       !("page" in result) ||
       !Array.isArray(result.page)
     ) {
-      throw new Error("Embedded revision list returned a malformed result.");
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "Embedded revision list returned a malformed result.",
+      );
     }
     return {
       ...result,
@@ -422,11 +455,12 @@ export function projectRevision(
   if (revision === null) return null;
   const fields = record(revision);
   if (fields === undefined) {
-    throw new Error("Embedded revision returned a malformed result.");
+    throw hostedError("EMBEDDED_INVARIANT", "Embedded revision returned a malformed result.");
   }
   const table = String(fields.table);
   if (!tableNames.includes(table)) {
-    throw new Error(
+    throw hostedError(
+      "EMBEDDED_UNSUPPORTED",
       `Replicated functions cannot access revisions for non-replicated table ${table}.`,
     );
   }
@@ -498,7 +532,10 @@ function matchResult(
       if (candidate !== undefined && canonicalJson(fields) === candidate.canonical) {
         resultRows.push({ path, table: candidate.table, rowId: fields._id });
         if (resultRows.length > MAX_CAPTURED_ROWS) {
-          throw new Error(`Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`);
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            `Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`,
+          );
         }
         return null;
       }

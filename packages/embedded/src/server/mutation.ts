@@ -1,4 +1,5 @@
 import { ConvexError, asObjectValidator, v } from "convex/values";
+import { EmbeddedDefinitionError, hostedError } from "../lib/error";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
@@ -66,7 +67,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   const handler = definition.handler as MutationHandler;
   const args = asObjectValidator(definition.args ?? {});
   if (args.kind !== "object") {
-    throw new Error("Embedded mutation arguments must be an object validator.");
+    throw new EmbeddedDefinitionError("Embedded mutation arguments must be an object validator.");
   }
   const returnsJson =
     definition.returns === undefined
@@ -74,7 +75,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       : validatorJson(asObjectValidator(definition.returns));
   const disclosure = checkedDisclosure(definition.merge, mergeFields);
   if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
-    throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
+    throw new EmbeddedDefinitionError(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
   }
   const registered = base({
     args: args.extend({ [REPLAY_FIELD]: replayRequestValidator.optional() }),
@@ -307,10 +308,13 @@ function hostedIntentCtx(
   ): Promise<HostedAuthored> => {
     const kind = installation.mergeFields.get(table)?.get(field)?.kind;
     if (kind !== "text" && kind !== "count" && kind !== "set") {
-      throw new Error(`${table}.${field} is not a text, count, or set merge field.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `${table}.${field} is not a text, count, or set merge field.`,
+      );
     }
     if ((await capture.visible(table, id)) === null) {
-      throw new Error(`field.author: document not found: ${id}`);
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field.author: document not found: ${id}`);
     }
     const authored = await ctx.runMutation(installation.component.protocol.author, {
       table,

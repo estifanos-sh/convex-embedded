@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -102,31 +103,31 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
       "regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter";
     let source: string;
     try {
-      if (!(await stat(file)).isFile()) throw new Error("not a file");
+      if (!(await stat(file)).isFile()) throw new EmbeddedDefinitionError("not a file");
       source = await readFile(file, "utf8");
     } catch {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Could not find generated Embedded contract at ${file}. Regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter before building.`,
       );
     }
     if (!source.startsWith(IDENTITY_PREFIX)) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Generated Embedded contract at ${file} has no verifiable identity; ${regenerate}.`,
       );
     }
     const generated = Generated.decode(source);
     if (generated === undefined) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Generated Embedded contract at ${file} has an invalid identity; ${regenerate}.`,
       );
     }
     if (generated.schemaSourceHash !== this.identity.schemaSourceHash) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Generated Embedded contract at ${file} is stale for the current schema source; ${regenerate}.`,
       );
     }
     if (generated.manifestHash !== this.identity.manifestHash) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Generated Embedded contract at ${file} is stale for the current function manifest; ${regenerate}.`,
       );
     }

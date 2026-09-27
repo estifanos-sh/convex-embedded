@@ -1,3 +1,5 @@
+import { EmbeddedInvalidArgumentError } from "./error";
+
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 export function base64(bytes: Uint8Array): string {
@@ -18,14 +20,14 @@ for (let index = 0; index < BASE64.length; index++) DIGITS[BASE64.charCodeAt(ind
 
 export function unbase64(value: string): Uint8Array<ArrayBuffer> {
   const length = value.length;
-  if (length % 4 !== 0) throw new Error("Invalid base64");
+  if (length % 4 !== 0) throw new EmbeddedInvalidArgumentError("Invalid base64");
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   const bytes = new Uint8Array((length / 4) * 3 - padding);
   let offset = 0;
   const digit = (at: number): number => {
     const code = value.charCodeAt(at);
     const found = code < 128 ? DIGITS[code] : -1;
-    if (found === undefined || found < 0) throw new Error("Invalid base64");
+    if (found === undefined || found < 0) throw new EmbeddedInvalidArgumentError("Invalid base64");
     return found;
   };
   const body = length - padding;
@@ -35,7 +37,7 @@ export function unbase64(value: string): Uint8Array<ArrayBuffer> {
     const c = at + 2 < body ? digit(at + 2) : 0;
     const d = at + 3 < body ? digit(at + 3) : 0;
     if ((at + 2 >= body && value[at + 2] !== "=") || (at + 3 >= body && value[at + 3] !== "="))
-      throw new Error("Invalid base64");
+      throw new EmbeddedInvalidArgumentError("Invalid base64");
     const triple = (a << 18) | (b << 12) | (c << 6) | d;
     if (offset < bytes.length) bytes[offset++] = triple >> 16;
     if (offset < bytes.length) bytes[offset++] = triple >> 8;

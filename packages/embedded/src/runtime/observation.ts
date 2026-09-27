@@ -16,6 +16,7 @@ import type {
 } from "../merge/binding";
 import * as wire from "../merge/wire";
 import type { ContainerKind } from "../merge/operation";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 /** One materialized read of a field, as the field's own reads answer it. */
 export interface FieldReader<S> {
@@ -28,7 +29,8 @@ const captured = <S, K extends ContainerKind>(
   ref: ContainerRef<S, K>,
   kind: K,
 ): ContainerRef<S, K> => {
-  if (ref?.kind !== kind) throw new Error(`An observed ${kind} requires a ${kind} ref`);
+  if (ref?.kind !== kind)
+    throw new EmbeddedInvalidArgumentError(`An observed ${kind} requires a ${kind} ref`);
   return Object.freeze({
     id: wire.decodeIdentity<S, `container:${K}`>(wire.encodeIdentity(ref.id)),
     kind,

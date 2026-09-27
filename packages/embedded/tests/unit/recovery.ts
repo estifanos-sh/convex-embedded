@@ -531,7 +531,9 @@ describe("remote transport connect lifecycle", () => {
         const transport = connectTransport(ingress);
         const connecting = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
         await transport.close();
-        await expect(connecting).rejects.toThrow(/closed during connect/);
+        await expect(connecting).rejects.toThrow(
+          expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+        );
         await expect(ingress.settled(1)).resolves.toEqual([
           { kind: "closed", reason: "client closed" },
         ]);
@@ -543,10 +545,14 @@ describe("remote transport connect lifecycle", () => {
         const transport = connectTransport(new RecordingIngress());
         const first = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
         const second = transport.connect({ url, convexClientHeader: "convex-embedded-test" });
-        await expect(first).rejects.toThrow(/superseded/);
+        await expect(first).rejects.toThrow(
+          expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+        );
         second.catch(() => undefined);
         await transport.close();
-        await expect(second).rejects.toThrow(/closed during connect/);
+        await expect(second).rejects.toThrow(
+          expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+        );
       });
     });
   });

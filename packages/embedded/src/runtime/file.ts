@@ -1,4 +1,4 @@
-import { EmbeddedUnsupportedError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
@@ -92,7 +92,7 @@ export class FileWriter extends FileReader {
   async delete(storageId: string): Promise<void> {
     if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     if ((await this.service.file.read(storageId)) === undefined) {
-      throw new Error(`File ${storageId} not found`);
+      throw new EmbeddedInvalidArgumentError(`File ${storageId} not found`);
     }
     const apply = async (): Promise<void> => {
       if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
@@ -120,10 +120,11 @@ export class FileWriter extends FileReader {
 
   async _handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const token = UploadToken.decode(url);
-    if (!token) throw new Error("Embedded upload URL is not local to this runtime.");
+    if (!token)
+      throw new EmbeddedInvalidArgumentError("Embedded upload URL is not local to this runtime.");
     const entry = this.core.uploads.get(token);
     if (!entry || entry.used || entry.expiresAt < getTimerTime()) {
-      throw new Error("Embedded upload URL is expired or already used.");
+      throw new EmbeddedInvalidArgumentError("Embedded upload URL is expired or already used.");
     }
     entry.used = true;
     return { storageId: await this.write(blob, entry.source) };

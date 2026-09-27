@@ -2,6 +2,7 @@ import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { record } from "../../lib/record";
 import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
 import { compareText } from "../../merge/priority.js";
+import { hostedError } from "../../lib/error";
 
 /**
  * A field is its frames and the order they arrived in. Nothing materialized is stored: the value
@@ -427,7 +428,7 @@ export class FieldEngine implements History {
       if (!sameBytes(lineage, this.#lineage)) refuse("foreignField");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
-        throw new Error("merge group ID names different bytes.");
+        throw hostedError("EMBEDDED_INVARIANT", "merge group ID names different bytes.");
       }
     }
     for (const frame of frames) this.#admit(frame);
@@ -487,7 +488,8 @@ export class FieldEngine implements History {
 
   /** A judgement against this engine, which holds the whole field and so answers every question. */
   #judged(judged: Judged): Exclude<Judged, { unknown: true }> {
-    if ("unknown" in judged) throw new Error("merge field engine left an admission unanswered.");
+    if ("unknown" in judged)
+      throw hostedError("EMBEDDED_INVARIANT", "merge field engine left an admission unanswered.");
     return judged;
   }
 
@@ -518,7 +520,7 @@ export class FieldEngine implements History {
       frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
     );
     if (restored.epoch !== this.#epoch) {
-      throw new Error("merge checkpoint clock belongs to another epoch.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock belongs to another epoch.");
     }
     const working = this.#fork();
     for (const frame of frames) working.#admit(frame, restored);
@@ -696,7 +698,7 @@ export class FieldEngine implements History {
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {
-        throw new Error("merge group ID names different bytes.");
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge group ID names different bytes.");
       }
       return;
     }

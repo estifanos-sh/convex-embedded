@@ -1,5 +1,6 @@
 import { ConvexError, type Infer, type Value } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
@@ -212,12 +213,18 @@ export class Commit {
    */
   async author(request: AuthorRequest): Promise<Authored> {
     if (request.action.length === 0 || request.action.length > 256) {
-      throw new Error("A hosted action key must hold 1-256 characters.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A hosted action key must hold 1-256 characters.",
+      );
     }
     const at = { table: request.table, rowId: request.rowId, field: request.field };
     const found = await this.#fields.read(at);
     if (found && (found.kind !== request.kind || found.detached)) {
-      throw new Error("merge field kind or epoch does not match the active field.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge field kind or epoch does not match the active field.",
+      );
     }
     const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
     const actorId = await hostedWriter(at, epoch);
@@ -307,19 +314,31 @@ export class Commit {
 
   #bounds(request: Request): void {
     if (request.changes.length > MAX_ROWS) {
-      throw new Error(`Embedded commit accepts at most ${MAX_ROWS} row changes.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Embedded commit accepts at most ${MAX_ROWS} row changes.`,
+      );
     }
     if (request.kind !== "apply") return;
     if (request.merge.length > MAX_SOURCE_EFFECTS)
-      throw new Error("Embedded commit carries too many merge effects.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded commit carries too many merge effects.",
+      );
     const targets = new Set<string>();
     for (const [ordinal, insert] of request.settlement.inserts.entries()) {
       if (insert.ordinal !== ordinal) {
-        throw new Error("merge settlement insert ordinals must match their array positions.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge settlement insert ordinals must match their array positions.",
+        );
       }
       const target = JSON.stringify([insert.table, insert.id]);
       if (targets.has(target))
-        throw new Error("merge settlement inserts must identify unique rows.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge settlement inserts must identify unique rows.",
+        );
       targets.add(target);
     }
     let bytes = 0;
@@ -328,7 +347,10 @@ export class Commit {
     const actors = new Set<string>();
     for (const effect of request.merge) {
       if (ids.has(effect.effectId))
-        throw new Error("Embedded commit carries a duplicate merge effect ID.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "Embedded commit carries a duplicate merge effect ID.",
+        );
       ids.add(effect.effectId);
       fields.add(JSON.stringify([effect.table, effect.rowId, effect.field]));
       actors.add(effect.actorId);
@@ -339,7 +361,10 @@ export class Commit {
       fields.size > MAX_MATERIALIZE_FIELDS ||
       actors.size > MAX_MATERIALIZE_FIELDS
     ) {
-      throw new Error("Embedded commit exceeds its merge payload, field, or actor bounds.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded commit exceeds its merge payload, field, or actor bounds.",
+      );
     }
   }
 
@@ -374,7 +399,8 @@ export class Commit {
     targets: readonly Target[],
   ): Promise<void> {
     if (witnesses.length > MAX_MERGE_WITNESSES) {
-      throw new Error(
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
         `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
       );
     }
@@ -382,7 +408,11 @@ export class Commit {
     let stale = false;
     for (const witness of witnesses) {
       const key = JSON.stringify([witness.table, witness.rowId, witness.field]);
-      if (seen.has(key)) throw new Error("Embedded commit carries a duplicate merge witness.");
+      if (seen.has(key))
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "Embedded commit carries a duplicate merge witness.",
+        );
       seen.add(key);
       const current = await this.#fields.read(witness);
       const active = current && !current.detached ? current : null;
@@ -407,7 +437,7 @@ export class Commit {
   ): Promise<boolean> {
     const floor = cursor === undefined ? undefined : Effects.decode(cursor);
     if (cursor !== undefined && floor === undefined) {
-      throw new Error("merge cursor is not a commit timestamp.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
     }
     const actors = await this.#effects.actors(field, floor, MAX_WITNESS_TAIL);
     if (actors === undefined) return false;
@@ -425,26 +455,41 @@ export class Commit {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
     if (effect.effectId.length === 0 || effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES) {
-      throw new Error(`merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`,
+      );
     }
     if (effect.hash !== (await bytesHash(effect.payload))) {
-      throw new Error("merge effect hash does not match its causal bytes.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge effect hash does not match its causal bytes.",
+      );
     }
     if (
       !/^[0-9a-f]{32}$/.test(effect.actorId) ||
       effect.actorId === "00000000000000000000000000000000"
     ) {
-      throw new Error("merge actor ID must be a nonzero lowercase 32-hex string.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge actor ID must be a nonzero lowercase 32-hex string.",
+      );
     }
     const { intent } = effect;
     if (intent.op === "initialize" && effect.actorId !== SEED_ACTOR) {
-      throw new Error("merge initialization must use the reserved seed actor.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge initialization must use the reserved seed actor.",
+      );
     }
     // `paged` and `kind` come from the schema-bound push artifact whose runtime digest this
     // protocol verified; the first effect fixes both on the field row and later effects may not
     // change either.
     if (found && (found.kind !== effect.kind || (found.paged === true) !== effect.paged)) {
-      throw new Error("merge field kind, storage, or epoch does not match the active field.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge field kind, storage, or epoch does not match the active field.",
+      );
     }
     // A deleted row's field is detached: its root is no longer live, so an append is refused in
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
@@ -471,7 +516,10 @@ export class Commit {
     }
     if (prior) {
       if (!Effects.same(prior, effect)) {
-        throw new Error("merge effect ID was reused with different causal bytes.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge effect ID was reused with different causal bytes.",
+        );
       }
       return { fold: false, field };
     }
@@ -553,7 +601,10 @@ export class Commit {
       if (verdict === "deferred") throw this.#deferred(targets);
       const placed = folded.engine.placed();
       if (placed === undefined) {
-        throw new Error("merge intent-derived group was admitted without a placement.");
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
+          "merge intent-derived group was admitted without a placement.",
+        );
       }
       return [placed];
     }
@@ -629,7 +680,10 @@ export class Commit {
   ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
     if (revisions.length === 0) return [];
     if (settlement.outcome !== "conflict" && settlement.outcome !== "rejected") {
-      throw new Error("Only conflict or rejection settlements may retain revisions.");
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "Only conflict or rejection settlements may retain revisions.",
+      );
     }
     const groupId = crypto.randomUUID();
     const retained: Array<{ table: string; rowId: string; revId: string }> = [];

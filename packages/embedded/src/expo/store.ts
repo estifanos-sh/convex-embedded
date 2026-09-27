@@ -1,3 +1,4 @@
+import { EmbeddedClosedError, EmbeddedInvariantError } from "../lib/error";
 import {
   CallBinding,
   HostCalls,
@@ -22,7 +23,7 @@ class ExpoTransport implements Transport {
   }
 
   callSync(): Uint8Array {
-    throw new Error("the mobile bridge answers no call synchronously");
+    throw new EmbeddedInvariantError("the mobile bridge answers no call synchronously");
   }
 
   async close(): Promise<void> {
@@ -36,7 +37,7 @@ class ExpoTransport implements Transport {
   }
 
   open(): void {
-    if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
+    if (this.closed) throw new EmbeddedClosedError("Convex Embedded Expo store is closed.");
   }
 }
 
@@ -102,7 +103,8 @@ class ExpoRemote implements NativeRemote {
   ) {}
 
   async start(options: RemoteOptions): Promise<void> {
-    if (this.active) throw new Error("Convex Embedded Expo remote is already started.");
+    if (this.active)
+      throw new EmbeddedInvariantError("Convex Embedded Expo remote is already started.");
     await this.inner.start(options);
     this.pollError = undefined;
     this.active = true;

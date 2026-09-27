@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import type {
   DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
@@ -146,7 +147,7 @@ class Range {
       const expression = this.expressions[at];
       if (!expression) break;
       if (expression.field !== field) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           `index range field ${expression.field} does not match index field ${field}`,
         );
       }
@@ -165,19 +166,21 @@ class Range {
           case "gt":
           case "gte":
             if (range.lowerInclusive !== undefined)
-              throw new Error(`duplicate lower bound on ${field}`);
+              throw new EmbeddedInvalidArgumentError(`duplicate lower bound on ${field}`);
             range.lower = current.value;
             range.lowerInclusive = current.type === "gte";
             break;
           case "lt":
           case "lte":
             if (range.upperInclusive !== undefined)
-              throw new Error(`duplicate upper bound on ${field}`);
+              throw new EmbeddedInvalidArgumentError(`duplicate upper bound on ${field}`);
             range.upper = current.value;
             range.upperInclusive = current.type === "lte";
             break;
           case "eq":
-            throw new Error(`equality bound follows range bound on ${field}`);
+            throw new EmbeddedInvalidArgumentError(
+              `equality bound follows range bound on ${field}`,
+            );
         }
       }
       out.push(range);
@@ -185,7 +188,9 @@ class Range {
     }
     const unused = this.expressions[at];
     if (unused !== undefined) {
-      throw new Error(`index range field ${unused.field} is not usable by ${index.name}`);
+      throw new EmbeddedInvalidArgumentError(
+        `index range field ${unused.field} is not usable by ${index.name}`,
+      );
     }
     return out.length ? out : undefined;
   }
@@ -200,7 +205,7 @@ class Range {
 
   private consume(): void {
     if (this.consumed) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         "IndexRangeBuilder has already been used! Chain your method calls like `q => q.eq(...).eq(...)`. See https://docs.convex.dev/using/indexes",
       );
     }
@@ -250,7 +255,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   ): Query<DM, T> {
     const query = this.source("withIndex");
     const declared = this.def.indexes.find((i) => i.name === index);
-    if (!declared) throw new Error(`unknown index ${String(index)} on table ${this.def.name}`);
+    if (!declared)
+      throw new EmbeddedInvalidArgumentError(
+        `unknown index ${String(index)} on table ${this.def.name}`,
+      );
     if (range) {
       // The callback is typed by Convex's own index-range builder; `Range` answers the same calls.
       const builder = range(
@@ -260,7 +268,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         >,
       );
       if (!(builder instanceof Range)) {
-        throw new Error("Index range callback must return a range builder.");
+        throw new EmbeddedInvalidArgumentError("Index range callback must return a range builder.");
       }
       query.bounds = builder.bounds(declared);
     }
@@ -270,12 +278,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   withSearchIndex(): never {
-    throw new Error("withSearchIndex is unsupported locally.");
+    throw new EmbeddedUnsupportedError("withSearchIndex is unsupported locally.");
   }
 
   order(dir: "asc" | "desc"): Query<DM, T> {
     const query = this.chain();
-    if (query.ordered) throw new Error("order can only be specified once");
+    if (query.ordered) throw new EmbeddedInvalidArgumentError("order can only be specified once");
     query.orderDir = dir;
     query.ordered = true;
     return query;
@@ -344,7 +352,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   async unique(): Promise<Doc<DM, T> | null> {
     const [first, second] = await this.take(2);
     if (second !== undefined) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `unique() query returned more than one result from table ${this.def.name}:\n [${first?._id}, ${second._id}, ...]`,
       );
     }
@@ -409,7 +417,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   private source(method: string): Query<DM, T> {
     if (!this.initializer) {
-      throw new Error(`${method} can only be called on a table query initializer.`);
+      throw new EmbeddedInvalidArgumentError(
+        `${method} can only be called on a table query initializer.`,
+      );
     }
     return this.chain();
   }
@@ -428,7 +438,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       );
     }
     if (this.consumed) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         "A query can only be chained once and can't be chained after iteration begins.",
       );
     }
@@ -747,7 +757,9 @@ export function shown(
 
 function integer(value: number, method: string, min: number): void {
   if (!Number.isSafeInteger(value) || value < min) {
-    throw new Error(`${method}: n must be a ${min === 0 ? "non-negative" : "positive"} integer`);
+    throw new EmbeddedInvalidArgumentError(
+      `${method}: n must be a ${min === 0 ? "non-negative" : "positive"} integer`,
+    );
   }
 }
 
@@ -838,9 +850,10 @@ export class PageCursor {
   static read(text: string | null, query: string): PageCursor | undefined {
     if (text === null) return undefined;
     const cursor = PageCursor.decode(text);
-    if (cursor === undefined) throw new Error(`invalid pagination cursor: ${text}`);
+    if (cursor === undefined)
+      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${text}`);
     if (!cursor.end && cursor.query !== query) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
       );
     }
@@ -860,7 +873,7 @@ export class PageCursor {
     if (this.end) return undefined;
     const rowId = this.keys.at(-1);
     if (typeof rowId !== "string" || this.missing.has(this.keys.length - 1)) {
-      throw new Error("pagination cursor has no document boundary");
+      throw new EmbeddedInvalidArgumentError("pagination cursor has no document boundary");
     }
     return {
       rowId,
@@ -916,7 +929,7 @@ class Filter {
     return new Expression((doc) => {
       const value = Expression.read(x, doc);
       if (typeof value === "number" || typeof value === "bigint") return -value;
-      throw new Error("filter neg: value must be numeric");
+      throw new EmbeddedInvalidArgumentError("filter neg: value must be numeric");
     });
   }
 
@@ -959,7 +972,7 @@ const COMPARED: Record<Comparison, (c: number) => boolean> = {
 function numeric(op: Arithmetic, l: unknown, r: unknown): unknown {
   if (typeof l === "bigint" && typeof r === "bigint") return arithmetic(op, l, r);
   if (typeof l === "number" && typeof r === "number") return arithmetic(op, l, r);
-  throw new Error(`filter ${op}: values must have the same numeric type`);
+  throw new EmbeddedInvalidArgumentError(`filter ${op}: values must have the same numeric type`);
 }
 
 function arithmetic<N extends number | bigint>(op: Arithmetic, l: N, r: N): N;
@@ -979,6 +992,7 @@ function arithmetic(op: Arithmetic, l: number, r: number): number {
 }
 
 function truth(value: unknown): boolean {
-  if (typeof value !== "boolean") throw new Error("filter expression must evaluate to a boolean");
+  if (typeof value !== "boolean")
+    throw new EmbeddedInvalidArgumentError("filter expression must evaluate to a boolean");
   return value;
 }

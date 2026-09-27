@@ -134,7 +134,7 @@ describe("db write parity", () => {
     expect(h).toMatchObject({ error: expect.stringMatching(/^Delete on non/) });
     expect(e).toEqual({
       error: `Delete on nonexistent document ID ${seeded.embedded[1]}`,
-      name: "Error",
+      name: "ConvexEmbeddedInvalidArgumentError",
     });
     const [h2, e2] = await parity.step(
       "mutation",
@@ -144,7 +144,7 @@ describe("db write parity", () => {
     expect(h2).toMatchObject({ error: expect.stringMatching(/^Patch on non/) });
     expect(e2).toEqual({
       error: `Update on nonexistent document ID ${seeded.embedded[1]}`,
-      name: "Error",
+      name: "ConvexEmbeddedInvalidArgumentError",
     });
     const [h3, e3] = await parity.step(
       "mutation",
@@ -154,7 +154,7 @@ describe("db write parity", () => {
     expect(h3).toMatchObject({ error: expect.stringMatching(/^Replace on non/) });
     expect(e3).toEqual({
       error: `Replace on nonexistent document ID ${seeded.embedded[1]}`,
-      name: "Error",
+      name: "ConvexEmbeddedInvalidArgumentError",
     });
   });
 
@@ -186,7 +186,7 @@ describe("db write parity", () => {
       const [, e] = await parity.step(kind, name, { id: "not an id" });
       expect(e).toEqual({
         error: "Invalid argument `id` for `db.get`: not an id is not a valid Convex ID",
-        name: "Error",
+        name: "ConvexEmbeddedInvalidArgumentError",
       });
     }
   });

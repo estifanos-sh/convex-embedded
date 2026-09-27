@@ -1,3 +1,5 @@
+import { EmbeddedInvalidArgumentError } from "./error";
+
 interface EntropyStream {
   random(): number;
   uuid(): `${string}-${string}-${string}-${string}-${string}`;
@@ -18,7 +20,7 @@ const INTEGER_VIEWS = new Set([
 
 function rejectFill(message: string, name: string): never {
   if (typeof DOMException === "function") throw new DOMException(message, name);
-  const error = new Error(message);
+  const error = new EmbeddedInvalidArgumentError(message);
   error.name = name;
   throw error;
 }

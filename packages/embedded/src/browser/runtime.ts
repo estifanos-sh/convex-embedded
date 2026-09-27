@@ -3,7 +3,7 @@ import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { Setup } from "../storage/setup";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { errorMessage } from "../lib/error";
+import { EmbeddedDefinitionError, EmbeddedError, errorMessage } from "../lib/error";
 import { LocalRunner, type Runner } from "../runtime/runner";
 import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
 import type { StoreSchema } from "../storage/types";
@@ -149,10 +149,8 @@ export class Worker {
     try {
       embedded = await loading;
     } catch (cause) {
-      throw Object.assign(
-        new Error(
-          "ConvexEmbeddedClient requires the @estifanos-sh/convex-embedded Vite or unplugin adapter so the browser worker can load your Convex schema and functions.",
-        ),
+      throw new EmbeddedDefinitionError(
+        "ConvexEmbeddedClient requires the @estifanos-sh/convex-embedded Vite or unplugin adapter so the browser worker can load your Convex schema and functions.",
         { cause },
       );
     }
@@ -163,7 +161,10 @@ export class Worker {
     const moduleGraphHash = request.identity?.moduleGraphHash;
     if (setup !== undefined) {
       if (setup.graphHash !== moduleGraphHash) {
-        throw new Error("Candidate setup graph identity does not match the worker runtime.");
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "Candidate setup graph identity does not match the worker runtime.",
+        );
       }
       await validateLocalSetup(setup, embedded.localModules, "local");
     }
@@ -273,7 +274,10 @@ export class Worker {
       const bundle = await loading;
       const setup = bundle.setup;
       if (setup !== undefined && setup.graphHash !== bundle.moduleGraphHash) {
-        throw new Error("Candidate setup graph identity does not match the worker runtime.");
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "Candidate setup graph identity does not match the worker runtime.",
+        );
       }
       const runner = await new Setup<LocalRunner>(opened, {
         runner: async ({ schema: runnerSchema, mode, remote }) =>

@@ -3,6 +3,7 @@ import { type ContainerKind, containerKind } from "./operation";
 import { compareBytes } from "./identity";
 import { base64, unbase64 } from "../lib/base64";
 import { record } from "../lib/record";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 /**
  * The materialized-read wire: what a bound field asks its backend and what comes back. Every
@@ -119,7 +120,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Decoder<T> = (value: unknown) => T;
 
 const invalid = (what: string): never => {
-  throw new Error(`Invalid ${what}`);
+  throw new EmbeddedInvalidArgumentError(`Invalid ${what}`);
 };
 const fields = (input: unknown, what: string): Record<string, unknown> =>
   record(input) ?? invalid(what);
@@ -644,11 +645,15 @@ const argument = (name: string, value: unknown): Json => {
       return boolean(value, "maximal");
     case "index":
       if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn)
-        throw new Error("Position requires a bigint gap and explicit affinity");
+        throw new EmbeddedInvalidArgumentError(
+          "Position requires a bigint gap and explicit affinity",
+        );
       return value.toString();
     case "affinity":
       if (value !== "left" && value !== "right")
-        throw new Error("Position requires a bigint gap and explicit affinity");
+        throw new EmbeddedInvalidArgumentError(
+          "Position requires a bigint gap and explicit affinity",
+        );
       return value;
     case "scalarId":
       return selector(value);

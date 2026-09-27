@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { Value } from "convex/values";
 
 declare const projectionWitness: unique symbol;
@@ -62,7 +63,9 @@ function fieldCapability<Kind extends MergeFieldCapabilityKind, Value>(
   field: string,
 ): MergeFieldCapability<Kind, Value> {
   if (table.length === 0 || rowId.length === 0 || field.length === 0) {
-    throw new Error("Collaborative field capability address segments must not be empty.");
+    throw new EmbeddedInvalidArgumentError(
+      "Collaborative field capability address segments must not be empty.",
+    );
   }
   return Object.freeze({ field, kind, rowId, table }) as MergeFieldCapability<Kind, Value>;
 }

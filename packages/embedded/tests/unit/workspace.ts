@@ -77,4 +77,14 @@ describe("candidate setup workspace", () => {
       table.columns.map((column) => column.field).sort((a, b) => a!.localeCompare(b!)),
     ).toEqual(["phase", "stage", "state"]);
   });
+
+  test("a table both schemas place differently is a definition error", () => {
+    const moved: StoreSchema = {
+      hash: "moved",
+      tables: target.tables.map((table) => ({ ...table, placement: "replicated" })),
+    };
+    expect(() => setupWorkspaceSchema(source, moved)).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
+  });
 });

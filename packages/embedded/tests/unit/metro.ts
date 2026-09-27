@@ -196,7 +196,7 @@ describe("embedded Metro adapter", () => {
           Virtual.source.encode(path.join(root, "secret.ts")),
           "ios",
         ),
-      ).toThrow("outside the generated module graph");
+      ).toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
     });
   });
 

@@ -1,4 +1,4 @@
-import { EmbeddedUnsupportedError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
@@ -48,7 +48,8 @@ export class Rows {
   write(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
     return this.commit(table, async (writer) => {
       const typed = writer.normalizeId(table, id);
-      if (typed === null) throw new Error(`replace: id does not belong to table ${table}`);
+      if (typed === null)
+        throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
       const doc: Record<string, ConvexValue> = {};
       for (const [key, value] of Object.entries(Value.object(fields))) {
         if (value !== undefined) Value.put(doc, key, value);
@@ -90,7 +91,8 @@ export class Rows {
     const { schema } = core.scope;
     const device = schema.get(table)?.placement === "device";
     return core.queue(async () => {
-      if (!schema.has(table)) throw new Error(`devtools may only write app table rows: ${table}`);
+      if (!schema.has(table))
+        throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
       const staged = new Staged();
       const writer = new Writer<GenericDataModel>(
         core.store,
@@ -138,7 +140,7 @@ export class Rows {
         return files;
       }
       default:
-        throw new Error(`unknown table: ${table}`);
+        throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
     }
   }
 

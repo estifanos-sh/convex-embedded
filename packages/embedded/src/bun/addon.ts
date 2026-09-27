@@ -30,6 +30,8 @@ function requirePlatformAddon(): unknown {
       return requireMuslAddon("linux-x64-musl", error);
     }
   }
+  // This file is transpiled alone and imports nothing, so it cannot reach the typed errors.
+  // ast-grep-ignore: no-untyped-error
   throw new Error(
     `@estifanos-sh/convex-embedded does not publish a Bun addon for ${process.platform}-${process.arch}.`,
   );

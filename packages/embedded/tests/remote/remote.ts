@@ -1783,7 +1783,7 @@ describe("current real Convex vertical slice", () => {
           revId: first.revId,
           numItems: 1,
         }),
-      ).rejects.toThrow(/active revision/i);
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
       expect(
         await client.mutation(api.rev.restore, { id: document._id, revId: second.revId }),

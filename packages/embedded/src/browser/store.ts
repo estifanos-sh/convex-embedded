@@ -1,4 +1,4 @@
-import { storageError } from "../lib/error";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { Host } from "../storage/host";
 import { AddonTransport, type NativeArtifactStore, NativeStore } from "../storage/native";
 import type { RemoteTransportIngress } from "../storage/types";
@@ -27,7 +27,8 @@ export class WasmStore extends NativeStore {
   ): Promise<WasmStore> {
     try {
       const addon = await Store.open(name, selectorKey, defaultIdentityKey);
-      if (!(addon instanceof WasmAddon)) throw new Error("the store is not the browser module's");
+      if (!(addon instanceof WasmAddon))
+        throw new EmbeddedInvariantError("the store is not the browser module's");
       return new WasmStore(addon, new Host());
     } catch (error) {
       throw storageError(error);

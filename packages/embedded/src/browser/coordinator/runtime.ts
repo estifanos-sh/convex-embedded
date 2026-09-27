@@ -1,7 +1,14 @@
-import { storeReopen } from "../../lib/error";
+import {
+  EmbeddedClosedError,
+  EmbeddedError,
+  EmbeddedInvariantError,
+  IndeterminateMutationError,
+  storeReopen,
+} from "../../lib/error";
 import { REPLAY_SAFE } from "../../runtime/runner";
 import { BundleIdentity, runtimeScope } from "../identity";
 import {
+  deserializeError,
   serializeError,
   type InitRequest,
   type ProgramImage,
@@ -106,7 +113,10 @@ export class Coordinator {
     global.onmessage = ({ data: request }) => {
       if (request.op === "init") {
         if (runtime)
-          return answer(request.id, new Error("Convex embedded worker is already initialized."));
+          return answer(
+            request.id,
+            new EmbeddedInvariantError("Convex embedded worker is already initialized."),
+          );
         try {
           assertRuntimeCapabilities();
           runtime = new Coordinator(request, bundle, global, requiredLockManager(), {
@@ -114,14 +124,19 @@ export class Coordinator {
           });
           void runtime.start();
         } catch (error) {
-          answer(request.id, error instanceof Error ? error : new Error(String(error)));
+          answer(
+            request.id,
+            error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error)),
+          );
         }
         return;
       }
       if (!runtime) {
         return answer(
           request.id,
-          new Error(`Convex embedded worker has not been initialized for ${request.op}.`),
+          new EmbeddedInvariantError(
+            `Convex embedded worker has not been initialized for ${request.op}.`,
+          ),
         );
       }
       runtime.handle(request);
@@ -136,7 +151,8 @@ export class Coordinator {
     private readonly channels: Channels,
     private readonly runtime: OpenRuntime = openBundledRuntime,
   ) {
-    if (!init.identity) throw new Error("ConvexEmbeddedClient did not send runtime identity.");
+    if (!init.identity)
+      throw new EmbeddedInvariantError("ConvexEmbeddedClient did not send runtime identity.");
     bundle.admit(init.identity);
     this.identity = init.identity;
     this.scope = runtimeScope(init.identity);
@@ -184,12 +200,14 @@ export class Coordinator {
         );
         return;
       case "init":
-        return this.refuse(request.id, "Convex embedded worker is already initialized.");
+        return this.refuse(
+          request.id,
+          new EmbeddedInvariantError("Convex embedded worker is already initialized."),
+        );
       case "program":
         return this.program.resolve(request.program);
     }
-    if (this.closing)
-      return this.refuse(request.id, "ConvexEmbeddedClient has already been closed.");
+    if (this.closing) return this.refuse(request.id, new EmbeddedClosedError());
     if (this.state.kind === "leader") {
       // A reopen replaces this leader with one that knows none of the page's watches.
       if (request.op === "watch.open") this.desired.set(request.watchId, request);
@@ -219,8 +237,8 @@ export class Coordinator {
     this.global.postMessage?.(response);
   }
 
-  private refuse(id: number, message: string): void {
-    this.post({ error: serializeError(new Error(message)), id, op: "result" });
+  private refuse(id: number, error: Error): void {
+    this.post({ error: serializeError(error), id, op: "result" });
   }
 
   /** A response for the local runner, from this leader or the followed one. */
@@ -310,9 +328,7 @@ export class Coordinator {
       case "rejected": {
         if (!this.accept(message.term) || this.state.kind !== "attaching") return;
         if (!sameTerm(message.term, this.state.term)) return;
-        const error = new Error(message.error.message);
-        error.name = message.error.name ?? "Error";
-        return this.fail(error);
+        return this.fail(deserializeError(message.error));
       }
       case "response":
         if (!this.accept(message.term) || this.state.kind !== "follower") return;
@@ -323,7 +339,8 @@ export class Coordinator {
 
   private readonly foreign = (): void => {
     this.fail(
-      new Error(
+      new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
       ),
     );
@@ -383,11 +400,21 @@ export class Coordinator {
   private accept(term: Term): boolean {
     const adopted = this.adopt(term);
     if (adopted === "conflict") {
-      this.fail(new Error("Conflicting browser leader sessions used the same durable term."));
+      this.fail(
+        new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "Conflicting browser leader sessions used the same durable term.",
+        ),
+      );
       return false;
     }
     if (adopted === "higher" && this.state.kind === "leader") {
-      this.fail(new Error("A newer browser leader term superseded this runtime."));
+      this.fail(
+        new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "A newer browser leader term superseded this runtime.",
+        ),
+      );
       return false;
     }
     // A promoting worker's page holds storage, so any term it hears is an outgoing leader's, still
@@ -436,7 +463,7 @@ export class Coordinator {
   private promote(): Promise<void> {
     if (this.promotion) return this.promotion;
     if (this.closing) {
-      return Promise.reject(new Error("ConvexEmbeddedClient has already been closed."));
+      return Promise.reject(new EmbeddedClosedError());
     }
     this.promotion = this.becomeLeader();
     return this.promotion;
@@ -462,7 +489,7 @@ export class Coordinator {
     try {
       const fence = canonicalFence(await runtime.store.leader.fence.write());
       if (fence === undefined) {
-        throw new Error("Browser storage returned a non-canonical leader fence.");
+        throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
       }
       // The local modules finish loading behind the fence's write; the page is answered
       // only once they have, so a module that fails to load still fails the open.
@@ -470,7 +497,9 @@ export class Coordinator {
       const term: Term = { fence, leaderId: this.workerId };
       const adopted = this.adopt(term);
       if (adopted === "stale" || adopted === "conflict") {
-        throw new Error("The browser store allocated a non-monotonic leader fence.");
+        throw new EmbeddedInvariantError(
+          "The browser store allocated a non-monotonic leader fence.",
+        );
       }
       leader = new Leader(
         runtime,
@@ -527,7 +556,9 @@ export class Coordinator {
       await this.promote();
     })()
       .catch((error: unknown) =>
-        this.dead(error instanceof Error ? error : new Error(String(error))),
+        this.dead(
+          error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error)),
+        ),
       )
       .finally(() => {
         this.reopening = undefined;
@@ -573,7 +604,7 @@ export class Coordinator {
       () => undefined,
       (error: unknown) => ({ error }),
     );
-    this.rejectAll(new Error("ConvexEmbeddedClient has been closed."));
+    this.rejectAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
     this.control?.close();
     this.inbox?.close();
     this.lease.resolve();
@@ -648,7 +679,10 @@ async function openBundledRuntime(
 function requiredLockManager(): LockManagerLike {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (!locks || typeof locks.request !== "function") {
-    throw new Error("ConvexEmbeddedClient browser runtime requires Web Locks support.");
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "ConvexEmbeddedClient browser runtime requires Web Locks support.",
+    );
   }
   return locks;
 }
@@ -661,16 +695,23 @@ function assertRuntimeCapabilities(): void {
     !(global instanceof scope) ||
     typeof globalValue("Worker") !== "function"
   ) {
-    throw new Error("ConvexEmbeddedClient browser runtime requires Dedicated Worker support.");
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "ConvexEmbeddedClient browser runtime requires Dedicated Worker support.",
+    );
   }
   if (typeof globalValue("BroadcastChannel") !== "function") {
-    throw new Error("ConvexEmbeddedClient browser runtime requires BroadcastChannel support.");
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
+    );
   }
   if (
     globalValue("crossOriginIsolated") !== true ||
     typeof globalValue("SharedArrayBuffer") !== "function"
   ) {
-    throw new Error(
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
       "ConvexEmbeddedClient browser storage requires cross-origin isolation and SharedArrayBuffer support.",
     );
   }
@@ -682,15 +723,14 @@ function globalValue(name: string): unknown {
 }
 
 function indeterminateMutation(): Error {
-  const error = new Error(
+  return new IndeterminateMutationError(
     "The mutation was accepted but its result was lost during a runtime ownership change.",
   );
-  error.name = "ConvexEmbeddedMutationIndeterminateError";
-  return error;
 }
 
 function indeterminate(): Error {
-  const error = new Error(
+  const error = new EmbeddedError(
+    "EMBEDDED_RUNTIME",
     "The browser operation may have completed before browser runtime ownership changed; Embedded will not execute it again.",
   );
   error.name = "ConvexEmbeddedOperationIndeterminateError";

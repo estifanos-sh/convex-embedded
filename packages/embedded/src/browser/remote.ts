@@ -2,7 +2,7 @@ import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
-import { errorMessage, storeReopen, remoteDeploymentMismatch } from "../lib/error";
+import { EmbeddedError, errorMessage, storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import { record, text } from "../lib/record";
 import {
   consumeRemoteTick,
@@ -141,7 +141,8 @@ export class WorkerRemote {
   ensure(init: RemoteInit, post: Post): Promise<void> {
     const host = this.host;
     if (!this.adopt(init)) {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
       );
     }
@@ -218,16 +219,26 @@ export class WorkerRemote {
     const { remote } = host.store;
     const { remoteIngress: ingress, remoteRun } = host.store.binding;
     if (!remote || !ingress || !remoteRun) {
-      throw new Error("Browser remote replication requires a WASM artifact with remote support.");
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "Browser remote replication requires a WASM artifact with remote support.",
+      );
     }
-    this.rejectAuth(new Error("Browser remote replication restarting."));
+    this.rejectAuth(
+      new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication restarting."),
+    );
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
     const auth: RemoteStartOptions["auth"] | undefined = init.authFetchToken
       ? ({ forceRefreshToken }) =>
           new Promise<string | null>((resolve, reject) => {
             if (this.authPending !== pendingAuth) {
-              reject(new Error("Browser remote replication auth request is stale."));
+              reject(
+                new EmbeddedError(
+                  "EMBEDDED_REPLICATION",
+                  "Browser remote replication auth request is stale.",
+                ),
+              );
               return;
             }
             const authRequestId = ++this.authRequestId;
@@ -261,7 +272,9 @@ export class WorkerRemote {
     void remoteRun().then(
       () => {
         if (this.stale(eventGeneration)) return;
-        void this.restart(new Error("Browser remote replication actor exited."));
+        void this.restart(
+          new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication actor exited."),
+        );
       },
       (error: unknown) => {
         if (this.stale(eventGeneration)) return;
@@ -353,7 +366,9 @@ export class WorkerRemote {
     this.socket = { kind: "idle" };
     if (previous.kind !== "idle" && previous.socket !== undefined) {
       if (previous.kind === "connect")
-        previous.reject(new Error("websocket closed during connect"));
+        previous.reject(
+          new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"),
+        );
       this.discard(previous.socket);
     }
     this.pending = undefined;
@@ -364,7 +379,9 @@ export class WorkerRemote {
     this.key = undefined;
     this.pullDiagnostic = undefined;
     this.storeChanged = undefined;
-    this.rejectAuth(new Error("Browser remote replication closed."));
+    this.rejectAuth(
+      new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication closed."),
+    );
     if (closeRemote) await this.closeResident();
     this.disarm();
   }
@@ -420,7 +437,7 @@ export class WorkerRemote {
       }, delayMs);
     },
     close: async (): Promise<void> => {
-      this.drop(new Error("websocket closed during connect"));
+      this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
       this.closed("client closed");
     },
     // A browser `WebSocket` takes no request headers, so the Convex-Client header stays unsent.
@@ -430,13 +447,13 @@ export class WorkerRemote {
     runStoreJob: (): void => undefined,
     send: async ({ message }): Promise<void> => {
       if (this.socket.kind !== "open" || this.socket.socket.readyState !== WebSocket.OPEN) {
-        throw new Error("websocket is not connected");
+        throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket is not connected");
       }
       try {
         this.socket.socket.send(message);
         this.host.recovery?.active();
       } catch (cause) {
-        throw Object.assign(new Error("websocket send failed"), { cause });
+        throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket send failed", { cause });
       }
     },
     sleep: ({ timeoutMs }): Promise<void> =>
@@ -448,7 +465,7 @@ export class WorkerRemote {
 
   private connect(url: string): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      this.drop(new Error("websocket connect superseded"));
+      this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
       const socket = new WebSocket(url);
       let settled = false;
       const live = () => this.socket.kind !== "idle" && this.socket.socket === socket;
@@ -456,7 +473,10 @@ export class WorkerRemote {
         if (!live()) return;
         this.gone(
           socket,
-          new Error(`websocket connect timed out after ${this.connectTimeoutMs}ms`),
+          new EmbeddedError(
+            "EMBEDDED_REPLICATION",
+            `websocket connect timed out after ${this.connectTimeoutMs}ms`,
+          ),
         );
         this.discard(socket);
       }, this.connectTimeoutMs);
@@ -481,13 +501,13 @@ export class WorkerRemote {
       };
       socket.onerror = () => {
         if (!live()) return;
-        this.gone(socket, new Error("websocket error"));
+        this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", "websocket error"));
         this.closed("websocket error");
       };
       socket.onclose = (event) => {
         if (!live()) return;
         const reason = event.reason || `websocket closed with code ${event.code}`;
-        this.gone(socket, new Error(reason));
+        this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", reason));
         this.closed(reason);
       };
       socket.onmessage = (event) => {
@@ -495,7 +515,11 @@ export class WorkerRemote {
         this.host.recovery?.active();
         if (this.ingress?.frame(event.data)) this.wake();
         else {
-          this.drop(new Error(INPUT_ERROR), 4009, "invalid server message");
+          this.drop(
+            new EmbeddedError("EMBEDDED_REPLICATION", INPUT_ERROR),
+            4009,
+            "invalid server message",
+          );
           this.closed(INPUT_ERROR);
         }
       };
@@ -572,16 +596,20 @@ export class WorkerRemote {
     const body = await response.text();
     this.host.recovery?.active();
     if (!response.ok) {
-      throw new Error(`upload POST failed with status ${response.status}: ${body}`);
+      throw new EmbeddedError(
+        "EMBEDDED_REPLICATION",
+        `upload POST failed with status ${response.status}: ${body}`,
+      );
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
     } catch (cause) {
-      throw Object.assign(new Error("upload response was not JSON"), { cause });
+      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response was not JSON", { cause });
     }
     const storageId = text(record(parsed)?.storageId);
-    if (storageId === undefined) throw new Error("upload response missing storageId");
+    if (storageId === undefined)
+      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response missing storageId");
     return { storageId };
   }
 
@@ -705,7 +733,9 @@ export class WorkerRemote {
     this.emit(this.status(), {
       generation: eventGeneration,
       tick,
-      ...(this.pullDiagnostic === undefined ? {} : { error: new Error(this.pullDiagnostic) }),
+      ...(this.pullDiagnostic === undefined
+        ? {}
+        : { error: new EmbeddedError("EMBEDDED_REPLICATION", this.pullDiagnostic) }),
     });
   }
 
@@ -743,7 +773,10 @@ export class WorkerRemote {
     const host = this.host;
     const remote = host.store.remote;
     if (!remote) {
-      throw new Error("Browser remote replication requires a WASM artifact with remote support.");
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "Browser remote replication requires a WASM artifact with remote support.",
+      );
     }
     const control = new Replication(
       remote,
@@ -753,7 +786,10 @@ export class WorkerRemote {
         if (tick !== undefined) this.apply(tick);
         const replication = frame.replication;
         this.emit(this.status(replication === undefined ? undefined : { replication, tick }), {
-          error: replication?.status === "error" ? new Error(replication.error.message) : undefined,
+          error:
+            replication?.status === "error"
+              ? new EmbeddedError("EMBEDDED_REPLICATION", replication.error.message)
+              : undefined,
           generation: eventGeneration,
           tick,
         });

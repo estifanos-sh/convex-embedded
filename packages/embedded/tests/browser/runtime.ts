@@ -520,7 +520,7 @@ describe("browser runtime", () => {
         (convex as unknown as OrphanClient).query(orphan, {}),
         "unregistered local query",
       ),
-    ).rejects.toThrow("is not registered under the configured local directories");
+    ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
   });
 
   test("auto-drains a staged upload during a worker replication tick", async () => {

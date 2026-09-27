@@ -36,7 +36,9 @@ function host(
 describe("native artifact hosts", () => {
   test("tries the platform package, then the packaged and workspace addons, in order", () => {
     const linux = host({ platform: "linux", arch: "x64" });
-    expect(() => Artifact.open(linux)).toThrow("could not load the native storage artifact");
+    expect(() => Artifact.open(linux)).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
     expect(linux.resolved).toEqual([
       "@estifanos-sh/convex-embedded-linux-x64-gnu/convex-embedded.node",
       "./native/linux-x64-gnu/convex-embedded.node",
@@ -55,7 +57,7 @@ describe("native artifact hosts", () => {
 
   test("requires an explicitly supplied artifact on Intel macOS", () => {
     expect(() => Artifact.open(host({ platform: "darwin", arch: "x64" }))).toThrow(
-      /does not ship a prebuilt.*CONVEX_EMBEDDED_NATIVE/,
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
     expect(
       Artifact.open(
@@ -78,13 +80,17 @@ describe("native artifact hosts", () => {
       "dist/native/convex-embedded.node",
       "/opt/convex-embedded.dylib",
     ]) {
-      expect(() => Artifact.open(host({ explicit }))).toThrow("absolute path to a .node artifact");
+      expect(() => Artifact.open(host({ explicit }))).toThrow(
+        expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+      );
     }
     const stale = host(
       { explicit: "/opt/stale.node" },
       { "/opt/stale.node": { ...addon, bindingContractId: () => "sha256:stale" } },
     );
-    expect(() => Artifact.open(stale)).toThrow("binding contract mismatch at /opt/stale.node");
+    expect(() => Artifact.open(stale)).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
     expect(stale.resolved).toEqual([]);
   });
 });
@@ -97,22 +103,24 @@ describe("native artifact validation", () => {
   test("refuses a module that declares no binding contract", () => {
     expect(() =>
       Artifact.decode({ Store: addon.Store, contractId: contracts.contractId }, "probe"),
-    ).toThrow("did not export bindingContractId");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 
   test("refuses a stale binding contract", () => {
     expect(() =>
       Artifact.decode({ ...addon, bindingContractId: () => "sha256:stale" }, "probe"),
-    ).toThrow("binding contract mismatch");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 
   test("refuses a stale wire contract", () => {
     expect(() => Artifact.decode({ ...addon, contractId: () => "sha256:stale" }, "probe")).toThrow(
-      "wire contract mismatch",
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
   });
 
   test("refuses a module without a store constructor", () => {
-    expect(() => Artifact.decode(contracts, "probe")).toThrow("did not export Store.open");
+    expect(() => Artifact.decode(contracts, "probe")).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
   });
 });

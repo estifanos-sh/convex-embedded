@@ -1,7 +1,7 @@
 import type { Value as ConvexValue } from "convex/values";
 
 import { base64, unbase64 } from "../lib/base64";
-import { storageError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import { ADMISSION_CODES } from "../merge/refusal";
 import { Value as RuntimeValue } from "../runtime/value";
@@ -45,7 +45,8 @@ import { pendingColumn } from "./types";
 function checkedI64(value: bigint): bigint {
   const min = -(1n << 63n);
   const max = (1n << 63n) - 1n;
-  if (value < min || value > max) throw new Error(`bigint out of i64 range: ${value}`);
+  if (value < min || value > max)
+    throw new EmbeddedInvalidArgumentError(`bigint out of i64 range: ${value}`);
   return value;
 }
 
@@ -62,7 +63,7 @@ function scalar(value: ColValue, allowPending = false): Call.Scalar {
   if (typeof value === "boolean") return { kind: "bool", value };
   if (typeof value === "bigint") return { kind: "int", value: checkedI64(value) };
   if (typeof value === "number") return { kind: "real", value };
-  throw new Error(`unsupported index value: ${typeof value}`);
+  throw new EmbeddedInvalidArgumentError(`unsupported index value: ${typeof value}`);
 }
 
 function bounds(
@@ -71,7 +72,7 @@ function bounds(
   value: Bound[] | undefined,
 ): Call.Bound[] | undefined {
   if (!value) return undefined;
-  if (!indexName) throw new Error(`missing index for bounds on ${tableName}`);
+  if (!indexName) throw new EmbeddedInvariantError(`missing index for bounds on ${tableName}`);
   return value.map((bound): Call.Bound => {
     if (bound.kind === "eq") return { kind: "eq", value: scalar(bound.value) };
     const range: Call.Bound = { kind: "range" };
@@ -92,13 +93,13 @@ function storedDoc(value: ConvexValue): StoredDoc {
   const doc = fieldsOf(value, "document");
   const { _id, _creationTime } = doc;
   if (typeof _id !== "string" || typeof _creationTime !== "number")
-    throw new Error("storage document has no id or creation time");
+    throw new EmbeddedInvariantError("storage document has no id or creation time");
   return { ...doc, _id, _creationTime };
 }
 
 function fieldsOf(value: ConvexValue, what: string): Record<string, unknown> {
   const fields = RuntimeValue.plain(value);
-  if (fields === undefined) throw new Error(`storage ${what} is not an object`);
+  if (fields === undefined) throw new EmbeddedInvariantError(`storage ${what} is not an object`);
   return fields;
 }
 
@@ -128,7 +129,7 @@ export function decodeDocFields(value: ConvexValue): Record<string, unknown> {
 /** Document data checked as a Convex object; the artifact bounds its size. */
 export function encodeDocData(data: unknown): ConvexValue {
   if (RuntimeValue.plain(data) === undefined) {
-    throw new Error("stored document data must be an object");
+    throw new EmbeddedInvariantError("stored document data must be an object");
   }
   return RuntimeValue.check(data);
 }
@@ -331,7 +332,7 @@ export function decodeCommit(result: Call.CommitResult): CommitResult {
       const { id, table } = change;
       if (change.op === "delete") return { id, op: "delete", table };
       if (change.row === undefined)
-        throw new Error(`storage row change for ${table}:${id} is missing row`);
+        throw new EmbeddedInvariantError(`storage row change for ${table}:${id} is missing row`);
       return { id, op: "write", row: fieldsOf(change.row, "row"), table };
     }),
     commitSeq: result.commitSeq,
@@ -351,7 +352,7 @@ export function decodeMapping(mapping: Call.IdMapping): IdMapping {
   if (state === "mapped" && convexId !== undefined) return { ...rest, mapping: "mapped", convexId };
   if (state === "deleted")
     return { ...rest, mapping: "deleted", ...(convexId === undefined ? {} : { convexId }) };
-  throw new Error(`storage id mapping ${state} carries no convex id`);
+  throw new EmbeddedInvariantError(`storage id mapping ${state} carries no convex id`);
 }
 
 export function decodeMaterialization(values: Call.Materialization[]): MergeRevisionSnapshot[] {
@@ -482,7 +483,8 @@ function settlement(value: Call.Settlement): RemoteMutationSettlement {
   if (value.code === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
     return { ...caused, outcome: "rejected", code: value.code, refusal };
   const code = REJECTED.find((known) => known === value.code);
-  if (code === undefined) throw new Error(`storage settlement has an unknown code ${value.code}`);
+  if (code === undefined)
+    throw new EmbeddedInvariantError(`storage settlement has an unknown code ${value.code}`);
   return { ...caused, outcome: "rejected", code };
 }
 
@@ -518,7 +520,7 @@ export function encodeOriginPage(page: Call.OriginPage): string {
 export function decodeOriginCursor(text: string): Call.OriginCursor {
   const { identityKey, kind, recordKey } = record(JSON.parse(text)) ?? {};
   if (typeof identityKey !== "string" || typeof kind !== "number" || typeof recordKey !== "string")
-    throw new Error("storage origin cursor is invalid");
+    throw new EmbeddedInvariantError("storage origin cursor is invalid");
   return { identityKey, kind, recordKey: unbase64(recordKey) };
 }
 
@@ -545,7 +547,7 @@ export function decodeDocAnswers(answers: readonly Call.DocReadAnswer[]): DocAns
       case "version":
         return { kind: "version", version: answer.version };
       case "error":
-        return { kind: "error", error: storageError(new Error(answer.error)) };
+        return { kind: "error", error: storageError(answer.error) };
     }
   });
 }

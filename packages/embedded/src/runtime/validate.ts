@@ -1,12 +1,12 @@
 import type { ValidatorJSON } from "convex/values";
-import { errorMessage } from "../lib/error";
+import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { commitTsPlaceholder, Value } from "./value";
 import { owner } from "./doc";
 
 /** Refuses `value` unless it matches the declared validator; `path` names it in the refusal. */
 export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
   const message = check(value, validator, path);
-  if (message !== undefined) throw new Error(message);
+  if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
 function check(value: unknown, validator: ValidatorJSON, path: string): string | undefined {

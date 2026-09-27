@@ -1,5 +1,6 @@
 import type { Infer } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import { Blobs } from "./blob";
@@ -28,7 +29,11 @@ export class Pull {
   }
 
   async read(runtime: Runtime, rows: readonly Row[]) {
-    if (rows.length > MAX_ROWS) throw new Error("Embedded pull exceeds its bounded row window.");
+    if (rows.length > MAX_ROWS)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded pull exceeds its bounded row window.",
+      );
     currentRuntime(runtime);
     const key = (row: { table: string; rowId: string }) => `${row.table} ${row.rowId}`;
     const current = new Map(rows.map((row) => [key(row), row]));
@@ -80,7 +85,7 @@ export class Pull {
     if (cursor.startsWith("chunks:")) {
       const ordinal = Number(cursor.slice("chunks:".length));
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
-        throw new Error("merge checkpoint chunk cursor is invalid.");
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
       const blob = await this.ctx.db.get("blobs", checkpoint.blobId);
       if (blob === null) return { kind: "stale" as const };
       const page = await new Blobs(this.ctx).slice(
@@ -120,7 +125,8 @@ export class Pull {
   #cursor(cursor: string | null): bigint | undefined {
     if (cursor === null) return undefined;
     const parsed = Effects.decode(cursor);
-    if (parsed === undefined) throw new Error("merge cursor is not a commit timestamp.");
+    if (parsed === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
     return parsed;
   }
 
@@ -131,10 +137,14 @@ export class Pull {
    */
   async #merge(rows: readonly Row[]): Promise<Manifest[]> {
     if (rows.some((row) => row.mergeKinds.length !== row.mergeFields.length)) {
-      throw new Error("Embedded pull rows must name one kind per merge field.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded pull rows must name one kind per merge field.",
+      );
     }
     if (rows.some((row) => row.mergeFields.length > MAX_MERGE_FIELDS_PER_ROW)) {
-      throw new Error(
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
         `Embedded pull accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
       );
     }

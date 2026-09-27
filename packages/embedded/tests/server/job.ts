@@ -108,10 +108,10 @@ describe("field.author from application server code", () => {
     });
     await expect(
       fn.invoke(tally, jobCtx(host), { id: "counters:404", field: "value" }),
-    ).rejects.toThrow(/document not found/);
-    await expect(fn.invoke(tally, jobCtx(host), { id: row._id, field: "owner" })).rejects.toThrow(
-      /not a text, count, or set merge field/,
-    );
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
+    await expect(
+      fn.invoke(tally, jobCtx(host), { id: row._id, field: "owner" }),
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 });
 

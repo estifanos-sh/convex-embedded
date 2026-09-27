@@ -1,4 +1,5 @@
 import { sha256Digest } from "../lib/sha";
+import { hostedError } from "../lib/error";
 import { record } from "../lib/record";
 
 const TAG = {
@@ -99,7 +100,8 @@ export class IndexKey {
       this.#bytes.push(TAG.end);
     } else {
       const fields = record(value);
-      if (fields === undefined) throw new Error("An index key holds only Convex values.");
+      if (fields === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An index key holds only Convex values.");
       this.#bytes.push(TAG.object);
       for (const key of Object.keys(fields).sort()) {
         this.#bytes.push(TAG.string);

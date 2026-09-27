@@ -1296,7 +1296,7 @@ describe("server surface", () => {
     const items = Array.from({ length: 1_025 }, () => doc);
     await expect(
       skeletonOf({ items }, [{ table: "documents", rowId: "documents:1", fields: doc }]),
-    ).rejects.toThrow("returned more than 1024 documents");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 
   test("keeps a hosted id in a transformed position without translation", async () => {
@@ -2696,9 +2696,9 @@ describe("server surface", () => {
       },
       runQuery: async () => [],
     };
-    await expect(handle(rejected)({ ...base, runMutation: async () => null }, {})).rejects.toThrow(
-      /cannot call nested app mutations/,
-    );
+    await expect(
+      handle(rejected)({ ...base, runMutation: async () => null }, {}),
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_UNSUPPORTED" } });
 
     let forwarded: Record<string, unknown> | undefined;
     const result = await handle(revision)(

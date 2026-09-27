@@ -25,7 +25,7 @@ describe("Convex schema storage conversion", () => {
       defineEmbeddedSchema({
         articles: localTable({ body: v.string() }).searchIndex("by_body", { searchField: "body" }),
       }),
-    ).toThrow("embedded storage does not support search indexes on articles");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
   });
 
   test("rejects user indexes with reserved system names", () => {
@@ -33,7 +33,9 @@ describe("Convex schema storage conversion", () => {
       users: defineTable({ email: v.string() }).index("by_id", ["email"]),
     });
 
-    expect(() => embedded(schema).store).toThrow("index name users.by_id is reserved");
+    expect(() => embedded(schema).store).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
   });
 
   test("rejects indexes whose generated storage identifier is too long", () => {

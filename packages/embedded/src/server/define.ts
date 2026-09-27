@@ -4,6 +4,7 @@ import {
   type RegisteredMutation,
   type TableNamesInDataModel,
 } from "convex/server";
+import { hostedError } from "../lib/error";
 import { ConvexError, v, type Infer } from "convex/values";
 
 import type { ComponentApi } from "../component/_generated/component";
@@ -148,7 +149,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
         returns: revisionValidator,
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
-          if (!document) throw new Error(`${table} row not found.`);
+          if (!document) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
           const { _id, _creationTime, ...value } = document;
           return await ctx.runMutation(rev.create, {
             table,
@@ -179,13 +180,18 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
         args: { id: v.id(table), revId: v.string() },
         returns: revisionValidator,
         handler: async (ctx, args) => {
-          if (!(await ctx.db.get(args.id))) throw new Error(`${table} row not found.`);
+          if (!(await ctx.db.get(args.id)))
+            throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
           const revision = await ctx.runMutation(rev.restore, {
             table,
             rowId: args.id,
             revId: args.revId,
           });
-          if (revision.deleted) throw new Error("A deleted revision is not restorable here.");
+          if (revision.deleted)
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              "A deleted revision is not restorable here.",
+            );
           await ctx.db.replace(args.id, revision.value);
           // A remote mutation's writes reach no fan of their own; the restore moved the row and
           // its fields, so the pages that hold it are dirtied here.

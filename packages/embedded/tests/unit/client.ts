@@ -269,7 +269,9 @@ describe("browser storage ownership", () => {
   test("fails the open when Web Locks are unavailable", async () => {
     const { workers } = pageRunner(answered, { locks: forged(null) });
     const runtime = new WorkerRunner({ bundle }, undefined, {}, () => new FakeWorker(answered));
-    await expect(runtime.open(undefined)).rejects.toThrow("requires Web Locks support");
+    await expect(runtime.open(undefined)).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
     expect(workers).toHaveLength(1);
   });
 
@@ -285,7 +287,7 @@ describe("browser storage ownership", () => {
     );
     const opening = runtime.open(undefined);
     runtime.terminate();
-    await expect(opening).rejects.toThrow("terminated during page teardown");
+    await expect(opening).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 });
 
@@ -315,7 +317,9 @@ describe("browser runtime startup", () => {
     const client = new BrowserClient({}, bundle, undefined);
     try {
       expect(touches).toEqual([]);
-      await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
+      await expect(client.open(stale)).rejects.toThrow(
+        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+      );
       expect(touches).toEqual([]);
     } finally {
       await client.close();
@@ -346,7 +350,9 @@ describe("browser runtime startup", () => {
     // The client starts its worker when constructed; a refused setup starts no generation on it.
     expect(workers).toBe(1);
     try {
-      await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
+      await expect(client.open(stale)).rejects.toThrow(
+        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+      );
       expect(workers).toBe(1);
     } finally {
       await client.close();

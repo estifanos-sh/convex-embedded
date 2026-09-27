@@ -1200,16 +1200,16 @@ export { pref as "compact pref" };
   test("rejects device-only roots that overlap the Convex directory or each other", async () => {
     await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await expect(createFixtureBundle(root, path.join(convexDir, "local"))).rejects.toThrow(
-        "must live outside the Convex directory",
+        expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
       );
       await expect(createFixtureBundle(root, root)).rejects.toThrow(
-        "must live outside the Convex directory",
+        expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
       );
       await expect(
         createFixtureBundle(root, [localDir, path.join(localDir, "sync")]),
-      ).rejects.toThrow("must not overlap");
+      ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
       await expect(createFixtureBundle(root, [localDir, localDir])).rejects.toThrow(
-        "must not overlap",
+        expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
       );
     });
   });

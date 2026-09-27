@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import { api, internal } from "./_generated/api";
 import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
@@ -19,7 +20,8 @@ export const read = query({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
   returns: v.array(v.union(pageDocument, v.null())),
   handler: async (ctx, { pageIds, ...scope }) => {
-    if (pageIds.length > MAX_PAGES) throw new Error("An embedded page read names too many pages.");
+    if (pageIds.length > MAX_PAGES)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
     return await new Pages(ctx).read(scope, pageIds);
   },
 });

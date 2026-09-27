@@ -8,6 +8,7 @@ import {
   MAX_SOURCE_BYTES,
   MAX_SOURCE_EFFECTS,
 } from "./bounds";
+import { hostedError } from "../lib/error";
 
 /** The current value of collaborative fields, read on the deployment for a hosted handler. */
 export class Materialize {
@@ -30,20 +31,27 @@ export class Materialize {
       requests.set(key, request);
     }
     if (requests.size > MAX_MATERIALIZE_ROWS)
-      throw new Error("merge materialization exceeds its row bound.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge materialization exceeds its row bound.",
+      );
     const requestedFields = [...requests.values()].reduce(
       (total, { fields }) => total + fields.size,
       0,
     );
     if (requestedFields > MAX_MATERIALIZE_FIELDS)
-      throw new Error("merge materialization exceeds its field bound; fields count per row.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge materialization exceeds its field bound; fields count per row.",
+      );
     // Every field is read at once and the row budget settled afterwards: a list result re-executes
     // on any listed row's change, and reading fields one after another would charge a round trip
     // per field to every re-execution. Each read is still bounded by the one-field caps.
     const materialized = await Promise.all(
       [...requests.values()].map(async (request) => {
         const held = await this.#fields.list(request.table, request.rowId);
-        if (held === undefined) throw new Error("merge materialization row has too many fields.");
+        if (held === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "merge materialization row has too many fields.");
         const fields = held.filter((field) => !field.detached && request.fields.has(field.field));
         const folded = await Promise.all(fields.map((field) => this.#fields.fold(field)));
         return { request, fields, folded };
@@ -59,7 +67,8 @@ export class Materialize {
         effects -= entry.tail;
         bytes -= entry.bytes;
         if (effects < 0 || bytes < 0) {
-          throw new Error(
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
             "merge materialization exhausted its row budget across the requested fields; materialize fewer fields per read.",
           );
         }

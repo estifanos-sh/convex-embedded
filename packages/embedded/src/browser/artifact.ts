@@ -52,7 +52,8 @@ export class WasmArtifact {
 
   static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {
     if (record(globalThis)?.crossOriginIsolated !== true) {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient browser storage requires cross-origin isolation. Serve the app with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.",
       );
     }

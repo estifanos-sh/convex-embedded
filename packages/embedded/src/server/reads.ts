@@ -1,4 +1,5 @@
 import type { Infer } from "convex/values";
+import { hostedError } from "../lib/error";
 
 import type { readValidator } from "../component/pages";
 
@@ -32,7 +33,8 @@ export class Reads {
   /** A range read of `index` bounded by `range`, or the part of it a paginated read covered. */
   range(table: string, index: string, range: Range, paged?: Paged): void {
     const declared = this.indexes.get(table)?.get(index);
-    if (declared === undefined) throw new Error(`Unknown index ${table}.${index}.`);
+    if (declared === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
     const fields = IndexKey.fields(declared);
     const length = range.equal.length;
     const shape = { table, index, fields, length };

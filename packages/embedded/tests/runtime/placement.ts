@@ -46,6 +46,18 @@ const schema: StoreSchema = {
   ],
 };
 
+test("a write naming a document that does not exist is refused as an invalid argument", async () => {
+  const writer = new Writer(fakeStore(), tables(schema), new Ids(), new Staged());
+  const missing = branded("documents", "documents|00000000000040008000000000000002");
+
+  await expect(writer.patch("documents", missing, { title: "x" })).rejects.toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
+  await expect(writer.delete("documents", missing)).rejects.toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
+});
+
 test("device writer merges and stages local fields without touching the wire row", async () => {
   const store = fakeStore();
   const staged = new Staged();
@@ -131,7 +143,7 @@ test("replicated writer rejects device fields before staging a base row", async 
     Promise.resolve().then(() =>
       writer.insert("documents", { expanded: true, title: "must stay local" }),
     ),
-  ).rejects.toThrow(/device-only field documents\.expanded/);
+  ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
   expect(staged.batch().docWrites).toEqual([]);
 });
 

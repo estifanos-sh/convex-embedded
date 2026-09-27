@@ -177,33 +177,35 @@ describe("Expo native bridge", () => {
 
     await expect(runtime.store("app.sqlite3")).resolves.toBeInstanceOf(Store);
     expect(opened).toEqual(["app.sqlite3", "app.sqlite3", "unauthenticated"]);
-    expect(() => ExpoRuntime.open(null)).toThrow("not linked");
+    expect(() => ExpoRuntime.open(null)).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
     expect(() => ExpoRuntime.open(module(`sha256:${"0".repeat(64)}`))).toThrow(
-      "does not match this JavaScript package",
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
     expect(() => ExpoRuntime.open(forged<NativeModule>({ apiVersion: () => 10 }))).toThrow(
-      "missing bridgeContractId",
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
     expect(() =>
       ExpoRuntime.open({ ...module(), bridgeContractId: () => "not-a-contract" }),
-    ).toThrow("invalid bridgeContractId");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(() =>
       ExpoRuntime.open(forged<NativeModule>({ ...module(), wireContractId: undefined })),
-    ).toThrow("missing wireContractId");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(() =>
       ExpoRuntime.open({ ...module(), wireContractId: () => `sha256:${"1".repeat(64)}` }),
-    ).toThrow("does not match this JavaScript package");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(() =>
       ExpoRuntime.open(forged<NativeModule>({ ...module(), storageBindingContractId: undefined })),
-    ).toThrow("missing storageBindingContractId");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(() =>
       ExpoRuntime.open({
         ...module(),
         storageBindingContractId: () => `sha256:${"2".repeat(64)}`,
       }),
-    ).toThrow("native storage does not match this JavaScript package");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
     expect(() => ExpoRuntime.open(forged<NativeModule>({ ...module(), open: undefined }))).toThrow(
-      "missing open",
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
   });
 
@@ -252,6 +254,35 @@ describe("Expo native bridge", () => {
     await expect(target.crypto.subtle.digest("SHA-256", new Uint8Array())).resolves.toHaveProperty(
       "byteLength",
       32,
+    );
+  });
+
+  test("the Expo bridge answers misuse with typed codes", async () => {
+    const target: { crypto?: Crypto } = {};
+    ExpoCrypto.open(target, {
+      digest: async () => new ArrayBuffer(32),
+      getRandomValues: <T extends Uint8Array>(value: T): T => value,
+      randomUUID: () => "00000000-0000-4000-8000-000000000000",
+    });
+    await expect(target.crypto?.subtle.digest("SHA-1", new Uint8Array())).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
+
+    const { native } = bridge({});
+    const binding = new ExpoBinding(native, new Host());
+    const options = {
+      moduleGraphHash: "module",
+      contractId: "sha256:test-contract",
+      schemaHash: "schema",
+      url: "https://example.convex.cloud",
+    };
+    await binding.remote().start(options);
+    await expect(binding.remote().start(options)).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVARIANT" }),
+    );
+    await binding.close();
+    expect(() => binding.clock().read()).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_CLOSED" }),
     );
   });
 

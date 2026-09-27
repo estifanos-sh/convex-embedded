@@ -1,6 +1,7 @@
 import type { Observation, PointObservation, RangeObservation } from "./binding";
 import { type ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
 declare const planBrand: unique symbol;
 declare const setRootBrand: unique symbol;
@@ -351,7 +352,7 @@ const concrete = (value: unknown): PlanToken | undefined =>
 
 const copiedToken = (value: unknown): PlanToken => {
   const token = concrete(value);
-  if (token === undefined) throw new Error("Invalid planned identity");
+  if (token === undefined) throw new EmbeddedInvalidArgumentError("Invalid planned identity");
   return Object.freeze({ bytes: token.bytes.slice(0), key: token.key });
 };
 
@@ -372,7 +373,7 @@ const external = (input: unknown): Wire => {
 const basis = (input: unknown): { basis?: string } => {
   if (input === undefined) return {};
   if (typeof input !== "string" || input.length === 0)
-    throw new Error("A basis is a read's sealed basis");
+    throw new EmbeddedInvalidArgumentError("A basis is a read's sealed basis");
   return { basis: input };
 };
 
@@ -410,7 +411,9 @@ const boundary = (value: unknown): "fixed" | "expand" =>
   value === "fixed" || value === "expand"
     ? value
     : (() => {
-        throw new Error("Text marks require a key and explicit boundary affinity");
+        throw new EmbeddedInvalidArgumentError(
+          "Text marks require a key and explicit boundary affinity",
+        );
       })();
 
 /**
@@ -434,7 +437,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       new PlanSymbol(this, `container:${kind}`, this.#push({ type: "containerCreate", kind }));
     const text = (args: Args<PlanGroup["text"]["insert"]>) => {
       if (typeof args.text !== "string" || args.text.length === 0)
-        throw new Error("Text insertion is empty");
+        throw new EmbeddedInvalidArgumentError("Text insertion is empty");
       const slot = this.#push({
         type: "textInsert",
         target: this.#target(args.target, "container:text"),
@@ -451,7 +454,9 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       require: (observation: Observation<unknown>, holds: "operation" | "members") => {
         const ranged = observation.kind === "sequenceRange" || observation.kind === "textRange";
         if (holds !== (ranged ? "members" : "operation"))
-          throw new Error("A range requirement holds by members; any other holds by operation");
+          throw new EmbeddedInvalidArgumentError(
+            "A range requirement holds by members; any other holds by operation",
+          );
         this.#push(this.#requirement(observation));
       },
       cell: Object.assign(() => create("cell"), {
@@ -465,7 +470,8 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       }),
       count: Object.assign(() => create("count"), {
         add: (args: Args<PlanGroup["count"]["add"]>) => {
-          if (typeof args.delta !== "bigint") throw new Error("Count delta must be a bigint");
+          if (typeof args.delta !== "bigint")
+            throw new EmbeddedInvalidArgumentError("Count delta must be a bigint");
           return this.#operation({
             type: "countAdd",
             target: this.#target(args.target, "container:count"),
@@ -602,11 +608,12 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     const resolved = (expected: unknown, actual: unknown): unknown => {
       if (expected instanceof PlanSymbol || concrete(expected)) return copiedToken(actual);
       if (Array.isArray(expected)) {
-        if (!Array.isArray(actual)) throw new Error("Invalid planned result array");
+        if (!Array.isArray(actual))
+          throw new EmbeddedInvariantError("Invalid planned result array");
         return Object.freeze(expected.map((item, index) => resolved(item, actual[index])));
       }
       if (!plainRecord(expected)) return expected;
-      if (!plainRecord(actual)) throw new Error("Invalid planned result object");
+      if (!plainRecord(actual)) throw new EmbeddedInvariantError("Invalid planned result object");
       return Object.freeze(
         Object.fromEntries(
           Object.keys(expected).map((key) => [key, resolved(expected[key], actual[key])]),
@@ -641,9 +648,9 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   /** This plan's symbol of one of the expected kinds, or `undefined` for a token. */
   #symbol(value: unknown, ...kinds: readonly string[]): PlanSymbol<string> | undefined {
     if (!(value instanceof PlanSymbol)) return undefined;
-    if (value.plan !== this) throw new Error("Plan value is not a symbol");
+    if (value.plan !== this) throw new EmbeddedInvalidArgumentError("Plan value is not a symbol");
     if (kinds.length > 0 && !kinds.includes(value.kind))
-      throw new Error("Plan symbol has the wrong kind");
+      throw new EmbeddedInvalidArgumentError("Plan symbol has the wrong kind");
     return value;
   }
 
@@ -711,7 +718,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
           })),
         };
       default:
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           "A requirement observes a cell, a map key, a set member, a tree node, a sequence element, or a range",
         );
     }
@@ -726,14 +733,15 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   #ref(input: unknown, ...kinds: readonly string[]): Wire {
     const symbol = this.#symbol(input, ...kinds);
     if (symbol === undefined) return external(input);
-    if (symbol.slot === ROOT) throw new Error("The root is not a plan reference");
+    if (symbol.slot === ROOT)
+      throw new EmbeddedInvalidArgumentError("The root is not a plan reference");
     return { type: "slot", slot: symbol.slot, output: output(symbol.kind) };
   }
 
   #scalar(input: PlanScalar): Wire {
     const offset = input?.scalarOffset;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 32767)
-      throw new Error("Invalid planned scalar selector");
+      throw new EmbeddedInvalidArgumentError("Invalid planned scalar selector");
     const symbol = this.#symbol(input.operationId, "text-write");
     return symbol === undefined
       ? {
@@ -745,11 +753,11 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
 
   #scalars(values: readonly PlanScalarRun[]): Wire[] {
     if (!Array.isArray(values) || values.length === 0 || values.length > 4096)
-      throw new Error("Invalid planned scalar selection");
+      throw new EmbeddedInvalidArgumentError("Invalid planned scalar selection");
     return values.map((value) => {
       const { count } = value;
       if (!Number.isSafeInteger(count) || count < 1 || value.scalarOffset + count > 32768)
-        throw new Error("Invalid planned scalar run");
+        throw new EmbeddedInvalidArgumentError("Invalid planned scalar run");
       return { ref: this.#scalar(value), count };
     });
   }
@@ -760,18 +768,20 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   ): Wire {
     if (input?.type === "start" || input?.type === "end") return { type: input.type };
     if ((input?.type !== "before" && input?.type !== "after") || input.anchor === undefined)
-      throw new Error("Invalid relative position");
+      throw new EmbeddedInvalidArgumentError("Invalid relative position");
     return { type: input.type, ref: ref(input.anchor) };
   }
 
   #key(key: unknown): string {
-    if (typeof key !== "string") throw new Error("Map key must be a string");
+    if (typeof key !== "string") throw new EmbeddedInvalidArgumentError("Map key must be a string");
     return key;
   }
 
   #affinity(value: Affinity): Affinity {
     if (typeof value !== "object" || value === null)
-      throw new Error("Text marks require a key and explicit boundary affinity");
+      throw new EmbeddedInvalidArgumentError(
+        "Text marks require a key and explicit boundary affinity",
+      );
     return { start: boundary(value.start), end: boundary(value.end) };
   }
 
@@ -781,7 +791,8 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     if (tagged !== undefined) return tagged;
     const symbol = this.#symbol(input);
     if (symbol !== undefined) {
-      if (!symbol.kind.startsWith("container:")) throw new Error("Plan value is not a container");
+      if (!symbol.kind.startsWith("container:"))
+        throw new EmbeddedInvalidArgumentError("Plan value is not a container");
       return {
         type: "container",
         kind: symbol.kind.slice("container:".length),
@@ -791,7 +802,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     if (concrete(input)) return external(input);
     if (Array.isArray(input))
       return { type: "array", items: input.map((item) => this.#value(item)) };
-    if (!plainRecord(input)) throw new Error("Invalid planned value");
+    if (!plainRecord(input)) throw new EmbeddedInvalidArgumentError("Invalid planned value");
     if ("id" in input && "kind" in input && concrete(input.id) !== undefined)
       return { type: "container", kind: input.kind, ref: external(input.id) };
     return {
@@ -807,7 +818,8 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     if (tagged !== undefined) return tagged;
     if (Array.isArray(input))
       return { type: "array", items: input.map((item) => this.#projection(item)) };
-    if (!plainRecord(input)) throw new Error("Group result must be a plain projected value");
+    if (!plainRecord(input))
+      throw new EmbeddedInvalidArgumentError("Group result must be a plain projected value");
     return {
       type: "object",
       entries: Object.entries(input).map(([key, value]) => ({

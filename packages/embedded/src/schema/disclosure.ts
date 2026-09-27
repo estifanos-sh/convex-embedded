@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 
 export type DisclosureMap = Readonly<Record<string, readonly string[]>>;
@@ -11,12 +12,14 @@ export function checkedDisclosure(
   for (const table of Object.keys(disclosure).sort()) {
     const declared = fields.get(table);
     if (declared === undefined) {
-      throw new Error(`Unknown replicated table in merge disclosure: ${table}.`);
+      throw new EmbeddedDefinitionError(`Unknown replicated table in merge disclosure: ${table}.`);
     }
     const selected = new Set<string>();
     for (const field of disclosure[table] ?? []) {
       if (!declared.has(field)) {
-        throw new Error(`Unknown merge field in merge disclosure: ${table}.${field}.`);
+        throw new EmbeddedDefinitionError(
+          `Unknown merge field in merge disclosure: ${table}.${field}.`,
+        );
       }
       selected.add(field);
     }
@@ -140,7 +143,9 @@ function assertAllowed(
   selectedFields: ReadonlySet<string>,
 ): void {
   if (hidden(path, mergeFields, selectedFields)) {
-    throw new Error(`merge field ${table}.${path} was not disclosed to this query.`);
+    throw new EmbeddedInvalidArgumentError(
+      `merge field ${table}.${path} was not disclosed to this query.`,
+    );
   }
 }
 

@@ -1,6 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { storageError } from "../lib/error";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { commitTsPlaceholder } from "../runtime/value";
 import { Tag } from "./tag";
 
@@ -31,7 +31,7 @@ export class Reader {
   }
 
   refuse(expected: string): never {
-    throw new Error(`binding message: expected ${expected} at byte ${this.at}`);
+    throw new EmbeddedInvariantError(`binding message: expected ${expected} at byte ${this.at}`);
   }
 
   finish(): void {

@@ -1005,7 +1005,7 @@ describe("runtime", () => {
   test("top-level queries and scheduled arguments reject the pending timestamp", async () => {
     const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     await expect(r.query("messages:echo", { value: commitTsPlaceholder })).rejects.toThrow(
-      "db.vars.commitTs",
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
     );
     const nativeStore = await openNativeStore(
       nativeModule().Store,
@@ -1014,7 +1014,7 @@ describe("runtime", () => {
     await nativeStore.setup(runtimeSchema);
     const nativeRunner = new LocalRunner({ messages }, nativeStore, runtimeSchema);
     await expect(nativeRunner.mutation("messages:scheduleCommitTs", {})).rejects.toThrow(
-      "db.vars.commitTs",
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
     );
     await nativeStore.close();
   });
@@ -2011,7 +2011,7 @@ describe("runtime", () => {
         { id, title: "replaced" },
         { mutationIsFresh: true, mutationId: "mutation:rewrite" },
       ),
-    ).rejects.toThrow(/replace cannot write embedded merge fields/);
+    ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "history!", title: "patched" });
     expect(await store.merge.manifest.read(at)).toEqual(manifest);
 
@@ -2989,7 +2989,7 @@ describe("runtime", () => {
   test("index range callbacks must return the chained builder", async () => {
     const r = await runner("rt_index_range_lifecycle.db");
     await expect(r.query("messages:rejectsUnreturnedIndexRangeBuilder", {})).rejects.toThrow(
-      "IndexRangeBuilder has already been used",
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
     );
   });
 
@@ -3024,11 +3024,11 @@ describe("runtime", () => {
     const r = await runner("rt_nested_mutation.db");
     await expect(
       r.mutation("messages:parentCallsChildThenFails", { channel: "nested" }),
-    ).rejects.toThrow("cannot call nested app mutations");
+    ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_UNSUPPORTED" }));
     expect(await r.query("messages:list", { channel: "nested" })).toEqual([]);
     await expect(
       r.mutation("messages:parentCallsChildThenReads", { channel: "nested" }),
-    ).rejects.toThrow("cannot call nested app mutations");
+    ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_UNSUPPORTED" }));
     expect(await r.query("messages:list", { channel: "nested" })).toEqual([]);
   });
 

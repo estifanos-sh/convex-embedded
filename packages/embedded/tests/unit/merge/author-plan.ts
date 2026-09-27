@@ -42,7 +42,7 @@ test("symbols cannot cross plan callbacks and Unicode text uses scalar offsets",
 
   expect(() =>
     second.group.map.assign({ target: second.group.root, key: "body", value: text }),
-  ).toThrow("Plan value is not a symbol");
+  ).toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
   const unicode = new Plan<"text">("text");
   expect(
     unicode.group.text.insert({ target: unicode.group.root, at: { type: "start" }, text: "A🧪" })

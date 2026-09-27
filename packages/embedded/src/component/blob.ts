@@ -3,6 +3,7 @@ import { bytesHash } from "../lib/hash";
 import { Sha256 } from "../lib/sha";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
+import { hostedError } from "../lib/error";
 
 type Chunk = Doc<"chunks">;
 
@@ -15,7 +16,10 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     const blob = await this.ctx.db.get("blobs", blobId);
     if (blob === null) return [];
     if (blob.chunks > bound) return undefined;
-    return await this.slice(blob, 0, blob.chunks);
+    const chunks = await this.slice(blob, 0, blob.chunks);
+    if (chunks.length !== blob.chunks)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
+    return chunks;
   }
 
   /**
@@ -53,10 +57,11 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     const to = Math.ceil((offset + length) / WIRE_BLOB_CHUNK_BYTES);
     const blob = await this.ctx.db.get("blobs", blobId);
     const chunks = blob === null ? [] : await this.slice(blob, from, to);
-    if (chunks.length !== to - from) throw new Error("merge checkpoint blob is incomplete.");
+    if (chunks.length !== to - from)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
     for (const chunk of chunks) {
       if ((await bytesHash(chunk.bytes)) !== chunk.hash) {
-        throw new Error("merge checkpoint blob does not match its digest.");
+        throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob does not match its digest.");
       }
     }
     const joined = new Uint8Array(
@@ -69,7 +74,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   /** The chunks joined into one buffer; refused when an ordinal is missing. */
   static join(this: void, chunks: readonly { ordinal: number; bytes: ArrayBuffer }[]): ArrayBuffer {
     if (chunks.some((chunk, index) => chunk.ordinal !== index))
-      throw new Error("merge checkpoint blob is incomplete.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
     const joined = new Uint8Array(
       chunks.reduce((bytes, chunk) => bytes + chunk.bytes.byteLength, 0),
     );
@@ -99,11 +104,11 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   /** A blob's bytes, verified against its stored digest. */
   async read(blobId: Id<"blobs">): Promise<ArrayBuffer> {
     const blob = await this.ctx.db.get("blobs", blobId);
-    if (!blob) throw new Error("Revision checkpoint blob is unavailable.");
+    if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision checkpoint blob is unavailable.");
     const chunks = (await this.chunks(blobId, blob.chunks)) ?? [];
     const bytes = Blobs.join(chunks);
     if (chunks.length !== blob.chunks || (await bytesHash(bytes)) !== blob.hash) {
-      throw new Error("Revision checkpoint blob is corrupt.");
+      throw hostedError("EMBEDDED_INVARIANT", "Revision checkpoint blob is corrupt.");
     }
     return bytes;
   }
@@ -227,7 +232,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     }
     let home = base === null || from === 0 ? null : await this.ctx.db.get("blobs", base.blobId);
     if (from > 0 && (home === null || home.chunks < from)) {
-      throw new Error("merge checkpoint blob is incomplete.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
     }
     while (home?.base !== undefined && (home.shared ?? 0) >= from) {
       home = await this.ctx.db.get("blobs", home.base);

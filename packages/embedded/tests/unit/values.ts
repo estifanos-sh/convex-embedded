@@ -134,11 +134,17 @@ describe("embedded values", () => {
   });
 
   test("paged document fields cannot be optional", () => {
-    expect(() => v.optional(capability())).toThrow("paged document fields cannot be optional");
+    expect(() => v.optional(capability())).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
   });
 
   test("annotations cannot be combined", () => {
-    expect(() => e.local(e.text())).toThrow("cannot be combined");
-    expect(() => e.remote(e.set(v.string()))).toThrow("cannot be combined");
+    expect(() => e.local(e.text())).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
+    expect(() => e.remote(e.set(v.string()))).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
   });
 });

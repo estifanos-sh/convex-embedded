@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
@@ -108,13 +109,15 @@ export class Project {
     this.localDirs = local.map((dir) => under(this.root, dir));
     for (const [index, localDir] of this.localDirs.entries()) {
       if (inside(localDir, this.convexDir) || inside(this.convexDir, localDir)) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `local function directory ${localDir} must live outside the Convex directory ${this.convexDir}`,
         );
       }
       for (const other of this.localDirs.slice(index + 1)) {
         if (inside(localDir, other) || inside(other, localDir)) {
-          throw new Error(`local function directories ${localDir} and ${other} must not overlap`);
+          throw new EmbeddedDefinitionError(
+            `local function directories ${localDir} and ${other} must not overlap`,
+          );
         }
       }
     }

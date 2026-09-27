@@ -1,4 +1,4 @@
-import { EmbeddedUnsupportedError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import type {
@@ -73,7 +73,7 @@ type Patch<D> = { [P in keyof D]?: undefined extends D[P] ? D[P] | undefined : D
 
 function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
   const def = schema.get(table);
-  if (!def) throw new Error(`unknown table: ${table}`);
+  if (!def) throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
   if (view === "replicated" && def.placement !== "replicated") {
     throw new EmbeddedUnsupportedError(
       `Replicated functions cannot access device table ${def.name}.`,
@@ -100,14 +100,14 @@ function assertNoExplicitMergeWrite(
   const fields = def.mergeFields ?? [];
   if (!fields.length) return;
   if (operation === "replace") {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       `replace cannot write embedded merge fields on ${def.name}; use ctx.db.count/set/text intent APIs`,
     );
   }
   const patched = new Set(Object.keys(value));
   const blocked = fields.find((field) => patched.has(root(field.field)));
   if (blocked) {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       `patch cannot write embedded ${blocked.kind} field ${def.name}.${blocked.field}; use ctx.db.${blocked.kind} intent APIs`,
     );
   }
@@ -258,7 +258,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       }
       localId = found;
     } else if (minted !== table) {
-      throw new Error(`get: id does not belong to table ${table}`);
+      throw new EmbeddedInvalidArgumentError(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
     const field = typeof witness === "object" ? witness.field : undefined;
@@ -446,7 +446,7 @@ export class Writer<DM extends GenericDataModel>
       if (merge.kind !== "doc" || merge.paged !== true) continue;
       const expected = docField(def.name, id, merge.field);
       if (hasFieldPath(fields, merge.field)) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           `insert: ${def.name}.${merge.field} docField capability is produced by the row address`,
         );
       }
@@ -480,9 +480,10 @@ export class Writer<DM extends GenericDataModel>
     maybePartial?: Patch<Doc<DM, T>>,
   ): Promise<void> {
     const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
-    if (owner(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
+    if (owner(id) !== table)
+      throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false);
-    if (!current) throw new Error(`Update on nonexistent document ID ${id}`);
+    if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
@@ -523,9 +524,11 @@ export class Writer<DM extends GenericDataModel>
     maybeValue?: WithoutSystemFields<Doc<DM, T>>,
   ): Promise<void> {
     const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
-    if (owner(id) !== table) throw new Error(`replace: id does not belong to table ${table}`);
+    if (owner(id) !== table)
+      throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false);
-    if (!current) throw new Error(`Replace on nonexistent document ID ${id}`);
+    if (!current)
+      throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
@@ -553,9 +556,10 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot delete replicated table ${table}.`,
       );
     }
-    if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
+    if (owner(id) !== table)
+      throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false);
-    if (!current) throw new Error(`Delete on nonexistent document ID ${id}`);
+    if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =
@@ -588,7 +592,7 @@ export class Writer<DM extends GenericDataModel>
     if (def.placement === "replicated") {
       const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(visible, field));
       if (forbidden !== undefined) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
         );
       }
@@ -637,7 +641,8 @@ export class Writer<DM extends GenericDataModel>
     if (this.view === "device") {
       throw new EmbeddedUnsupportedError("Local functions cannot write replicated merge fields.");
     }
-    if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    if (owner(id) !== table)
+      throw new EmbeddedInvalidArgumentError(`${operation}: id is not in ${table}`);
     const def = tableDef(this.schema, table, this.view);
     if (kind !== undefined) assertIntentField(table, field, kind, mergeKind(def, field));
     return def;
@@ -673,11 +678,12 @@ export class Writer<DM extends GenericDataModel>
   ): Promise<void> {
     const def = this.mergeTarget("field.merge", table, id, field);
     const kind = mergeKind(def, field);
-    if (kind === undefined) throw new Error(`${table}.${field} is not an embedded merge field`);
+    if (kind === undefined)
+      throw new EmbeddedInvalidArgumentError(`${table}.${field} is not an embedded merge field`);
     // The update is already-authored causal history: it merges wherever the field has moved, so
     // nothing about this mutation's outcome depends on the base the field is read at here.
     const current = await this.read(table, id, "none", false);
-    if (!current) throw new Error(`field.merge: document not found: ${id}`);
+    if (!current) throw new EmbeddedInvalidArgumentError(`field.merge: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
     const update = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     const paged = pagedMerge(def, field);
@@ -700,7 +706,7 @@ export class Writer<DM extends GenericDataModel>
       return;
     }
     const seeded = paged ? current : await this.read(table, id, { field }, false);
-    if (!seeded) throw new Error(`field.merge: document not found: ${id}`);
+    if (!seeded) throw new EmbeddedInvalidArgumentError(`field.merge: document not found: ${id}`);
     const op: MergeOp = {
       table: def.name,
       id,
@@ -850,15 +856,17 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
       meta.paged === true &&
       decodeCapability(initial, "docField") === undefined
     ) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} paged document must be its docField capability`,
       );
     }
     if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
-      throw new Error(`insert: ${def.name}.${meta.field} initial count must be a finite number`);
+      throw new EmbeddedInvalidArgumentError(
+        `insert: ${def.name}.${meta.field} initial count must be a finite number`,
+      );
     }
     if (meta.kind === "text" && typeof initial === "string" && hasUnpairedSurrogate(initial)) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
       );
     }
@@ -873,7 +881,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
         Array.isArray(initial) ||
         Object.keys(initial).length !== 0)
     ) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.field.merge`,
       );
     }
@@ -959,7 +967,8 @@ function writeArgs<V extends Record<string, unknown>>(
   maybeValue: V | undefined,
 ): { table: string; id: string; value: V } {
   if (typeof idOrValue === "string") {
-    if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+    if (maybeValue === undefined)
+      throw new EmbeddedInvalidArgumentError("A table write needs the document value.");
     return { table: tableOrId, id: idOrValue, value: maybeValue };
   }
   return { table: owner(tableOrId) ?? "", id: tableOrId, value: idOrValue };
@@ -975,5 +984,7 @@ export async function mapped(
 }
 
 function invalidId(id: string): Error {
-  return new Error(`Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`);
+  return new EmbeddedInvalidArgumentError(
+    `Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`,
+  );
 }

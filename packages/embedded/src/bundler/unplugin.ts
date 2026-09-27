@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
 import type { EmbeddedSchema } from "../schema/define";
@@ -27,7 +28,7 @@ export type ConvexEmbeddedUnplugin = Pick<
 
 const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   if (options?.schema === undefined) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       "convexEmbedded requires the schema option so its generated contract is current",
     );
   }

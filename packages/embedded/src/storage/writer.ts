@@ -1,5 +1,6 @@
 import { CommitTsPlaceholder } from "convex/values";
 
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { Tag } from "./tag";
 
 const encoder = new TextEncoder();
@@ -73,7 +74,9 @@ export class Writer {
 
   u32(value: number): void {
     if (!Number.isInteger(value) || value < 0 || value >= TWO_POW_32) {
-      throw new RangeError(`binding message: ${value} is not a 32-bit unsigned integer`);
+      throw new EmbeddedInvariantError(
+        `binding message: ${value} is not a 32-bit unsigned integer`,
+      );
     }
     this.varint(value);
   }
@@ -90,7 +93,7 @@ export class Writer {
   i64(input: number): void {
     const value = Math.trunc(input);
     if (!Number.isSafeInteger(value)) {
-      throw new RangeError(`binding message: ${input} is not a safe integer`);
+      throw new EmbeddedInvariantError(`binding message: ${input} is not a safe integer`);
     }
     const magnitude = value < 0 ? -value - 1 : value;
     const low = (magnitude % 0x40) * 2 + (value < 0 ? 1 : 0);
@@ -173,7 +176,8 @@ export class Writer {
 
   json(value: unknown): void {
     const text = JSON.stringify(value);
-    if (text === undefined) throw new TypeError("binding message: value has no JSON text");
+    if (text === undefined)
+      throw new EmbeddedInvariantError("binding message: value has no JSON text");
     this.str(text);
   }
 
@@ -192,7 +196,9 @@ export class Writer {
         return;
       case "bigint":
         if (value < MIN_INT64 || value > MAX_INT64) {
-          throw new RangeError(`binding message: ${value} is not a 64-bit integer`);
+          throw new EmbeddedInvalidArgumentError(
+            `binding message: ${value} is not a 64-bit integer`,
+          );
         }
         this.byte(Tag.INT64);
         this.bigint(value);
@@ -228,7 +234,9 @@ export class Writer {
           return;
         }
         if (depth >= Tag.MAX_DEPTH) {
-          throw new RangeError("binding message: a value nests past the depth limit");
+          throw new EmbeddedInvalidArgumentError(
+            "binding message: a value nests past the depth limit",
+          );
         }
         if (Array.isArray(value)) {
           this.byte(Tag.ARRAY);
@@ -239,7 +247,9 @@ export class Writer {
         this.object(value, depth);
         return;
       default:
-        throw new TypeError(`binding message: a ${typeof value} is not a Convex value`);
+        throw new EmbeddedInvalidArgumentError(
+          `binding message: a ${typeof value} is not a Convex value`,
+        );
     }
   }
 

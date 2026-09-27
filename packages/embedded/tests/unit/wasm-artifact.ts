@@ -102,6 +102,8 @@ describe("browser WASM artifact validation", () => {
     const fake = program(contracts);
     delete fake.exports.store_call;
     stub(fake);
-    await expect(WasmArtifact.open(source)).rejects.toThrow("did not export store_call");
+    await expect(WasmArtifact.open(source)).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
+    );
   });
 });

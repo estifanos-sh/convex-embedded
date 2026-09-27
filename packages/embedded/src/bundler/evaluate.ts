@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { Worker } from "node:worker_threads";
 
 import type { DisclosureMap } from "../schema/disclosure";
@@ -150,6 +151,9 @@ function workerMain(): void {
           }
         })
         .at(0);
+    // The worker runs this function's source text, so it imports nothing; the host answers the
+    // failure it reports as a typed definition error.
+    // ast-grep-ignore: no-untyped-error
     if (esbuild === undefined) throw new Error("Convex module evaluation needs the convex package");
     transpiler = esbuild;
     return esbuild.transformSync(source, {
@@ -283,7 +287,8 @@ export class Evaluator {
       worker.once("message", (message: WorkerResult[]) => resolve(message));
       worker.once("error", reject);
       worker.once("exit", (code) => {
-        if (code !== 0) reject(new Error(`Convex module evaluation exited with code ${code}`));
+        if (code !== 0)
+          reject(new EmbeddedDefinitionError(`Convex module evaluation exited with code ${code}`));
       });
     });
     return new Evaluator(results);

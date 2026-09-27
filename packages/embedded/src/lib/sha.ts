@@ -1,3 +1,5 @@
+import { EmbeddedInvariantError } from "./error";
+
 export function sha256Text(text: string): string {
   return sha256Bytes(new TextEncoder().encode(text));
 }
@@ -27,7 +29,7 @@ export class Sha256 {
 
   constructor(state?: Uint8Array, length = 0) {
     if (length % 64 !== 0 || (state !== undefined && state.length !== 32)) {
-      throw new Error("sha256 resumes only at a block boundary.");
+      throw new EmbeddedInvariantError("sha256 resumes only at a block boundary.");
     }
     const view = state === undefined ? undefined : new DataView(state.buffer, state.byteOffset, 32);
     this.#words =
@@ -44,7 +46,8 @@ export class Sha256 {
 
   /** Absorb whole blocks; `bytes` must be a multiple of 64 long. */
   absorb(bytes: Uint8Array): this {
-    if (bytes.length % 64 !== 0) throw new Error("sha256 absorbs whole blocks only.");
+    if (bytes.length % 64 !== 0)
+      throw new EmbeddedInvariantError("sha256 absorbs whole blocks only.");
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     for (let offset = 0; offset < bytes.length; offset += 64) this.#block(view, offset);
     this.#length += bytes.length;

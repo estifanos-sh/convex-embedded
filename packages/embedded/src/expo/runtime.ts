@@ -1,5 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { storageError } from "../lib/error";
+import { EmbeddedError, storageError } from "../lib/error";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
@@ -33,7 +33,8 @@ export class ExpoRuntime {
 
   static open(native: NativeModule | null): ExpoRuntime {
     if (!native) {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         [
           "Convex Embedded native storage is not linked into this application.",
           "Expo Go cannot load custom native modules; use an Expo development build or a release build.",
@@ -43,13 +44,15 @@ export class ExpoRuntime {
     }
     for (const [name, expected, part] of CONTRACTS) {
       if (contractId(native, name) !== expected) {
-        throw new Error(
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
           `Convex Embedded native ${part} does not match this JavaScript package. Rebuild the native application.`,
         );
       }
     }
     if (typeof native.open !== "function") {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "Convex Embedded native module is missing open(). Rebuild the native application after installing this package.",
       );
     }
@@ -70,13 +73,15 @@ export class ExpoRuntime {
 function contractId(native: NativeModule, name: (typeof CONTRACTS)[number][0]): string {
   const read = native[name];
   if (typeof read !== "function") {
-    throw new Error(
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
       `Convex Embedded native module is missing ${name}(). Rebuild the native application after installing this package.`,
     );
   }
   const value = read.call(native);
   if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value)) {
-    throw new Error(
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
       `Convex Embedded native module returned an invalid ${name}(). Rebuild the native application after installing this package.`,
     );
   }

@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { v } from "convex/values";
 import type {
   GenericValidator,
@@ -64,14 +65,14 @@ function annotate<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   allowOptional = true,
 ): EmbeddedAnnotatedValidator<T, Meta["placement"], Annotation<Meta>> {
   if (fieldMeta.decode(validator) !== undefined) {
-    throw new Error("embedded field annotations cannot be combined");
+    throw new EmbeddedDefinitionError("embedded field annotations cannot be combined");
   }
   const base: unknown = Reflect.get(validator, "optional");
-  if (typeof base !== "function") throw new Error("validator has no optional");
+  if (typeof base !== "function") throw new EmbeddedDefinitionError("validator has no optional");
   const optional = allowOptional
     ? () => annotate(base.call(validator), meta)
     : () => {
-        throw new Error("paged document fields cannot be optional");
+        throw new EmbeddedDefinitionError("paged document fields cannot be optional");
       };
   Object.defineProperty(validator, "asOptional", { value: optional });
   Object.defineProperty(validator, "optional", { value: optional });

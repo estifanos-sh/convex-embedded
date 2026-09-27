@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { Bundle } from "./bundle";
 import { VirtualId } from "./id";
 
@@ -88,7 +89,9 @@ ${named}
   identity(): string {
     const schemaHash = this.bundle.project.schema.runtimeStoreSchema.hash;
     if (schemaHash === undefined) {
-      throw new Error("Embedded identity requires a generated runtime storage schema hash");
+      throw new EmbeddedDefinitionError(
+        "Embedded identity requires a generated runtime storage schema hash",
+      );
     }
     return `export const embeddedIdentity = ${JSON.stringify({
       artifactHash: this.bundle.artifact.artifactHash,

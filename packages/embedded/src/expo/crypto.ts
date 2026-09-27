@@ -1,3 +1,5 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
+
 interface CryptoProvider {
   digest(algorithm: "SHA-256", data: BufferSource): Promise<ArrayBuffer>;
   getRandomValues<T extends Uint8Array>(typedArray: T): T;
@@ -49,7 +51,9 @@ export class ExpoCrypto {
   private digest(algorithm: AlgorithmIdentifier, data: BufferSource): Promise<ArrayBuffer> {
     const name = typeof algorithm === "string" ? algorithm : algorithm.name;
     if (name.toUpperCase().replaceAll("-", "") !== "SHA256") {
-      return Promise.reject(new Error(`Unsupported Expo crypto digest algorithm: ${name}`));
+      return Promise.reject(
+        new EmbeddedInvalidArgumentError(`Unsupported Expo crypto digest algorithm: ${name}`),
+      );
     }
     return this.provider.digest("SHA-256", data);
   }

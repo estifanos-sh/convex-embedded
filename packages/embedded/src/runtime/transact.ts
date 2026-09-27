@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { FunctionReference } from "convex/server";
 
 import type { PlanGroup, PlanResult, ResolvePlanResult } from "../merge/plan";
@@ -41,10 +42,14 @@ export class Transaction implements AsyncDisposable {
     ) => Result extends PromiseLike<unknown> ? never : Result,
   ): Promise<StagedGroup<S, ResolvePlanResult<Result>>> {
     if (this.#state !== "open") {
-      return Promise.reject(new Error("A transaction stages only before it commits"));
+      return Promise.reject(
+        new EmbeddedInvalidArgumentError("A transaction stages only before it commits"),
+      );
     }
     if (this.#fields.has(field)) {
-      return Promise.reject(new Error("A transaction stages each field once"));
+      return Promise.reject(
+        new EmbeddedInvalidArgumentError("A transaction stages each field once"),
+      );
     }
     this.#fields.add(field);
     const stage = new Stage<S, ResolvePlanResult<Result>>(this.#settled.promise);
@@ -58,7 +63,8 @@ export class Transaction implements AsyncDisposable {
     mutation: FunctionReference<"mutation", "public", Args, Result>,
     args: Args,
   ): Promise<Result> {
-    if (this.#state !== "open") throw new Error("A transaction commits once");
+    if (this.#state !== "open")
+      throw new EmbeddedInvalidArgumentError("A transaction commits once");
     this.#state = "committing";
     try {
       const result = await this.client.mutation(mutation, args);
@@ -76,7 +82,9 @@ export class Transaction implements AsyncDisposable {
   async [Symbol.asyncDispose](): Promise<void> {
     if (this.#state !== "open") return;
     this.#state = "settled";
-    this.#settled.reject(new Error("The transaction closed without committing"));
+    this.#settled.reject(
+      new EmbeddedInvalidArgumentError("The transaction closed without committing"),
+    );
     await Promise.all(this.#authored);
   }
 }

@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { readFile } from "node:fs/promises";
 
 import { Lexical } from "./lexical";
@@ -36,7 +37,8 @@ export class ModuleGraph {
   /** The already-read source of `file`. */
   source(file: string): Lexical {
     const source = this.sources.get(file);
-    if (source === undefined) throw new Error(`Convex source ${file} was never read`);
+    if (source === undefined)
+      throw new EmbeddedInvariantError(`Convex source ${file} was never read`);
     return source;
   }
 
@@ -45,7 +47,8 @@ export class ModuleGraph {
     const existing = this.sources.get(file);
     if (existing !== undefined) return existing;
     const source = Lexical.decode(await readFile(file, "utf8"), file);
-    if (source === undefined) throw new Error(`Convex source ${file} does not parse`);
+    if (source === undefined)
+      throw new EmbeddedDefinitionError(`Convex source ${file} does not parse`);
     this.sources.set(file, source);
     return source;
   }
@@ -68,7 +71,7 @@ export class ModuleGraph {
         this.placements.set(target, placement);
       }
       if (placement === "remote" || placement === "node") {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `device function ${this.project.relative(entry)} imports ${
             placement === "node" ? "a Node-only" : "a remote"
           } module: ${target}`,

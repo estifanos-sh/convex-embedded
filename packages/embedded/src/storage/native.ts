@@ -1,5 +1,5 @@
 import { Value as RuntimeValue } from "../runtime/value";
-import { storageError } from "../lib/error";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
 import {
   CallBinding,
@@ -375,7 +375,8 @@ export class NativeStore implements StoreBinding {
         options,
       );
     }
-    if (options?.changes !== "omit") throw new Error("one-doc commit requires changes: omit");
+    if (options?.changes !== "omit")
+      throw new EmbeddedInvariantError("one-doc commit requires changes: omit");
     const commitSeq = await doc.commit({
       table: docWrite.table,
       id: docWrite.id,

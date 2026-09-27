@@ -1,5 +1,7 @@
 import type { FunctionReference, FunctionType, FunctionVisibility } from "convex/server";
 
+import { EmbeddedInvalidArgumentError } from "./error";
+
 type AnyReference = FunctionReference<FunctionType, FunctionVisibility>;
 
 /**
@@ -18,7 +20,8 @@ export class Reference {
   static read(reference: string | object): string {
     if (typeof reference === "string") return reference;
     const name: unknown = Reflect.get(reference, Reference.NAME);
-    if (typeof name !== "string") throw new Error("Expected a Convex function reference.");
+    if (typeof name !== "string")
+      throw new EmbeddedInvalidArgumentError("Expected a Convex function reference.");
     return name;
   }
 }

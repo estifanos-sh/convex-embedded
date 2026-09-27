@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { sha256Text } from "../lib/sha";
 import type { IndexDef, StoreSchema, TableDef } from "./types";
 
@@ -21,7 +22,7 @@ export function setupWorkspaceSchema(source: StoreSchema, target: StoreSchema): 
 
 function mergeTable(left: TableDef, right: TableDef): TableDef {
   if (left.placement !== right.placement) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       `Setup workspace table conflict for ${left.name}: ${left.placement} and ${right.placement}`,
     );
   }

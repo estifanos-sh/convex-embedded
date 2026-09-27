@@ -102,13 +102,19 @@ test("a function result check walks no field of a decoded row, and still bounds 
   let nested: unknown = page.docs[0];
   for (let level = 0; level < 14; level++) nested = [nested];
   expect(() => Value.check(nested)).not.toThrow();
-  expect(() => Value.check([nested])).toThrow("nests deeper");
+  expect(() => Value.check([nested])).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
 });
 
 test("a copy of a decoded row is checked as any other value", () => {
   const [doc] = decodePage(rowPage(issues(1))).docs;
-  expect(() => Value.check({ ...doc, title: "\ud800" })).toThrow("unpaired surrogate");
-  expect(() => Value.check({ ...doc, $bad: 1 })).toThrow("reserved");
+  expect(() => Value.check({ ...doc, title: "\ud800" })).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
+  expect(() => Value.check({ ...doc, $bad: 1 })).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
 });
 
 test("the read cache sizes a point read's row without walking it, at 10 and 100 fields", () => {

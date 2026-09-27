@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 
+import { Host } from "../../src/storage/host";
 import { SocketTransport, type SocketIngress } from "../../src/storage/socket";
 import { RecordingIngress } from "../testkit/ingress";
 import { withScriptedSocketServer } from "../testkit/socket";
@@ -119,5 +120,21 @@ describe("SocketTransport", () => {
     await expect(recorded.settled(1)).resolves.toEqual([{ kind: "wake" }]);
     transport.armWake({ delayMs: 60_000 });
     await transport.close();
+  });
+
+  test("a send without an open socket is a replication failure", async () => {
+    const transport = new SocketTransport(new SlowIngress(new RecordingIngress()), {});
+    await expect(transport.send({ message: "{}" })).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+    );
+  });
+});
+
+describe("Host", () => {
+  test("a remote client started without auth or a transport is offline", async () => {
+    const host = new Host();
+    const offline = expect.objectContaining({ code: "EMBEDDED_OFFLINE" });
+    await expect(host.auth(false)).rejects.toThrow(offline);
+    expect(() => host.connect("ws://example.test", "test")).toThrow(offline);
   });
 });

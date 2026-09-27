@@ -409,8 +409,12 @@ describe("the three translation seams", () => {
   });
 
   test("a kind the walk does not classify is a fault, not an empty result", () => {
-    expect(() => validatorIdReferences({ type: "tuple", value: [] }, ["x"])).toThrow(/id seam/);
-    expect(() => validatorIdReferences({ type: "set", value: {} }, { a: "x" })).toThrow(/id seam/);
+    expect(() => validatorIdReferences({ type: "tuple", value: [] }, ["x"])).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
+    expect(() => validatorIdReferences({ type: "set", value: {} }, { a: "x" })).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
+    );
   });
 
   test("a v.id validator naming no table mints no reference to one", () => {

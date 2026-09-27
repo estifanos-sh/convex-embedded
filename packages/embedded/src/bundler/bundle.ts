@@ -8,6 +8,7 @@
  *
  * @packageDocumentation
  */
+import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -181,7 +182,9 @@ export class Bundle {
     const executionHash = hashJson({ manifest: this.manifest, modules: artifactModules });
     const schemaHash = project.schema.runtimeStoreSchema.hash;
     if (schemaHash === undefined) {
-      throw new Error("Embedded application artifact requires a generated runtime schema hash");
+      throw new EmbeddedDefinitionError(
+        "Embedded application artifact requires a generated runtime schema hash",
+      );
     }
     const setups = [...this.setups()]
       .flatMap(([moduleId, exports]) =>
@@ -238,7 +241,7 @@ export class Bundle {
       for (const { specifier, type } of graph.source(file).imports) {
         if (type) continue;
         if (specifier === LOCAL_ENTRYPOINT) {
-          throw new Error(
+          throw new EmbeddedDefinitionError(
             `Convex module ${file} must not import ${LOCAL_ENTRYPOINT}; device-only functions live under the bundler local directories`,
           );
         }
@@ -250,7 +253,7 @@ export class Bundle {
           continue;
         }
         if (target !== undefined && project.localModuleId(path.normalize(target)) !== undefined) {
-          throw new Error(
+          throw new EmbeddedDefinitionError(
             `Convex module ${file} must not import device-only module ${target}; device-only code never deploys`,
           );
         }
@@ -271,7 +274,7 @@ export class Bundle {
       const moduleId = Project.moduleId(project.convexDir, file);
       const existing = seen.get(moduleId);
       if (existing !== undefined) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Duplicate Convex module id "${moduleId}" from "${existing}" and "${file}".`,
         );
       }
@@ -280,7 +283,7 @@ export class Bundle {
     }
     const evaluated = await Evaluator.open(project, resolver, scanned);
     for (const [file, failure] of evaluated.failures) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Convex module ${Project.moduleId(project.convexDir, file)} in ${file} failed to evaluate:\n${failure}`,
       );
     }
@@ -290,19 +293,20 @@ export class Bundle {
     for (const file of scanned) {
       const moduleId = Project.moduleId(project.convexDir, file);
       const module = evaluated.modules.get(file);
-      if (module === undefined) throw new Error(`Convex module ${file} was never evaluated`);
+      if (module === undefined)
+        throw new EmbeddedInvariantError(`Convex module ${file} was never evaluated`);
       const registrations = moduleRegistrations(moduleId, file, module);
       if (Object.keys(registrations).length === 0) {
         silent.push({ file, moduleId });
         continue;
       }
       if (moduleId === "local" || moduleId.startsWith("local/")) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} uses the reserved local/ function namespace; move it outside convex/local`,
         );
       }
       if ((path.basename(file).match(/\./g) ?? []).length > 1) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} in ${file} contains multiple dots, which the Convex CLI silently skips; rename the module`,
         );
       }
@@ -311,7 +315,7 @@ export class Bundle {
         const mixed = Object.entries(registrations)
           .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
           .map(([name, entry]) => `${name} is ${entry.placement}`);
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} in ${file} mixes embedded function placements: ${mixed.join(", ")}`,
         );
       }
@@ -408,7 +412,7 @@ async function exists(file: string, message: string): Promise<void> {
   try {
     if ((await stat(file)).isFile()) return;
   } catch {}
-  throw new Error(message);
+  throw new EmbeddedDefinitionError(message);
 }
 
 /**
@@ -423,7 +427,7 @@ function moduleRegistrations(
 ): Record<string, EmbeddedFunctionManifestEntry> {
   const registered = Object.keys(module.registrations);
   if (registered.length > 0 && module.plain.length > 0) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       `Convex module ${moduleId} in ${file} registers ${registered.join(", ")} through replicated or remote but ${module.plain.join(", ")} through neither; register every function of a module through the embedded builders`,
     );
   }
@@ -450,13 +454,13 @@ async function localModulesUnder(
       graph.place(file, "local");
       const moduleId = `local/${Project.moduleId(localDir, file)}`;
       if (source.star) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `device-only module ${moduleId} uses export *; generated local facades require named re-exports so setup references remain immutable`,
         );
       }
       const existing = localModules[moduleId];
       if (existing !== undefined) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Duplicate local module id "${moduleId}" from "${existing.file}" and "${file}".`,
         );
       }

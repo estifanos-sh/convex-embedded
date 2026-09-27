@@ -143,7 +143,9 @@ test("closing a connecting transport waits for open before closing its socket", 
       url: "ws://example.test",
       convexClientHeader: "convex-embedded-test",
     });
-    const rejected = expect(connection).rejects.toThrow("websocket closed during connect");
+    const rejected = expect(connection).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+    );
 
     await transport.close();
     expect(sockets[0]?.close).not.toHaveBeenCalled();
@@ -249,7 +251,7 @@ describe("remote transport over a real websocket", () => {
       ]);
 
       await expect(transport.send({ message: '{"type":"Ping"}' })).rejects.toThrow(
-        /websocket is not connected/,
+        expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
       );
     });
   });
@@ -500,6 +502,13 @@ describe("remote tick activity", () => {
     expect(socket.closes).toBe(0);
     expect(state.remote.socket).toEqual({ kind: "invalidated", refused: false, socket });
     expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
+  });
+
+  test("a send on a transport with no open socket fails as replication", async () => {
+    const state = withRemote({}, { networkOnline: true });
+    await expect(state.remote.transport.send({ message: "{}" })).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_REPLICATION" }),
+    );
   });
 
   test("a socket that opens while offline is held, not churned, until the hint clears", () => {

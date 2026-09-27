@@ -16,6 +16,7 @@ import { ACTOR_BYTES, compareBytes, concat, hex, IdentityError, unhex } from "./
 import { sha256Sync } from "./hash.js";
 import { refuse } from "./refusal.js";
 import { record } from "../lib/record";
+import { EmbeddedInvariantError } from "../lib/error";
 
 const DEPTH = ACTOR_BYTES * 8;
 /** The one lineage every context root is digested over; hosted admission scopes fields. */
@@ -401,7 +402,7 @@ export class Closure {
 }
 
 const malformed = (): never => {
-  throw new Error("merge checkpoint clock is malformed.");
+  throw new EmbeddedInvariantError("merge checkpoint clock is malformed.");
 };
 
 const actorBytes = (actor: string): Uint8Array | null =>
@@ -458,7 +459,9 @@ export class Clock {
     const unresolved = new Set(withheld);
     const ids = new Set(frames.map(({ id }) => id));
     if (withheld.some((id) => !ids.has(id))) {
-      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
+      throw new EmbeddedInvariantError(
+        "clock snapshot withholds a group its checkpoint does not hold",
+      );
     }
     for (const { id, root: authored, context } of frames) {
       if (unresolved.has(id)) continue;
@@ -516,7 +519,7 @@ export class Clock {
       if (typeof actorId !== "string" || typeof counter !== "string" || typeof height !== "string")
         return malformed();
       const actor = actorBytes(actorId);
-      if (actor === null) throw new Error("clock snapshot names an invalid actor");
+      if (actor === null) throw new EmbeddedInvariantError("clock snapshot names an invalid actor");
       const leaf = { actor, counter: BigInt(counter), height: BigInt(height) };
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf, clock.#paths);

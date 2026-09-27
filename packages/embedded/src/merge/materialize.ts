@@ -1,5 +1,6 @@
 import type { MergeScalar } from "./model.js";
 import type { Observation } from "./state.js";
+import { EmbeddedInvariantError } from "../lib/error";
 
 /** Every active container's observation, keyed by container id. */
 export type ObservationTable = Readonly<Record<string, Observation>>;
@@ -20,7 +21,7 @@ export function forest<Node, Value>(
   const built = new Map<string, TreeNode<Value>>();
   const node = (key: string): TreeNode<Value> => {
     const found = built.get(key);
-    if (found === undefined) throw new Error(`tree node ${key} was never built`);
+    if (found === undefined) throw new EmbeddedInvariantError(`tree node ${key} was never built`);
     return found;
   };
   const pending: { node: Node; branches?: readonly Node[] }[] = roots

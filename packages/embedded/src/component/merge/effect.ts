@@ -1,5 +1,6 @@
 import type { Infer } from "convex/values";
 
+import { hostedError } from "../../lib/error";
 import type { mergeEffectValidator } from "../model";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
@@ -51,7 +52,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   /** The cursor of an applied effect: a read never sees the placeholder the appending write holds. */
   static cursor(this: void, effect: Effect): bigint {
     if (typeof effect.appendCursor !== "bigint") {
-      throw new Error("merge causal log contains an uncommitted effect.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge causal log contains an uncommitted effect.");
     }
     return effect.appendCursor;
   }

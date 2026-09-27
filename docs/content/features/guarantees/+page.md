@@ -278,6 +278,20 @@ Without the cancellation's requirement, the cancel-once test fails.
 read to judge the requirement. A per-SKU field, or requirement judgment that reads the selected
 entry, would bound it.
 
+## Errors are typed
+
+Every error a caller can see carries a code: an `EmbeddedError` with its `code` on the device, and
+a `ConvexError` whose `data.code` names it on the deployment. A caller branches on the code; the
+message is diagnostic text. The package constructs no untyped `Error` outside `lib/error.ts`
+(`tool check shape`), except where it rebuilds an application's own error as it was thrown.
+
+| Code                                                                               | Meaning                                                                                                                 | Tests                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EMBEDDED_INVALID_ARGUMENT`                                                        | input the caller passed is not accepted; the message keeps Convex's text where Convex documents an error for that input | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/runtime/placement.ts`, `tests/runtime/parity/write.ts`, `tests/server/error.ts`, `tests/server/component.ts` "an argument the component does not accept is EMBEDDED_INVALID_ARGUMENT"     |
+| `EMBEDDED_INVARIANT`                                                               | an engine or binding assumption broke; unreachable by callers, a bug to report                                          | `tests/unit/misuse.ts` "a stored clock that breaks the engine's shape is an invariant", `tests/unit/encoding.ts`, `tests/server/error.ts`, `tests/server/component.ts` "stored state that breaks the component's assumptions is EMBEDDED_INVARIANT" |
+| `EMBEDDED_DEFINITION`                                                              | a schema or function definition is invalid, or the application cannot be bundled                                        | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/unit/workspace.ts`, `tests/server/error.ts` "a function definition the wrapper cannot register is EMBEDDED_DEFINITION", `tests/surface/bundler.ts`                                        |
+| `EMBEDDED_RUNTIME`, `EMBEDDED_REPLICATION`, `EMBEDDED_STORAGE`, `EMBEDDED_OFFLINE` | the host, the remote channel, local storage, or the missing deployment failed                                           | `tests/unit/coordinator.ts`, `tests/unit/remote.ts`, `tests/unit/socket.ts`, `tests/unit/opfs.ts`, `tests/unit/expo.ts`, `tests/unit/artifact.ts`                                                                                                   |
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot

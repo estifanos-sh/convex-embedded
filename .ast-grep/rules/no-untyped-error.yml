@@ -3,125 +3,17 @@ language: typescript
 severity: error
 message: Shipped code throws an untyped Error; answer with a typed error and its code.
 note: |
-  A caller branches on a code, never on a message (AGENTS.md, Settlement and durability). A
+  A caller branches on a code, never on a message (AGENTS.md, Errors). A
   reachable failure is an EmbeddedError with its EmbeddedErrorCode, or the ConvexError a refusal
-  answers (`inadmissible(refusal)`); deployment code throws ConvexError. `lib/error.ts` holds the
-  typed errors and is the one place that constructs Error. Each file listed under `ignores` below
-  still throws untyped errors: the list only shrinks, and a file leaves it once it is typed.
+  answers (`inadmissible(refusal)`); deployment code throws ConvexError (`hostedError`).
+  `lib/error.ts` holds the typed errors and is the one place that constructs Error. A site that
+  must rebuild an error untyped (an application's own error crossing a boundary, or source that
+  can import nothing) carries `// ast-grep-ignore: no-untyped-error` and its reason.
 files:
   - packages/embedded/src/**/*.ts
 ignores:
   - "**/_generated/**"
   - packages/embedded/src/lib/error.ts
-  - packages/embedded/src/browser.ts
-  - packages/embedded/src/browser/addon.ts
-  - packages/embedded/src/browser/artifact.ts
-  - packages/embedded/src/browser/coordinator/leader.ts
-  - packages/embedded/src/browser/coordinator/runtime.ts
-  - packages/embedded/src/browser/embedded.ts
-  - packages/embedded/src/browser/instance.ts
-  - packages/embedded/src/browser/opfs.ts
-  - packages/embedded/src/browser/program.ts
-  - packages/embedded/src/browser/protocol.ts
-  - packages/embedded/src/browser/proxy.ts
-  - packages/embedded/src/browser/recovery.ts
-  - packages/embedded/src/browser/remote.ts
-  - packages/embedded/src/browser/runtime.ts
-  - packages/embedded/src/browser/store.ts
-  - packages/embedded/src/browser/wasi.ts
-  - packages/embedded/src/browser/worker.ts
-  - packages/embedded/src/bun/addon.ts
-  - packages/embedded/src/bundler/bundle.ts
-  - packages/embedded/src/bundler/evaluate.ts
-  - packages/embedded/src/bundler/generated.ts
-  - packages/embedded/src/bundler/graph.ts
-  - packages/embedded/src/bundler/metro.ts
-  - packages/embedded/src/bundler/project.ts
-  - packages/embedded/src/bundler/resolver.ts
-  - packages/embedded/src/bundler/unplugin.ts
-  - packages/embedded/src/bundler/virtual.ts
-  - packages/embedded/src/component/blob.ts
-  - packages/embedded/src/component/commit.ts
-  - packages/embedded/src/component/cursor.ts
-  - packages/embedded/src/component/ledger.ts
-  - packages/embedded/src/component/materialize.ts
-  - packages/embedded/src/component/merge/arena.ts
-  - packages/embedded/src/component/merge/effect.ts
-  - packages/embedded/src/component/merge/engine.ts
-  - packages/embedded/src/component/merge/field.ts
-  - packages/embedded/src/component/pages.ts
-  - packages/embedded/src/component/protocol.ts
-  - packages/embedded/src/component/pull.ts
-  - packages/embedded/src/component/retention.ts
-  - packages/embedded/src/component/revision.ts
-  - packages/embedded/src/component/rows.ts
-  - packages/embedded/src/devtools/ui/json.ts
-  - packages/embedded/src/expo/client.ts
-  - packages/embedded/src/expo/crypto.ts
-  - packages/embedded/src/expo/runtime.ts
-  - packages/embedded/src/expo/store.ts
-  - packages/embedded/src/lib/base64.ts
-  - packages/embedded/src/lib/entropy.ts
-  - packages/embedded/src/lib/reference.ts
-  - packages/embedded/src/lib/sha.ts
-  - packages/embedded/src/local/internal.ts
-  - packages/embedded/src/merge/clock.ts
-  - packages/embedded/src/merge/frame.ts
-  - packages/embedded/src/merge/materialize.ts
-  - packages/embedded/src/merge/plan.ts
-  - packages/embedded/src/merge/state.ts
-  - packages/embedded/src/merge/wire.ts
-  - packages/embedded/src/runtime/cache.ts
-  - packages/embedded/src/runtime/client.ts
-  - packages/embedded/src/runtime/database.ts
-  - packages/embedded/src/runtime/doc.ts
-  - packages/embedded/src/runtime/failure.ts
-  - packages/embedded/src/runtime/field.ts
-  - packages/embedded/src/runtime/file.ts
-  - packages/embedded/src/runtime/mutation.ts
-  - packages/embedded/src/runtime/observation.ts
-  - packages/embedded/src/runtime/query.ts
-  - packages/embedded/src/runtime/registry.ts
-  - packages/embedded/src/runtime/rows.ts
-  - packages/embedded/src/runtime/runner.ts
-  - packages/embedded/src/runtime/scheduler.ts
-  - packages/embedded/src/runtime/service.ts
-  - packages/embedded/src/runtime/subscription.ts
-  - packages/embedded/src/runtime/transact.ts
-  - packages/embedded/src/runtime/transaction.ts
-  - packages/embedded/src/runtime/validate.ts
-  - packages/embedded/src/runtime/value.ts
-  - packages/embedded/src/schema/define.ts
-  - packages/embedded/src/schema/disclosure.ts
-  - packages/embedded/src/schema/document.ts
-  - packages/embedded/src/schema/field.ts
-  - packages/embedded/src/schema/id.ts
-  - packages/embedded/src/schema/values.ts
-  - packages/embedded/src/server/capture.ts
-  - packages/embedded/src/server/define.ts
-  - packages/embedded/src/server/effect.ts
-  - packages/embedded/src/server/hosted.ts
-  - packages/embedded/src/server/key.ts
-  - packages/embedded/src/server/mutation.ts
-  - packages/embedded/src/server/page.ts
-  - packages/embedded/src/server/pull.ts
-  - packages/embedded/src/server/push.ts
-  - packages/embedded/src/server/query.ts
-  - packages/embedded/src/server/range.ts
-  - packages/embedded/src/server/reads.ts
-  - packages/embedded/src/server/revision.ts
-  - packages/embedded/src/storage/artifact.ts
-  - packages/embedded/src/storage/batch.ts
-  - packages/embedded/src/storage/call.ts
-  - packages/embedded/src/storage/host.ts
-  - packages/embedded/src/storage/keys.ts
-  - packages/embedded/src/storage/native.ts
-  - packages/embedded/src/storage/reader.ts
-  - packages/embedded/src/storage/setup.ts
-  - packages/embedded/src/storage/shape.ts
-  - packages/embedded/src/storage/socket.ts
-  - packages/embedded/src/storage/workspace.ts
-  - packages/embedded/src/storage/writer.ts
 rule:
   kind: new_expression
   has:

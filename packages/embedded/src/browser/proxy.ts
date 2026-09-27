@@ -11,7 +11,13 @@ import type {
   LocalSetup,
 } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
-import { EmbeddedClosedError, EmbeddedError, IndeterminateMutationError } from "../lib/error";
+import {
+  EmbeddedClosedError,
+  EmbeddedError,
+  EmbeddedInvariantError,
+  EmbeddedNotOpenError,
+  IndeterminateMutationError,
+} from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import type {
@@ -181,7 +187,8 @@ export class WorkerRunner implements EmbeddedRunner {
     // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
     private readonly source: () => EmbeddedWorker = () => {
       if (typeof Worker === "undefined") {
-        throw new Error(
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
           "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
         );
       }
@@ -433,7 +440,9 @@ export class WorkerRunner implements EmbeddedRunner {
       watch.started = false;
     }
     if (this.temporaryStorage) return;
-    this.terminate(new Error("ConvexEmbeddedClient worker was suspended."));
+    this.terminate(
+      new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),
+    );
   }
 
   async resume(): Promise<void> {
@@ -478,7 +487,10 @@ export class WorkerRunner implements EmbeddedRunner {
 
   /** Ends the current generation at once, without a closing handshake. */
   terminate(
-    error = new Error("ConvexEmbeddedClient worker was terminated during page teardown."),
+    error: Error = new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "ConvexEmbeddedClient worker was terminated during page teardown.",
+    ),
   ): void {
     const link = this.link;
     this.link = undefined;
@@ -487,7 +499,8 @@ export class WorkerRunner implements EmbeddedRunner {
 
   private spawn(): Link {
     const { runtime: identity, setup } = this;
-    if (identity === undefined) throw new Error("ConvexEmbeddedClient has not been opened.");
+    if (identity === undefined)
+      throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
     const worker = this.started ?? this.source();
     this.started = undefined;
     const runnerId = randomId("runner");
@@ -559,7 +572,10 @@ export class WorkerRunner implements EmbeddedRunner {
           { signal: link.queued.signal },
           () => {
             if (this.link !== link || this.state === "closed") return;
-            const error = new Error("ConvexEmbeddedClient worker died.");
+            const error = new EmbeddedError(
+              "EMBEDDED_RUNTIME",
+              "ConvexEmbeddedClient worker died.",
+            );
             this.connection.write(failed(error));
             this.fail(link, error);
           },
@@ -580,7 +596,10 @@ export class WorkerRunner implements EmbeddedRunner {
     const locks = this.global.navigator?.locks;
     if (!locks) {
       link.claim.reject(
-        new Error("ConvexEmbeddedClient browser runtime requires Web Locks support."),
+        new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "ConvexEmbeddedClient browser runtime requires Web Locks support.",
+        ),
       );
       return;
     }
@@ -763,7 +782,8 @@ export class WorkerRunner implements EmbeddedRunner {
     }
     const { link, request } = pending;
     const name = request.op === "call" ? request.path : request.op;
-    const timeout = new Error(
+    const timeout = new EmbeddedError(
+      "EMBEDDED_RUNTIME",
       `ConvexEmbeddedClient worker request "${name}" timed out after ${pending.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
     );
     if (pending.timeoutPolicy === "reject" || this.link !== link) {
@@ -771,7 +791,10 @@ export class WorkerRunner implements EmbeddedRunner {
       pending.reject(timeout);
       return;
     }
-    this.fail(link, new Error(`${timeout.message} Worker was terminated.`));
+    this.fail(
+      link,
+      new EmbeddedError("EMBEDDED_RUNTIME", `${timeout.message} Worker was terminated.`),
+    );
   }
 
   private writeInitProgress(): void {
@@ -965,7 +988,7 @@ class WorkerMergeField implements MergeField {
 }
 
 function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
+  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
 }
 
 function workerEventError(event: unknown): Error {
@@ -974,10 +997,11 @@ function workerEventError(event: unknown): Error {
   const message = typeof value.message === "string" ? value.message : "";
   const location = workerEventLocation(value);
   if (message.length > 0) {
-    return new Error(location ? `${message} (${location})` : message);
+    return new EmbeddedError("EMBEDDED_RUNTIME", location ? `${message} (${location})` : message);
   }
   const type = typeof value.type === "string" && value.type.length > 0 ? value.type : "error";
-  return new Error(
+  return new EmbeddedError(
+    "EMBEDDED_RUNTIME",
     `ConvexEmbeddedClient worker failed: ${type}${location ? ` (${location})` : ""}.`,
   );
 }
@@ -992,12 +1016,14 @@ function workerEventLocation(value: Record<string, unknown>): string {
 
 function applyWatchPatch(value: unknown, patch: WatchPatch): unknown {
   if (patch.kind !== "arrayRows" || !Array.isArray(value) || value.length !== patch.length) {
-    throw new Error("Embedded watch patch cannot be applied to the cached query result.");
+    throw new EmbeddedInvariantError(
+      "Embedded watch patch cannot be applied to the cached query result.",
+    );
   }
   const next = value.slice();
   for (const change of patch.changes) {
     if (!Number.isInteger(change.index) || change.index < 0 || change.index >= next.length) {
-      throw new Error("Embedded watch patch contains an invalid row index.");
+      throw new EmbeddedInvariantError("Embedded watch patch contains an invalid row index.");
     }
     next[change.index] = change.value;
   }

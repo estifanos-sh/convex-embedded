@@ -17,6 +17,7 @@ import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";
 import { FieldEngine, type MergeKind } from "./engine";
+import { hostedError } from "../../lib/error";
 
 const MIN_FOLD_TAIL_EFFECTS = 4;
 /**
@@ -111,13 +112,15 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
       new Effects(this.ctx).tail(field, checkpoint?.throughCursor, MAX_SOURCE_EFFECTS + 1),
     ]);
-    if (source === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
+    if (source === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "merge field checkpoint exceeds its bounded source.");
     if (tail.length > MAX_SOURCE_EFFECTS) {
-      throw new Error("merge field tail exceeds its bounded source.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
     }
     const bytes =
       (checkpoint?.bytes ?? 0) + tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
-    if (bytes > MAX_SOURCE_BYTES) throw new Error("merge field bytes exceed its bounded source.");
+    if (bytes > MAX_SOURCE_BYTES)
+      throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
     const engine = new FieldEngine(BigInt(field.epoch), unhex(await this.canonical(field)));
     if (checkpoint !== undefined) engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
     for (const effect of tail) engine.replay(effect.bytes);
@@ -134,7 +137,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const after = checkpoint?.throughCursor;
     const tail = await new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1);
     if (tail.length > MAX_SOURCE_EFFECTS) {
-      throw new Error("merge field tail exceeds its bounded source.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
     }
     if (checkpoint === undefined && tail.length === 0) return new Clock(BigInt(field.epoch));
     const through = tail.at(-1)?.appendCursor;
@@ -192,7 +195,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         break;
       }
       if (tail.length >= MAX_SOURCE_EFFECTS) {
-        throw new Error("merge field tail exceeds its bounded source.");
+        throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
       }
       const { frames } = Update.decode(new Uint8Array(effect.bytes));
       tail.push({ effectId: effect.effectId, frames });
@@ -211,13 +214,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       checkpoint?.clock,
       frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
     );
-    if (clock === undefined) throw new Error("merge checkpoint clock withholds a group.");
+    if (clock === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock withholds a group.");
     const blob =
       checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
-    if (checkpoint !== undefined && !blob) throw new Error("merge checkpoint blob is unavailable.");
+    if (checkpoint !== undefined && !blob)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is unavailable.");
     const from = blob ? blob.chunks - 1 : 0;
     const [chunk] = blob ? await new Blobs(this.ctx).slice(blob, from, from + 1) : [];
-    if (blob && !chunk) throw new Error("merge checkpoint blob is incomplete.");
+    if (blob && !chunk)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
     const state = blob && (blob.state ?? (await this.#state(blob._id, from)));
     // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
     // from are checked against the digest the checkpoint was published under before they extend it.
@@ -232,7 +238,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           ),
         ) !== blob.hash)
     ) {
-      throw new Error("merge checkpoint blob does not match its digest.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob does not match its digest.");
     }
     const rest = new Uint8Array((chunk?.bytes.byteLength ?? 0) + appended.length);
     if (chunk) rest.set(new Uint8Array(chunk.bytes));
@@ -256,7 +262,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    */
   async #state(blobId: Id<"blobs">, from: number): Promise<ArrayBuffer> {
     const chunks = (await new Blobs(this.ctx).chunks(blobId, MAX_SOURCE_CHECKPOINT_CHUNKS)) ?? [];
-    if (chunks.length <= from) throw new Error("merge checkpoint blob is incomplete.");
+    if (chunks.length <= from)
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
     const digest = new Sha256();
     for (const chunk of chunks.slice(0, from)) digest.absorb(new Uint8Array(chunk.bytes));
     return digest.state.slice().buffer;
@@ -276,9 +283,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
       new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1),
     ]);
-    if (chunks === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
+    if (chunks === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "merge field checkpoint exceeds its bounded source.");
     if (tail.length > MAX_SOURCE_EFFECTS) {
-      throw new Error("merge field tail exceeds its bounded source.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge field tail exceeds its bounded source.");
     }
     const decoded = tail.map((effect) => ({
       effectId: effect.effectId,
@@ -297,7 +305,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     ).encode();
     const base = new Uint8Array(Blobs.join(chunks));
     if (checkpoint !== undefined && (await bytesHash(base)) !== checkpoint.hash) {
-      throw new Error("merge checkpoint blob does not match its digest.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob does not match its digest.");
     }
     if (base.length + appended.length === 0) return null;
     if (base.length + appended.length > WIRE_CHECKPOINT_MAX_BYTES) return null;
@@ -347,7 +355,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     );
     // The log and its index agree, or the fold refuses: every row past the checkpoint is joined by
     // its own effect's frame, and a frame arriving again was held before the checkpoint.
-    if (placed.size > 0) throw new Error("merge field index names a group its log does not carry.");
+    if (placed.size > 0)
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "merge field index names a group its log does not carry.",
+      );
     for (const id of again) {
       const row = await this.ctx.db
         .query("groups")
@@ -357,7 +369,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         .unique();
       const cursor = row?.appendCursor;
       if (!row || (typeof cursor === "bigint" && (after === undefined || cursor > after))) {
-        throw new Error("merge field log carries a group its index does not place.");
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
+          "merge field log carries a group its index does not place.",
+        );
       }
     }
     return { frames, heights };
@@ -455,7 +470,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       updatedAt: readTime(),
     });
     const field = await this.ctx.db.get("fields", id);
-    if (!field) throw new Error("Created merge field was not readable.");
+    if (!field) throw hostedError("EMBEDDED_INVARIANT", "Created merge field was not readable.");
     return field;
   }
 
@@ -467,7 +482,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     for (const row of rows) {
       const fields = await this.list(row.table, row.rowId);
       if (fields === undefined) {
-        throw new Error(
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
           `Embedded delete accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
         );
       }
@@ -594,15 +610,19 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     settlement?: Settlement,
   ): Promise<void> {
     if (!Number.isSafeInteger(epoch) || epoch < 0)
-      throw new Error("merge lineage epoch is invalid.");
+      throw hostedError("EMBEDDED_INVARIANT", "merge lineage epoch is invalid.");
     const { table, rowId, field } = at;
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
     const key = (await this.#provisional(at)) ?? finalKey;
     if (prior) {
       if (insert !== undefined && prior.key !== key)
-        throw new Error("merge field lineage cannot be rebound.");
-      if (epoch < prior.epoch) throw new Error("merge field lineage epoch cannot go backwards.");
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge field lineage cannot be rebound.");
+      if (epoch < prior.epoch)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge field lineage epoch cannot go backwards.",
+        );
       if (epoch > prior.epoch) await this.ctx.db.patch("lineages", prior._id, { epoch });
       return;
     }
@@ -610,7 +630,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       .query("lineages")
       .withIndex("by_key", (q) => q.eq("key", key))
       .unique();
-    if (aliased) throw new Error("merge provisional lineage already resolves to another field.");
+    if (aliased)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge provisional lineage already resolves to another field.",
+      );
     await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field, epoch });
   }
 }

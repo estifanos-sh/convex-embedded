@@ -1,3 +1,4 @@
+import { EmbeddedInvariantError } from "../lib/error";
 import type { ColValue, ColValues } from "./types";
 
 const KEY_ENCODER = new TextEncoder();
@@ -16,7 +17,9 @@ export function encodeColKeys(cols: ColValues): Uint8Array[] {
 /** One index value in the store's own byte collation. */
 export function encodeColKey(value: ColValue): Uint8Array {
   if (typeof value === "object" && value !== null) {
-    throw new Error("commit timestamp columns require the generic storage commit path");
+    throw new EmbeddedInvariantError(
+      "commit timestamp columns require the generic storage commit path",
+    );
   }
   if (value === undefined) return new Uint8Array([0x00]);
   if (value === null) return new Uint8Array([0x01]);

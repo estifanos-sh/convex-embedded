@@ -217,7 +217,9 @@ describe("multi-row graph: row deletion against live references", () => {
     const [entry] = world.log;
     if (entry === undefined) throw new Error("nothing was acknowledged");
     await a.remove("n1");
-    await expect(a.land("n1", entry.update)).rejects.toThrow(/document not found/);
+    await expect(a.land("n1", entry.update)).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
     await a.sync();
     expect(await a.row("n1")).toBeNull();
     // Retained, like the deployment's detached history: the field's manifest outlives its row.

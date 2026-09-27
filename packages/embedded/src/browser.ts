@@ -1,6 +1,7 @@
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import { localModules } from "virtual:convex-embedded";
 import { BundleIdentity } from "./browser/identity";
+import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
 
 /**
@@ -20,7 +21,9 @@ export class ConvexEmbeddedClient extends BrowserClient {
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const bundle = BundleIdentity.decode(embeddedIdentity);
     if (bundle === undefined) {
-      throw new Error("ConvexEmbeddedClient received a malformed bundle identity.");
+      throw new EmbeddedDefinitionError(
+        "ConvexEmbeddedClient received a malformed bundle identity.",
+      );
     }
     super(options, bundle, localModules);
   }

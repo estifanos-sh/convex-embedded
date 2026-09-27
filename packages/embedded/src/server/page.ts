@@ -1,4 +1,5 @@
 import { ConvexError, v, type Infer } from "convex/values";
+import { hostedError } from "../lib/error";
 import {
   mutationGeneric,
   type GenericDataModel,
@@ -155,7 +156,10 @@ export class Page {
     }
     if (request.kind === "open") return { pages: await this.open(ctx, scope, request) };
     if (request.pageIds.length > PAGE_BATCH) {
-      throw new Error(`An embedded page re-run takes at most ${PAGE_BATCH} pages.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `An embedded page re-run takes at most ${PAGE_BATCH} pages.`,
+      );
     }
     const pages = await ctx.runQuery(rows.read, { ...scope, pageIds: request.pageIds });
     const results: PageResult[] = [];
@@ -175,7 +179,8 @@ export class Page {
   ): Promise<PageResult[]> {
     assertReplicated(this.installation.manifest, request.functionName, "query");
     const args = record(request.args);
-    if (args === undefined) throw new Error("Embedded page arguments must be an object.");
+    if (args === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
     const pagination = record(args.paginationOpts);
     const numItems = pagination?.numItems;
     const cursor = typeof pagination?.cursor === "string" ? pagination.cursor : null;
@@ -183,7 +188,7 @@ export class Page {
       pagination !== undefined &&
       (typeof numItems !== "number" || !Number.isSafeInteger(numItems) || numItems < 1)
     ) {
-      throw new Error("An embedded page reads at least one item.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page reads at least one item.");
     }
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
@@ -197,7 +202,10 @@ export class Page {
             });
       const edge = before?.endCursor === cursor ? before.edge : undefined;
       if (edge === undefined || edge === null) {
-        throw new Error("An embedded page past the first opens after the page it continues.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An embedded page past the first opens after the page it continues.",
+        );
       }
       near = edge;
       order = before?.order;

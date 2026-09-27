@@ -16,6 +16,8 @@ test("the document editor round-trips bigint and bytes fields through Convex JSO
 });
 
 test("the document editor refuses anything but an object", () => {
-  expect(() => parseObject("[1]")).toThrow("Expected a JSON object.");
+  expect(() => parseObject("[1]")).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
   expect(() => parseObject("{")).toThrow();
 });

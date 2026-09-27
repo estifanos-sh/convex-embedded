@@ -1,5 +1,6 @@
 import type { Infer } from "convex/values";
 
+import { hostedError } from "../lib/error";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Blobs } from "./blob";
@@ -97,7 +98,10 @@ export class Retention {
    */
   async orphans(cursor: string | null, limit: number): Promise<Swept> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) {
-      throw new Error("An orphan sweep limit must be an integer from 1 to 4096.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "An orphan sweep limit must be an integer from 1 to 4096.",
+      );
     }
     const [phase, after] = Retention.#cursor(cursor);
     let budget = limit;
@@ -157,7 +161,7 @@ export class Retention {
     const [phase, at] = cursor.split(":");
     const after = Number(at);
     if ((phase !== "blobs" && phase !== "chunks") || !Number.isFinite(after)) {
-      throw new Error("An orphan sweep cursor is invalid.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An orphan sweep cursor is invalid.");
     }
     return [phase, after];
   }
@@ -197,7 +201,10 @@ export class Retention {
 
   async collect(fieldId: Id<"fields">, limit: number): Promise<Collected> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) {
-      throw new Error("A collection limit must be an integer from 1 to 4096.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A collection limit must be an integer from 1 to 4096.",
+      );
     }
     const field = await this.ctx.db.get("fields", fieldId);
     if (field === null) return { deleted: 0, isDone: true, held: [], invalidated: [] };

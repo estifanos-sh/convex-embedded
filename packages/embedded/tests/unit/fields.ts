@@ -175,12 +175,10 @@ const lineageExample = async () => {
           { ordinal: 0, table, id: rowId },
           { ordinal: 1, table, id: rowId },
         ],
-        error: "merge settlement inserts must identify unique rows.",
       },
       {
         name: "noncanonical insert ordinal",
         inserts: [{ ordinal: 1, table, id: rowId }],
-        error: "merge settlement insert ordinals must match their array positions.",
       },
     ],
     expected: {
@@ -322,9 +320,9 @@ describe("merge maintenance", () => {
     expect(store.table("chunks")).toHaveLength(1);
 
     await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
-    await expect(fn.invoke(revisionRestore, { db: store.db, scheduler }, target)).rejects.toThrow(
-      "Revision not found.",
-    );
+    await expect(
+      fn.invoke(revisionRestore, { db: store.db, scheduler }, target),
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
     await expect(
       fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 10 }),
@@ -777,7 +775,7 @@ describe("merge maintenance", () => {
           fields: ["body"],
         })),
       ),
-    ).rejects.toThrow("merge materialization exceeds its row bound.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
     await expect(
       materializeRows(database({}), [
         {
@@ -786,7 +784,7 @@ describe("merge maintenance", () => {
           fields: Array.from({ length: 129 }, (_, i) => `field${i}`),
         },
       ]),
-    ).rejects.toThrow("merge materialization exceeds its field bound; fields count per row.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 
   test("rejects effect and byte bounds", async () => {
@@ -836,7 +834,7 @@ describe("merge maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("merge field tail exceeds its bounded source.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
     const oversized = new Uint8Array(2048).buffer;
     await expect(
       materializeRows(
@@ -846,7 +844,7 @@ describe("merge maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("merge field bytes exceed its bounded source.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
 
     const domainOversized = new Uint8Array(13 * 1024 * 1024).buffer;
     await expect(
@@ -857,7 +855,7 @@ describe("merge maintenance", () => {
         ),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("merge field bytes exceed its bounded source.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
 
     const titleField = { ...field, _id: "field:2", field: "title" };
     const sevenMiB = new Uint8Array(7 * 1024 * 1024).buffer;
@@ -870,9 +868,7 @@ describe("merge maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
       ),
-    ).rejects.toThrow(
-      "merge materialization exhausted its row budget across the requested fields; materialize fewer fields per read.",
-    );
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
     const dualOverflow = new Uint8Array(13 * 1024 * 1024).buffer;
     await expect(
@@ -883,7 +879,7 @@ describe("merge maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
       ),
-    ).rejects.toThrow("merge field bytes exceed its bounded source.");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVARIANT" } });
   });
 
   test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
@@ -1159,7 +1155,7 @@ describe("merge verification engine", () => {
     });
     await expect(
       fn.invoke(commit, commitContext(store), { request: commitRequest([next], [], 2) }),
-    ).rejects.toThrow("kind, storage, or epoch");
+    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 
   test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
@@ -1288,7 +1284,7 @@ describe("merge verification engine", () => {
       await expect(
         store.transaction(() => fn.invoke(commit, ctx, { request })),
         invalid.name,
-      ).rejects.toThrow(invalid.error);
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
       expect([store.table("lineages"), store.table("fields"), store.table("mutations")]).toEqual([
         [],
         [],
@@ -1335,7 +1331,7 @@ describe("merge verification engine", () => {
             intent: { op: "splice", index: 0, delete: 0, insert: "x" },
           }),
         ]),
-      ).rejects.toThrow("merge actor ID must be a nonzero lowercase 32-hex string");
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
     },
   );
 

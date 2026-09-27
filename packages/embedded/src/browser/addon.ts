@@ -1,4 +1,5 @@
 import type { Addon } from "../storage/native";
+import { EmbeddedInvariantError } from "../lib/error";
 import { Reader } from "../storage/reader";
 import { Writer } from "../storage/writer";
 import type { WasmInstance } from "./instance";
@@ -45,7 +46,8 @@ export class WasmAddon implements Addon {
 
   callSync(request: Uint8Array): Uint8Array {
     const reply = this.call(request);
-    if (reply instanceof Promise) throw new Error("a synchronous store call was answered later");
+    if (reply instanceof Promise)
+      throw new EmbeddedInvariantError("a synchronous store call was answered later");
     return reply;
   }
 

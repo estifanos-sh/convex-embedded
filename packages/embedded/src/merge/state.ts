@@ -24,6 +24,7 @@ import type {
   Priority,
   Scenario,
 } from "./model.js";
+import { EmbeddedInvariantError } from "../lib/error";
 
 export type Entry = { readonly key: string; readonly value: MergeScalar };
 export type Element = { readonly id: string; readonly value: MergeScalar };
@@ -473,7 +474,7 @@ const referencesAreActive = (operation: Operation, active: ReadonlySet<string>):
 /** A value a placement walk names is one its own insert recorded; anything else is a walk bug. */
 const inserted = (values: ReadonlyMap<string, MergeScalar>, id: string): MergeScalar => {
   const value = values.get(id);
-  if (value === undefined) throw new Error(`no value was inserted for ${id}`);
+  if (value === undefined) throw new EmbeddedInvariantError(`no value was inserted for ${id}`);
   return value;
 };
 
@@ -555,9 +556,9 @@ export class State {
     const visit = (id: string): bigint => {
       const existing = result.get(id);
       if (existing !== undefined) return existing;
-      if (visiting.has(id)) throw new Error(`dependency cycle at ${id}`);
+      if (visiting.has(id)) throw new EmbeddedInvariantError(`dependency cycle at ${id}`);
       const group = groups.get(id);
-      if (group === undefined) throw new Error(`unknown group ${id}`);
+      if (group === undefined) throw new EmbeddedInvariantError(`unknown group ${id}`);
       visiting.add(id);
       let height = 0n;
       for (const dependency of group.dependencyGroupIds) {

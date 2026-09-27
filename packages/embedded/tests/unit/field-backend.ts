@@ -416,7 +416,9 @@ test("a field close never reports ready again through a completed publication", 
 
   // The group is fenced by close, so its finish races the close that clears it.
   const first = group(backend);
-  await expect(group(backend)).rejects.toThrow("A group is already in progress");
+  await expect(group(backend)).rejects.toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
   await startedOne;
   const beforeClose = statuses.length;
   const closing = backend.close();
@@ -838,11 +840,11 @@ test("native position capture sends canonical exact unsigned indexes", async () 
   await field.root.position.capture({ index: 0n, affinity: "left" });
   await field.root.position.capture({ index: 9_007_199_254_740_993n, affinity: "right" });
   await expect(field.root.position.capture({ index: -1n, affinity: "left" })).rejects.toThrow(
-    "Position requires a bigint gap",
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
   );
   await expect(
     field.root.position.capture({ index: 0x1_0000_0000_0000_0000n, affinity: "left" }),
-  ).rejects.toThrow("Position requires a bigint gap");
+  ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
   expect(requests.map((request) => at(request, "args", "index"))).toEqual([
     "0",
     "9007199254740993",

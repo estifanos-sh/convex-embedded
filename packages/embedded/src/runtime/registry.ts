@@ -2,7 +2,11 @@ import type { ValidatorJSON } from "convex/values";
 import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
 import { EmbeddedSchema } from "../schema/define";
-import { EmbeddedUnsupportedError } from "../lib/error";
+import {
+  EmbeddedDefinitionError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import type { RuntimeStorageReader, StoreSchema } from "../storage/types";
@@ -84,7 +88,8 @@ export class Registry {
   /** The scope at `path`: the root, or the embedded component's, built once. */
   scope(path: string): RuntimeScope {
     if (path === ROOT_INSTANCE) return this.root;
-    if (path !== EMBEDDED_INSTANCE) throw new Error(`Unsupported component instance: ${path}`);
+    if (path !== EMBEDDED_INSTANCE)
+      throw new EmbeddedUnsupportedError(`Unsupported component instance: ${path}`);
     this.embedded ??= {
       instancePath: path,
       modules: embeddedComponentModules,
@@ -104,15 +109,21 @@ export class Registry {
     if (!referencePath) return { name: functionName(ref), scope: current };
     const prefix = "_reference/childComponent/";
     if (!referencePath.startsWith(prefix)) {
-      throw new Error(`Unsupported component function reference: ${referencePath}`);
+      throw new EmbeddedUnsupportedError(
+        `Unsupported component function reference: ${referencePath}`,
+      );
     }
     if (current.instancePath !== ROOT_INSTANCE) {
-      throw new Error("Nested component calls are not supported by the local runtime.");
+      throw new EmbeddedUnsupportedError(
+        "Nested component calls are not supported by the local runtime.",
+      );
     }
     const [instance, ...modulePath] = referencePath.slice(prefix.length).split("/");
     const name = modulePath.pop();
     if (instance !== EMBEDDED_INSTANCE || name === undefined || modulePath.length === 0) {
-      throw new Error(`Unsupported component function reference: ${referencePath}`);
+      throw new EmbeddedUnsupportedError(
+        `Unsupported component function reference: ${referencePath}`,
+      );
     }
     return { name: `${modulePath.join("/")}:${name}`, scope: this.scope(instance) };
   }
@@ -138,7 +149,7 @@ export class Registry {
     if (this.local.ready) await this.local.ready;
     const local = this.device.get(name);
     if (!local) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         this.local.configured
           ? `${name} is not registered under the configured local directories.`
           : LOCAL_UNCONFIGURED_ERROR,
@@ -152,7 +163,7 @@ export class Registry {
     const cached = this.modules.get(key);
     if (cached) return cached;
     const entry = scope.modules[file];
-    if (!entry) throw new Error(`unknown module: ${file}`);
+    if (!entry) throw new EmbeddedInvalidArgumentError(`unknown module: ${file}`);
     const loading = typeof entry === "function" ? entry() : Promise.resolve(entry);
     const kept = loading.catch((error) => {
       this.modules.delete(key);
@@ -196,7 +207,8 @@ export class Registry {
       module[name],
       scope.instancePath === EMBEDDED_INSTANCE ? "replicated" : undefined,
     );
-    if (!registered) throw new Error(`not a registered function: ${fullName}`);
+    if (!registered)
+      throw new EmbeddedInvalidArgumentError(`not a registered function: ${fullName}`);
     return registered;
   }
 
@@ -303,7 +315,9 @@ export class Runnable {
         ? declared
         : builtInPlacement;
     if (placement === undefined) {
-      throw new Error("Embedded function registration is missing explicit placement metadata.");
+      throw new EmbeddedDefinitionError(
+        "Embedded function registration is missing explicit placement metadata.",
+      );
     }
     return new Runnable(
       kind,
@@ -324,20 +338,22 @@ export class Runnable {
   ): void {
     if (this.kind !== kind) {
       throw this.placement === "local"
-        ? new Error(
+        ? new EmbeddedInvalidArgumentError(
             `${functionName(ref)} is a local ${this.kind} and cannot be called as a ${kind}.`,
           )
-        : new Error(`${Registry.describe(ref)} is not a ${kind}`);
+        : new EmbeddedInvalidArgumentError(`${Registry.describe(ref)} is not a ${kind}`);
     }
     if (this.visibility === "internal" && !options.allowInternal) {
       throw this.placement === "local"
-        ? new Error("Internal local functions are only callable from other local functions.")
-        : new Error(
+        ? new EmbeddedInvalidArgumentError(
+            "Internal local functions are only callable from other local functions.",
+          )
+        : new EmbeddedInvalidArgumentError(
             `${Registry.describe(ref)} is internal and cannot be called from the public client.`,
           );
     }
     if (options.callerPlacement !== undefined && options.callerPlacement !== this.placement) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `Embedded ${options.callerPlacement} functions cannot call ${this.placement} function ${Registry.describe(ref)}.`,
       );
     }

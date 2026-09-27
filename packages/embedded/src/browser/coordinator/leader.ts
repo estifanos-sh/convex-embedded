@@ -1,7 +1,7 @@
 import { Value } from "../../runtime/value";
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
-import { storeReopen } from "../../lib/error";
+import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../../lib/error";
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import { Trace, type Span } from "../../runtime/trace";
@@ -130,13 +130,15 @@ export class Leader {
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
     if (message.storagePath !== this.storagePath) {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient cannot attach to a runtime with a different storage path.",
       );
     }
     const remote = message.remote;
     if (remote !== undefined && !this.runtime.remote.adopt(remote)) {
-      throw new Error(
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
       );
     }
@@ -195,9 +197,11 @@ export class Leader {
           this.disconnect(runner);
           break;
         case "init":
-          throw new Error("Convex embedded worker is already initialized.");
+          throw new EmbeddedInvariantError("Convex embedded worker is already initialized.");
         case "owner":
-          throw new Error("Storage ownership grants are local to the requesting page runtime.");
+          throw new EmbeddedInvariantError(
+            "Storage ownership grants are local to the requesting page runtime.",
+          );
       }
       runner.post({ id: request.id, op: "result" });
     } catch (error) {
@@ -271,7 +275,10 @@ export class Leader {
     if (this.runtime.abandoned) {
       throw (
         this.deadError ??
-        new Error("embedded store instance failed repeatedly and cannot be recovered")
+        new EmbeddedError(
+          "EMBEDDED_STORAGE",
+          "embedded store instance failed repeatedly and cannot be recovered",
+        )
       );
     }
     if (path === "mutation") return this.mutation(runner, id, args);
@@ -300,7 +307,7 @@ export class Leader {
   ): Promise<unknown> {
     const mutationId = record(options)?.mutationId;
     if (typeof mutationId !== "string") {
-      throw new Error("A mutation crosses the worker under its own id.");
+      throw new EmbeddedInvariantError("A mutation crosses the worker under its own id.");
     }
     runner.activeMutations += 1;
     try {
@@ -489,7 +496,7 @@ function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
     target = record(receiver)?.[segment];
   }
   if (typeof target !== "function") {
-    throw new Error(`This embedded runtime does not answer ${path}.`);
+    throw new EmbeddedInvariantError(`This embedded runtime does not answer ${path}.`);
   }
   return Reflect.apply(target, receiver, args);
 }

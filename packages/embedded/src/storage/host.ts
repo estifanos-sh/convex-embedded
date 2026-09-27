@@ -1,3 +1,4 @@
+import { EmbeddedOfflineError } from "../lib/error";
 import type { HostHandler, Tick, Upload } from "./call";
 import { decodeTick } from "./shape";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
@@ -19,7 +20,8 @@ export class Host implements HostHandler {
 
   async auth(forceRefreshToken: boolean): Promise<string | null> {
     const auth = this.options?.auth;
-    if (auth === undefined) throw new Error("the remote client was started without auth");
+    if (auth === undefined)
+      throw new EmbeddedOfflineError("the remote client was started without auth");
     return (await auth({ forceRefreshToken })) ?? null;
   }
 
@@ -59,7 +61,7 @@ export class Host implements HostHandler {
   private transport(): RemoteTransportHost {
     const transport = this.options?.transport;
     if (transport === undefined)
-      throw new Error("the remote client was started without a transport");
+      throw new EmbeddedOfflineError("the remote client was started without a transport");
     return transport;
   }
 }

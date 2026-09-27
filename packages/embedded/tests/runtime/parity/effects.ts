@@ -102,7 +102,7 @@ describe("scheduler parity", () => {
         jobs: [{ after, label: "never" }],
       });
       expect(h).toMatchObject({ error: expect.stringContaining("`delayMs` must be") });
-      expect(e).toEqual(h);
+      expect(e).toEqual({ ...h, name: "ConvexEmbeddedInvalidArgumentError" });
     }
     const [, e] = await parity.step("mutation", "schedule", {
       jobs: [{ at: Number.NaN, label: "never" }],

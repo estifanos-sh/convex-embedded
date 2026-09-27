@@ -1,6 +1,12 @@
 import { Value } from "./value";
 import { Failure } from "./failure";
-import { EmbeddedUnsupportedError, MutationRejectedError, storageError } from "../lib/error";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnsupportedError,
+  MutationRejectedError,
+  storageError,
+} from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -109,7 +115,7 @@ export class Mutations {
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "mutation", options);
     if (fn.placement === "remote") {
-      throw new Error(
+      throw new EmbeddedUnsupportedError(
         `${Registry.describe(ref)} is remote-only and cannot execute in the local runtime.`,
       );
     }
@@ -159,7 +165,9 @@ export class Mutations {
           current.deleted !== expected.deleted ||
           (!expected.deleted && !Value.equal(current.value, expected.value))
         ) {
-          throw new Error("rev.create must match the document visible in the current transaction.");
+          throw new EmbeddedInvalidArgumentError(
+            "rev.create must match the document visible in the current transaction.",
+          );
         }
       }
       if (replay) {
@@ -287,7 +295,7 @@ export class Mutations {
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
-                    new Error(
+                    new EmbeddedUnsupportedError(
                       "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
                     ),
                   )
@@ -322,7 +330,8 @@ export class Mutations {
       validated = fn.result(result, true);
       if (revision === "restore") {
         const restored = revisionRestore(record(validated) ?? {});
-        if (restored.table === "") throw new Error("rev.restore must return the revision.");
+        if (restored.table === "")
+          throw new EmbeddedInvalidArgumentError("rev.restore must return the revision.");
         const taken = revisionSnapshots(
           await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
         );
@@ -386,7 +395,8 @@ export class Mutations {
       // Everything a one-document commit skips reads the batch through here, so a path that
       // reaches the batch on the fast path fails loudly instead of dereferencing nothing.
       const batched = () => {
-        if (batchInfo === undefined) throw new Error("a one-document commit has no batch");
+        if (batchInfo === undefined)
+          throw new EmbeddedInvariantError("a one-document commit has no batch");
         return batchInfo;
       };
       const resultHasCommitTs = Value.pending(validated);
@@ -404,7 +414,7 @@ export class Mutations {
       if (pushCall !== undefined && reads !== undefined) {
         const mutationId = options.mutationId;
         if (mutationId === undefined) {
-          throw new Error("A remote push requires the local mutation ID.");
+          throw new EmbeddedInvariantError("A remote push requires the local mutation ID.");
         }
         // The origin log keys the envelope by whole milliseconds; the clock reads a fractional HLC.
         pushEnvelopeNowMs = Math.floor(pushEnvelopeTimeHlc ?? store.clock.read());
@@ -502,7 +512,7 @@ export class Mutations {
               () => store.commit(batched().batch, commitOptions),
             );
       if (requiresCommitTs && commit.commitTs === undefined) {
-        throw new Error(
+        throw new EmbeddedInvariantError(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
         );
       }
@@ -555,7 +565,8 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
 }
 
 function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
-  if (!Array.isArray(value)) throw new Error("rev.restoreRead must return snapshots.");
+  if (!Array.isArray(value))
+    throw new EmbeddedInvariantError("rev.restoreRead must return snapshots.");
   return value.map((entry: unknown) => {
     const fields = record(entry) ?? {};
     const snapshot = shaped<MergeRevisionSnapshot>({
@@ -564,7 +575,8 @@ function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
       bytes: fields.bytes instanceof ArrayBuffer ? fields.bytes : undefined,
       hash: text(fields.hash),
     });
-    if (snapshot === undefined) throw new Error("rev.restoreRead returned a malformed snapshot.");
+    if (snapshot === undefined)
+      throw new EmbeddedInvariantError("rev.restoreRead returned a malformed snapshot.");
     return snapshot;
   });
 }

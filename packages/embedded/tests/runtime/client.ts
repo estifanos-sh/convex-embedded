@@ -464,7 +464,9 @@ describe("current embedded client", () => {
       handler: () => null,
     });
     try {
-      await expect(client.open(unstamped)).rejects.toThrow("bundled local module");
+      await expect(client.open(unstamped)).rejects.toThrow(
+        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+      );
       expect(existsSync(path)).toBe(false);
     } finally {
       await client.close();
@@ -986,7 +988,7 @@ describe("current embedded client", () => {
     });
     try {
       await expect(client.open(setup)).rejects.toThrow(
-        "does not match the loaded local module graph",
+        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
       );
     } finally {
       await client.close();
@@ -1005,7 +1007,7 @@ describe("current embedded client", () => {
     });
     try {
       await expect(client.open(nestedSetup)).rejects.toThrow(
-        "Local actions cannot call nested actions",
+        expect.objectContaining({ code: "EMBEDDED_UNSUPPORTED" }),
       );
     } finally {
       await client.close();
@@ -1118,7 +1120,7 @@ describe("current embedded client device-only functions", () => {
     });
     try {
       await expect(client.mutation(orphan, { compact: true })).rejects.toThrow(
-        "This device-only function is not registered under the configured local directories, or the embedded client has not finished starting.",
+        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
       );
     } finally {
       await client.close();

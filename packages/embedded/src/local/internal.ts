@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError, EmbeddedInvalidArgumentError } from "../lib/error";
 import type { GenericDataModel } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
@@ -48,7 +49,9 @@ export class Local<DataModel extends GenericDataModel = GenericDataModel> {
 
   constructor(schema: EmbeddedSchema) {
     if (EmbeddedSchema.decode(schema) === undefined) {
-      throw new Error("defineLocal requires the schema exported by defineEmbeddedSchema.");
+      throw new EmbeddedDefinitionError(
+        "defineLocal requires the schema exported by defineEmbeddedSchema.",
+      );
     }
   }
 
@@ -107,17 +110,19 @@ export function stampLocal(
     const existing = local[EMBEDDED_LOCAL_REFERENCE];
     if (existing !== undefined && Object.isFrozen(local)) {
       if (graphHash !== undefined && existing !== reference) {
-        throw new Error(`Embedded local export ${reference} conflicts with immutable ${existing}.`);
+        throw new EmbeddedDefinitionError(
+          `Embedded local export ${reference} conflicts with immutable ${existing}.`,
+        );
       }
       if (graphHash !== undefined && local[EMBEDDED_LOCAL_GRAPH_HASH] !== graphHash) {
-        throw new Error(
+        throw new EmbeddedDefinitionError(
           `Embedded local export ${reference} belongs to a different application artifact.`,
         );
       }
       continue;
     }
     if (Object.isFrozen(local)) {
-      throw new Error(
+      throw new EmbeddedDefinitionError(
         `Embedded local export ${reference} is immutable without a generated application artifact.`,
       );
     }
@@ -144,7 +149,7 @@ function bound(local: LocalRegistration, reference: string, graphHash: string): 
   const existing = local[EMBEDDED_LOCAL_REFERENCE];
   const existingGraph = local[EMBEDDED_LOCAL_GRAPH_HASH];
   if (existing !== undefined && (existing !== reference || existingGraph !== graphHash)) {
-    throw new Error(
+    throw new EmbeddedDefinitionError(
       `Embedded local export ${reference} has already been bound to another artifact.`,
     );
   }
@@ -167,7 +172,7 @@ export async function validateLocalSetup(
   const exportName = separator < 0 ? "" : setup.reference.slice(separator + 1);
   const load = modules?.[moduleId];
   if (load === undefined || exportName.length === 0) {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       `Candidate setup ${setup.reference} is not registered in the loaded ${environment} module graph.`,
     );
   }
@@ -176,7 +181,7 @@ export async function validateLocalSetup(
     local?.[EMBEDDED_LOCAL_REFERENCE] !== setup.reference ||
     local[EMBEDDED_LOCAL_GRAPH_HASH] !== setup.graphHash
   ) {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       `Candidate setup ${setup.reference} does not match the loaded ${environment} module graph.`,
     );
   }

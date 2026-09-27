@@ -64,8 +64,12 @@ test("an absent field is left out, and fields out of order or repeated are refus
     return out.finish();
   };
   expect(decode(fields("a", "b"))).toEqual({ a: null, b: null });
-  expect(() => decode(fields("b", "a"))).toThrow("ascending order");
-  expect(() => decode(fields("a", "a"))).toThrow("ascending order");
+  expect(() => decode(fields("b", "a"))).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVARIANT" }),
+  );
+  expect(() => decode(fields("a", "a"))).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVARIANT" }),
+  );
 });
 
 test("every kind round-trips, bytes as their own buffer and the placeholder as the one instance", () => {
@@ -83,7 +87,9 @@ test("every kind round-trips, bytes as their own buffer and the placeholder as t
   expect(read).toEqual(value);
   expect(Object.is(Reflect.get(Object(read), "f"), -0)).toBe(true);
   expect(Reflect.get(Object(read), "c")).toBe(commitTsPlaceholder);
-  expect(() => encode(2n ** 63n)).toThrow("64-bit integer");
+  expect(() => encode(2n ** 63n)).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
 });
 
 test("nesting past the depth limit is refused on both sides", () => {
@@ -97,10 +103,14 @@ test("nesting past the depth limit is refused on both sides", () => {
     return out.finish();
   };
   expect(() => decode(nested(Tag.MAX_DEPTH))).not.toThrow();
-  expect(() => decode(nested(Tag.MAX_DEPTH + 1))).toThrow("depth limit");
+  expect(() => decode(nested(Tag.MAX_DEPTH + 1))).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVARIANT" }),
+  );
   let deep: unknown = null;
   for (let level = 0; level <= Tag.MAX_DEPTH; level++) deep = [deep];
-  expect(() => encode(deep)).toThrow("depth limit");
+  expect(() => encode(deep)).toThrow(
+    expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+  );
 });
 
 /**
@@ -139,4 +149,13 @@ test("short ASCII text is written without the encoder, as the encoder would writ
   } finally {
     encodeInto.mockRestore();
   }
+});
+
+test("a message only a broken binding writes is an invariant; a value no caller may store is invalid", () => {
+  const invariant = expect.objectContaining({ code: "EMBEDDED_INVARIANT" });
+  const invalid = expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" });
+  expect(() => new Reader(Uint8Array.of(0xff)).value()).toThrow(invariant);
+  expect(() => new Writer().u32(-1)).toThrow(invariant);
+  expect(() => new Writer().json(undefined)).toThrow(invariant);
+  expect(() => encode(Symbol("value"))).toThrow(invalid);
 });

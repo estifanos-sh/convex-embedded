@@ -7,6 +7,7 @@ import type {
   Query,
   QueryInitializer,
 } from "convex/server";
+import { hostedError } from "../lib/error";
 
 import { assertReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
@@ -123,8 +124,11 @@ export class ProjectedQuery implements HostedQuery {
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       for (const row of rows) this.capture.reads?.row(this.table, String(row._id));
-      throw new Error(`unique() query returned more than one result from table ${this.table}:
- [${String(first._id)}, ${String(second._id)}, ...]`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `unique() query returned more than one result from table ${this.table}:
+ [${String(first._id)}, ${String(second._id)}, ...]`,
+      );
     }
     return this.capture.project(this.table, first ?? null);
   }

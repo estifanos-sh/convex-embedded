@@ -1,4 +1,5 @@
 import type { GenericDocument, IndexRange, IndexRangeBuilder } from "convex/server";
+import { hostedError } from "../lib/error";
 
 type Bound = { value: unknown; inclusive: boolean };
 
@@ -23,7 +24,10 @@ export class Range {
       empty as unknown as IndexRangeBuilder<GenericDocument, string[]>,
     );
     if (!(recorded instanceof Range)) {
-      throw new Error("Index range callback must return its range builder.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Index range callback must return its range builder.",
+      );
     }
     return recorded;
   }

@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import {
   CommitTsPlaceholder,
@@ -12,7 +13,7 @@ import { pendingColumn } from "../storage/types";
 // Convex decodes every `$commitTs` to one shared instance; identity comparisons rely on that.
 const placeholder = jsonToConvex({ $commitTs: null });
 if (!(placeholder instanceof CommitTsPlaceholder)) {
-  throw new Error("convex/values did not decode $commitTs to its placeholder");
+  throw new EmbeddedInvariantError("convex/values did not decode $commitTs to its placeholder");
 }
 export const commitTsPlaceholder: CommitTsPlaceholder = placeholder;
 
@@ -84,7 +85,9 @@ export class Value {
     const out: Record<string, ConvexValue> = {};
     for (const key of keys) {
       if (key.startsWith("$"))
-        throw new Error(`Field name ${key} starts with a '$', which is reserved.`);
+        throw new EmbeddedInvalidArgumentError(
+          `Field name ${key} starts with a '$', which is reserved.`,
+        );
       const entry = json[key];
       if (entry !== undefined) Value.put(out, key, Value.convex(entry));
     }
@@ -137,7 +140,7 @@ export class Value {
       Array.isArray(checked) ||
       checked instanceof ArrayBuffer
     ) {
-      throw new Error("expected a Convex object");
+      throw new EmbeddedInvalidArgumentError("expected a Convex object");
     }
     return checked;
   }
@@ -195,7 +198,9 @@ export class Value {
   }
 
   private static unsettled(surface: string): never {
-    throw new Error(`${surface} cannot contain db.vars.commitTs outside a mutation write.`);
+    throw new EmbeddedInvalidArgumentError(
+      `${surface} cannot contain db.vars.commitTs outside a mutation write.`,
+    );
   }
 
   /** The tree with every pending commit timestamp replaced by the one the commit assigned. */
@@ -303,7 +308,9 @@ class Walk {
     switch (typeof value) {
       case "string":
         if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {
-          throw new Error(`${path}: string is not valid Unicode (contains an unpaired surrogate).`);
+          throw new EmbeddedInvalidArgumentError(
+            `${path}: string is not valid Unicode (contains an unpaired surrogate).`,
+          );
         }
         return value;
       case "boolean":
@@ -311,16 +318,22 @@ class Walk {
         return value;
       case "bigint":
         if (value < MIN_INT64 || value > MAX_INT64) {
-          throw new Error(`${path}: BigInt ${value} does not fit into a 64-bit signed integer.`);
+          throw new EmbeddedInvalidArgumentError(
+            `${path}: BigInt ${value} does not fit into a 64-bit signed integer.`,
+          );
         }
         return value;
       case "object":
         break;
       default:
-        throw new Error(`${path} is not a valid Convex value: unexpected ${typeof value}`);
+        throw new EmbeddedInvalidArgumentError(
+          `${path} is not a valid Convex value: unexpected ${typeof value}`,
+        );
     }
     if (depth > MAX_NESTING_DEPTH) {
-      throw new Error(`${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`);
+      throw new EmbeddedInvalidArgumentError(
+        `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
+      );
     }
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
       this.aliasable = false;
@@ -332,7 +345,7 @@ class Walk {
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
     if (stored instanceof StoredMark) {
       if (depth + stored.depth > MAX_NESTING_DEPTH) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
         );
       }
@@ -343,7 +356,7 @@ class Walk {
     const shared = frozen && !view;
     if (Array.isArray(value)) {
       if (value.length > MAX_ARRAY_LENGTH) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           `${path}: array has ${value.length} values, exceeding the maximum ${MAX_ARRAY_LENGTH}.`,
         );
       }
@@ -351,7 +364,8 @@ class Walk {
         copy && !shared ? Array.from({ length: value.length }) : undefined;
       for (let index = 0; index < value.length; index += 1) {
         const entry: unknown = value[index];
-        if (entry === undefined) throw new Error(`undefined array element at ${path}[${index}]`);
+        if (entry === undefined)
+          throw new EmbeddedInvalidArgumentError(`undefined array element at ${path}[${index}]`);
         const next = this.visit(entry, `${path}[${index}]`, depth + 1, copy);
         if (out === undefined && next !== entry) out = value.slice(0, index);
         if (out !== undefined) out[index] = next;
@@ -359,7 +373,7 @@ class Walk {
       return out ?? value;
     }
     const fields = Value.plain(value);
-    if (!fields) throw new Error(`${path} must be a plain Convex object`);
+    if (!fields) throw new EmbeddedInvalidArgumentError(`${path} must be a plain Convex object`);
     const keys = Object.keys(fields);
     let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
     let count = 0;
@@ -369,7 +383,9 @@ class Walk {
       if (entry === undefined) continue;
       fieldName(key, path);
       if ((count += 1) > MAX_OBJECT_FIELDS) {
-        throw new Error(`${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`);
+        throw new EmbeddedInvalidArgumentError(
+          `${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`,
+        );
       }
       const next = this.visit(entry, `${path}.${key}`, depth + 1, copy);
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
@@ -433,20 +449,22 @@ class Walk {
 
 function fieldName(key: string, path: string): void {
   if (key.length === 0) {
-    throw new Error(`${path}: field names must be nonempty.`);
+    throw new EmbeddedInvalidArgumentError(`${path}: field names must be nonempty.`);
   }
   if (key.length > MAX_FIELD_NAME_LENGTH) {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       `${path}: field name ${key} exceeds maximum field name length ${MAX_FIELD_NAME_LENGTH}.`,
     );
   }
   if (key.startsWith("$")) {
-    throw new Error(`${path}: field name ${key} starts with a '$', which is reserved.`);
+    throw new EmbeddedInvalidArgumentError(
+      `${path}: field name ${key} starts with a '$', which is reserved.`,
+    );
   }
   for (let i = 0; i < key.length; i += 1) {
     const charCode = key.charCodeAt(i);
     if (charCode < 32 || charCode >= 127) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `${path}: field name ${key} has invalid character '${key[i]}': field names can only contain non-control ASCII characters`,
       );
     }

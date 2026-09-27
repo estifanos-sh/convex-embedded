@@ -1,4 +1,5 @@
 import type { Doc } from "./server";
+import { hostedError } from "../lib/error";
 
 type Revision = Doc<"revisions">;
 
@@ -17,10 +18,11 @@ export class RevisionCursor {
   static decode(cursor: string | null): RevisionCursor | undefined {
     if (cursor === null || cursor === "") return undefined;
     const parsed: unknown = JSON.parse(cursor);
-    if (!Array.isArray(parsed) || parsed.length !== 3) throw new Error("Invalid revision cursor.");
+    if (!Array.isArray(parsed) || parsed.length !== 3)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Invalid revision cursor.");
     const [createdAt, creationTime, id]: unknown[] = parsed;
     if (typeof createdAt !== "number" || typeof creationTime !== "number" || typeof id !== "string")
-      throw new Error("Invalid revision cursor.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Invalid revision cursor.");
     return new RevisionCursor(createdAt, creationTime, id);
   }
 

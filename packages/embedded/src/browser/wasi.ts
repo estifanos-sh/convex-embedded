@@ -1,3 +1,4 @@
+import { EmbeddedError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 
 const SUCCESS = 0;
@@ -124,7 +125,10 @@ export class Wasi {
         return SUCCESS;
       },
       proc_exit: (code: number) => {
-        throw new Error(`browser WASM module exited with status ${code}`);
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          `browser WASM module exited with status ${code}`,
+        );
       },
       sched_yield: () => SUCCESS,
     };

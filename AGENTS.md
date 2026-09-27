@@ -286,6 +286,24 @@ sizes a decade apart that differ only away from what is read. A mark's window is
 frozen boundary scalars in document order, which no later edit reorders, so no read rebuilds a
 plan of every mark.
 
+### Errors
+
+Every error a caller can see is typed: an `EmbeddedError` with its `EmbeddedErrorCode` on the
+device, and a `ConvexError` whose data carries the code on the deployment, which Convex forwards
+where it redacts any other error. A caller branches on the code, never on a message.
+`lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
+anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
+storage, replication and settlement codes, three name who is at fault:
+
+- `EMBEDDED_INVALID_ARGUMENT`: input a developer passed that the API does not accept — a missing
+  document, an ID of another table, a system field written, a value its validator refuses, a
+  malformed plan, a misused field receiver. Where Convex answers the same input with a documented
+  error, the message keeps Convex's text.
+- `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
+  message names what broke. It is a bug to report, never a condition to handle.
+- `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an
+  application the bundler cannot build.
+
 ### Settlement and durability
 
 A settlement keeps three decisions apart: applied (a durable append); `EMBEDDED_INADMISSIBLE` with

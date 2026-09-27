@@ -13,12 +13,15 @@ import {
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type {
-  InitRequest,
-  ProgramImage,
-  RuntimeIdentity,
-  WorkerResponse,
+import {
+  deserializeError,
+  serializeError,
+  type InitRequest,
+  type ProgramImage,
+  type RuntimeIdentity,
+  type WorkerResponse,
 } from "../../src/browser/protocol";
+import { EmbeddedError } from "../../src/lib/error";
 import {
   Coordinator,
   type Channels,
@@ -100,7 +103,7 @@ describe("browser deployment coordination", () => {
     foreign.postMessage({ coordinationId: "sha256:old", op: "seek", workerId: "old" });
     await started;
 
-    expect(result(responses, 1)?.error?.message).toContain("incompatible Convex Embedded runtime");
+    expect(result(responses, 1)?.error?.embeddedCode).toBe("EMBEDDED_RUNTIME");
     foreign.close();
   });
 
@@ -130,6 +133,30 @@ describe("browser deployment coordination", () => {
     expect(result(responses, 2)).toEqual({ id: 2, op: "result" });
     expect(opens).toBe(1);
     await runtime.close();
+  });
+
+  test("a coordinator refuses a second init and a request after close with typed codes", async () => {
+    const responses: WorkerResponse[] = [];
+    const runtime = ownerCoordinatorRuntime(responses, async () => pendingRemoteRuntime());
+    await runtime.start();
+
+    runtime.handle(initRequest("owner", { id: 2 }));
+    expect(result(responses, 2)?.error?.embeddedCode).toBe("EMBEDDED_INVARIANT");
+
+    const closing = runtime.close();
+    runtime.handle({ id: 3, op: "observe", runnerId: "owner", spans: false });
+    expect(result(responses, 3)?.error?.embeddedCode).toBe("EMBEDDED_CLOSED");
+    await closing;
+  });
+
+  test("a typed error crosses the worker boundary with its code and name", () => {
+    const source = new EmbeddedError("EMBEDDED_RUNTIME", "ownership changed");
+    source.name = "ConvexEmbeddedOperationIndeterminateError";
+    const crossed = deserializeError(serializeError(source));
+    expect(crossed).toMatchObject({
+      code: "EMBEDDED_RUNTIME",
+      name: "ConvexEmbeddedOperationIndeterminateError",
+    });
   });
 
   test("an owner opens its storage while its own worker lock is being granted", async () => {

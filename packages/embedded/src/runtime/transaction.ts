@@ -1,3 +1,4 @@
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { GenericDataModel } from "convex/server";
 import type {
   DeleteIn,
@@ -369,7 +370,7 @@ export class Transaction {
   /** A restore commits only once the row was replaced or deleted to match the revision. */
   validateRevisionRestores(): void {
     for (const unmet of this.scopes.get(ROOT_INSTANCE)?.revisionRestores.values() ?? []) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `rev.restore must be followed by the matching document ${unmet.deleted ? "delete" : "replace"}.`,
       );
     }

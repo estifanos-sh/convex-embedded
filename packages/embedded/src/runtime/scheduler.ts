@@ -1,7 +1,11 @@
 import type { Value as ConvexValue } from "convex/values";
 
 import { Value } from "./value";
-import { EmbeddedUnsupportedError } from "../lib/error";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 import type { Core } from "./core";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
@@ -55,11 +59,13 @@ export class Scheduler {
     ref: FunctionReference,
     args?: Record<string, unknown>,
   ): Promise<string> {
-    if (typeof delayMs !== "number") return Promise.reject(new Error("`delayMs` must be a number"));
+    if (typeof delayMs !== "number")
+      return Promise.reject(new EmbeddedInvalidArgumentError("`delayMs` must be a number"));
     if (!Number.isFinite(delayMs)) {
-      return Promise.reject(new Error("`delayMs` must be a finite number"));
+      return Promise.reject(new EmbeddedInvalidArgumentError("`delayMs` must be a finite number"));
     }
-    if (delayMs < 0) return Promise.reject(new Error("`delayMs` must be non-negative"));
+    if (delayMs < 0)
+      return Promise.reject(new EmbeddedInvalidArgumentError("`delayMs` must be non-negative"));
     return this.insert(delayMs, ref, args, false);
   }
 
@@ -70,7 +76,9 @@ export class Scheduler {
   ): Promise<string> {
     const at = timeMs instanceof Date ? timeMs.getTime() : timeMs;
     if (typeof at !== "number" || !Number.isFinite(at)) {
-      return Promise.reject(new Error("The invoke time must be a Date or a finite timestamp"));
+      return Promise.reject(
+        new EmbeddedInvalidArgumentError("The invoke time must be a Date or a finite timestamp"),
+      );
     }
     return this.insert(at, ref, args, true);
   }
@@ -212,8 +220,10 @@ export class Pump {
       jobSpan(core.trace);
       try {
         const args = Value.plain(job.args);
-        if (args === undefined) throw new Error("scheduled job arguments must be an object");
-        if (job.kind !== "mutation") throw new Error("scheduled actions run on the deployment");
+        if (args === undefined)
+          throw new EmbeddedInvariantError("scheduled job arguments must be an object");
+        if (job.kind !== "mutation")
+          throw new EmbeddedUnsupportedError("scheduled actions run on the deployment");
         await calls.mutation(job.name, args);
         const completed = await schedule.complete(job.jobId, core.now());
         if (completed) jobSpan(core.trace);

@@ -40,6 +40,9 @@ import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import {
   EmbeddedClosedError,
+  EmbeddedError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedUnsupportedError,
   EmbeddedNotOpenError,
   EmbeddedOpenMismatchError,
   EmbeddedHostedDependencyError,
@@ -580,7 +583,7 @@ export class EmbeddedClient {
       const route = await this.route(runner, name, checked, "action");
       live.set({ route: route.execution });
       if (route.execution !== "hosted") {
-        throw new Error("Actions must resolve to hosted execution.");
+        throw new EmbeddedUnsupportedError("Actions must resolve to hosted execution.");
       }
       return this.runHosted(
         (client) => client.action(Reference.make<FunctionReference<"action">>(name), route.args),
@@ -705,7 +708,9 @@ export class EmbeddedClient {
     this.ensureOpen();
     const runner = await this.runner();
     if (runner.field === undefined) {
-      throw new Error("This embedded runtime does not expose native collaborative fields.");
+      throw new EmbeddedUnsupportedError(
+        "This embedded runtime does not expose native collaborative fields.",
+      );
     }
     const args = structuredClone(options.args);
     const query: FunctionReference<"query"> = options.query;
@@ -713,7 +718,7 @@ export class EmbeddedClient {
     const capabilityKind: MergeFieldCapabilityKind = kind === "doc" ? "docField" : `${kind}Field`;
     const capability = decodeCapability(await this.query(query, args), capabilityKind);
     if (capability === undefined) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `Authorized ${capabilityKind} query did not return a collaborative field capability.`,
       );
     }
@@ -745,10 +750,10 @@ export class EmbeddedClient {
     this.resetPromise ??= (async () => {
       const { runner } = this.options;
       if (runner?.reset === undefined) {
-        throw new Error("This embedded runtime cannot reset its local store.");
+        throw new EmbeddedUnsupportedError("This embedded runtime cannot reset its local store.");
       }
       if (!this.devtools.resettable) {
-        throw new Error(
+        throw new EmbeddedInvalidArgumentError(
           "Local-store reset is available only after the embedded runtime fails to open.",
         );
       }
@@ -827,7 +832,8 @@ export class EmbeddedClient {
         ? undefined
         : await this.stamped(setup, store === undefined ? "browser" : "local");
     if (store !== undefined) return this.init(store, stamped);
-    if (runner === undefined) throw new Error("The embedded client has no runner or store.");
+    if (runner === undefined)
+      throw new EmbeddedInvalidArgumentError("The embedded client has no runner or store.");
     await runner.open?.(stamped);
     return this.adopt(runner);
   }
@@ -839,7 +845,7 @@ export class EmbeddedClient {
     const stamped = stamp(setup);
     const { localModules, moduleGraphHash } = this.options;
     if (moduleGraphHash !== undefined && stamped.graphHash !== moduleGraphHash) {
-      throw new Error(
+      throw new EmbeddedInvalidArgumentError(
         `Candidate setup does not match the loaded ${environment} module graph. Import it from this application build.`,
       );
     }
@@ -950,7 +956,10 @@ export class EmbeddedClient {
               attached = true;
             }
             if (!(await this.refreshIdentity(this.authGeneration))) {
-              throw new Error("Remote replication is waiting for identity negotiation.");
+              throw new EmbeddedError(
+                "EMBEDDED_REPLICATION",
+                "Remote replication is waiting for identity negotiation.",
+              );
             }
           },
           (frame) => this.apply(frame),
@@ -1113,7 +1122,7 @@ export class EmbeddedClient {
         const message = "Hosted transport failed: Hosted operation timed out.";
         reject(
           write === undefined
-            ? new Error(message)
+            ? new EmbeddedOfflineError(message)
             : new EmbeddedHostedWriteIndeterminateError(
                 `Hosted ${write} did not return a definitive result: ${message}`,
               ),
@@ -1293,7 +1302,7 @@ function reference(
   if (local === undefined) return ref;
   const name = local[EMBEDDED_LOCAL_REFERENCE];
   if (name === undefined) {
-    throw new Error(
+    throw new EmbeddedInvalidArgumentError(
       localConfigured
         ? "This device-only function is not registered under the configured local directories, or the embedded client has not finished starting."
         : LOCAL_UNCONFIGURED_ERROR,
@@ -1313,7 +1322,7 @@ function stamp(setup: LocalSetupAction): LocalSetup {
   const reference = local?.[EMBEDDED_LOCAL_REFERENCE];
   const graphHash = local?.[EMBEDDED_LOCAL_GRAPH_HASH];
   if (reference === undefined || graphHash === undefined) {
-    throw new TypeError(
+    throw new EmbeddedInvalidArgumentError(
       "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",
     );
   }

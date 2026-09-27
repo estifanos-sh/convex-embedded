@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import { convexToJson, jsonToConvex } from "convex/values";
+import { EmbeddedInvalidArgumentError } from "../../lib/error";
 import { record } from "../../lib/record";
 import { Value } from "../../runtime/value";
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
@@ -136,7 +137,7 @@ export function stringify(value: unknown, indent = 2): string {
 
 export function parseObject(text: string): Record<string, unknown> {
   const parsed = record(jsonToConvex(JSON.parse(text)));
-  if (parsed === undefined) throw new Error("Expected a JSON object.");
+  if (parsed === undefined) throw new EmbeddedInvalidArgumentError("Expected a JSON object.");
   return parsed;
 }
 

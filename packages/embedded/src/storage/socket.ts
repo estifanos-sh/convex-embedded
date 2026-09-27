@@ -1,3 +1,4 @@
+import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
@@ -41,17 +42,23 @@ export class SocketTransport implements RemoteTransportHost {
     url: string;
     convexClientHeader: string;
   }): Promise<void> {
-    this.drop(new Error("websocket connect superseded"));
+    this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
     await this.tail;
     // Node's (undici) and Bun's `WebSocket` read request headers from the second argument and
     // React Native's from the third; the WHATWG signature the types declare takes neither.
     const init = { headers: { "Convex-Client": convexClientHeader } };
     const socket: unknown = Reflect.construct(WebSocket, [url, init, init]);
-    if (!(socket instanceof WebSocket)) throw new Error("the host WebSocket did not construct");
+    if (!(socket instanceof WebSocket))
+      throw new EmbeddedError("EMBEDDED_RUNTIME", "the host WebSocket did not construct");
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.drop(new Error(`websocket connect timed out after ${this.timeoutMs}ms`));
+        this.drop(
+          new EmbeddedError(
+            "EMBEDDED_REPLICATION",
+            `websocket connect timed out after ${this.timeoutMs}ms`,
+          ),
+        );
       }, this.timeoutMs);
       this.pending = (error) => {
         clearTimeout(timer);
@@ -61,7 +68,8 @@ export class SocketTransport implements RemoteTransportHost {
       const gone = (reason: string) => {
         if (this.socket !== socket) return;
         this.socket = undefined;
-        if (this.pending !== undefined) this.pending(new Error(reason));
+        if (this.pending !== undefined)
+          this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
         else this.deliver(() => this.ingress.closed(reason));
       };
       socket.onopen = () => {
@@ -78,7 +86,11 @@ export class SocketTransport implements RemoteTransportHost {
         this.deliver(async () => {
           if (await this.ingress.frame(message)) return;
           if (this.socket === socket)
-            this.drop(new Error(INPUT_ERROR), 4009, "invalid server message");
+            this.drop(
+              new EmbeddedError("EMBEDDED_REPLICATION", INPUT_ERROR),
+              4009,
+              "invalid server message",
+            );
           await this.ingress.closed(INPUT_ERROR);
         });
       };
@@ -88,7 +100,7 @@ export class SocketTransport implements RemoteTransportHost {
   async send({ message }: { message: string }): Promise<void> {
     const socket = this.socket;
     if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
-      throw new Error("websocket is not connected");
+      throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket is not connected");
     }
     socket.send(message);
   }
@@ -107,7 +119,7 @@ export class SocketTransport implements RemoteTransportHost {
 
   async close(): Promise<void> {
     this.disarm();
-    this.drop(new Error("websocket closed during connect"));
+    this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
   }
 
   monotonicMs(): number {
@@ -136,16 +148,20 @@ export class SocketTransport implements RemoteTransportHost {
     });
     const reply = await response.text();
     if (!response.ok) {
-      throw new Error(`upload POST failed with status ${response.status}: ${reply}`);
+      throw new EmbeddedError(
+        "EMBEDDED_REPLICATION",
+        `upload POST failed with status ${response.status}: ${reply}`,
+      );
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(reply);
     } catch (cause) {
-      throw Object.assign(new Error("upload response was not JSON"), { cause });
+      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response was not JSON", { cause });
     }
     const storageId = text(record(parsed)?.storageId);
-    if (storageId === undefined) throw new Error("upload response missing storageId");
+    if (storageId === undefined)
+      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response missing storageId");
     return { storageId };
   }
 

@@ -15,6 +15,7 @@ import { Held } from "./held";
 import { Lookup } from "./lookup";
 import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
+import { hostedError } from "../../lib/error";
 
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs this module in the browser.
@@ -133,7 +134,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const stored: unknown[] | undefined = Array.isArray(parsed?.leaves) ? parsed.leaves : undefined;
     const leaves = (stored ?? []).map(leaf).filter((each) => each !== undefined);
     if (typeof root !== "string" || stored === undefined || leaves.length !== stored.length) {
-      throw new Error("A stored clock is not a root and its leaves.");
+      throw hostedError("EMBEDDED_INVARIANT", "A stored clock is not a root and its leaves.");
     }
     const bytes = encoder.encode(
       JSON.stringify([root, leaves.toSorted(([left], [right]) => (left < right ? -1 : 1))]),
@@ -216,7 +217,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       for (const [ordinal, operation] of group.operations.entries()) {
         const authored = frame.operations[ordinal];
         if (authored === undefined)
-          throw new Error("A frame reads an operation it does not carry.");
+          throw hostedError("EMBEDDED_INVARIANT", "A frame reads an operation it does not carry.");
         const bytes = hex(encodeAuthored(authored));
         if (bytes.length > ENTRY_BYTES) return undefined;
         const held = new Held(height, operation.id, bytes);
@@ -543,7 +544,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         appended,
         clock,
       );
-      if (advanced.causal === undefined) throw new Error("A fold's arena names no causal page.");
+      if (advanced.causal === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "A fold's arena names no causal page.");
       return {
         root: { ...advanced.root, causal: advanced.causal },
         pages: advanced.pages,
@@ -651,7 +653,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const advanced = await this.#advance(field._id, build, root, [], checkpoint.clock);
         await this.#apply(field._id, build, advanced.pages, advanced.removed);
         if (advanced.causal === undefined)
-          throw new Error("A published arena names no causal page.");
+          throw hostedError("EMBEDDED_INVARIANT", "A published arena names no causal page.");
         await this.ctx.db.patch("checkpoints", checkpoint._id, {
           arena: { ...advanced.root, causal: advanced.causal },
         });
@@ -681,7 +683,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         }
         if (spent >= budget || bytes.length >= Math.min(BUILD_BYTES, remaining)) break;
       }
-      if (frames.length === 0) throw new Error("merge checkpoint holds a truncated frame.");
+      if (frames.length === 0)
+        throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint holds a truncated frame.");
       const advanced = await this.#advance(field._id, build, root, frames, undefined);
       await this.#apply(field._id, build, advanced.pages, advanced.removed);
       await this.ctx.db.patch("builds", marker._id, {

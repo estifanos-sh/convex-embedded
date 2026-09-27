@@ -1,3 +1,4 @@
+import { EmbeddedDefinitionError } from "../lib/error";
 import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
 
@@ -112,8 +113,8 @@ function declaresId(validator: unknown, path: string): boolean {
   throw fault(`a v.record key validator of kind ${JSON.stringify(kind)}`, path);
 }
 
-function fault(what: string, path: string): Error {
-  return new Error(`id seam: ${what} at ${path === "" ? "/" : path}`);
+function fault(what: string, path: string): EmbeddedDefinitionError {
+  return new EmbeddedDefinitionError(`id seam: ${what} at ${path === "" ? "/" : path}`);
 }
 
 export function pointerPart(value: string): string {

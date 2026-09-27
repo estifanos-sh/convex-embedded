@@ -300,7 +300,7 @@ describe("db.query parity", () => {
       expect(e).toEqual({
         error:
           "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
-        name: "Error",
+        name: "ConvexEmbeddedInvalidArgumentError",
       });
     }
   });

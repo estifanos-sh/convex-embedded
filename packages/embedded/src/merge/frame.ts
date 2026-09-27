@@ -18,6 +18,7 @@ import {
 } from "./requirement.js";
 import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
+import { EmbeddedInvariantError } from "../lib/error";
 
 /** Identity spellings must match `crates/merge/src/wire.rs` so hosted and device merges agree. */
 
@@ -352,7 +353,8 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
   switch (authored.type) {
     case "containerCreate": {
       const kind = CONTAINER_KINDS[authored.kind];
-      if (kind === undefined) throw new Error(`unknown container kind ${authored.kind}`);
+      if (kind === undefined)
+        throw new EmbeddedInvariantError(`unknown container kind ${authored.kind}`);
       return { type: "containerCreate", id, kind, owner: { operationId: id, path: [] } };
     }
     case "groupVisibilityAssign":

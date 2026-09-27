@@ -1,6 +1,6 @@
 import type { ValidatorJSON } from "convex/values";
 
-import { errorMessage, storageError } from "../lib/error";
+import { EmbeddedError, errorMessage, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
 import type { StorageBackend } from "./binding";
@@ -91,7 +91,8 @@ export class Setup<R> {
       });
       if (!prepared.setupComplete) {
         if (action === undefined) {
-          throw new Error(
+          throw new EmbeddedError(
+            "EMBEDDED_STORAGE",
             "The prepared store candidate requires its matching setup action; the active generation was preserved.",
           );
         }
@@ -204,7 +205,8 @@ export class Setup<R> {
     const { policy } = this.store.migration;
     const tables = new Map(this.options.schema.tables.map((table) => [table.name, table]));
     const state = record(JSON.parse(await policy.read(generation)));
-    if (state === undefined) throw new Error("storage queue policy state is not an object");
+    if (state === undefined)
+      throw new EmbeddedError("EMBEDDED_STORAGE", "storage queue policy state is not an object");
     if (state.done === true) return { done: true, records: 0 };
     if (state.state !== "collecting") {
       const done = await policy.write(
@@ -227,7 +229,10 @@ export class Setup<R> {
       const envelope = record(JSON.parse(decodeBase64Text(entry.payload))) ?? {};
       const commitSeq = envelope.commitSeq;
       if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
-        throw new Error("Queued mutation has no valid durable commit sequence.");
+        throw new EmbeddedError(
+          "EMBEDDED_STORAGE",
+          "Queued mutation has no valid durable commit sequence.",
+        );
       }
       if (!compatible(envelope, tables)) {
         thresholds.set(
@@ -296,12 +301,13 @@ interface OriginPageJson {
 }
 
 const string = (value: unknown, what: string): string => {
-  if (typeof value !== "string") throw new Error(`storage origin ${what} is not text`);
+  if (typeof value !== "string")
+    throw new EmbeddedError("EMBEDDED_STORAGE", `storage origin ${what} is not text`);
   return value;
 };
 const integer = (value: unknown, what: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value))
-    throw new Error(`storage origin ${what} is not an integer`);
+    throw new EmbeddedError("EMBEDDED_STORAGE", `storage origin ${what} is not an integer`);
   return value;
 };
 
@@ -309,12 +315,13 @@ const integer = (value: unknown, what: string): number => {
 function originPage(json: string): OriginPageJson {
   const page = record(JSON.parse(json));
   if (page === undefined || !Array.isArray(page.records))
-    throw new Error("storage origin page is not a page");
+    throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin page is not a page");
   const cursor = record(page.cursor);
   return {
     records: page.records.map((entry) => {
       const found = record(entry);
-      if (found === undefined) throw new Error("storage origin record is not an object");
+      if (found === undefined)
+        throw new EmbeddedError("EMBEDDED_STORAGE", "storage origin record is not an object");
       return {
         identityKey: string(found.identityKey, "identity key"),
         kind: integer(found.kind, "kind"),
@@ -342,7 +349,8 @@ function localFieldOrigin(payload: string): {
   value: unknown;
 } {
   const origin = record(JSON.parse(decodeBase64Text(payload)));
-  if (origin === undefined) throw new Error("storage local field origin is not an object");
+  if (origin === undefined)
+    throw new EmbeddedError("EMBEDDED_STORAGE", "storage local field origin is not an object");
   return {
     table: string(origin.table, "table"),
     id: string(origin.id, "id"),
@@ -457,8 +465,9 @@ function targetDocError(
   generation: number,
   detail: string,
   cause?: unknown,
-): Error {
-  return new Error(
+): EmbeddedError {
+  return new EmbeddedError(
+    "EMBEDDED_STORAGE",
     `Candidate migration generation ${generation} rejected ${table.name} row ${JSON.stringify(id)}: ${detail}. ${targetDocRemedy(table, detail)}; the active generation was preserved.`,
     cause === undefined ? undefined : { cause },
   );

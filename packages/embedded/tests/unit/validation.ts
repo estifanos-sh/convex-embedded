@@ -2,6 +2,9 @@ import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
 import { validateJson } from "../../src/runtime/validate";
+import { assertFiniteDelta, assertIntentField, validateTextSplice } from "../../src/schema/field";
+
+const textChange = { delete: 0, index: 0, insert: "x" };
 
 describe("convex value limits", () => {
   test("rejects reserved and empty field names", () => {
@@ -22,7 +25,9 @@ describe("convex value limits", () => {
   test("rejects values nested deeper than 16 levels", () => {
     let deep: unknown = 1;
     for (let i = 0; i < 18; i += 1) deep = { n: deep };
-    expect(() => Value.check(deep)).toThrow(/nests deeper/);
+    expect(() => Value.check(deep)).toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
   });
 
   test("rejects strings with unpaired surrogates", () => {
@@ -66,5 +71,17 @@ describe("validator failure messages", () => {
     expect(() => validateJson(undefined, { type: "string" }, "args.channel")).toThrow(
       "args.channel is required but absent",
     );
+  });
+});
+
+describe("merge intent validation", () => {
+  test("an intent a caller passes against a field it does not fit is an invalid argument", () => {
+    const invalid = expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" });
+    expect(() => validateTextSplice("docs", "docs:1", "body", null, textChange)).toThrow(invalid);
+    expect(() =>
+      validateTextSplice("docs", "docs:1", "body", { body: "hi" }, { ...textChange, index: 9 }),
+    ).toThrow(invalid);
+    expect(() => assertFiniteDelta("docs", "votes", Number.NaN)).toThrow(invalid);
+    expect(() => assertIntentField("docs", "body", "text", undefined)).toThrow(invalid);
   });
 });

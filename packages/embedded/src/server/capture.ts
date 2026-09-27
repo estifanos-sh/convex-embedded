@@ -1,4 +1,5 @@
 import { ConvexError } from "convex/values";
+import { hostedError } from "../lib/error";
 import type { GenericId } from "convex/values";
 import type {
   GenericDataModel,
@@ -266,7 +267,8 @@ export class Capture implements HostedWriter {
           mergeFields: declared,
           mergeKinds: declared.map((field) => {
             const definition = this.installation.mergeFields.get(table)?.get(field);
-            if (definition === undefined) throw new Error(`Unknown merge field ${table}.${field}.`);
+            if (definition === undefined)
+              throw hostedError("EMBEDDED_INVARIANT", `Unknown merge field ${table}.${field}.`);
             return definition.kind;
           }),
           ...(hidesMergeFields(declared, hydratedFields)
@@ -373,7 +375,8 @@ export class Capture implements HostedWriter {
   }
 
   private writer(): HostedWriter {
-    if (this.writes === undefined) throw new Error("A replicated query cannot write.");
+    if (this.writes === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A replicated query cannot write.");
     return this.writes;
   }
 
@@ -389,7 +392,10 @@ export class Capture implements HostedWriter {
   private located(id: string): [table: string, id: GenericId<string>] {
     const [table, known] = this.address(id);
     if (table === undefined || known === undefined) {
-      throw new Error("Unable to resolve the table for an unqualified document ID.");
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Unable to resolve the table for an unqualified document ID.",
+      );
     }
     return [table, known];
   }
@@ -400,7 +406,8 @@ export class Capture implements HostedWriter {
     maybeValue: V | undefined,
   ): [table: string, id: GenericId<string>, value: V] {
     if (typeof idOrValue === "string") {
-      if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+      if (maybeValue === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
       return [tableOrId, idOrValue, maybeValue];
     }
     return [...this.located(tableOrId), idOrValue];
@@ -408,7 +415,10 @@ export class Capture implements HostedWriter {
 
   private assertBound(): void {
     if (this.captured.size > MAX_CAPTURED_ROWS) {
-      throw new Error(`Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`);
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`,
+      );
     }
   }
 
@@ -512,7 +522,10 @@ export class Capture implements HostedWriter {
     const forbidden = new Set([...(fields?.remote ?? []), ...(fields?.local ?? [])]);
     const field = Object.keys(value).find((name) => forbidden.has(name));
     if (field !== undefined) {
-      throw new Error(`Replicated functions cannot write non-replicated field ${table}.${field}.`);
+      throw hostedError(
+        "EMBEDDED_UNSUPPORTED",
+        `Replicated functions cannot write non-replicated field ${table}.${field}.`,
+      );
     }
   }
 

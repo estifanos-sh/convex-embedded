@@ -5,6 +5,7 @@ import { record } from "../lib/record";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
 import { owner } from "./doc";
 import { PageCursor } from "./query";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
 export async function hostedPullArgs(
   store: RuntimeStorageWriter,
@@ -15,7 +16,7 @@ export async function hostedPullArgs(
   for (const pointer of idPaths) {
     const localId = Pointer.read(encoded, pointer);
     if (typeof localId !== "string") {
-      throw new Error(`Validator-derived query ID path is missing: ${pointer}`);
+      throw new EmbeddedInvariantError(`Validator-derived query ID path is missing: ${pointer}`);
     }
     const table = owner(localId);
     if (!table) continue;
@@ -27,14 +28,19 @@ export async function hostedPullArgs(
   }
   const cursors = paginationCursors(args);
   if (cursors.length > 1) {
-    throw new Error("A local-capable query may contain at most one pagination cursor.");
+    throw new EmbeddedInvalidArgumentError(
+      "A local-capable query may contain at most one pagination cursor.",
+    );
   }
   const cursor = cursors[0];
   if (!cursor) return { args: encoded };
   const localBoundary = PageCursor.decode(cursor.value)?.boundary;
   if (localBoundary === undefined) return undefined;
   const table = owner(localBoundary.rowId);
-  if (!table) throw new Error("Local pagination cursor boundary is not an Embedded document ID.");
+  if (!table)
+    throw new EmbeddedInvalidArgumentError(
+      "Local pagination cursor boundary is not an Embedded document ID.",
+    );
   const mapping = await store.id.read(table, localBoundary.rowId);
   if (mapping?.mapping !== "mapped") return undefined;
   const boundaryValues = await Promise.all(

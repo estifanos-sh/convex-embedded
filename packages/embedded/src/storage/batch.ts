@@ -1,3 +1,4 @@
+import { EmbeddedInvariantError } from "../lib/error";
 import type { DocAnswer, DocPage, DocRead, DocSurface, StoredDoc } from "./types";
 
 interface Queued {
@@ -51,7 +52,7 @@ export class Batch {
         for (const [index, entry] of queued.entries()) {
           const answer = answers[index];
           if (answer === undefined)
-            entry.reject(new Error("document batch answered too few reads"));
+            entry.reject(new EmbeddedInvariantError("document batch answered too few reads"));
           else if (answer.kind === "error") entry.reject(answer.error);
           else entry.resolve(answer);
         }
@@ -76,6 +77,6 @@ export class Batch {
   private static mismatch(answer: DocAnswer): Error {
     return answer.kind === "error"
       ? answer.error
-      : new Error(`document batch answered a ${answer.kind} read out of order`);
+      : new EmbeddedInvariantError(`document batch answered a ${answer.kind} read out of order`);
   }
 }

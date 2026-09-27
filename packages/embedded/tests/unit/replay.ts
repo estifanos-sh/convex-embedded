@@ -281,7 +281,7 @@ describe("replica settlement progress", () => {
     ]) {
       await expect(
         handler(progress)(ctx, { identity: "identity", replicaId, consumedSeq: 0n }),
-      ).rejects.toThrow(/Replica ID/);
+      ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_REPLICA_ID" } });
     }
     expect(state.table("replicas")).toEqual([]);
   });

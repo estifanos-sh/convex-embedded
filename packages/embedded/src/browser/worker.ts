@@ -1,4 +1,5 @@
 import { Opfs } from "./opfs";
+import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { decodeThreadLoad, type ThreadLoad, type ThreadMessage } from "./threads";
 import { Wasi } from "./wasi";
@@ -48,8 +49,9 @@ class Thread {
     const entry = this.instance.exports.wasi_thread_start;
     try {
       if (typeof id !== "number" || typeof start !== "number")
-        throw new Error("not a thread start");
-      if (typeof entry !== "function") throw new Error("the module exports no wasi_thread_start");
+        throw new EmbeddedInvariantError("not a thread start");
+      if (typeof entry !== "function")
+        throw new EmbeddedError("EMBEDDED_RUNTIME", "the module exports no wasi_thread_start");
       Reflect.apply(entry, undefined, [id, start]);
       self.postMessage({ kind: "done" });
     } catch (error) {

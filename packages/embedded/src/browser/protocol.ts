@@ -149,9 +149,12 @@ export function deserializeError(error: SerializedError): Error {
         : error.embeddedCode === "EMBEDDED_STORE_ENDED"
           ? new StoreEndedError(error.message)
           : new EmbeddedError(error.embeddedCode, error.message);
+    if (error.name !== undefined) out.name = error.name;
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }
+  // An error without a code is the application's own, thrown by its function: it crosses as it was.
+  // ast-grep-ignore: no-untyped-error
   const out = new Error(error.message);
   out.name = error.name ?? "Error";
   out.stack = error.stack;

@@ -60,7 +60,9 @@ describe("the devtools rows port", () => {
     expect((await r.rows.read("_id_mappings", null)).rows).toMatchObject([
       { table: "notes", localId: id },
     ]);
-    await expect(r.rows.read("nope", null)).rejects.toThrow("unknown table: nope");
+    await expect(r.rows.read("nope", null)).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
     await store.close();
   });
 

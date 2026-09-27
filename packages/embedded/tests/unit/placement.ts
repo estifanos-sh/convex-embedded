@@ -136,9 +136,9 @@ describe("embedded schema placement", () => {
           "expanded",
         ]),
       }),
-    ).toThrow("cannot contain local field");
+    ).toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
     expect(() => replicatedTable({ nested: v.object({ secret: e.remote(v.string()) }) })).toThrow(
-      "must be top-level",
+      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
     );
   });
 

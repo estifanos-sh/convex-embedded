@@ -1,7 +1,6 @@
 import type { PaginationOptions } from "convex/server";
-import { ConvexError } from "convex/values";
 
-import { errorMessage } from "../lib/error";
+import { errorMessage, hostedError } from "../lib/error";
 import { bytesHash, hashValue } from "../lib/hash";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
@@ -55,7 +54,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       pagination(paginationOpts);
     } catch (error) {
       // Convex redacts an untyped error thrown on the deployment to "Server Error".
-      throw new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message: errorMessage(error) });
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", errorMessage(error));
     }
     const page = await this.#page(where, paginationOpts);
     return {
@@ -68,7 +67,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   /** The snapshots a restore of this revision would write, with their bytes. */
   async snapshots(table: string, rowId: string, revId: string): Promise<Snapshot[]> {
     const row = await this.#read(table, rowId, revId);
-    if (!row) throw new Error("Revision not found.");
+    if (!row) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     const blobs = new Blobs(this.ctx);
     return await Promise.all(
       (await this.#links(row.revId)).map(async (link) => {
@@ -98,10 +97,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   ) {
     const snapshots = args.snapshots ?? (await this.#live(args.table, args.rowId));
     if (snapshots.length > MAX_MERGE_FIELDS_PER_ROW)
-      throw new Error("Revision has too many merge fields.");
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision has too many merge fields.");
     for (const item of snapshots) {
       if ((await bytesHash(item.bytes)) !== item.hash)
-        throw new Error("merge revision snapshot hash does not match its bytes.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge revision snapshot hash does not match its bytes.",
+        );
     }
     const fingerprint = await hashValue({
       deleted: args.deleted,
@@ -134,7 +136,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const fields = new Fields(this.ctx);
     for (const item of snapshots) {
       const blobId = await blobs.write(await Blobs.split(item.bytes), item.hash);
-      if (blobId === null) throw new Error("Revision blob is unavailable.");
+      if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
       const field =
         item.bytes.byteLength === 0
           ? null
@@ -150,14 +152,14 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       });
     }
     const row = await this.#read(args.table, args.rowId, revId);
-    if (!row) throw new Error("Created revision was not readable.");
+    if (!row) throw hostedError("EMBEDDED_INVARIANT", "Created revision was not readable.");
     return await this.#value(row);
   }
 
   /** Make a retained revision the row's active one, republishing its fields where they are held. */
   async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
     const target = await this.#read(table, rowId, revId);
-    if (!target) throw new Error("Revision not found.");
+    if (!target) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     if (target.status === "active") return await this.#value(target);
     if (this.holder === "component") await this.#republish(target);
     const active = await this.ctx.db
@@ -167,7 +169,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       )
       .take(2);
     if (active.length > 1 && active.some((row) => row._id !== target._id))
-      throw new Error("Revision active state is inconsistent.");
+      throw hostedError("EMBEDDED_INVARIANT", "Revision active state is inconsistent.");
     let prior: Revision | undefined;
     for (const row of active)
       if (row._id !== target._id) {
@@ -212,7 +214,10 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       // The checkpoint is the engine's own: a snapshot naming one group twice holds it once.
       const snapshot = engine.snapshot();
       if (kept.byteLength > 0 && snapshot === null) {
-        throw new Error("merge revision snapshot exceeds the checkpoint bound.");
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "merge revision snapshot exceeds the checkpoint bound.",
+        );
       }
       const bytes = snapshot?.buffer ?? new ArrayBuffer(0);
       const hash = await bytesHash(bytes);
@@ -229,7 +234,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         field = { ...field, epoch, detached: false };
       } else field = await fields.create(address, link.kind, epoch);
       const blobId = await blobs.write(await Blobs.split(bytes), hash);
-      if (blobId === null) throw new Error("Revision blob is unavailable.");
+      if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
       await fields.checkpointWrite(field, {
         blobId,
         bytes: bytes.byteLength,
@@ -296,7 +301,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_revid", (q) => q.eq("revId", revId))
       .unique();
     if (row && (row.table !== table || row.rowId !== rowId)) return { deleted: 0, isDone: true };
-    if (row?.status === "active") throw new Error("The active revision cannot be removed.");
+    if (row?.status === "active")
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "The active revision cannot be removed.");
     let deleted = 0;
     if (row) {
       await this.ctx.db.delete("revisions", row._id);
@@ -338,7 +344,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_revid", (q) => q.eq("revId", revId))
       .take(MAX_MERGE_FIELDS_PER_ROW + 1);
     if (links.length > MAX_MERGE_FIELDS_PER_ROW)
-      throw new Error("Revision has too many merge fields.");
+      throw hostedError("EMBEDDED_INVARIANT", "Revision has too many merge fields.");
     return links;
   }
 
@@ -357,7 +363,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       merge: await Promise.all(
         (await this.#links(row.revId)).map(async (link) => {
           const blob = await this.ctx.db.get("blobs", link.blobId);
-          if (!blob) throw new Error("Revision blob is unavailable.");
+          if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
           return { field: link.field, kind: link.kind, hash: blob.hash };
         }),
       ),
@@ -368,7 +374,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async #live(table: string, rowId: string): Promise<Snapshot[]> {
     const fields = new Fields(this.ctx);
     const rows = await fields.list(table, rowId);
-    if (rows === undefined) throw new Error("Revision has too many merge fields.");
+    if (rows === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "Revision has too many merge fields.");
     return await Promise.all(
       rows
         .filter((field) => !field.detached)
