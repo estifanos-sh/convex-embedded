@@ -5,7 +5,9 @@ from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
+from tool.core.error import InvalidError
 from tool.core.lock import Lock
+from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -20,7 +22,8 @@ class Generate(Command):
         "Regenerate contracts and the component API, rebuild dist, and nudge a running convex dev."
     )
 
-    LOCAL = "anonymous:anonymous-embedded"
+    # A local deployment's name; the CLI names one it creates for an agent `anonymous-agent`.
+    LOCAL = "anonymous:"
     # What `convex dev` writes into a package that lacks it; the package keeps none of it.
     SCAFFOLD = ("convex/tsconfig.json",)
 
@@ -50,11 +53,22 @@ class Generate(Command):
             "--typecheck",
             "disable",
             cwd=package,
-            env={"CONVEX_DEPLOYMENT": self.LOCAL, "CONVEX_AGENT_MODE": "anonymous"},
+            env={"CONVEX_DEPLOYMENT": None, "CONVEX_AGENT_MODE": "anonymous"},
         )
         for name in self.SCAFFOLD:
             if name not in present:
                 (package / name).unlink(missing_ok=True)
+
+    def deployment(self) -> str:
+        """Return the package's local deployment; codegen never reaches a cloud one."""
+        named = Workspace.dotenv(self.workspace.package / ".env.local").get("CONVEX_DEPLOYMENT", "")
+        if not named.startswith(self.LOCAL):
+            raise InvalidError(
+                what="packages/embedded/.env.local CONVEX_DEPLOYMENT",
+                expected="a local anonymous: deployment",
+                received=named or "nothing",
+            )
+        return named
 
     def codegen(self, shell: Shell, path: Path) -> Lock:
         """Take the machine's codegen lock, showing which lane holds it while it waits."""
@@ -85,7 +99,7 @@ class Generate(Command):
                 "--typecheck",
                 "disable",
                 cwd=workspace.package,
-                env={"CONVEX_DEPLOYMENT": self.LOCAL},
+                env={"CONVEX_DEPLOYMENT": self.deployment()},
             )
         finally:
             lock.close()
