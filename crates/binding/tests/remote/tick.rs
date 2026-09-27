@@ -42,7 +42,6 @@ fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> storage::Remo
         projections,
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: None,
         received_time,
         result: None,
     }

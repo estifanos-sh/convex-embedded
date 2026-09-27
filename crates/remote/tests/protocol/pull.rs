@@ -1,15 +1,7 @@
 use remote::sync::Value;
-use remote::{pull::*, push::RuntimeWireIdentity, RemoteResult};
+use remote::{pull::*, RemoteResult};
 use serde_json::{json, Value as JsonValue};
 use storage::{MergeFieldKind, RowChangeOp};
-
-fn runtime() -> RuntimeWireIdentity {
-    RuntimeWireIdentity {
-        schema_hash: "schema-1".to_owned(),
-        module_graph_hash: "modules-1".to_owned(),
-        contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-    }
-}
 
 fn page(value: JsonValue) -> RemoteResult<PullPage> {
     PullPage::decode(Value::try_from(value).unwrap())
@@ -18,33 +10,6 @@ fn page(value: JsonValue) -> RemoteResult<PullPage> {
 fn merge(entry: &JsonValue) -> RemoteResult<PullMerge> {
     page(json!({ "members": [], "changes": [], "merge": [entry] }))
         .map(|page| page.merge.into_iter().next().unwrap())
-}
-
-#[test]
-fn args_carry_live_transport_on_the_authored_query_and_nothing_else() {
-    let out = remote::pull::args(&runtime(), &json!({ "channel": "live" })).unwrap();
-    let out = JsonValue::from(Value::Object(out));
-    assert_eq!(out["channel"], "live");
-    assert_eq!(out["embeddedTransport"]["kind"], "live");
-    assert_eq!(out["embeddedTransport"]["topLevel"], true);
-    assert_eq!(
-        out["embeddedTransport"]["runtime"]["schemaHash"],
-        "schema-1"
-    );
-    for key in ["functionName", "args", "cursor", "members"] {
-        assert!(out["embeddedTransport"].get(key).is_none());
-    }
-    assert!(remote::pull::args(&runtime(), &json!({ "embeddedTransport": {} })).is_err());
-}
-
-#[test]
-fn live_args_address_an_authoritative_one_shot_refresh() {
-    let out = live_args(&runtime(), "messages:list", &json!({ "channel": "live" })).unwrap();
-    let request = JsonValue::from(Value::Object(out))["request"].clone();
-    assert_eq!(request["kind"], "live");
-    assert_eq!(request["functionName"], "messages:list");
-    assert_eq!(request["args"], json!({ "channel": "live" }));
-    assert!(request.get("runtime").is_some());
 }
 
 #[test]
@@ -200,35 +165,6 @@ fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
     let empty =
         Value::try_from(json!({ "effects": [], "continueCursor": "", "isDone": false })).unwrap();
     assert!(CausalPage::decode(empty).is_err());
-}
-
-#[test]
-fn cursor_request_and_result_keep_the_exact_boundary() {
-    let request = cursor_args(
-        &runtime(),
-        "messages:page",
-        &json!({ "paginationOpts": { "cursor": null, "numItems": 1 } }),
-        "/paginationOpts/cursor",
-        &json!({ "rowId": "hosted-boundary", "values": [{ "field": "_id", "value": "hosted-boundary" }] }),
-        Some("hosted-cursor"),
-    )
-    .unwrap();
-    let request = JsonValue::from(Value::Object(request))["request"].clone();
-    assert_eq!(request["kind"], "cursor");
-    assert!(request["boundary"].is_object());
-    assert_eq!(request["cursor"], "hosted-cursor");
-
-    let result =
-        Value::try_from(json!({ "found": true, "cursor": "resolved-cursor", "isDone": false }))
-            .unwrap();
-    assert_eq!(
-        CursorPage::decode(result).unwrap(),
-        CursorPage {
-            found: true,
-            cursor: Some("resolved-cursor".to_owned()),
-            is_done: false,
-        }
-    );
 }
 
 #[test]

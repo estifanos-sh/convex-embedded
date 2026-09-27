@@ -2,12 +2,12 @@ use super::deployment::*;
 use super::*;
 
 #[test]
-fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction() {
+fn a_page_result_writes_a_retained_entry_inside_the_page_transaction() {
     crate::task::block_on(async move {
         let mut driver = result_driver("remote-result-write.db");
         let pull = assemble_result_pull(
             &mut driver,
-            live_result_value(
+            result_value(
                 &serde_json::json!({ "latest": null, "total": 42 }),
                 &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
             ),
@@ -55,7 +55,7 @@ fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction() {
 fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
     crate::task::block_on(async move {
         let mut driver = result_driver("remote-result-skip.db");
-        let value = live_result_value(
+        let value = result_value(
             &serde_json::json!({ "latest": null, "total": 42 }),
             &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
         );
@@ -84,7 +84,7 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
         let mut driver = result_driver("remote-result-paths-only.db");
         let first = assemble_result_pull(
             &mut driver,
-            live_result_value(
+            result_value(
                 &serde_json::json!({ "latest": null, "total": 42 }),
                 &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
             ),
@@ -94,7 +94,7 @@ fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
 
         let second = assemble_result_pull(
             &mut driver,
-            live_result_value(
+            result_value(
                 &serde_json::json!({ "latest": null, "total": 42 }),
                 &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j99" }]),
             ),
@@ -319,8 +319,8 @@ fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
 /// store's `EMBEDDED_DESYNC`, reported on the tick under that code. The deployment already
 /// believes this replica holds what the page answered, so the page is dropped rather than
 /// reprocessed, and its query opens a fresh one that carries every document it names: the first
-/// violation is reported, unlike the live path's silent reprocess of the same result, because no
-/// page can be reprocessed once its answer moved the deployment on.
+/// violation is reported, because no page can be reprocessed once its answer moved the deployment
+/// on.
 #[test]
 fn a_page_commit_violation_is_the_embedded_desync_failure_and_reopens_its_query() {
     let mut device = Device::new("remote-page-commit-desync.db", seeded(1, 1));
@@ -331,11 +331,11 @@ fn a_page_commit_violation_is_the_embedded_desync_failure_and_reopens_its_query(
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
+        held: true,
         subscription: remote::driver::rows::RowsLane::key(&page),
     });
 
-    let tick = crate::task::block_on(driver.complete(Err(desync_error()))).unwrap();
+    let tick = driver.complete(Err(desync_error())).unwrap();
 
     assert_eq!(tick.pull_diagnostics, 1);
     assert_eq!(
@@ -367,14 +367,8 @@ fn a_membership_exit_is_not_reported_as_a_push() {
     crate::task::block_on(async move {
         let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
         let value = undisclosed_member_page();
-        let page = remote::pull::PullPage::decode(value.clone()).unwrap();
-        let pending = prepare(
-            &driver,
-            page.clone(),
-            Vec::new(),
-            FunctionResult::Value(value),
-            &key,
-        );
+        let page = remote::pull::PullPage::decode(value).unwrap();
+        let pending = prepare(&driver, page, Vec::new(), &key);
         driver.subscriptions.writes.active = Some(active_write(
             Box::pin(async { Ok(empty_pull_result()) }),
             pending,
@@ -383,14 +377,12 @@ fn a_membership_exit_is_not_reported_as_a_push() {
         let tick = driver
             .subscriptions
             .complete_write(
-                &mut driver.session,
                 &mut driver.pushes,
                 Ok(storage::RemotePageWriteResult {
                     projection_deleted: 3,
                     ..empty_pull_result()
                 }),
             )
-            .await
             .unwrap();
 
         assert_eq!(tick.pull_snapshots, 1);
@@ -407,7 +399,7 @@ fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
     crate::task::block_on(async move {
         let (mut driver, key) = undisclosed_member_driver("remote-merge-is-not-ingress.db");
         let value = undisclosed_member_page();
-        let page = remote::pull::PullPage::decode(value.clone()).unwrap();
+        let page = remote::pull::PullPage::decode(value).unwrap();
         let merge = vec![Some(storage::RemoteMergeChange {
             table: "documents".to_owned(),
             document_id: "srv1".to_owned(),
@@ -420,13 +412,7 @@ fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
             accepted_cursor: Some("cursor-1".to_owned()),
             lazy: false,
         })];
-        let pending = prepare(
-            &driver,
-            page.clone(),
-            merge,
-            FunctionResult::Value(value),
-            &key,
-        );
+        let pending = prepare(&driver, page, merge, &key);
         driver.subscriptions.writes.active = Some(active_write(
             Box::pin(async { Ok(empty_pull_result()) }),
             pending,
@@ -434,12 +420,7 @@ fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
 
         let tick = driver
             .subscriptions
-            .complete_write(
-                &mut driver.session,
-                &mut driver.pushes,
-                Ok(empty_pull_result()),
-            )
-            .await
+            .complete_write(&mut driver.pushes, Ok(empty_pull_result()))
             .unwrap();
 
         assert_eq!(tick.pull_snapshots, 1);
@@ -636,24 +617,17 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         .unwrap(),
     )
     .unwrap();
-        let pending = prepare(
-            &driver,
-            page,
-            Vec::new(),
-            FunctionResult::Value(Value::Null),
-            "issues:read:{}",
-        );
-        let RemoteWrite::Page(write, _) = &pending.write else {
+        let pending = prepare(&driver, page, Vec::new(), "issues:read:{}");
+        let RemoteWrite::Held(held) = &pending.write else {
             panic!("a page is prepared");
         };
+        let write = &held.page;
         assert_eq!(write.projections[0].logical_clock, Some(1.5));
 
         let mut later = write.clone();
         later.projections = settled;
-        later.cursor = Some("issues:2".to_owned());
         store.remote().page().write(&later).unwrap();
         let mut earlier = write.clone();
-        earlier.cursor = Some("issues:3".to_owned());
         earlier.received_time = later.received_time + 1;
         store.remote().page().write(&earlier).unwrap();
         let rows = storage::testkit::parse_docs(

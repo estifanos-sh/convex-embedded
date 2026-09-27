@@ -255,15 +255,6 @@ pub struct CheckpointChunk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CursorPage {
-    pub found: bool,
-    #[serde(deserialize_with = "Cursor::decode")]
-    pub cursor: Option<String>,
-    pub is_done: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullMember {
     pub table: String,
@@ -271,7 +262,7 @@ pub struct PullMember {
     pub id: String,
 }
 
-/// The retained authored-result cache payload of a live pull: the normalized `result` skeleton
+/// The retained authored-result cache payload of a page: the normalized `result` skeleton
 /// with each matched complete-document subtree encoded as `null` in place, plus the `resultRows`
 /// addresses that splice those subtrees back at reconstruction. Absent means no cache write;
 /// present-but-empty still writes the transformed-scalar cache.
@@ -376,45 +367,6 @@ impl CausalPage {
     }
 }
 
-impl CursorPage {
-    pub fn decode(value: Value) -> RemoteResult<Self> {
-        codec::decode(value)
-    }
-}
-
-/// Build the retained pull request. The app query runs under normal Convex auth.
-pub fn args(runtime: &RuntimeWireIdentity, pull_args: &JsonValue) -> RemoteResult<ConvexArgs> {
-    let JsonValue::Object(mut args) = pull_args.clone() else {
-        return Err(RemoteError::protocol(
-            "retained query arguments must be an object",
-        ));
-    };
-    if args.contains_key("embeddedTransport") {
-        return Err(RemoteError::protocol(
-            "retained query arguments use Embedded's reserved transport field",
-        ));
-    }
-    args.insert(
-        "embeddedTransport".to_owned(),
-        json!({
-            "kind": "live",
-            "component": "",
-            "runtime": runtime,
-            "stack": [],
-            "topLevel": true,
-        }),
-    );
-    codec::object(JsonValue::Object(args))
-}
-
-pub fn live_args(
-    runtime: &RuntimeWireIdentity,
-    pull_fn: &str,
-    pull_args: &JsonValue,
-) -> RemoteResult<ConvexArgs> {
-    request("live", runtime, pull_fn, pull_args, [])
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per field of the flat record the caller passes"
@@ -470,27 +422,6 @@ pub fn causal_args(
             ("rowId", json!(row_id)),
             ("field", json!(field)),
             ("epoch", json!(epoch)),
-            ("cursor", json!(cursor)),
-        ],
-    )
-}
-
-pub fn cursor_args(
-    runtime: &RuntimeWireIdentity,
-    pull_fn: &str,
-    pull_args: &JsonValue,
-    path: &str,
-    boundary: &JsonValue,
-    cursor: Option<&str>,
-) -> RemoteResult<ConvexArgs> {
-    request(
-        "cursor",
-        runtime,
-        pull_fn,
-        pull_args,
-        [
-            ("path", json!(path)),
-            ("boundary", boundary.clone()),
             ("cursor", json!(cursor)),
         ],
     )

@@ -1,7 +1,7 @@
 //! The remote replication state, per identity:
 //!
-//! - watermarks: `[Remote][identity][watermark]` → the commit sequence, the cursor (or a queued
-//!   push envelope) and the update time;
+//! - watermarks: `[Remote][identity][watermark]` → the commit sequence, the queued push envelope
+//!   and the update time;
 //! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
@@ -21,7 +21,7 @@ use crate::types::{RemoteHeldPage, RemotePageAttempt};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Watermark {
     pub(crate) commit_seq: i64,
-    pub(crate) cursor: Option<String>,
+    pub(crate) envelope: Option<String>,
     pub(crate) updated_time: i64,
 }
 
@@ -29,7 +29,7 @@ impl Watermark {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .int(self.commit_seq)
-            .opt_text(self.cursor.as_deref())
+            .opt_text(self.envelope.as_deref())
             .int(self.updated_time)
             .into_bytes()
     }
@@ -38,14 +38,11 @@ impl Watermark {
         let mut values = Values::new(bytes);
         Ok(Self {
             commit_seq: values.int()?,
-            cursor: values.opt_text()?,
+            envelope: values.opt_text()?,
             updated_time: values.int()?,
         })
     }
 }
-
-/// The watermarks of queued push envelopes start with this.
-const ENVELOPE: &str = crate::store::REMOTE_PUSH_ENVELOPE_PREFIX;
 
 #[cold]
 #[inline(never)]
@@ -106,7 +103,7 @@ impl Keys<'_> {
         row: &Watermark,
     ) -> Result<(), StorageError> {
         self.remote_delete(identity, watermark)?;
-        if row.cursor.is_some() && watermark.starts_with(ENVELOPE) {
+        if row.envelope.is_some() {
             let entry = self.envelope_key(identity, row.commit_seq, watermark);
             self.write(entry, Vec::new());
             self.count_add(identity, Count::Envelopes, 1)?;
@@ -121,13 +118,11 @@ impl Keys<'_> {
         identity: &str,
         watermark: &str,
     ) -> Result<(), StorageError> {
-        if watermark.starts_with(ENVELOPE) {
-            if let Some(held) = self.remote_read(identity, watermark)? {
-                if held.cursor.is_some() {
-                    let entry = self.envelope_key(identity, held.commit_seq, watermark);
-                    self.delete(entry);
-                    self.count_add(identity, Count::Envelopes, -1)?;
-                }
+        if let Some(held) = self.remote_read(identity, watermark)? {
+            if held.envelope.is_some() {
+                let entry = self.envelope_key(identity, held.commit_seq, watermark);
+                self.delete(entry);
+                self.count_add(identity, Count::Envelopes, -1)?;
             }
         }
         let key = self.watermark_key(identity, watermark).into_bytes();
@@ -164,11 +159,11 @@ impl Keys<'_> {
         )?;
         let mut out = Vec::with_capacity(entries.len());
         for watermark in entries {
-            let cursor = self
+            let envelope = self
                 .remote_read(identity, &watermark)?
-                .and_then(|row| row.cursor)
+                .and_then(|row| row.envelope)
                 .ok_or_else(missing_envelope)?;
-            out.push(cursor);
+            out.push(envelope);
         }
         Ok(out)
     }

@@ -6,10 +6,7 @@ use crate::channel::Receiver;
 use storage::EmbeddedStore;
 
 use super::{RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission};
-use crate::{
-    sync::{FunctionResult, SyncClient},
-    RemotePending, RemoteResult, RemoteTick,
-};
+use crate::{sync::SyncClient, RemotePending, RemoteResult, RemoteTick};
 
 pub const MAX_CHECKPOINT_BYTES: usize = super::MAX_CHECKPOINT_BYTES;
 pub const MAX_CHECKPOINT_CHUNK_BYTES: usize = super::MAX_CHECKPOINT_CHUNK_BYTES;
@@ -46,16 +43,6 @@ impl RemoteDriver {
 
     pub fn base(&mut self) -> &mut SyncClient {
         &mut self.session.base
-    }
-
-    pub async fn enqueue_result(
-        &mut self,
-        result: FunctionResult,
-        subscription: &str,
-    ) -> RemoteResult<RemoteTick> {
-        self.subscriptions
-            .enqueue_result(&mut self.session, &mut self.pushes, result, subscription)
-            .await
     }
 
     pub fn resolve_attempts(&mut self) -> RemoteResult<()> {
@@ -123,11 +110,11 @@ impl RemoteDriver {
         self.scope_write(scope)
     }
 
-    pub async fn complete(
+    pub fn complete(
         &mut self,
         applied: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
-        self.complete_write(applied).await
+        self.complete_write(applied)
     }
 }
 

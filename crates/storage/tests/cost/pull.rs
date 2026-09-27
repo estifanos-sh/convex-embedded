@@ -163,7 +163,6 @@ fn page(
             lazy: false,
         }],
         blobs: Vec::new(),
-        cursor: Some("cursor:page".into()),
         received_time: 10,
         result: None,
     }

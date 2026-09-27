@@ -66,7 +66,7 @@ pub use views::{wal::WalWrite, FieldAt};
 use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
-use result::{result_disclosed_rows, result_disclosed_rows_from_paths, result_paths_encode};
+use result::{result_disclosed_rows, result_paths_encode};
 
 static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<()>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
@@ -79,7 +79,6 @@ const STORE_META_IDENTITY: &str = "";
 pub(crate) const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const IDENTITY_STATE_META: &str = "identity_state";
 const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
-const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 /// Manifests for one page's rows, keyed by row id then field.
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
@@ -114,10 +113,6 @@ struct MergeDraftAuthority {
     epoch: i64,
     store_instance: u64,
     generation: i64,
-}
-
-fn remote_cursor_key_encode(subscription: &str) -> String {
-    format!("{REMOTE_CURSOR_PREFIX}{subscription}")
 }
 
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
@@ -182,35 +177,11 @@ impl DirtyHead {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct SubscriptionStateDigest {
-    xor: [u8; 32],
-    count: u64,
-}
-
-impl SubscriptionStateDigest {
-    fn write(&mut self, member_hash: &[u8; 32]) {
-        for (target, source) in self.xor.iter_mut().zip(member_hash) {
-            *target ^= source;
-        }
-    }
-
-    fn finish(self) -> Vec<u8> {
-        let mut hash = Sha256::new();
-        hash.update(b"convex-embedded-remote-subscription-state");
-        hash.update(self.count.to_be_bytes());
-        hash.update(self.xor);
-        hash.finalize().to_vec()
-    }
-}
-
 /// What the store keeps resident of one subscription, by generation, identity and subscription:
-/// its state digest, and its membership as committed, so a page diffs its members against it and
-/// writes what changed without reading the whole membership back. A change to a projection head
-/// drops the digest and keeps the membership; a rolled-back transaction drops both.
+/// its membership as committed, so a page diffs its members against it and writes what changed
+/// without reading the whole membership back. A rolled-back transaction drops it.
 #[derive(Default)]
 struct SubscriptionState {
-    digest: Option<SubscriptionStateDigest>,
     members: Option<Arc<FxHashSet<RemoteMember>>>,
 }
 
@@ -378,8 +349,7 @@ use codec::{
     merge_effect_id_for_intent, merge_effect_reference_encode, merge_hydrated_field_key,
     merge_hydration_effects, merge_repository_intent_json, merge_wire_op, origin_cursor_json,
     origin_disposition_decode, origin_hash, origin_key, origin_payload_references,
-    origin_record_reencode, remote_member_projection_hash, remote_result_content_hash,
-    resolve_pending_commit_ts, revision_checkpoint_blob_keys,
+    origin_record_reencode, resolve_pending_commit_ts, revision_checkpoint_blob_keys,
 };
 use writer_state::MergeWriterState;
 

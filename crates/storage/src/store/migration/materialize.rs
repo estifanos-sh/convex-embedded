@@ -5,16 +5,15 @@ use crate::keyspace::merge::Place;
 use crate::store::{
     decode_base64_field, json_decode, json_f64, json_i64, json_optional_i64, json_optional_str,
     json_str, json_value, millis, origin_cursor_json, origin_decode, origin_disposition_decode,
-    origin_hash, remote_cursor_key_encode, remote_result_content_hash, Arc, Digest, DocWrite,
-    FieldAt, FileMetadata, FxHashSet, IdMapping, IdMappingContent, MigrationStep, OriginCursor,
-    OriginKind, OriginRecord, PendingUpload, ResultEntry, RevKey, RevState, RowChangeOp, RowHead,
-    RowKey, ScheduledJob, ScheduledState, Sha256, StorageError, StoreSchema, TableDef,
-    TablePlacement, Txn, UploadLease, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
+    origin_hash, Arc, Digest, DocWrite, FieldAt, FileMetadata, FxHashSet, IdMapping,
+    IdMappingContent, MigrationStep, OriginCursor, OriginKind, OriginRecord, PendingUpload,
+    ResultEntry, RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
+    Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn, UploadLease,
+    IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::MutationStatus;
 use crate::types::RemoteMember;
-use base64::Engine as _;
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
 /// the generation wrote them under.
@@ -217,7 +216,6 @@ impl Txn<'_> {
             OriginKind::RemoteProjection => self.materialize_remote_projection(value),
             OriginKind::RemoteMembership => self.materialize_remote_membership(record, value),
             OriginKind::RemoteResult => self.materialize_remote_result(value),
-            OriginKind::RemoteCursor => self.materialize_remote_cursor(record, value),
             OriginKind::CandidatePolicy => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
@@ -601,8 +599,7 @@ impl Txn<'_> {
                 self.doc_write(&write, &table, false)?;
             }
         }
-        let previous = self.remote_doc_read(table_name, local_id)?;
-        self.remote_doc_write(&head, previous.as_ref())
+        self.remote_doc_write(&head)
     }
 
     fn materialize_remote_membership(
@@ -632,7 +629,6 @@ impl Txn<'_> {
             keys.membership_write(&record.identity_key, subscription, &member, range);
             Ok(())
         })?;
-        self.remote_subscription_state_cache_invalidate(json_str(value, "subscription")?);
         self.membership_cache_clear();
         Ok(())
     }
@@ -650,68 +646,6 @@ impl Txn<'_> {
             clock: json_f64(value, "clock")?,
         })
         .map(|_| ())
-    }
-
-    fn materialize_remote_cursor(
-        &self,
-        record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let subscription = json_str(value, "subscription")?;
-        let expected = decode_base64_field(value, "stateHash")?;
-        let actual = self.remote_subscription_state_hash(subscription)?;
-        if expected != actual {
-            return Err(StorageError::IncompatibleStore(format!(
-                "carried pull cursor for {subscription} does not match its projections and membership"
-            )));
-        }
-        let result_key = json_optional_str(value, "resultKey")?;
-        let result_hash = json_optional_str(value, "resultHash")?;
-        let result_projection_hash = json_optional_str(value, "resultProjectionHash")?;
-        if result_key.is_some() != result_hash.is_some()
-            || result_key.is_some() != result_projection_hash.is_some()
-        {
-            return Err(StorageError::IncompatibleStore(format!(
-                "carried pull cursor for {subscription} has an incomplete retained-result dependency"
-            )));
-        }
-        if let (Some(result_key), Some(expected), Some(expected_projection)) =
-            (result_key, result_hash, result_projection_hash)
-        {
-            let result = self.result_read(result_key)?.ok_or_else(|| {
-                StorageError::IncompatibleStore(format!(
-                    "carried pull cursor for {subscription} is missing retained result {result_key}"
-                ))
-            })?;
-            let expected = base64::engine::general_purpose::STANDARD.decode(expected).map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "carried pull cursor for {subscription} has an invalid retained-result hash: {error}"
-                ))
-            })?;
-            if expected != remote_result_content_hash(&result) {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "carried pull cursor for {subscription} does not match retained result {result_key}"
-                )));
-            }
-            let expected_projection = base64::engine::general_purpose::STANDARD.decode(expected_projection)
-                .map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "carried pull cursor for {subscription} has an invalid result projection hash: {error}"
-                    ))
-                })?;
-            if expected_projection != self.remote_result_projection_hash(&result)? {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "carried pull cursor for {subscription} does not match the retained result projections"
-                )));
-            }
-        }
-        self.watermark_write_for_identity(
-            &record.identity_key,
-            &remote_cursor_key_encode(subscription),
-            0,
-            json_optional_str(value, "cursor")?,
-            json_i64(value, "updatedTime")?,
-        )
     }
 
     pub(in crate::store) fn origin_payload_read(

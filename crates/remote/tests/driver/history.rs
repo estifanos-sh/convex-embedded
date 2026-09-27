@@ -477,9 +477,11 @@ async fn prefetch(
         .prepare_page(
             &mut driver.session,
             &mut driver.pushes,
-            &prefetch_descriptor(),
+            remote::driver::history::Query {
+                function: "documents:read",
+                args: &serde_json::json!({}),
+            },
             &page.merge,
-            &mut [],
         )
         .await
 }

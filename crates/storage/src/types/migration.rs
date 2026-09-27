@@ -21,15 +21,12 @@ pub(crate) enum OriginKind {
     /// and never become part of an active generation.
     CandidatePolicy = 13,
     /// Exact clean server projection metadata and row content. This is independent from the
-    /// optimistic document/revision state and is restored before ownership edges and cursors.
+    /// optimistic document/revision state and is restored before ownership edges.
     RemoteProjection = 14,
     /// One durable subscription-to-row ownership edge.
     RemoteMembership = 15,
     /// One retained authored-result cache entry.
     RemoteResult = 16,
-    /// Pull progress for one subscription. Materialization validates that all referenced state was
-    /// restored before publishing this cursor.
-    RemoteCursor = 17,
 }
 
 impl OriginKind {
@@ -49,7 +46,6 @@ impl OriginKind {
             14 => Ok(Self::RemoteProjection),
             15 => Ok(Self::RemoteMembership),
             16 => Ok(Self::RemoteResult),
-            17 => Ok(Self::RemoteCursor),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -210,7 +206,6 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::RemoteProjection => "remote-projection-json",
         OriginKind::RemoteMembership => "remote-membership-json",
         OriginKind::RemoteResult => "remote-result-json",
-        OriginKind::RemoteCursor => "remote-cursor-json",
     }
 }
 
@@ -230,7 +225,6 @@ fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
         OriginKind::RemoteProjection,
         OriginKind::RemoteMembership,
         OriginKind::RemoteResult,
-        OriginKind::RemoteCursor,
     ]
     .into_iter()
     .map(|kind| (kind as i64, origin_structural_encoding(kind)))
@@ -255,6 +249,27 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::{manifest_hash, origin_writer_manifest};
+
+    /// The writer manifest names every kind a store decodes, once, each under its own encoding.
+    #[test]
+    fn the_writer_manifest_names_every_decodable_kind_under_a_distinct_encoding() {
+        let manifest = origin_writer_manifest();
+        let decodable = (0..64)
+            .filter(|kind| super::OriginKind::decode(*kind).is_ok())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            manifest.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            decodable
+        );
+        let encodings = manifest
+            .iter()
+            .map(|(_, encoding)| *encoding)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(encodings.len(), manifest.len());
+        assert!(encodings
+            .iter()
+            .all(|encoding| encoding.ends_with("-json") || encoding.ends_with("+payload-sha256")));
+    }
 
     #[test]
     fn origin_contract_hash_binds_each_kind_structural_encoding() {

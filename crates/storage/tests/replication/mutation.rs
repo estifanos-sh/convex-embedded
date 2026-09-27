@@ -257,3 +257,85 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     );
     assert_eq!(envelope["logical"]["$commitTs"], serde_json::Value::Null);
 }
+
+/// A settlement for a row a later local commit already edited records the deployment's row as the
+/// row's server base and leaves the local edit standing.
+#[test]
+fn a_settlement_under_a_later_local_edit_records_the_server_base() {
+    const SERVER: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+    const LOCAL: &str = "issues|11111111111111111111111111111111";
+    let path = storage::testkit::Scratch::path("settlement-later-local-edit.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let mut committed = Vec::new();
+    for (mutation, title) in [("first", "sent"), ("second", "edited")] {
+        let call = MutationCall {
+            args: "{}".into(),
+            mutation_id: mutation.into(),
+            name: "issues:write".into(),
+        };
+        store.mutation().cache().read(&call).unwrap();
+        let commit = store
+            .doc()
+            .commit(
+                doc_writes(vec![issue(&store, LOCAL, title, "open")]),
+                &terminal_options(
+                    call,
+                    "null",
+                    false,
+                    Some((
+                        format!(r#"{{"mutationId":"{mutation}","commitSeq":0,"merge":[]}}"#),
+                        5,
+                    )),
+                ),
+            )
+            .unwrap();
+        committed.push(commit.commit_seq);
+    }
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "first".into(),
+            expected_commit_seq: committed[0],
+            now_ms: 7,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                schedules: Vec::new(),
+                projections: vec![AuthoritativeRow {
+                    table: "issues".into(),
+                    local_document_id: Some(LOCAL.into()),
+                    server_document_id: SERVER.into(),
+                    plain_hash: "plain:sent".into(),
+                    projection_hash: "projection:sent".into(),
+                    current_root_id: None,
+                    current_node_id: None,
+                    row: Some(format!(
+                        r#"{{"_id":"{SERVER}","_creationTime":1,"status":"open","title":"sent"}}"#
+                    )),
+                    logical_clock: Some(1.0),
+                    received_time: 7,
+                }],
+                merge: Vec::new(),
+            },
+        })
+        .unwrap();
+    let head = store
+        .remote()
+        .projection()
+        .read("issues", SERVER)
+        .unwrap()
+        .expect("the settled row has a server base");
+    assert_eq!(head.server_base.as_deref(), Some("plain:sent"));
+    let page = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "issues".into(),
+            ..ReadSpec::default()
+        })
+        .unwrap();
+    let rows = testkit::parse_docs(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "edited");
+}

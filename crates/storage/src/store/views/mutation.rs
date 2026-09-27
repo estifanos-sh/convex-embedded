@@ -62,7 +62,7 @@ impl Mutation<'_> {
         self.store.read(|txn| {
             let envelope = txn
                 .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-                .map(|row| (row.commit_seq, row.cursor))
+                .map(|row| (row.commit_seq, row.envelope))
                 .map(|(commit_seq, stored)| {
                     let stored = stored.ok_or_else(|| {
                         StorageError::IncompatibleStore(format!(

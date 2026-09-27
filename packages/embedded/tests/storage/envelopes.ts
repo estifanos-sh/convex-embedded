@@ -67,10 +67,10 @@ const safe = () => gs.integers({ minValue: 0, maxValue: Number.MAX_SAFE_INTEGER 
 /** The endpoint's answer in the Convex export spelling the driver decodes. */
 const exported = (value: unknown): JSONValue => convexToJson(value as Value);
 
-/** Each required top-level field of `response` removed in turn, then an unknown one added. */
-const mutations = (response: JSONValue, optional: readonly string[]): JSONValue[] => {
+/** Each top-level field of `response` removed in turn, then an unknown one added. */
+const mutations = (response: JSONValue): JSONValue[] => {
   if (response === null || typeof response !== "object" || Array.isArray(response)) return [];
-  const keys = Object.keys(response).filter((key) => !optional.includes(key));
+  const keys = Object.keys(response);
   return [
     ...keys.map((key) => Object.fromEntries(Object.entries(response).filter(([k]) => k !== key))),
     { ...response, unexpected: true },
@@ -106,32 +106,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       bytes: tc.draw(safe()),
       hash: tc.draw(word()),
     };
-    const live = {
-      members: [{ table: "documents", rowId: row }],
-      changes: [
-        {
-          op: "put",
-          table: "documents",
-          rowId: row,
-          plainHash: tc.draw(word()),
-          fields: { _id: row, _creationTime: 1, title: tc.draw(word()) },
-        },
-      ],
-      merge: tc.draw(gs.booleans())
-        ? [
-            {
-              table: "documents",
-              rowId: row,
-              field: "body",
-              kind: "text",
-              epoch,
-              lineage: tc.draw(hex(32)),
-              checkpoint,
-              latestCursor: tc.draw(word()),
-            },
-          ]
-        : [],
-    };
     const checkpointPage = tc.draw(gs.booleans())
       ? { kind: "stale" }
       : {
@@ -151,7 +125,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
     const queryContext = {
       auth: { getUserIdentity: async () => null },
       runQuery: async (reference: unknown) => {
-        if (reference === references.pull) return live;
         if (reference === references.checkpointRead) return checkpointPage;
         if (reference === references.causalRead) return causalPage;
         return {
@@ -171,14 +144,10 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       },
     };
     const request = (input: Record<string, unknown>) => jsonToConvex(rust(input) as JSONValue);
-    const answered = async (
-      name: string,
-      endpoint: Promise<unknown>,
-      optional: readonly string[] = [],
-    ) => {
+    const answered = async (name: string, endpoint: Promise<unknown>) => {
       const json = exported(await endpoint);
       expect(refused({ response: name, json }), `${name} decodes`).toBe(false);
-      for (const mutated of mutations(json, optional)) {
+      for (const mutated of mutations(json)) {
         expect(refused({ response: name, json: mutated }), JSON.stringify(mutated)).toBe(true);
       }
     };
@@ -199,11 +168,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
       }),
       "another contract",
     ).toBe(true);
-    // The retained result and its rows travel only when the query has one.
-    await answered("live", pull(queryContext, request({ request: "live", ...common })), [
-      "result",
-      "resultRows",
-    ]);
     const place = { table: "documents", rowId: row, field: "body", epoch, cursor };
     await answered(
       "checkpoint",
@@ -215,36 +179,6 @@ test("every drawn request the driver encodes the endpoint consumes, and the driv
     await answered(
       "causal",
       pull(queryContext, request({ request: "causal", ...common, ...place })),
-    );
-
-    const found = tc.draw(gs.booleans());
-    await answered(
-      "cursor",
-      pull(
-        {
-          ...queryContext,
-          runQuery: async () => ({
-            embeddedResult: "eligible",
-            installation: "components/embedded/protocol:pull",
-            result: {
-              page: found ? [{ _id: row }] : [],
-              continueCursor: tc.draw(word()),
-              isDone: !found,
-            },
-            rows: found
-              ? [{ table: "documents", rowId: row, fields: {}, mergeFields: [], mergeKinds: [] }]
-              : [],
-          }),
-        },
-        request({
-          request: "cursor",
-          ...common,
-          args: { paginationOpts: { cursor: null, numItems: 1 } },
-          path: "/paginationOpts/cursor",
-          boundary: { rowId: row, values: [{ field: "_id", value: row }] },
-          cursor,
-        }),
-      ),
     );
 
     const size = tc.draw(safe());

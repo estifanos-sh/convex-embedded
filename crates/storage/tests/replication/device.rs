@@ -394,7 +394,6 @@ fn placement_is_enforced_at_the_transaction_boundary() {
             projections: vec![],
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:device".into()),
             received_time: 1,
             result: None,
         })
@@ -580,7 +579,6 @@ fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
             }],
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:1".into()),
             received_time: 1,
             result: None,
         })

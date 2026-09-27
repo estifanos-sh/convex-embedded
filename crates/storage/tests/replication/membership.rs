@@ -28,7 +28,6 @@ fn snapshot(
     subscription: &str,
     members: Vec<RemoteMember>,
     projections: Vec<AuthoritativeRow>,
-    cursor: &str,
     received_time: i64,
 ) -> RemotePageWrite {
     RemotePageWrite {
@@ -37,7 +36,6 @@ fn snapshot(
         projections,
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some(cursor.into()),
         received_time,
         result: None,
     }
@@ -105,7 +103,7 @@ fn fail_second_page(
         store.remote().page().attempt().unresolved().read().unwrap(),
         Some(attempt.clone())
     );
-    let invalid = snapshot("issues:list", vec![member("other")], vec![], "same", 2);
+    let invalid = snapshot("issues:list", vec![member("other")], vec![], 2);
     assert!(store
         .remote()
         .page()
@@ -163,15 +161,6 @@ fn resolve_failed_page(
             page_id: first_id.to_owned()
         })
     );
-    assert_eq!(
-        reopened
-            .remote()
-            .cursor()
-            .read("issues:list")
-            .unwrap()
-            .as_deref(),
-        Some("same")
-    );
     assert_eq!(rows(reopened)[0]["title"], "first");
     assert_eq!(
         reopened
@@ -224,7 +213,6 @@ fn recover_page(path: &std::path::Path) {
         "issues:list",
         vec![member(SERVER_ID)],
         vec![projection(SERVER_ID, "recovered", 3.0, 3)],
-        "same",
         3,
     );
     let recovered_receipt = RemotePageReceipt {
@@ -263,7 +251,6 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         "issues:list",
         vec![member(SERVER_ID)],
         vec![projection(SERVER_ID, "first", 1.0, 1)],
-        "same",
         1,
     );
     let first_id = "a".repeat(64);
@@ -282,7 +269,6 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
         "issues:list",
         vec![member(SERVER_ID)],
         vec![projection(SERVER_ID, "first", 1.0, 1)],
-        "same",
         1,
     );
     let first = RemotePageReceipt {
@@ -371,7 +357,7 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
     let path = storage::testkit::Scratch::path("remote-page-receipt-rollback.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
-    let page = snapshot("issues:list", vec![member(SERVER_ID)], vec![], "same", 1);
+    let page = snapshot("issues:list", vec![member(SERVER_ID)], vec![], 1);
     let receipt = RemotePageReceipt {
         page_id: "3".repeat(64),
     };
@@ -432,7 +418,6 @@ fn page_receipt_and_projection_survive_reopen_together() {
         "issues:list",
         vec![member(SERVER_ID)],
         vec![projection(SERVER_ID, "committed", 1.0, 1)],
-        "same",
         1,
     );
     let receipt = RemotePageReceipt {
@@ -475,7 +460,6 @@ fn an_untracked_page_clears_the_previous_receipt() {
         "issues:list",
         vec![member(SERVER_ID)],
         vec![projection(SERVER_ID, "first", 1.0, 1)],
-        "same",
         1,
     );
     let receipt = RemotePageReceipt {
@@ -604,7 +588,6 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
             lazy: false,
         }],
         blobs: Vec::new(),
-        cursor: Some("cursor:merge".into()),
         received_time: 10,
         result: None,
     }
@@ -733,7 +716,6 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     first.cursor = "cursor:incremental:1".to_owned();
     second.cursor = "cursor:incremental:2".to_owned();
     let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
-    page.cursor = Some("cursor:incremental".to_owned());
     page.merge[0].checkpoint = None;
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
@@ -773,7 +755,6 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
     first.cursor = "cursor:commit".to_owned();
     second.cursor = "cursor:commit".to_owned();
     let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
-    page.cursor = Some("cursor:incremental".to_owned());
     page.merge[0].checkpoint = None;
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:commit".to_owned());
@@ -889,23 +870,12 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         "the optimistic delete keeps its remote id mapping until settlement",
     );
 
-    let mut repeated = merge_pull(SERVER_ID, &checkpoint, 2.0);
-    repeated.cursor = Some("cursor:while-delete-pending".into());
+    let repeated = merge_pull(SERVER_ID, &checkpoint, 2.0);
     store.remote().page().write(&repeated).unwrap();
 
     assert!(
         rows(&store).is_empty(),
         "the repeated authoritative projection must not resurrect the optimistic delete",
-    );
-    assert_eq!(
-        store
-            .remote()
-            .cursor()
-            .read("issues:merge:{}")
-            .unwrap()
-            .as_deref(),
-        Some("cursor:while-delete-pending"),
-        "the merge pull completes instead of wedging later membership exits",
     );
     assert!(store
         .merge()
@@ -979,7 +949,6 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     assert!(refused.to_string().contains("not held"), "{refused}");
 
     let mut disclosed = merge_pull(SERVER_ID, &checkpoint, 2.0);
-    disclosed.cursor = Some("cursor:disclosed".into());
     disclosed.received_time = 20;
     disclosed.merge = vec![RemoteMergeChange {
         table: "issues".into(),
@@ -1007,7 +976,6 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     );
 
     let mut again = lazy;
-    again.cursor = Some("cursor:lazy-again".into());
     again.received_time = 30;
     store.remote().page().write(&again).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
@@ -1067,7 +1035,6 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
         .manifest()
         .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap();
-    let cursor_before = store.remote().cursor().read(&first.subscription).unwrap();
 
     let second_id = "b".repeat(64);
     store
@@ -1090,14 +1057,6 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
-    assert_eq!(
-        reopened
-            .remote()
-            .cursor()
-            .read(&first.subscription)
-            .unwrap(),
-        cursor_before
-    );
     assert_eq!(
         reopened
             .merge()
@@ -1127,7 +1086,6 @@ fn clear_removes_durable_subscription_memberships() {
             "issues:list:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "kept", 1.0, 1)],
-            "list:1",
             1,
         ))
         .unwrap();
@@ -1280,7 +1238,6 @@ fn a_reconciled_row_keeps_the_lineage_its_field_adopted() {
             "issues:merge:{}",
             vec![member(SERVER_ID)],
             vec![reconciled],
-            "cursor:reconciled",
             11,
         ))
         .unwrap();
@@ -1315,7 +1272,6 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
             subscription,
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "first", 1.0, 1)],
-            "list:1",
             1,
         ))
         .unwrap();
@@ -1323,7 +1279,6 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
         subscription,
         vec![member(SERVER_ID), member(OTHER)],
         Vec::new(),
-        "list:2",
         2,
     ));
     assert!(
@@ -1339,7 +1294,6 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
             subscription,
             vec![member(SERVER_ID), member(OTHER)],
             vec![projection(OTHER, "second", 1.0, 3)],
-            "list:3",
             3,
         ))
         .unwrap();
@@ -1347,13 +1301,7 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
     store
         .remote()
         .page()
-        .write(&snapshot(
-            subscription,
-            vec![member(OTHER)],
-            Vec::new(),
-            "list:4",
-            4,
-        ))
+        .write(&snapshot(subscription, vec![member(OTHER)], Vec::new(), 4))
         .unwrap();
     assert_eq!(listed(&store), vec![OTHER.to_owned()]);
     drop(store);
@@ -1393,7 +1341,6 @@ fn owning(subscription: &str, rows: &[&str], result: Option<&str>, at: i64) -> R
             subscription,
             rows.iter().map(|id| member(id)).collect(),
             rows.iter().map(|id| projection(id, id, 1.0, at)).collect(),
-            &format!("{subscription}:{at}"),
             at,
         )
     }
@@ -1451,4 +1398,42 @@ fn a_leaving_row_is_kept_exactly_while_another_retained_result_discloses_it() {
         "the replaced result kept a row it no longer discloses"
     );
     assert!(held(&store, D), "a row another result discloses went");
+}
+
+/// A row a page stops naming, and no other page holds, leaves the replica whole: its document and
+/// its projection head.
+#[test]
+fn a_member_that_leaves_every_page_leaves_its_projection() {
+    let path = storage::testkit::Scratch::path("membership-exit-projection.db");
+    let store = reopen(&path);
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            "issues:exit",
+            vec![member(SERVER_ID)],
+            vec![projection(SERVER_ID, "held", 1.0, 1)],
+            1,
+        ))
+        .unwrap();
+    assert!(store
+        .remote()
+        .projection()
+        .read("issues", SERVER_ID)
+        .unwrap()
+        .is_some());
+    store
+        .remote()
+        .page()
+        .write(&snapshot("issues:exit", Vec::new(), Vec::new(), 2))
+        .unwrap();
+    assert!(rows(&store).is_empty());
+    assert_eq!(
+        store
+            .remote()
+            .projection()
+            .read("issues", SERVER_ID)
+            .unwrap(),
+        None
+    );
 }

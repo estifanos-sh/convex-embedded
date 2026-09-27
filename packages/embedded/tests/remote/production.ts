@@ -1,5 +1,5 @@
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference, type FunctionArgs, type FunctionReturnType } from "convex/server";
+import { makeFunctionReference, type FunctionReturnType } from "convex/server";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -12,7 +12,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { seedDocument } from "../testkit/seed";
-import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
+import { fixtureAdminKey, fixtureRemoteUrl, openPage } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import * as documents from "../fixture/convex/documents";
 
@@ -35,9 +35,6 @@ const runtime = {
   contractId: CURRENT_WIRE_CONTRACT_ID,
 };
 
-type PullArgs = Extract<FunctionArgs<typeof api.embedded.pull>["request"], { kind: "live" }>;
-type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { members: unknown }>;
-
 interface Document {
   _creationTime: number;
   _id: string;
@@ -53,19 +50,11 @@ interface DocumentPage {
   page: Document[];
 }
 
-async function pull(client: ConvexHttpClient, args: Omit<PullArgs, "kind">): Promise<PullResult> {
-  const result = await client.query(api.embedded.pull, {
-    request: { kind: "live", ...args },
-  });
-  if (!("members" in result)) throw new Error("Pull did not return a live result.");
-  return result;
-}
-
 describe("production pull contract", () => {
   test("rejects a stale protocol before reading app data", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     await expect(
-      pull(client, {
+      openPage(client, {
         functionName: "documents:read",
         args: { limit: 1 },
         runtime: { ...runtime, contractId: "sha256:unknown-contract" as never },
@@ -81,7 +70,7 @@ describe("production pull contract", () => {
       title: prefix,
     });
     try {
-      const page = await pull(client, {
+      const page = await openPage(client, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
@@ -109,13 +98,13 @@ describe("production pull contract", () => {
     });
     try {
       await expect(
-        pull(anonymous, {
+        openPage(anonymous, {
           functionName: "auth:read",
           args: { id: document._id },
           runtime,
         }),
       ).rejects.toThrow();
-      const page = await pull(authenticated, {
+      const page = await openPage(authenticated, {
         functionName: "auth:read",
         args: { id: document._id },
         runtime,
@@ -225,7 +214,7 @@ describe("production pull contract", () => {
       }
       expect(remote?.title).toBe("aXbc");
 
-      const first = await pull(hosted, {
+      const first = await openPage(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
@@ -251,7 +240,7 @@ describe("production pull contract", () => {
       }
       expect(remote?.title).toBe("aXYbc");
 
-      const beforeRequest = await pull(hosted, {
+      const beforeRequest = await openPage(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
@@ -278,7 +267,7 @@ describe("production pull contract", () => {
       }
       expect(remote?.title).toBe("aXYZbc");
 
-      const afterCheckpoint = await pull(hosted, {
+      const afterCheckpoint = await openPage(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
@@ -347,7 +336,7 @@ describe("production pull contract", () => {
         60_000,
       );
       const checkpointBytes = () =>
-        pull(hosted, { functionName: "documents:read", args: { prefix }, runtime }).then(
+        openPage(hosted, { functionName: "documents:read", args: { prefix }, runtime }).then(
           (result) =>
             result.merge.find((field) => field.field === "title" && field.rowId === document._id)
               ?.checkpoint?.bytes ?? 0,

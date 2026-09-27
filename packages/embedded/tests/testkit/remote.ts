@@ -1,8 +1,9 @@
 import { ConvexHttpClient } from "convex/browser";
-import type { UserIdentityAttributes } from "convex/server";
+import type { FunctionArgs, FunctionReturnType, UserIdentityAttributes } from "convex/server";
 import { makeFunctionReference } from "convex/server";
 
 import { fixtureRemoteUrl } from "../config/environment.js";
+import { api } from "../fixture/convex/_generated/api";
 
 export { fixtureAdminKey, fixtureRemoteUrl } from "../config/environment.js";
 
@@ -31,4 +32,41 @@ export default async function setup(): Promise<void> {
   if (result.fixture !== "@estifanos-sh/convex-embedded/remote-test-fixture") {
     throw new Error(`The Convex deployment at ${url} returned an incompatible fixture contract.`);
   }
+}
+
+type Open = Extract<FunctionArgs<typeof api.embedded.page>["request"], { kind: "open" }>;
+type Answer = Extract<
+  FunctionReturnType<typeof api.embedded.page>,
+  { pages: unknown }
+>["pages"][number];
+export type PageRows = Extract<Answer, { members: unknown }>;
+
+/**
+ * The rows `embedded:page` answers when a fresh replica opens a query's first page at the
+ * deployment's epoch, the replica's pages released after. A handler's throw is thrown here.
+ */
+export async function openPage(
+  client: ConvexHttpClient,
+  request: Omit<Open, "kind" | "replicaId" | "epoch">,
+): Promise<PageRows> {
+  const replicaId = crypto.randomUUID().replaceAll("-", "");
+  const { runtime } = request;
+  let epoch = 0;
+  let answered = await client.mutation(api.embedded.page, {
+    request: { kind: "open", replicaId, epoch, ...request },
+  });
+  if ("code" in answered) {
+    epoch = answered.epoch;
+    answered = await client.mutation(api.embedded.page, {
+      request: { kind: "open", replicaId, epoch, ...request },
+    });
+  }
+  await client.mutation(api.embedded.page, {
+    request: { kind: "remove", replicaId, epoch, runtime },
+  });
+  if ("code" in answered) throw new Error(`The page epoch moved twice: ${answered.epoch}.`);
+  const [first] = answered.pages;
+  if (first !== undefined && "refused" in first) throw new Error(first.refused);
+  if (first === undefined || !("members" in first)) throw new Error("The page answered no rows.");
+  return first;
 }

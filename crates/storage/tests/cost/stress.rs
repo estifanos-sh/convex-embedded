@@ -317,7 +317,6 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 projections,
                 merge: vec![],
                 blobs: vec![],
-                cursor: Some("cursor:seed".to_owned()),
                 received_time: 1,
                 result: Some(Box::new(result(0))),
             })
@@ -335,7 +334,6 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 projections: vec![],
                 merge: vec![],
                 blobs: vec![],
-                cursor: Some("cursor:result-only".to_owned()),
                 received_time: 2,
                 result: Some(Box::new(result(0))),
             })
@@ -356,7 +354,6 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     projections: vec![],
                     merge: vec![],
                     blobs: vec![],
-                    cursor: Some(format!("cursor:{revision}")),
                     received_time: i64::try_from(revision).unwrap() + 1,
                     result: Some(Box::new(result(revision))),
                 })

@@ -17,7 +17,7 @@ import {
   assertReplicated,
   completeQueryRows,
   invokeQueryCapture,
-  liveResultValidator,
+  pageRowsValidator,
   type QueryRow,
 } from "./query";
 import type { Read } from "./reads";
@@ -67,7 +67,7 @@ const pageResultValidator = v.union(
   v.object({ pageId: v.string(), pending: v.literal(true) }),
   v.object({
     pageId: v.string(),
-    ...liveResultValidator.fields,
+    ...pageRowsValidator.fields,
     removed: v.array(rowValidator),
     continueCursor: v.union(v.string(), v.null()),
   }),

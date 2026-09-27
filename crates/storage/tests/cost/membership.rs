@@ -31,7 +31,7 @@ fn projection(row: usize, clock: f64) -> AuthoritativeRow {
     }
 }
 
-fn page(rows: usize, projections: Vec<AuthoritativeRow>, clock: f64) -> RemotePageWrite {
+fn page(rows: usize, projections: Vec<AuthoritativeRow>) -> RemotePageWrite {
     RemotePageWrite {
         subscription: SUBSCRIPTION.to_owned(),
         members: (0..rows)
@@ -43,7 +43,6 @@ fn page(rows: usize, projections: Vec<AuthoritativeRow>, clock: f64) -> RemotePa
         projections,
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some(format!("cursor:{clock}")),
         received_time: 10,
         result: None,
     }
@@ -68,14 +67,10 @@ fn one_change(rows: usize) -> (u64, u64) {
     let store = open(&format!("membership_change_{rows}.db"));
     write(
         &store,
-        &page(
-            rows,
-            (0..rows).map(|row| projection(row, 1.0)).collect(),
-            1.0,
-        ),
+        &page(rows, (0..rows).map(|row| projection(row, 1.0)).collect()),
     );
-    let moved = write(&store, &page(rows, vec![projection(rows / 2, 2.0)], 2.0));
-    let entered = write(&store, &page(rows + 1, vec![projection(rows, 3.0)], 3.0));
+    let moved = write(&store, &page(rows, vec![projection(rows / 2, 2.0)]));
+    let entered = write(&store, &page(rows + 1, vec![projection(rows, 3.0)]));
     (moved, entered)
 }
 
@@ -85,10 +80,7 @@ fn grown(rows: usize) -> u64 {
     (1..=rows)
         .map(|size| {
             let clock = f64::from(u32::try_from(size).expect("size"));
-            write(
-                &store,
-                &page(size, vec![projection(size - 1, clock)], clock),
-            )
+            write(&store, &page(size, vec![projection(size - 1, clock)]))
         })
         .sum()
 }

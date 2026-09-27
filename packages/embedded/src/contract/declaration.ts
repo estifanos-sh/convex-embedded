@@ -20,9 +20,6 @@ export const WIRE_DECLARATION = {
       inbox: {
         fields: ["epoch", "kind", "replicaId", "runtime"],
       },
-      live: {
-        fields: ["args", "functionName", "kind", "runtime"],
-      },
       checkpoint: {
         fields: [
           "args",
@@ -49,9 +46,6 @@ export const WIRE_DECLARATION = {
           "runtime",
           "table",
         ],
-      },
-      cursor: {
-        fields: ["args", "boundary", "cursor", "functionName", "kind", "path", "runtime"],
       },
     },
     push: {
@@ -96,16 +90,16 @@ export const WIRE_DECLARATION = {
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
       pageArgs: "sha256:405563b59d76ed7a868918c93c8626ac74d2337be5cbb64245a8ca19dce4bcf4",
-      pullArgs: "sha256:80db09865a2f42631a2131e8d84b6b37ec4cb9df95dfbb7db47338f4dc52a1f4",
+      pullArgs: "sha256:59824fbe8411c70a61c20a5c8f5a19fd43bd1c9f1eb46a23d07f940f3658075a",
       pushArgs: "sha256:e340662acf18c5d30939e25009c1700d99b2c67a7ec491fbef078dca139d0370",
       uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
       pageReturns: "sha256:434c9c60cf2ed7aed4fa260e54a9a3d6dbd475aaba9395bbf0954d586a5c1bad",
-      pullReturns: "sha256:d1662f6eb2c458fcb13de56e3691ce3fc5782e30f445791afbd8248b574cdc8b",
+      pullReturns: "sha256:5c54c1092c32a0e7bac239564a22d6d4721a772ebcce464511a235e85a0d8089",
       pushReturns: "sha256:9da847e7b6d6b7591602390cd50e4966684de9f27030e14f6f8f4bb3d4f46b89",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
     discriminators: {
-      pull: ["identity", "inbox", "live", "checkpoint", "causal", "cursor"],
+      pull: ["identity", "inbox", "checkpoint", "causal"],
       push: ["mutation", "progress"],
     },
   },

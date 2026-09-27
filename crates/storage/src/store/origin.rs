@@ -1,8 +1,7 @@
 use super::{
-    origin_encode, origin_hash, origin_key, remote_result_content_hash, CommitOptions,
-    CommitResult, Digest, FileStore, IdMapping, MutationCall, MutationStatus, OriginKind,
-    PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob, Sha256, StorageError, Txn,
-    ORIGIN_FLAGS_NONE,
+    origin_encode, origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileStore,
+    IdMapping, MutationCall, MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry,
+    RowHead, ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
 use crate::types::OriginRecord;
 use base64::Engine as _;
@@ -178,52 +177,6 @@ impl Txn<'_> {
                 "paths": base64::engine::general_purpose::STANDARD.encode(&entry.paths),
                 "skeletonHash": entry.skeleton_hash,
                 "clock": entry.clock,
-            }),
-        )
-    }
-
-    pub(super) fn origin_remote_cursor_write(
-        &self,
-        subscription: &str,
-        cursor: Option<&str>,
-        result_key: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let state_hash = self.remote_subscription_state_hash(subscription)?;
-        let result_key = cursor.and(result_key);
-        let result_hash = result_key
-            .map(|key| {
-                self.result_read(key)?
-                    .as_ref()
-                    .map(remote_result_content_hash)
-                    .ok_or_else(|| {
-                        StorageError::IncompatibleStore(format!(
-                            "retained result {key} is missing; cursor was not written"
-                        ))
-                    })
-            })
-            .transpose()?;
-        let result_projection_hash = result_key
-            .map(|key| {
-                let result = self.result_read(key)?.ok_or_else(|| {
-                    StorageError::IncompatibleStore(format!(
-                        "retained result {key} is missing; cursor was not written"
-                    ))
-                })?;
-                self.remote_result_projection_hash(&result)
-            })
-            .transpose()?;
-        self.origin_json_write(
-            OriginKind::RemoteCursor,
-            subscription.as_bytes(),
-            &serde_json::json!({
-                "subscription": subscription,
-                "cursor": cursor,
-                "resultKey": result_key,
-                "resultHash": result_hash.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
-                "resultProjectionHash": result_projection_hash.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
-                "stateHash": base64::engine::general_purpose::STANDARD.encode(state_hash),
-                "updatedTime": now_ms,
             }),
         )
     }

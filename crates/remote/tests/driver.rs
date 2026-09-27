@@ -22,7 +22,7 @@ use remote::driver::{
         MergePlan,
     },
     session::{function_result_error, parse_identity_response},
-    subscription::{ActiveRemoteWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
+    subscription::{ActiveRemoteWrite, HeldWrite, PendingRemoteWrite, RemoteWrite, WriteQueue},
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
     RemoteCommand, RemoteCursor, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription,
     WriteAdmission,
@@ -94,7 +94,7 @@ fn active_write(
     ActiveRemoteWrite {
         future,
         pull_changes: pending.pull_changes,
-        result: pending.result,
+        held: matches!(pending.write, RemoteWrite::Held(..)),
         subscription: pending.subscription,
     }
 }
@@ -397,12 +397,29 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
         projections: Vec::new(),
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: None,
         received_time: 0,
         result: None,
     };
     let receipt = WriteQueue::receipt(&page).unwrap();
-    RemoteWrite::Page(page, receipt)
+    let record = held_record(subscription);
+    RemoteWrite::Held(Box::new(HeldWrite {
+        page,
+        receipt,
+        record,
+    }))
+}
+
+/// The record a page written under `subscription` is known by.
+fn held_record(subscription: &str) -> storage::RemoteHeldPage {
+    storage::RemoteHeldPage {
+        subscription: subscription.to_owned(),
+        scope: String::new(),
+        function: "documents:read".to_owned(),
+        args: "{}".to_owned(),
+        position: String::new(),
+        result: None,
+        epoch: 0,
+    }
 }
 
 fn covering_mutation_events(
@@ -737,7 +754,6 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
         }],
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some("documents:1".to_owned()),
         received_time: 5,
         result: None,
     }
@@ -767,7 +783,6 @@ fn documents_merge_effect_pull(
             lazy: false,
         }],
         blobs: Vec::new(),
-        cursor: Some("documents:2".to_owned()),
         received_time: 6,
         result: None,
     }
@@ -1217,7 +1232,7 @@ fn result_driver(name: &str) -> TraceDriver {
     driver
 }
 
-fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value {
+fn result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value {
     Value::try_from(serde_json::json!({
         "members": [],
         "changes": [],
@@ -1230,18 +1245,12 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
     let (key, _) = driver.subscriptions.scope.iter().next().unwrap();
-    let page = remote::pull::PullPage::decode(value.clone()).unwrap();
-    let pending = prepare(
-        driver,
-        page,
-        Vec::new(),
-        FunctionResult::Value(value),
-        &key.clone(),
-    );
-    let RemoteWrite::Page(pull, _) = pending.write else {
+    let page = remote::pull::PullPage::decode(value).unwrap();
+    let pending = prepare(driver, page, Vec::new(), &key.clone());
+    let RemoteWrite::Held(held) = pending.write else {
         panic!("a pulled page prepares a page write");
     };
-    pull
+    held.page
 }
 
 /// The write a pulled page becomes under `key`, as every page the pull lane stages is prepared.
@@ -1249,7 +1258,6 @@ fn prepare(
     driver: &RemoteDriver,
     page: pull::PullPage,
     merge: Vec<remote::driver::history::PreparedMerge>,
-    result: FunctionResult,
     key: &str,
 ) -> PendingRemoteWrite {
     let descriptor = driver.subscriptions.scope.get(key);
@@ -1259,15 +1267,17 @@ fn prepare(
         merge,
         key,
         descriptor,
-        None,
     )
     .unwrap();
     let receipt = WriteQueue::receipt(&page).unwrap();
     PendingRemoteWrite {
         pull_changes,
-        result: Some(result),
         subscription: key.to_owned(),
-        write: RemoteWrite::Page(page, receipt),
+        write: RemoteWrite::Held(Box::new(HeldWrite {
+            page,
+            receipt,
+            record: held_record(key),
+        })),
     }
 }
 
@@ -1350,17 +1360,6 @@ fn keyed(subscriptions: Vec<RemoteSubscription>) -> BTreeMap<String, RemoteSubsc
             (key, subscription)
         })
         .collect()
-}
-
-fn empty_pull_page() -> Value {
-    Value::try_from(serde_json::json!({
-        "members": [],
-        "changes": [],
-        "merge": [],
-        "result": null,
-        "resultRows": [],
-    }))
-    .unwrap()
 }
 
 /// A transport that panics on its first wait. `trap` catches the panic where it is raised, so
@@ -1494,12 +1493,13 @@ fn reopen_documents_store(path: &std::path::Path) -> Arc<storage::EmbeddedStore>
     store
 }
 
+/// `server_id`'s page, written under the held page `page_id`.
 fn documents_page_at(
     server_id: &str,
-    cursor: &str,
+    page_id: &str,
 ) -> (storage::RemotePageWrite, storage::RemotePageReceipt) {
     let mut page = documents_page_write(server_id);
-    page.cursor = Some(cursor.to_owned());
+    page.subscription = remote::driver::rows::RowsLane::key(page_id);
     let receipt = WriteQueue::receipt(&page).unwrap();
     (page, receipt)
 }

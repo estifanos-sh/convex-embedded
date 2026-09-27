@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     future::Future as _,
     task::Poll,
     time::Duration,
@@ -82,9 +82,9 @@ pub struct RemoteSubscription {
 }
 
 impl RemoteSubscription {
-    /// Whether held pages serve this query: an unpaginated query, or a page of any whole number
-    /// of rows, which the deployment opens in pieces. A later page opens after the held page its
-    /// cursor continues.
+    /// Whether held pages can serve this query: an unpaginated query, or a page of any whole
+    /// number of rows, which the deployment opens in pieces. A later page opens after the held
+    /// page its cursor continues. Any other entry is refused.
     #[must_use]
     pub fn paged(&self) -> bool {
         let Some(pagination) = self.pull_args.get("paginationOpts") else {
@@ -286,7 +286,9 @@ pub struct RemoteDriver {
     /// Monotonic start of the actor turn whose tick is being built, if one is open.
     turn_started_at: Option<u64>,
     attempts_checked: bool,
-    recovery_pending: BTreeSet<String>,
+    /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
+    /// and every held query's page has landed again.
+    fenced: bool,
     scope_written: bool,
     /// Set once this store instance could not report a commit's outcome. Its reads may reflect a
     /// commit that never reached disk, so nothing derived from them, progress included, is sent.
@@ -299,9 +301,7 @@ impl RemoteDriver {
         if self.attempts_checked {
             return Ok(());
         }
-        if self.session.config.pages {
-            self.rows.restore(&self.session, &mut self.subscriptions)?;
-        }
+        self.rows.restore(&self.session, &mut self.subscriptions)?;
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
@@ -320,27 +320,12 @@ impl RemoteDriver {
             if resolution != Some(storage::RemotePageAttemptResolution::NotApplied) {
                 continue;
             }
-            match RowsLane::page_id(&subscription) {
-                Some(page_id) => {
-                    self.rows
-                        .discard(&self.session, &mut self.subscriptions, page_id)?;
-                    // Replay waits until every held query's page is written again, as it waits
-                    // for a live subscription's repull.
-                    self.recovery_pending.insert(rows::FENCE.to_owned());
-                }
-                None => {
-                    self.recovery_pending.insert(subscription);
-                }
+            if let Some(page_id) = RowsLane::page_id(&subscription) {
+                self.rows
+                    .discard(&self.session, &mut self.subscriptions, page_id)?;
+                // Replay waits until every held query's page is written again.
+                self.fenced = true;
             }
-        }
-        if self.scope_written {
-            let desired = &self.subscriptions.scope;
-            self.subscriptions.scope_pending_removals.extend(
-                self.recovery_pending
-                    .iter()
-                    .filter(|key| !desired.contains_key(*key) && RowsLane::page_id(key).is_none())
-                    .cloned(),
-            );
         }
         self.attempts_checked = true;
         Ok(())
@@ -379,7 +364,7 @@ impl RemoteDriver {
             store_wait_before: 0,
             turn_started_at: None,
             attempts_checked: false,
-            recovery_pending: BTreeSet::new(),
+            fenced: false,
             scope_written: false,
             indeterminate: false,
         }
@@ -414,7 +399,7 @@ impl RemoteDriver {
         let mut tick = RemoteTick::default();
         tick.sent += self.session.ensure_connected().await?;
 
-        if local_progress && !should_yield() && self.recovery_pending.is_empty() {
+        if local_progress && !should_yield() && !self.fenced {
             let started = self.session.clock.monotonic_ms();
             tick.merge(
                 self.uploads
@@ -425,11 +410,6 @@ impl RemoteDriver {
         }
         if !should_yield() {
             let started = self.session.clock.monotonic_ms();
-            tick.merge(
-                self.subscriptions
-                    .ensure_live(&mut self.session, &mut self.pushes)
-                    .await?,
-            );
             tick.merge(self.rows_sync().await?);
             tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
@@ -463,14 +443,14 @@ impl RemoteDriver {
         // Release the rebase wait here as well, then resume the retained envelope in the same
         // turn: otherwise a wait whose witness can no longer move leaves `pending.mutations`
         // climbing with no settlement.
-        if self.recovery_pending.is_empty() && self.pushes.replay.is_waiting_for_remote_write() {
+        if !self.fenced && self.pushes.replay.is_waiting_for_remote_write() {
             self.release_unsatisfiable_rebase_wait();
             if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
                 tick.merge(self.pushes.dispatch(&mut self.session).await?);
             }
         }
 
-        if self.recovery_pending.is_empty() && !self.pushes.has_pending(&self.session)? {
+        if !self.fenced && !self.pushes.has_pending(&self.session)? {
             self.pushes.dispatch_progress(&mut self.session, true)?;
         }
 
@@ -490,22 +470,17 @@ impl RemoteDriver {
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.session.ensure_connected().await?;
-        if !should_yield() && self.recovery_pending.is_empty() {
+        if !should_yield() && !self.fenced {
             tick.merge(
                 self.uploads
                     .drain(&mut self.session, &mut self.pushes)
                     .await?,
             );
         }
-        if !should_yield() && self.recovery_pending.is_empty() {
+        if !should_yield() {
             tick.merge(self.push_after_remote_write(&mut should_yield).await?);
         }
         if !should_yield() {
-            tick.merge(
-                self.subscriptions
-                    .ensure_live(&mut self.session, &mut self.pushes)
-                    .await?,
-            );
             tick.merge(self.rows_sync().await?);
         }
         if should_yield() {
@@ -539,7 +514,7 @@ impl RemoteDriver {
         F: FnMut() -> bool,
     {
         let mut tick = RemoteTick::default();
-        if !self.recovery_pending.is_empty() {
+        if self.fenced {
             return Ok(tick);
         }
         // The wait only ever clears on a completed page write, and a page write is only queued for
@@ -572,7 +547,6 @@ impl RemoteDriver {
         }
         let has_ingress = self.subscriptions.writes.active.is_some()
             || !self.subscriptions.writes.pending.is_empty()
-            || self.subscriptions.has_unobserved_result(&self.session)
             || self.rows.unobserved(&self.session);
         if !has_ingress {
             self.pushes.replay = self.pushes.replay.release_remote_write_wait();
@@ -587,14 +561,12 @@ impl RemoteDriver {
         self.drive_remote_write(WriteAdmission::ActiveOnly).await
     }
 
+    /// Takes up what the inbox lists, then starts the next page write.
     async fn queue_changed_results(
         &mut self,
         admission: WriteAdmission,
     ) -> RemoteResult<RemoteTick> {
-        let mut tick = self
-            .subscriptions
-            .queue_changed_results(&mut self.session, &mut self.pushes, admission)
-            .await?;
+        let mut tick = RemoteTick::default();
         match self
             .rows
             .advance(&mut self.session, &mut self.pushes, &mut self.subscriptions)
@@ -628,20 +600,12 @@ impl RemoteDriver {
     /// Lifts the replay fence a lost page write set once the scope is written and every held
     /// query's page has landed again.
     fn rows_fence_release(&mut self) {
-        if !self.scope_written
-            || !self.recovery_pending.contains(rows::FENCE)
-            || self.subscriptions.writes.holds(rows::FENCE)
+        if self.scope_written
+            && self.fenced
+            && !self.subscriptions.writes.holds(rows::FENCE)
+            && self.rows.pending().0 == 0
         {
-            return;
-        }
-        let paged = self
-            .subscriptions
-            .scope
-            .iter()
-            .filter(|(_, subscription)| subscription.paged())
-            .map(|(key, _)| key);
-        if self.rows.pending(paged).0 == 0 {
-            self.recovery_pending.remove(rows::FENCE);
+            self.fenced = false;
         }
     }
 
@@ -661,41 +625,13 @@ impl RemoteDriver {
             .session
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
-        let mut scope = BTreeSet::new();
-        let paging = self.session.config.pages;
-        let held = self
-            .subscriptions
-            .scope
-            .iter()
-            .filter(|(_, subscription)| paging && subscription.paged())
-            .map(|(key, _)| key);
-        let (waiting, mut refused) = self.rows.pending(held);
-        for (key, subscription) in &self.subscriptions.scope {
-            if paging && subscription.paged() {
-                continue;
-            }
-            let active = self.subscriptions.active(key);
-            if active.is_some_and(|active| active.last_failed_result.is_some()) {
-                refused += 1;
-            } else if active.is_none_or(|active| active.last_result.is_none()) {
-                scope.insert(key.as_str());
-            }
-        }
-        scope.extend(
-            self.subscriptions
-                .scope_pending_removals
-                .iter()
-                .map(String::as_str),
-        );
-        scope.extend(self.subscriptions.writes.pending.keys().map(String::as_str));
-        if let Some(active) = &self.subscriptions.writes.active {
-            scope.insert(active.subscription.as_str());
-        }
+        let (waiting, refused) = self.rows.pending();
+        let writes = &self.subscriptions.writes;
         Ok(RemotePending {
             inflight: self.pushes.inflight.len(),
             mutations: durable.mutations,
             refused,
-            scope: scope.len() + waiting,
+            scope: waiting + writes.pending.len() + usize::from(writes.active.is_some()),
             settlements: durable.settlements,
             uploads: durable.uploads,
         })
@@ -755,48 +691,10 @@ impl RemoteDriver {
                 .or_insert(subscription);
         }
         self.scope_written = true;
-        let pages = self.session.config.pages;
-        let live = desired
-            .iter()
-            .filter(|(_, subscription)| !pages || !subscription.paged())
-            .map(|(key, _)| key.clone())
-            .collect::<BTreeSet<_>>();
-        let persisted = self
-            .session
-            .store
-            .read(|store| Ok(store.remote().subscription().list()?))?
-            .into_iter()
-            .filter(|key| RowsLane::page_id(key).is_none())
-            .collect::<Vec<_>>();
-        let persisted_matches =
-            persisted.len() == live.len() && persisted.iter().all(|key| live.contains(key));
-        let active = &self.subscriptions.active;
-        let active_matches =
-            active.len() == live.len() && active.keys().all(|key| live.contains(key));
-        if self.subscriptions.scope == desired
-            && persisted_matches
-            && active_matches
-            && self
-                .recovery_pending
-                .iter()
-                .all(|key| live.contains(key) || RowsLane::page_id(key).is_some())
-        {
-            return Ok(());
+        if self.subscriptions.scope != desired {
+            self.rows.rescope(&desired);
+            self.subscriptions.scope = desired;
         }
-
-        let mut removed = persisted
-            .into_iter()
-            .filter(|key| !live.contains(key))
-            .collect::<BTreeSet<_>>();
-        removed.extend(active.keys().filter(|key| !live.contains(*key)).cloned());
-        removed.extend(
-            self.recovery_pending
-                .iter()
-                .filter(|key| !live.contains(*key) && RowsLane::page_id(key).is_none())
-                .cloned(),
-        );
-        self.subscriptions.scope_pending_removals.extend(removed);
-        self.subscriptions.scope = desired;
         Ok(())
     }
 
@@ -934,7 +832,7 @@ impl RemoteDriver {
                 }
                 ActorEvent::RemoteWrite(applied) => {
                     self.turn_begin();
-                    let written = self.complete_write(applied).await?;
+                    let written = self.complete_write(applied)?;
                     let tick = if deferred_commands.is_empty() {
                         self.complete_actor_turn(written).await?
                     } else {
@@ -959,10 +857,12 @@ impl RemoteDriver {
         }
     }
 
-    async fn complete_write(
+    fn complete_write(
         &mut self,
         applied: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
+        #[cfg(feature = "testkit")]
+        self.session.trace("remote_write");
         let subscription = self
             .subscriptions
             .writes
@@ -1000,12 +900,10 @@ impl RemoteDriver {
         };
         let tick = self
             .subscriptions
-            .complete_write(&mut self.session, &mut self.pushes, applied)
-            .await?;
+            .complete_write(&mut self.pushes, applied)?;
         if committed {
             if let Some(subscription) = subscription {
                 self.rows.landed(&subscription);
-                self.recovery_pending.remove(&subscription);
                 self.rows_fence_release();
             }
         }
@@ -1116,7 +1014,7 @@ impl RemoteDriver {
         tick.merge(self.pushes.settle(&mut self.session)?);
         let settled = self.session.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
-        if self.recovery_pending.is_empty() {
+        if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session).await?);
         }
         tick.dispatch_ms += self.session.clock.monotonic_ms().saturating_sub(settled);
@@ -1163,11 +1061,6 @@ impl RemoteDriver {
             RemoteCommand::PullOnce { response } => {
                 let result = async {
                     let mut tick = self.pull_interruptible(|| !commands.is_empty()).await?;
-                    tick.merge(
-                        self.subscriptions
-                            .ensure_live(&mut self.session, &mut self.pushes)
-                            .await?,
-                    );
                     tick.merge(self.rows_sync().await?);
                     tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
                     tick.sent += self.session.flush_outbound().await?;
@@ -1185,9 +1078,10 @@ impl RemoteDriver {
                 local_progress,
                 response,
             } => {
-                let result = self
-                    .pull_ready_interruptible(local_progress, || !commands.is_empty())
-                    .await;
+                let ready: rows::Step<'_, RemoteTick> = Box::pin(
+                    self.pull_ready_interruptible(local_progress, || !commands.is_empty()),
+                );
+                let result = ready.await;
                 let ended = self.indeterminate_exit(&result);
                 response.send(result).ok();
                 if let Some(exit) = ended {
@@ -1198,12 +1092,13 @@ impl RemoteDriver {
                 response.send(self.scope_write(scope)).ok();
             }
             RemoteCommand::Identity { response } => {
-                response
-                    .send(self.session.identity(&mut self.pushes).await)
-                    .ok();
+                let identity: rows::Step<'_, String> =
+                    Box::pin(self.session.identity(&mut self.pushes));
+                response.send(identity.await).ok();
             }
             RemoteCommand::Close { response } => {
-                response.send(self.close().await).ok();
+                let closed: rows::Step<'_, ()> = Box::pin(self.close());
+                response.send(closed.await).ok();
                 return Ok(true);
             }
         }
@@ -1234,7 +1129,7 @@ impl RemoteDriver {
                         .clock
                         .monotonic_ms()
                         .saturating_sub(self.subscriptions.writes.started_at);
-                    tick.merge(self.complete_write(applied).await?);
+                    tick.merge(self.complete_write(applied)?);
                     tick.merge(self.queue_changed_results(admission).await?);
                     tick.sent += self.session.flush_outbound().await?;
                 }

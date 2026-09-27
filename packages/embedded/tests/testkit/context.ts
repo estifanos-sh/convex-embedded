@@ -12,6 +12,11 @@ export const queryCtx = (
   partial: Partial<GenericQueryCtx<GenericDataModel>> & Record<string, unknown>,
 ): GenericQueryCtx<GenericDataModel> => partial as unknown as GenericQueryCtx<GenericDataModel>;
 
+/** A query context whose fake `runQuery` routes every reference, the app query's included, by its path. */
+export const routedQueryCtx = (
+  partial: Record<string, unknown>,
+): GenericQueryCtx<GenericDataModel> => partial as unknown as GenericQueryCtx<GenericDataModel>;
+
 /**
  * The services the embedded contexts declare only as `Record<string, unknown>` and the system
  * reader they type over the application's tables. Tests reach the real types here until the

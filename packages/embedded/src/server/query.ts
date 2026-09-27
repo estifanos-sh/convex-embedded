@@ -21,7 +21,6 @@ import {
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
-import { replayRuntimeValidator } from "./replay";
 import { decodeCapability, type MergeFieldCapability } from "../schema/document";
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
@@ -78,23 +77,12 @@ type QueryHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
-const transportValidator = v.union(
-  v.object({
-    kind: v.literal("capture"),
-    installation: v.string(),
-    stack: v.array(v.string()),
-    topLevel: v.boolean(),
-    /** A page's run: a handler that throws answers the reads it made before the throw. */
-    page: v.optional(v.boolean()),
-  }),
-  v.object({
-    kind: v.literal("live"),
-    component: v.string(),
-    runtime: replayRuntimeValidator,
-    stack: v.array(v.string()),
-    topLevel: v.boolean(),
-  }),
-);
+const transportValidator = v.object({
+  installation: v.string(),
+  stack: v.array(v.string()),
+  /** A page's run: a handler that throws answers the reads it made before the throw. */
+  page: v.optional(v.boolean()),
+});
 
 const trackedRowValidator = v.object({
   table: v.string(),
@@ -137,7 +125,7 @@ const transportResultValidator = v.union(
   }),
 );
 
-export const liveResultValidator = v.object({
+export const pageRowsValidator = v.object({
   members: v.array(v.object({ table: v.string(), rowId: v.string() })),
   changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
@@ -169,11 +157,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       ...(definition.returns === undefined
         ? {}
         : {
-            returns: v.union(
-              asObjectValidator(definition.returns),
-              transportResultValidator,
-              liveResultValidator,
-            ),
+            returns: v.union(asObjectValidator(definition.returns), transportResultValidator),
           }),
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
@@ -188,25 +172,15 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         if (transport !== undefined) {
           const metadata = await ctx.meta.getFunctionMetadata();
           if (transport.stack.includes(metadata.name)) return ineligible("cycle");
+          if (componentIdentity(component) !== transport.installation) return ineligible("foreign");
           stack = [...transport.stack, metadata.name];
         }
-        const componentId = transport === undefined ? "" : componentIdentity(component);
-        if (transport?.kind === "capture") {
-          if (componentId !== transport.installation) return ineligible("foreign");
-        } else if (
-          transport?.kind === "live" &&
-          !transport.topLevel &&
-          componentId !== transport.component
-        ) {
-          return ineligible("foreign");
-        }
-        const provenance = transport?.kind === "capture" ? transport.installation : componentId;
         const capture = new Capture(
           ctx,
           installation,
           disclosure,
           undefined,
-          transport?.kind === "capture",
+          transport !== undefined,
         );
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
@@ -218,18 +192,14 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
               ? undefined
               : async (reference, args) => {
                   const nested = transportResult(
-                    await runQuery(
-                      ctx,
-                      reference,
-                      withTransport(args, { ...transport, stack, topLevel: false }),
-                    ),
+                    await runQuery(ctx, reference, withTransport(args, { ...transport, stack })),
                   );
                   if (nested === undefined || nested.embeddedResult === "ineligible") {
                     throw new Error(
                       "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
                     );
                   }
-                  if (nested.installation !== provenance) {
+                  if (nested.installation !== transport.installation) {
                     throw new Error(
                       "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
                     );
@@ -245,22 +215,19 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         try {
           result = await handler(appCtx, authoredArgs);
         } catch (error) {
-          if (transport?.kind !== "capture" || transport.page !== true) throw error;
+          if (transport?.page !== true) throw error;
           return {
             embeddedResult: "refused" as const,
-            installation: provenance,
+            installation: transport.installation,
             message: error instanceof Error ? error.message : String(error),
             reads: capture.reads?.list() ?? [],
           };
         }
         if (transport === undefined) return result;
         const rows = openFields(capture.read(), decodeCapability(result, "docField"));
-        if (transport.kind === "live" && transport.topLevel) {
-          return await completeQueryRows(ctx, component, transport.runtime, rows, result);
-        }
         return {
           embeddedResult: "eligible" as const,
-          installation: provenance,
+          installation: transport.installation,
           result,
           rows,
           reads: capture.reads?.list() ?? [],
@@ -307,13 +274,7 @@ export async function invokeQueryCapture(
     await runQuery(
       ctx,
       makeFunctionReference<"query">(functionName),
-      withTransport(args, {
-        kind: "capture",
-        installation,
-        stack: [],
-        topLevel: true,
-        ...(page ? { page } : {}),
-      }),
+      withTransport(args, { installation, stack: [], ...(page ? { page } : {}) }),
       limits,
     ),
   );
@@ -510,7 +471,7 @@ export async function completeQueryRows(
   const current = currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
   const base = sent.every((row) => row.mergeFields.length === 0)
-    ? await plainLiveResult(sent)
+    ? await plainRows(sent)
     : await ctx.runQuery(component.protocol.pull, { runtime: current, rows: sent });
   return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
 }
@@ -552,7 +513,7 @@ function matchResult(
   return { result: encode(authored, ""), resultRows };
 }
 
-async function plainLiveResult(rows: QueryRow[]) {
+async function plainRows(rows: QueryRow[]) {
   const members = rows
     .map(({ table, rowId }) => ({ table, rowId }))
     .sort((left, right) =>

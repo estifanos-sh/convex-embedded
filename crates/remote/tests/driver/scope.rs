@@ -231,7 +231,7 @@ fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
 
 /// Pages serve an unpaginated query and a page of any whole number of rows, a later one too,
 /// whether a hosted cursor names it or a local cursor's boundary; a page size no query can ask for
-/// keeps its live subscription.
+/// is not paged.
 #[test]
 fn pages_serve_every_page_of_a_whole_number_of_rows() {
     let entry = |args: serde_json::Value, cursor: Option<RemoteCursor>| RemoteSubscription {
@@ -265,4 +265,37 @@ fn pages_serve_every_page_of_a_whole_number_of_rows() {
     };
     let local = serde_json::json!({ "paginationOpts": { "numItems": 8, "cursor": null } });
     assert!(entry(local, Some(resolved)).paged());
+}
+
+/// A scope entry whose page size no query can ask for is refused, never opened: it is counted as
+/// refused, reported once under the replication code, and the valid entries beside it hold their
+/// pages as ever.
+#[test]
+fn a_page_size_no_query_can_ask_for_is_refused_and_never_opened() {
+    let mut device = deployment::Device::new(
+        "remote-scope-invalid-page-size.db",
+        deployment::seeded(2, 1),
+    );
+    let tick = device.hold(0, 1);
+    assert_eq!(tick.pull_diagnostics, 0);
+    let opens = device.model().counters.opens;
+    for items in [serde_json::json!(0), serde_json::json!(2.5)] {
+        let mut entry = deployment::subscription(1, 1);
+        entry.pull_args["paginationOpts"]["numItems"] = items.clone();
+        let tick = device.watch(entry);
+        assert_eq!(tick.pull_diagnostics, 1, "{items} rows is reported");
+        assert!(
+            tick.pull_error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
+            "{:?}",
+            tick.pull_error
+        );
+    }
+    assert_eq!(device.model().counters.opens, opens, "no page opens for it");
+    let tick = device.settle();
+    assert_eq!(tick.pull_diagnostics, 0, "reported once");
+    let pending = tick.pending.unwrap();
+    assert_eq!((pending.refused, pending.scope), (2, 0));
+    assert_eq!(device.pages().len(), 1);
 }

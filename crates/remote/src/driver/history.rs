@@ -8,7 +8,7 @@ use storage::WIRE_ENDPOINT_PULL;
 use super::{
     dispatch::PushLane,
     session::{function_result_error, Session},
-    RemoteSubscription, MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_CHUNKS, MAX_CHECKPOINT_CHUNK_BYTES,
+    MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_CHUNKS, MAX_CHECKPOINT_CHUNK_BYTES,
     MAX_CHECKPOINT_PAYLOADS, MAX_CONCURRENT_HISTORY_REQUESTS,
 };
 use crate::{
@@ -51,6 +51,27 @@ pub struct MergeRequestKey {
     cursor: Option<String>,
 }
 
+/// The history requests a page holds open, and those waiting for room.
+struct Window {
+    queue: VecDeque<usize>,
+    open: BTreeMap<SubscriberId, (usize, u64)>,
+}
+
+impl Window {
+    /// The earliest deadline of an open request, or `None` once none is open.
+    fn deadline(&self) -> Option<u64> {
+        self.open.values().map(|(_, deadline)| *deadline).min()
+    }
+}
+
+/// The app query whose page the history belongs to: every history request re-runs it to
+/// authorize the read.
+#[derive(Clone, Copy)]
+pub struct Query<'a> {
+    pub function: &'a str,
+    pub args: &'a serde_json::Value,
+}
+
 /// The merge history lane: the bounded window of hosted history pulls a page holds open.
 #[derive(Default)]
 pub struct History {
@@ -62,33 +83,19 @@ pub struct History {
 }
 
 impl History {
-    /// Fetch the merge history a page needs, keeping at most
+    /// Fetch the merge history a page of `function(args)` needs, keeping at most
     /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
-    ///
-    /// History `carried` over from an earlier result of the same page is moved into the fields it
-    /// still covers; on failure it is put back so a restart can carry it again.
     pub async fn prepare_page(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
-        descriptor: &RemoteSubscription,
+        query: Query<'_>,
         merges: &[pull::PullMerge],
-        carried: &mut [(pull::PullMerge, Option<PreparedMerge>)],
     ) -> RemoteResult<Vec<PreparedMerge>> {
         let mut prepared = (0..merges.len()).map(|_| None).collect::<Vec<_>>();
         let mut fetches = BTreeMap::new();
-        let mut reused = Vec::new();
         let manifests = manifests(session, merges)?;
         for ((index, merge), local) in merges.iter().enumerate().zip(manifests) {
-            let carry = carried.iter().position(|(planned, held)| {
-                held.as_ref()
-                    .is_some_and(|held| fetch_absorbs(planned, held, merge))
-            });
-            if let Some(carry) = carry {
-                prepared[index] = carried[carry].1.take();
-                reused.push((index, carry));
-                continue;
-            }
             match plan(merge, local.as_ref())? {
                 MergePlan::Converged => prepared[index] = Some(None),
                 MergePlan::Inline(inline) => prepared[index] = Some(Some(inline)),
@@ -98,24 +105,18 @@ impl History {
             }
         }
         if !fetches.is_empty() {
-            let driven = self
-                .drive_merge_window(
-                    session,
-                    pushes,
-                    descriptor,
-                    merges,
-                    &mut fetches,
-                    &mut prepared,
-                )
-                .await;
+            let window: super::rows::Step<'_, ()> = Box::pin(self.drive_merge_window(
+                session,
+                pushes,
+                query,
+                merges,
+                &mut fetches,
+                &mut prepared,
+            ));
+            let driven = window.await;
             self.retire_window(session);
             let flushed = session.flush_outbound().await;
-            if let Err(error) = driven.and(flushed) {
-                for (index, carry) in reused {
-                    carried[carry].1 = prepared[index].take();
-                }
-                return Err(error);
-            }
+            driven.and(flushed)?;
         }
         prepared
             .into_iter()
@@ -131,85 +132,109 @@ impl History {
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
-        descriptor: &RemoteSubscription,
+        query: Query<'_>,
         merges: &[pull::PullMerge],
         fetches: &mut BTreeMap<usize, MergeFetch>,
         prepared: &mut [Option<PreparedMerge>],
     ) -> RemoteResult<()> {
-        let mut queue = fetches.keys().copied().collect::<VecDeque<_>>();
-        let mut window = BTreeMap::new();
+        let mut window = Window {
+            queue: fetches.keys().copied().collect(),
+            open: BTreeMap::new(),
+        };
         loop {
             session.ensure_connected().await?;
-            let mut deferred = Vec::new();
-            while window.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
-                let Some(index) = queue.pop_front() else {
-                    break;
-                };
-                let fetch = fetches.get(&index).ok_or_else(|| {
-                    RemoteError::protocol("merge prefetch scheduled a settled field")
-                })?;
-                let key = merge_request_key(&merges[index], fetch);
-                // The window is the only guard against two identical requests being outstanding at
-                // once. `base.subscribe` folds identical arguments onto one query id, so a shared
-                // result would be harvested and unsubscribed under two subscriber ids.
-                if self.inflight.values().any(|held| held == &key) {
-                    deferred.push(index);
-                    continue;
-                }
-                let args = merge_history_args(session, descriptor, &merges[index], fetch)?;
-                let subscriber_id = session
-                    .base
-                    .subscribe(protocol::pull_function()?.into_udf_path(), args);
-                self.inflight.insert(subscriber_id, key);
-                window.insert(subscriber_id, (index, session.operation_deadline()));
-            }
-            for index in deferred.into_iter().rev() {
-                queue.push_front(index);
-            }
+            self.fill(session, query, merges, fetches, &mut window)?;
             session.flush_outbound().await?;
-            #[cfg(feature = "testkit")]
-            self.window_trace.push((window.len(), queue.len()));
-            if window.is_empty() {
+            let Some(deadline) = window.deadline() else {
                 return Ok(());
-            }
-            let ready = window
-                .keys()
-                .copied()
-                .filter(|subscriber_id| session.base.latest_results().get(subscriber_id).is_some())
-                .collect::<Vec<_>>();
-            if ready.is_empty() {
-                let deadline = window
-                    .values()
-                    .map(|(_, deadline)| *deadline)
-                    .min()
-                    .expect("a non-empty window holds at least one deadline");
+            };
+            if !self.harvest(session, merges, fetches, prepared, &mut window)? {
                 let received = session.wait_once_for_query(pushes, deadline).await?;
                 session.carry_tick(received);
-                continue;
-            }
-            for subscriber_id in ready {
-                let Some(result) = session.base.latest_results().get(&subscriber_id).cloned()
-                else {
-                    continue;
-                };
-                let (index, _) = window
-                    .remove(&subscriber_id)
-                    .expect("harvested ids come from the window");
-                self.inflight.remove(&subscriber_id);
-                session.base.unsubscribe(subscriber_id);
-                let fetch = fetches.get_mut(&index).ok_or_else(|| {
-                    RemoteError::protocol("merge prefetch harvested a settled field")
-                })?;
-                if apply_merge_history_page(fetch, merges[index].checkpoint.as_ref(), result)? {
-                    let fetch = fetches
-                        .remove(&index)
-                        .expect("the settled fetch was just borrowed");
-                    prepared[index] = Some(prepared_merge(&merges[index], fetch));
-                } else {
-                    queue.push_front(index);
-                }
             }
         }
+    }
+
+    /// Subscribes to the queued history requests the window has room for.
+    fn fill(
+        &mut self,
+        session: &mut Session,
+        query: Query<'_>,
+        merges: &[pull::PullMerge],
+        fetches: &BTreeMap<usize, MergeFetch>,
+        window: &mut Window,
+    ) -> RemoteResult<()> {
+        let mut deferred = Vec::new();
+        while window.open.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
+            let Some(index) = window.queue.pop_front() else {
+                break;
+            };
+            let fetch = fetches.get(&index).ok_or_else(|| {
+                RemoteError::protocol("merge prefetch scheduled a settled field")
+            })?;
+            let key = merge_request_key(&merges[index], fetch);
+            // The window is the only guard against two identical requests being outstanding at
+            // once. `base.subscribe` folds identical arguments onto one query id, so a shared
+            // result would be harvested and unsubscribed under two subscriber ids.
+            if self.inflight.values().any(|held| held == &key) {
+                deferred.push(index);
+                continue;
+            }
+            let args = merge_history_args(session, query, &merges[index], fetch)?;
+            let subscriber_id = session
+                .base
+                .subscribe(protocol::pull_function()?.into_udf_path(), args);
+            self.inflight.insert(subscriber_id, key);
+            window
+                .open
+                .insert(subscriber_id, (index, session.operation_deadline()));
+        }
+        for index in deferred.into_iter().rev() {
+            window.queue.push_front(index);
+        }
+        #[cfg(feature = "testkit")]
+        self.window_trace.push((window.open.len(), window.queue.len()));
+        Ok(())
+    }
+
+    /// Takes up every answered request in the window; whether any was.
+    fn harvest(
+        &mut self,
+        session: &mut Session,
+        merges: &[pull::PullMerge],
+        fetches: &mut BTreeMap<usize, MergeFetch>,
+        prepared: &mut [Option<PreparedMerge>],
+        window: &mut Window,
+    ) -> RemoteResult<bool> {
+        let ready = window
+            .open
+            .keys()
+            .copied()
+            .filter(|subscriber_id| session.base.latest_results().get(subscriber_id).is_some())
+            .collect::<Vec<_>>();
+        for subscriber_id in &ready {
+            let Some(result) = session.base.latest_results().get(subscriber_id).cloned() else {
+                continue;
+            };
+            let (index, _) = window
+                .open
+                .remove(subscriber_id)
+                .expect("harvested ids come from the window");
+            self.inflight.remove(subscriber_id);
+            session.base.unsubscribe(*subscriber_id);
+            let fetch = fetches.get_mut(&index).ok_or_else(|| {
+                RemoteError::protocol("merge prefetch harvested a settled field")
+            })?;
+            if apply_merge_history_page(fetch, merges[index].checkpoint.as_ref(), result)? {
+                let fetch = fetches
+                    .remove(&index)
+                    .expect("the settled fetch was just borrowed");
+                prepared[index] = Some(prepared_merge(&merges[index], fetch));
+            } else {
+                window.queue.push_front(index);
+            }
+        }
+        Ok(!ready.is_empty())
     }
 
     pub fn retire_window(&mut self, session: &mut Session) {
@@ -221,15 +246,15 @@ impl History {
 
 fn merge_history_args(
     session: &Session,
-    descriptor: &RemoteSubscription,
+    query: Query<'_>,
     merge: &pull::PullMerge,
     fetch: &MergeFetch,
 ) -> RemoteResult<ConvexArgs> {
     match &fetch.checkpoint {
         Some(checkpoint) => pull::checkpoint_args(
             &session.config.runtime,
-            &descriptor.pull_fn,
-            &descriptor.pull_args,
+            query.function,
+            query.args,
             &merge.table,
             &merge.id,
             &merge.field,
@@ -239,8 +264,8 @@ fn merge_history_args(
         ),
         None => pull::causal_args(
             &session.config.runtime,
-            &descriptor.pull_fn,
-            &descriptor.pull_args,
+            query.function,
+            query.args,
             &merge.table,
             &merge.id,
             &merge.field,
@@ -499,21 +524,6 @@ pub fn apply_merge_history_page(
 
 /// Whether history fetched for `planned` already covers what `newer` describes for the same field:
 /// the same checkpoint, and a latest cursor no further than the tail actually read.
-fn fetch_absorbs(
-    planned: &pull::PullMerge,
-    prepared: &PreparedMerge,
-    newer: &pull::PullMerge,
-) -> bool {
-    newer.table == planned.table
-        && newer.id == planned.id
-        && newer.field == planned.field
-        && newer.epoch == planned.epoch
-        && newer.checkpoint == planned.checkpoint
-        && prepared
-            .as_ref()
-            .is_some_and(|change| newer.latest_cursor <= change.accepted_cursor)
-}
-
 fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     if held {
         return MergePlan::Converged;

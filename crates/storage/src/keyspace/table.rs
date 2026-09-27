@@ -180,6 +180,7 @@ impl Keys<'_> {
     }
 
     /// How many entries lie under `prefix`.
+    #[cfg(feature = "testkit")]
     pub(crate) fn count(&mut self, prefix: &Key) -> Result<usize, StorageError> {
         let mut count = 0;
         self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {

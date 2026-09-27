@@ -31,7 +31,6 @@ fn page(subscription: &str, clock: f64) -> RemotePageWrite {
         }],
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some(format!("cursor:{clock}")),
         received_time: 10,
         result: None,
     }

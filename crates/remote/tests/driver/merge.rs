@@ -5,11 +5,10 @@ fn receipt_digest_covers_prepared_merge_bytes_and_distinguishes_equal_cursors() 
     let page =
         documents_merge_effect_pull("srv1", vec![remote_effect("effect", "same", &[1, 2, 3])]);
     let first = WriteQueue::receipt(&page).unwrap();
-    let mut changed = page.clone();
+    let mut changed = page;
     changed.merge[0].effects[0].payload[0] = 9;
     let second = WriteQueue::receipt(&changed).unwrap();
 
-    assert_eq!(page.cursor, changed.cursor);
     assert_ne!(first.page_id, second.page_id);
 }
 
@@ -487,11 +486,14 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
             )],
         );
         let receipt = WriteQueue::receipt(&page).unwrap();
-        driver.subscriptions.writes.stage(PendingRemoteWrite {
+        driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
             subscription: "documents:read:{}".to_owned(),
-            write: RemoteWrite::Page(page, receipt),
+            write: RemoteWrite::Held(Box::new(HeldWrite {
+                page,
+                receipt,
+                record: held_record("documents:read:{}"),
+            })),
         });
         driver.subscriptions.start_next_write(
             &driver.session,

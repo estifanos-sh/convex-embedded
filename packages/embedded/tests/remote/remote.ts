@@ -1,5 +1,5 @@
 import { ConvexHttpClient } from "convex/browser";
-import { type FunctionArgs, type FunctionReturnType, makeFunctionReference } from "convex/server";
+import { type FunctionReturnType, makeFunctionReference } from "convex/server";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -15,7 +15,7 @@ import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
-import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
+import { fixtureAdminKey, fixtureRemoteUrl, openPage } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import { read as readTime } from "../testkit/time";
 import { seedDocument } from "../testkit/seed";
@@ -87,8 +87,6 @@ type PushResult = {
   merge: unknown[];
   authoritative: unknown[];
 };
-type PullArgs = Extract<FunctionArgs<typeof api.embedded.pull>["request"], { kind: "live" }>;
-type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { members: unknown }>;
 type RemoteDocument = FunctionReturnType<typeof api.documents.read>[number];
 /** Every merge field on `documents`. The server omits all of them from a row's plain hash. */
 const documentMergeFields = ["body", "title"];
@@ -100,20 +98,6 @@ function replica(): string {
 
 async function runPush(client: ConvexHttpClient, args: PushArgs): Promise<PushResult> {
   return (await client.mutation(api.embedded.push, { request: args as never })) as PushResult;
-}
-
-async function runPull(
-  client: ConvexHttpClient,
-  args: Omit<PullArgs, "kind">,
-): Promise<PullResult> {
-  const result = await client.query(api.embedded.pull, {
-    request: {
-      kind: "live",
-      ...args,
-    },
-  });
-  if (!("members" in result)) throw new Error("Pull did not return a live result.");
-  return result;
 }
 
 async function waitForLocalDocument(
@@ -193,7 +177,7 @@ describe("current real Convex vertical slice", () => {
   test("rejects a stale wire revision before reading or replaying app data", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     await expect(
-      runPull(hosted, {
+      openPage(hosted, {
         functionName: "documents:read",
         args: { limit: 1 },
         runtime: {
@@ -424,7 +408,7 @@ describe("current real Convex vertical slice", () => {
       15_000,
     );
     expect(migrated).toMatchObject({ title: prefix, updatedAt: 123 });
-    const pulled = await runPull(client, {
+    const pulled = await openPage(client, {
       functionName: "documents:read",
       args: { id: document._id },
       runtime: testRuntime,
@@ -1115,7 +1099,7 @@ describe("current real Convex vertical slice", () => {
       slug: prefix,
       updatedAt: readTime(),
     });
-    const pull = await runPull(client, {
+    const pull = await openPage(client, {
       functionName: "documents:read",
       args: { prefix },
       runtime: testRuntime,
@@ -1150,7 +1134,7 @@ describe("current real Convex vertical slice", () => {
       let remote = await waitForHostedTitle(hosted, created._id, "aXbc");
       expect(remote?.title).toBe("aXbc");
 
-      const first = await runPull(hosted, request);
+      const first = await openPage(hosted, request);
       expect(first.members).toContainEqual({ rowId: created._id, table: "documents" });
       const firstField = first.merge.find(
         (field: any) => field.rowId === created._id && field.field === "title",
@@ -1166,7 +1150,7 @@ describe("current real Convex vertical slice", () => {
       remote = await waitForHostedTitle(hosted, created._id, "aXYbc");
       expect(remote?.title, JSON.stringify(events)).toBe("aXYbc");
 
-      const second = await runPull(hosted, request);
+      const second = await openPage(hosted, request);
       expect(second.members).toEqual(first.members);
       const secondField = second.merge.find(
         (field: any) => field.rowId === created._id && field.field === "title",
@@ -1303,7 +1287,7 @@ describe("current real Convex vertical slice", () => {
     const slug = `denied-${crypto.randomUUID()}`;
     const document = await seedDocument({ slug, title: slug });
 
-    const pulled = await runPull(client, {
+    const pulled = await openPage(client, {
       functionName: "documents:read",
       args: { prefix: slug },
       runtime: testRuntime,
@@ -1348,7 +1332,7 @@ describe("current real Convex vertical slice", () => {
 
     await expect(client.mutation(api.auth.deniedMutation, { slug })).rejects.toThrow();
     await expect(
-      runPull(client, {
+      openPage(client, {
         functionName: "auth:deniedQuery",
         args: { id: document._id },
         runtime: testRuntime,
@@ -1368,13 +1352,13 @@ describe("current real Convex vertical slice", () => {
       args: { prefix },
       runtime: testRuntime,
     };
-    const first = await runPull(client, request);
+    const first = await openPage(client, request);
     expect(first.members).toContainEqual({ rowId: document._id, table: "documents" });
     await client.mutation(api.documents.write, {
       id: document._id,
       slug: `moved-${prefix}`,
     });
-    const second = await runPull(client, request);
+    const second = await openPage(client, request);
     expect(second.members).not.toContainEqual({ rowId: document._id, table: "documents" });
     expect(second.changes).not.toContainEqual(
       expect.objectContaining({ rowId: document._id, table: "documents" }),
@@ -1398,11 +1382,11 @@ describe("current real Convex vertical slice", () => {
       args: { limit: 1, prefix },
       runtime: testRuntime,
     };
-    const first = await runPull(client, request);
+    const first = await openPage(client, request);
     expect(first.members).toEqual([{ rowId: newer._id, table: "documents" }]);
 
     await client.mutation(api.documents.del, { id: newer._id });
-    const second = await runPull(client, request);
+    const second = await openPage(client, request);
     expect(second.members).toEqual([{ rowId: older._id, table: "documents" }]);
     expect(second.changes).toContainEqual(
       expect.objectContaining({ op: "put", rowId: older._id, table: "documents" }),
@@ -1426,21 +1410,21 @@ describe("current real Convex vertical slice", () => {
       args: { limit: 1, prefix },
       runtime: testRuntime,
     };
-    const baseline = await runPull(client, request);
+    const baseline = await openPage(client, request);
     expect(baseline.members).toEqual([{ rowId: second._id, table: "documents" }]);
 
     const replacement = await seedDocument({
       title: `${prefix}-0-replacement`,
       slug: `${prefix}-0-replacement`,
     });
-    const entered = await runPull(client, request);
+    const entered = await openPage(client, request);
     expect(entered.members).toEqual([{ rowId: replacement._id, table: "documents" }]);
     expect(entered.changes).toContainEqual(
       expect.objectContaining({ op: "put", rowId: replacement._id, table: "documents" }),
     );
 
     await client.mutation(api.documents.del, { id: replacement._id });
-    const reentered = await runPull(client, request);
+    const reentered = await openPage(client, request);
     expect(reentered.members).toEqual([{ rowId: second._id, table: "documents" }]);
     expect(reentered.changes).toContainEqual(
       expect.objectContaining({ op: "put", rowId: second._id, table: "documents" }),
@@ -1455,7 +1439,7 @@ describe("current real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `conflict-${crypto.randomUUID()}`;
     const document = await seedDocument({ title: prefix, slug: prefix });
-    const pulled = await runPull(client, {
+    const pulled = await openPage(client, {
       functionName: "documents:read",
       args: { prefix },
       runtime: testRuntime,

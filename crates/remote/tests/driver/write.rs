@@ -11,13 +11,12 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
+        held: true,
         subscription: "watch".to_owned(),
     });
-    for value in ["older", "newest"] {
-        driver.subscriptions.writes.stage(PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
+    for pull_changes in [1, 2] {
+        driver.subscriptions.writes.stage_last(PendingRemoteWrite {
+            pull_changes,
             subscription: "watch".to_owned(),
             write: empty_remote_write("watch"),
         });
@@ -33,8 +32,8 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
             .writes
             .pending
             .get("watch")
-            .and_then(|pending| pending.result.as_ref()),
-        Some(&FunctionResult::Value(Value::String("newest".to_owned())))
+            .map(|pending| pending.pull_changes),
+        Some(2)
     );
 }
 
@@ -44,11 +43,8 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
     let transport = TraceTransport { trace };
     let mut driver = test_driver(test_store("remote-write-batch.db"), transport);
     for subscription in ["first", "second"] {
-        driver.subscriptions.writes.stage(PendingRemoteWrite {
+        driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::String(
-                subscription.to_owned(),
-            ))),
             subscription: subscription.to_owned(),
             write: empty_remote_write(subscription),
         });
@@ -74,9 +70,8 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
     );
     assert!(driver.subscriptions.writes.pending.contains_key("second"));
 
-    driver.subscriptions.writes.stage(PendingRemoteWrite {
+    driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::String("later".to_owned()))),
         subscription: "first".to_owned(),
         write: empty_remote_write("first"),
     });
@@ -134,14 +129,12 @@ fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
     driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
+        held: true,
         subscription: RowsLane::key(&page),
     });
-    let outcome = crate::task::block_on(driver.complete(Err(
-        storage::StorageError::CommitIndeterminate(Box::new(storage::StorageError::Unsatisfiable(
-            "injected commit completion failure".to_owned(),
-        ))),
-    )));
+    let outcome = driver.complete(Err(storage::StorageError::CommitIndeterminate(Box::new(
+        storage::StorageError::Unsatisfiable("injected commit completion failure".to_owned()),
+    ))));
 
     assert!(driver.subscriptions.writes.active.is_none());
     assert!(
@@ -185,9 +178,7 @@ fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
         },
     );
     driver.resolve_attempts().unwrap();
-    assert!(driver
-        .recovery_pending
-        .contains(remote::driver::rows::FENCE));
+    assert!(driver.fenced);
     assert_eq!(
         driver
             .session
@@ -211,9 +202,7 @@ fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
         },
     );
     driver.resolve_attempts().unwrap();
-    assert!(driver
-        .recovery_pending
-        .contains(remote::driver::rows::FENCE));
+    assert!(driver.fenced);
     assert!(trace.lock().unwrap().sent.is_empty());
 }
 
@@ -248,9 +237,10 @@ fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
     let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&storage::testkit::schema()).unwrap();
     let key = RowsLane::key("p1");
-    let RemoteWrite::Page(page, receipt) = empty_remote_write(&key) else {
+    let RemoteWrite::Held(held) = empty_remote_write(&key) else {
         panic!("expected a page");
     };
+    let HeldWrite { page, receipt, .. } = *held;
     store
         .remote()
         .page()
@@ -274,7 +264,7 @@ fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
         },
     );
     driver.resolve_attempts().unwrap();
-    assert!(driver.recovery_pending.is_empty());
+    assert!(!driver.fenced);
     assert_eq!(reopened.remote().page().attempt().read(&key).unwrap(), None);
     assert_eq!(
         reopened.remote().page().receipt().read(&key).unwrap(),
@@ -314,9 +304,7 @@ fn a_reopened_driver_releases_the_rows_of_a_failed_page() {
         driver.subscriptions.writes.pending.contains_key(&key),
         "the failed page's rows are released"
     );
-    assert!(driver
-        .recovery_pending
-        .contains(remote::driver::rows::FENCE));
+    assert!(driver.fenced);
 }
 
 /// A store instance that could not report a commit's outcome cannot report what it consumed
@@ -349,16 +337,12 @@ fn an_indeterminate_commit_sends_no_progress_report_on_close() {
         driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
             future: Box::pin(future::pending()),
             pull_changes: 0,
-            result: Some(FunctionResult::Value(empty_pull_page())),
+            held: true,
             subscription: "watch".to_owned(),
         });
-        let outcome = driver
-            .complete(Err(storage::StorageError::CommitIndeterminate(Box::new(
-                storage::StorageError::Unsatisfiable(
-                    "injected commit completion failure".to_owned(),
-                ),
-            ))))
-            .await;
+        let outcome = driver.complete(Err(storage::StorageError::CommitIndeterminate(Box::new(
+            storage::StorageError::Unsatisfiable("injected commit completion failure".to_owned()),
+        ))));
         assert!(matches!(
             outcome,
             Err(RemoteError::Storage(
@@ -540,9 +524,8 @@ fn rebase_barrier_clears_only_after_a_page_write_completes() {
         let transport = TraceTransport { trace };
         let mut driver = test_driver(test_store("remote-rebase-write-barrier.db"), transport);
         driver.pushes.replay = ReplayLane::RebaseWait;
-        driver.subscriptions.writes.stage(PendingRemoteWrite {
+        driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
             subscription: "watch".to_owned(),
             write: empty_remote_write("watch"),
         });
@@ -774,9 +757,8 @@ fn retained_replay_pauses_the_remote_write_lane() {
         sent_at: 0,
         consumed_seq: 0,
     });
-    driver.subscriptions.writes.stage(PendingRemoteWrite {
+    driver.subscriptions.writes.stage_last(PendingRemoteWrite {
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
         subscription: "watch".to_owned(),
         write: empty_remote_write("watch"),
     });
@@ -786,4 +768,215 @@ fn retained_replay_pauses_the_remote_write_lane() {
 
     assert!(driver.subscriptions.writes.active.is_none());
     assert!(driver.subscriptions.writes.pending.contains_key("watch"));
+}
+
+/// A store whose last page write never landed, reopened with `envelope` queued and `upload` owed,
+/// over a deployment that answers pages: its driver is fenced until the scope's pages land again.
+fn fenced_driver(name: &str, envelope: bool, upload: bool) -> (RemoteDriver, Arc<Mutex<Model>>) {
+    let path = storage::testkit::Scratch::path(name);
+    let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&storage::testkit::schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&RowsLane::key("p1"), &"a".repeat(64))
+        .unwrap();
+    drop(store);
+    let reopened = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    reopened.setup(&storage::testkit::schema()).unwrap();
+    if envelope {
+        storage::testkit::envelope_write(
+            &reopened,
+            "queued",
+            1,
+            &replay_envelope_json("queued", 1),
+            1,
+        )
+        .unwrap();
+    }
+    if upload {
+        reopened
+            .upload()
+            .write(&storage::PendingUpload {
+                local_storage_id: "_storage|11111111111111111111111111111111".to_owned(),
+                sha256: "0".repeat(64),
+                size: 4,
+                content_type: None,
+                lease: storage::UploadLease::Pending,
+                created_time: 0,
+                updated_time: 0,
+            })
+            .unwrap();
+    }
+    let model = Arc::new(Mutex::new(Model::default()));
+    let mut driver = test_driver(
+        reopened,
+        Deployment {
+            model: Arc::clone(&model),
+        },
+    );
+    driver.session.connected = true;
+    driver.resolve_attempts().unwrap();
+    assert!(driver.fenced);
+    (driver, model)
+}
+
+/// A fenced replica pushes nothing and uploads nothing, even with a replay waiting on the pull
+/// lane: the wait outlasts the turn instead of being released under the fence.
+#[test]
+fn a_fenced_replica_neither_pushes_nor_uploads() {
+    crate::task::block_on(async move {
+        let (mut driver, model) = fenced_driver("remote-fenced-ready.db", true, false);
+        driver.pushes.replay = ReplayLane::RebaseWait;
+        driver.ready(false, || false).await.unwrap();
+        assert_eq!(
+            model.lock().unwrap().counters.pushes,
+            0,
+            "no push under the fence"
+        );
+        assert!(driver.pushes.replay.is_waiting_for_remote_write());
+
+        let (mut driver, model) = fenced_driver("remote-fenced-pull.db", true, true);
+        let tick = driver.pull(|| false).await.unwrap();
+        assert_eq!(
+            model.lock().unwrap().counters.pushes,
+            0,
+            "no push and no upload under the fence"
+        );
+        assert_eq!(tick.pending.map(|pending| pending.uploads), Some(1));
+    });
+}
+
+/// An unfenced pull releases a replay wait no ingress can clear and pushes in the same turn.
+#[test]
+fn an_unfenced_pull_releases_an_unsatisfiable_wait_and_pushes() {
+    crate::task::block_on(async move {
+        let store = test_store("remote-unfenced-wait.db");
+        storage::testkit::envelope_write(
+            &store,
+            "queued",
+            1,
+            &replay_envelope_json("queued", 1),
+            1,
+        )
+        .unwrap();
+        let model = Arc::new(Mutex::new(Model::default()));
+        model
+            .lock()
+            .unwrap()
+            .settlements
+            .push_back(applied_push_result("queued"));
+        let mut driver = test_driver(
+            store,
+            Deployment {
+                model: Arc::clone(&model),
+            },
+        );
+        driver.pushes.replay = ReplayLane::RebaseWait;
+        driver.pull(|| false).await.unwrap();
+        assert!(!driver.pushes.replay.is_waiting_for_remote_write());
+        assert_eq!(model.lock().unwrap().counters.pushes, 1);
+    });
+}
+
+/// An unfenced pull enters the upload lane, which reaches this upload's missing bytes.
+#[test]
+fn an_unfenced_pull_enters_the_upload_lane() {
+    crate::task::block_on(async move {
+        let (mut driver, _) = fenced_driver("remote-unfenced-pull.db", false, true);
+        driver.fenced = false;
+        let error = driver.pull(|| false).await.unwrap_err();
+        assert!(
+            error.to_string().contains("missing local blob bytes"),
+            "{error}"
+        );
+    });
+}
+
+/// A tick's `sent` counts the connect and every frame the turn put on the wire.
+#[test]
+fn a_pull_counts_every_frame_it_sends() {
+    crate::task::block_on(async move {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
+            mutation_settlements: VecDeque::from([applied_push_result("queued")]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let store = test_store("remote-pull-counts-frames.db");
+        storage::testkit::envelope_write(
+            &store,
+            "queued",
+            1,
+            &replay_envelope_json("queued", 1),
+            1,
+        )
+        .unwrap();
+        let mut driver = test_driver(
+            store,
+            TraceTransport {
+                trace: Arc::clone(&trace),
+            },
+        );
+        let tick = driver.pull(|| false).await.unwrap();
+        let sent = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .len();
+        assert!(sent > 0);
+        assert_eq!(tick.sent, 1 + sent);
+    });
+}
+
+/// `pending.scope` is every scope entry waiting on its first page, every queued page write and the
+/// one being applied.
+#[test]
+fn pending_scope_counts_waiting_entries_and_every_owed_write() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let mut driver = test_driver(
+        test_store("remote-pending-scope.db"),
+        TraceTransport { trace },
+    );
+    driver
+        .scope(RemoteScope {
+            subscriptions: vec![subscription(0, 1), subscription(1, 1)],
+        })
+        .unwrap();
+    driver.subscriptions.writes.stage_last(PendingRemoteWrite {
+        pull_changes: 0,
+        subscription: "queued".to_owned(),
+        write: empty_remote_write("queued"),
+    });
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::pending()),
+        pull_changes: 0,
+        held: true,
+        subscription: "active".to_owned(),
+    });
+    assert_eq!(driver.read_pending().unwrap().scope, 4);
+}
+
+/// A replay waiting on the pull lane keeps waiting while a page write is still queued: that write
+/// is the ingress that can clear it.
+#[test]
+fn a_queued_page_write_keeps_the_replay_waiting() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let mut driver = test_driver(
+        test_store("remote-queued-write-wait.db"),
+        TraceTransport { trace },
+    );
+    driver.pushes.replay = ReplayLane::RebaseWait;
+    driver.subscriptions.writes.stage_last(PendingRemoteWrite {
+        pull_changes: 0,
+        subscription: "queued".to_owned(),
+        write: empty_remote_write("queued"),
+    });
+    driver.release_rebase_wait();
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
+    driver.subscriptions.writes.pending.clear();
+    driver.subscriptions.writes.order.clear();
+    driver.release_rebase_wait();
+    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
 }

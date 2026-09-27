@@ -12,7 +12,7 @@ fn server_id(row: usize) -> String {
     format!("j{row:07}hzf95ze91djp5v26b188xreb")
 }
 
-fn page(rows: usize, projections: Vec<AuthoritativeRow>, clock: f64) -> RemotePageWrite {
+fn page(rows: usize, projections: Vec<AuthoritativeRow>) -> RemotePageWrite {
     RemotePageWrite {
         subscription: SUBSCRIPTION.to_owned(),
         members: (0..rows)
@@ -24,7 +24,6 @@ fn page(rows: usize, projections: Vec<AuthoritativeRow>, clock: f64) -> RemotePa
         projections,
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some(format!("cursor:{clock}")),
         received_time: 10,
         result: None,
     }
@@ -83,7 +82,7 @@ fn exits(results: usize) -> (u64, u64) {
     store
         .remote()
         .page()
-        .write(&page(MEMBERS, (0..MEMBERS).map(projection).collect(), 1.0))
+        .write(&page(MEMBERS, (0..MEMBERS).map(projection).collect()))
         .expect("first page");
     for at in 0..results {
         store
@@ -95,11 +94,11 @@ fn exits(results: usize) -> (u64, u64) {
     let left = store
         .remote()
         .page()
-        .write(&page(MEMBERS - 1, Vec::new(), 2.0))
+        .write(&page(MEMBERS - 1, Vec::new()))
         .expect("an exit");
     let released = store.work() - before;
     assert_eq!(left.projection_deleted, 1);
-    let mut kept = page(MEMBERS - 1, Vec::new(), 3.0);
+    let mut kept = page(MEMBERS - 1, Vec::new());
     kept.members.remove(0);
     let before = store.work();
     let left = store

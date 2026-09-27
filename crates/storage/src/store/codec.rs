@@ -1,7 +1,7 @@
 use super::{
     hex, origin_decode, origin_encode, ColValue, CommitMutation, CommitOptions, Digest, FieldAt,
-    MergeOperation, OriginCursor, OriginKind, OriginRecord, ResultEntry, RowHead, Sha256,
-    StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    MergeOperation, OriginCursor, OriginKind, OriginRecord, Sha256, StorageError, WriteBatch,
+    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use base64::Engine as _;
 
@@ -236,7 +236,6 @@ pub(super) fn origin_payload_references(
         | OriginKind::RemoteProjection
         | OriginKind::RemoteMembership
         | OriginKind::RemoteResult
-        | OriginKind::RemoteCursor
         | OriginKind::CandidatePolicy => Vec::new(),
     };
     if references.iter().any(|hash| hash.len() != 32) {
@@ -269,64 +268,6 @@ pub(super) fn origin_hash(
         hash.update(bytes);
     }
     hash.finalize().to_vec()
-}
-
-pub(super) fn remote_result_content_hash(entry: &ResultEntry) -> Vec<u8> {
-    let mut hash = Sha256::new();
-    for bytes in [
-        entry.key.as_bytes(),
-        entry.function.as_bytes(),
-        entry.args.as_bytes(),
-        entry.schema_hash.as_bytes(),
-        entry.module_hash.as_bytes(),
-        entry.skeleton.as_slice(),
-        entry.paths.as_slice(),
-        entry.skeleton_hash.as_bytes(),
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    let clock = entry.clock.to_bits().to_be_bytes();
-    hash.update((clock.len() as u64).to_be_bytes());
-    hash.update(clock);
-    hash.finalize().to_vec()
-}
-
-pub(super) fn remote_member_projection_hash(projection: &RowHead) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for bytes in [
-        projection.table.as_bytes(),
-        projection.server_document_id.as_bytes(),
-        projection.local_document_id.as_bytes(),
-        projection.current_rev_id.as_bytes(),
-        projection.projection_hash.as_bytes(),
-        projection
-            .current_root_id
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .current_node_id
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .server_base
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .server_row
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    hash.update(projection.logical_clock.to_bits().to_be_bytes());
-    hash.update(projection.updated_time.to_be_bytes());
-    hash.finalize().into()
 }
 
 pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginRecord, StorageError> {
@@ -770,4 +711,39 @@ pub(super) fn origin_cursor_json(
             serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&cursor.record_key)),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{origin_payload_references, OriginKind, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED};
+    use base64::Engine as _;
+
+    /// A payload cleanup marks exactly the digests a record's payload references: a blob's bytes
+    /// once, a record that names no payload nothing, and a discarded record nothing.
+    #[test]
+    fn a_record_references_exactly_the_payloads_it_names() {
+        let hash = [7_u8; 32];
+        let blob = serde_json::to_vec(&serde_json::json!({
+            "bytesHash": base64::engine::general_purpose::STANDARD.encode(hash),
+        }))
+        .unwrap();
+        let blob_kind = OriginKind::Blob as i64;
+        assert_eq!(
+            origin_payload_references(blob_kind, ORIGIN_FLAGS_NONE, &blob).unwrap(),
+            vec![hash.to_vec()]
+        );
+        assert!(
+            origin_payload_references(blob_kind, ORIGIN_FLAG_DISCARDED, &blob)
+                .unwrap()
+                .is_empty()
+        );
+        let field = serde_json::to_vec(&serde_json::json!({})).unwrap();
+        assert!(origin_payload_references(
+            OriginKind::LocalField as i64,
+            ORIGIN_FLAGS_NONE,
+            &field
+        )
+        .unwrap()
+        .is_empty());
+    }
 }

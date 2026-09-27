@@ -218,11 +218,7 @@ fn change(
     }
 }
 
-fn page(
-    base: &(RemoteMergeCheckpoint, RemoteMergeCheckpoint),
-    order: &Order,
-    cursor: &str,
-) -> RemotePageWrite {
+fn page(base: &(RemoteMergeCheckpoint, RemoteMergeCheckpoint), order: &Order) -> RemotePageWrite {
     RemotePageWrite {
         subscription: "issues:merge:{}".into(),
         members: vec![RemoteMember {
@@ -248,7 +244,6 @@ fn page(
             change("doc", &base.1, MergeFieldKind::Doc, &order.doc),
         ],
         blobs: Vec::new(),
-        cursor: Some(cursor.into()),
         received_time: 10,
         result: None,
     }
@@ -422,11 +417,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
         doc: Vec::new(),
     };
     for store in &stores {
-        store
-            .remote()
-            .page()
-            .write(&page(&base, &empty, "cursor:base"))
-            .unwrap();
+        store.remote().page().write(&page(&base, &empty)).unwrap();
     }
     let row = row_of(&stores[0])["_id"].as_str().unwrap().to_owned();
     let middle = commits / 2;
@@ -551,11 +542,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
     let groups = order.body.len() + order.doc.len();
     let before = HEAP.process().blocks;
     for store in &stores {
-        store
-            .remote()
-            .page()
-            .write(&page(&base, &order, "cursor:reconnect"))
-            .unwrap();
+        store.remote().page().write(&page(&base, &order)).unwrap();
     }
     let allocations = HEAP.process().blocks - before;
 
@@ -682,11 +669,7 @@ fn import_cost(size: usize) -> (u64, u64) {
         body: Vec::new(),
         doc: Vec::new(),
     };
-    source
-        .remote()
-        .page()
-        .write(&page(&base, &empty, "cursor:base"))
-        .unwrap();
+    source.remote().page().write(&page(&base, &empty)).unwrap();
     let row = row_of(&source)["_id"].as_str().unwrap().to_owned();
     let list = list(&source, &row);
     let (mut body, mut doc) = (Vec::new(), Vec::new());
@@ -713,17 +696,9 @@ fn import_cost(size: usize) -> (u64, u64) {
     }
     let measure = |order: Order, name: &str| {
         let target = store(&format!("divergence_import_{name}_{size}.db"));
-        target
-            .remote()
-            .page()
-            .write(&page(&base, &empty, "cursor:base"))
-            .unwrap();
+        target.remote().page().write(&page(&base, &empty)).unwrap();
         let before = HEAP.process().blocks;
-        target
-            .remote()
-            .page()
-            .write(&page(&base, &order, "cursor:import"))
-            .unwrap();
+        target.remote().page().write(&page(&base, &order)).unwrap();
         (HEAP.process().blocks - before) / u64::try_from(size).unwrap()
     };
     let body_cost = measure(

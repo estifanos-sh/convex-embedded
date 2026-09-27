@@ -22,6 +22,8 @@ exclude_globs = [
   "crates/merge/src/regions.rs",
 ]
 exclude_re = [
+  # Turn timing on the tick: observability for the host's diagnostics, with no protocol meaning.
+  'replace \+= with \*= in RemoteDriver::settle_and_dispatch',
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate
   # the mutants profile drops; outside test it compiles to nothing.
   'replace visit with \(\)',

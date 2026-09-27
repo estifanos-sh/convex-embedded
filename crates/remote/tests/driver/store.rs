@@ -51,7 +51,6 @@ fn a_job_the_host_never_ran_fails_instead_of_hanging() {
             projections: Vec::new(),
             merge: Vec::new(),
             blobs: Vec::new(),
-            cursor: None,
             received_time: 0,
             result: None,
         };

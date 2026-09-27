@@ -658,7 +658,6 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
             projections,
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:cold".to_owned()),
             received_time: 1,
             result: None,
         })
@@ -726,7 +725,6 @@ fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageW
             lazy: false,
         }],
         blobs: Vec::new(),
-        cursor: Some("cursor:page".to_owned()),
         received_time: 10,
         result: None,
     }

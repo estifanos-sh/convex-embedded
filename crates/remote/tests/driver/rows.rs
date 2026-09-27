@@ -222,7 +222,6 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
             projections: Vec::new(),
             merge: Vec::new(),
             blobs: Vec::new(),
-            cursor: None,
             received_time: 0,
             result: None,
         };

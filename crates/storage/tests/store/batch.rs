@@ -154,7 +154,6 @@ fn batched_page_sidecars_match_every_per_row_read() {
             ],
             merge: Vec::new(),
             blobs: Vec::new(),
-            cursor: Some("c:1".into()),
             received_time: 1,
             result: None,
         })

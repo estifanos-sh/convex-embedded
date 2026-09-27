@@ -250,7 +250,6 @@ fn pulled(row: &str, update: &[u8], cursor: &str) -> RemotePageWrite {
             lazy: false,
         }],
         blobs: Vec::new(),
-        cursor: Some(cursor.into()),
         received_time: 10,
         result: None,
     }

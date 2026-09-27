@@ -1,18 +1,16 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    remote_cursor_key_encode, AuthoritativeApplyResult, Ident, OriginKind, RemoteHeldPage,
-    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    AuthoritativeApplyResult, Ident, OriginKind, RemoteHeldPage, RemoteMember, RemotePageAttempt,
+    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
+    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::HeldRow;
 
-scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired }
+scoped! { Remote, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired }
 
 subviews!(Remote {
-    cursor: Cursor,
     subscription: Subscription,
     member: Member,
     envelope: Envelope,
@@ -62,16 +60,6 @@ impl Remote<'_> {
     }
 }
 
-impl Cursor<'_> {
-    pub fn read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| {
-            Ok(txn
-                .watermark_read(&remote_cursor_key_encode(subscription))?
-                .and_then(|row| row.cursor))
-        })
-    }
-}
-
 impl Subscription<'_> {
     pub fn list(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| {
@@ -99,8 +87,6 @@ impl Subscription<'_> {
                     now_ms,
                     &mut projection,
                 )?;
-                txn.watermark_delete(&remote_cursor_key_encode(subscription))?;
-                txn.origin_delete(OriginKind::RemoteCursor, subscription.as_bytes())?;
                 txn.page_forget(subscription)?;
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
@@ -250,7 +236,7 @@ impl Replay<'_> {
             )));
         }
         let envelope_json = stored
-            .and_then(|row| row.cursor)
+            .and_then(|row| row.envelope)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "push envelope {mutation_id} has no replay payload"

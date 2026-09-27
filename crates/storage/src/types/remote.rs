@@ -85,8 +85,8 @@ pub struct ResultEntry {
     pub clock: f64,
 }
 
-/// One indivisible pull transaction. Cursor progress cannot be recorded without applying the
-/// corresponding projections and complete membership replacement.
+/// One indivisible page write: its projections, its complete membership, its merge changes and
+/// its retained result commit together or not at all.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RemotePageWrite {
     pub subscription: String,
@@ -94,7 +94,6 @@ pub struct RemotePageWrite {
     pub projections: Vec<AuthoritativeRow>,
     pub merge: Vec<super::mutation::RemoteMergeChange>,
     pub blobs: Vec<RemoteBlob>,
-    pub cursor: Option<String>,
     pub received_time: i64,
     /// The retained authored-result cache entry, written inside this page's transaction so
     /// it commits atomically with membership/projection/merge and a rollback strands no results row.

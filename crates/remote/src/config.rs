@@ -140,9 +140,6 @@ pub struct RemoteConfig {
     pub auth: RemoteAuth,
     pub runtime: RuntimeWireIdentity,
     pub timing: RemoteTiming,
-    /// Whether replicated queries a page can hold sync as held pages through the replica's inbox;
-    /// otherwise every one keeps a live subscription of its own.
-    pub pages: bool,
 }
 
 impl RemoteConfig {
@@ -158,7 +155,6 @@ impl RemoteConfig {
                 contract_id: CURRENT_WIRE_CONTRACT_ID.to_owned(),
             },
             timing: RemoteTiming::default(),
-            pages: true,
         }
     }
 }

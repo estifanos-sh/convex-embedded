@@ -125,7 +125,6 @@ fn one_moved(rows: usize) -> (u64, u64) {
             projections: (0..rows).map(pulled_row).collect(),
             merge: Vec::new(),
             blobs: Vec::new(),
-            cursor: Some("documents:1".to_owned()),
             received_time: 5,
             result: None,
         })
@@ -150,17 +149,9 @@ fn one_moved(rows: usize) -> (u64, u64) {
         "merge": [],
     }))
     .unwrap();
-    let page = remote::pull::PullPage::decode(value.clone()).unwrap();
+    let page = remote::pull::PullPage::decode(value).unwrap();
     let before = driver.db().work();
-    let (usage, prepared) = HEAP.measure(|| {
-        prepare(
-            &driver,
-            page,
-            Vec::new(),
-            FunctionResult::Value(value),
-            &keys[0],
-        )
-    });
+    let (usage, prepared) = HEAP.measure(|| prepare(&driver, page, Vec::new(), &keys[0]));
     assert_eq!(prepared.pull_changes, 1, "only the moved row is planned");
     (driver.db().work() - before, usage.blocks)
 }
@@ -187,4 +178,45 @@ fn a_pulled_page_with_one_moved_row_plans_the_moved_row() {
              rows, work {work}, allocations {blocks}"
         );
     }
+}
+
+/// Scope entries and pages the rows lane visits over the turns that take up one dirty page, with
+/// `queries` queries held and settled.
+fn turn_visits(queries: u8) -> u64 {
+    let mut device = Device::new(
+        &format!("remote-scale-turn-{queries}.db"),
+        seeded(queries, B),
+    );
+    for group in 0..queries {
+        device.scope.push(super::deployment::subscription(group, B));
+    }
+    device.write_scope();
+    let (id, group) = device
+        .model()
+        .rows
+        .iter()
+        .map(|(id, row)| (id.clone(), row.group))
+        .next()
+        .unwrap();
+    device.model().write(&id, Some(Row::new(group, "moved")));
+    let visits = &device.driver().rows.visits;
+    let before = visits.load(std::sync::atomic::Ordering::Relaxed);
+    device.settle();
+    device
+        .driver()
+        .rows
+        .visits
+        .load(std::sync::atomic::Ordering::Relaxed)
+        - before
+}
+
+#[test]
+fn a_turn_visits_what_it_touches_not_the_queries_held() {
+    let small = turn_visits(20);
+    let large = turn_visits(200);
+    println!("cost matrix: rows lane visits taking up one dirty page, 20/200 queries held: {small}/{large}");
+    assert_eq!(
+        small, large,
+        "a turn walks every held query: 20={small} 200={large}"
+    );
 }

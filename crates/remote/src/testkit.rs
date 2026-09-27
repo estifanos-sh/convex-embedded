@@ -103,9 +103,6 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
                 .collect();
             args(protocol::identity_args(&ids))
         }
-        "live" => {
-            args(pull::live_args(&runtime(input)?, function()?, pull_args()?).map_err(error)?)
-        }
         "checkpoint" => args(
             pull::checkpoint_args(
                 &runtime(input)?,
@@ -129,17 +126,6 @@ fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
                 text(input, "rowId")?,
                 text(input, "field")?,
                 integer(input, "epoch")?,
-                cursor(),
-            )
-            .map_err(error)?,
-        ),
-        "cursor" => args(
-            pull::cursor_args(
-                &runtime(input)?,
-                function()?,
-                pull_args()?,
-                text(input, "path")?,
-                field(input, "boundary")?,
                 cursor(),
             )
             .map_err(error)?,
@@ -191,17 +177,11 @@ fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
                 .map(|_| ())
                 .map_err(error)?;
         }
-        "live" => {
-            pull::PullPage::decode(value(input)?).map_err(error)?;
-        }
         "checkpoint" => {
             pull::CheckpointPage::decode(value(input)?).map_err(error)?;
         }
         "causal" => {
             pull::CausalPage::decode(value(input)?).map_err(error)?;
-        }
-        "cursor" => {
-            pull::CursorPage::decode(value(input)?).map_err(error)?;
         }
         "push" => {
             PushResponse::decode(&value(input)?).map_err(error)?;

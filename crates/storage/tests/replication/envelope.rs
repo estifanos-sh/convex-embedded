@@ -25,11 +25,7 @@ fn pull_projection(server_id: &str, status: &str, seq: f64) -> AuthoritativeRow 
     }
 }
 
-fn pull(
-    projections: Vec<AuthoritativeRow>,
-    cursor: Option<&str>,
-    received_time: i64,
-) -> RemotePageWrite {
+fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> RemotePageWrite {
     let members = projections
         .iter()
         .filter(|projection| projection.row.is_some())
@@ -44,7 +40,6 @@ fn pull(
         projections,
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: cursor.map(str::to_owned),
         received_time,
         result: None,
     }
@@ -119,11 +114,7 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
     store
         .remote()
         .page()
-        .write(&pull(
-            vec![pull_projection(SERVER_ID, "open", 41.0)],
-            Some("c:1:41"),
-            5,
-        ))
+        .write(&pull(vec![pull_projection(SERVER_ID, "open", 41.0)], 5))
         .unwrap();
 
     let page = store
@@ -172,20 +163,12 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
     store
         .remote()
         .page()
-        .write(&pull(
-            vec![pull_projection(SERVER_ID, "old", 10.0)],
-            Some("c:1:10"),
-            5,
-        ))
+        .write(&pull(vec![pull_projection(SERVER_ID, "old", 10.0)], 5))
         .unwrap();
     store
         .remote()
         .page()
-        .write(&pull(
-            vec![pull_projection(SERVER_ID, "new", 20.0)],
-            Some("c:1:20"),
-            6,
-        ))
+        .write(&pull(vec![pull_projection(SERVER_ID, "new", 20.0)], 6))
         .unwrap();
 
     let page = store
@@ -217,18 +200,10 @@ fn a_complete_membership_exit_removes_the_row() {
     store
         .remote()
         .page()
-        .write(&pull(
-            vec![pull_projection(SERVER_ID, "open", 10.0)],
-            Some("c:1:10"),
-            5,
-        ))
+        .write(&pull(vec![pull_projection(SERVER_ID, "open", 10.0)], 5))
         .unwrap();
 
-    store
-        .remote()
-        .page()
-        .write(&pull(Vec::new(), Some("c:1:20"), 6))
-        .unwrap();
+    store.remote().page().write(&pull(Vec::new(), 6)).unwrap();
 
     let page = store
         .doc()
@@ -239,4 +214,18 @@ fn a_complete_membership_exit_removes_the_row() {
         })
         .unwrap();
     assert_eq!(parse_docs(&page).len(), 0);
+}
+
+/// A queued envelope written again under its own id replaces itself: the store still owes one
+/// push.
+#[test]
+fn an_envelope_written_again_is_owed_once() {
+    let path = storage::testkit::Scratch::path("envelope-rewritten-once.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let envelope = r#"{"mutationId":"queued","commitSeq":1,"merge":[]}"#;
+    for now_ms in [1, 2] {
+        storage::testkit::envelope_write(&store, "queued", 1, envelope, now_ms).unwrap();
+    }
+    assert_eq!(store.remote().pending().read().unwrap().mutations, 1);
 }

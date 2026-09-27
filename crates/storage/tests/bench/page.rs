@@ -44,7 +44,6 @@ fn page(page: usize, clock: f64) -> RemotePageWrite {
         projections: (0..ROWS).map(|row| projection(page, row, clock)).collect(),
         merge: Vec::new(),
         blobs: Vec::new(),
-        cursor: Some(format!("cursor:{page}:{clock}")),
         received_time: 10,
         result: None,
     }

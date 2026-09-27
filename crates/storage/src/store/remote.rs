@@ -1,15 +1,13 @@
 use super::{
     hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
-    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, remote_cursor_key_encode,
-    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
+    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
     result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev, AuthoritativeApplyResult,
     AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite,
     EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
     MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
     RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp, RowHead, Sha256,
-    StorageError, SubscriptionState, SubscriptionStateDigest, TableDef, Txn, WriteBatch,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    StorageError, SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
@@ -371,7 +369,7 @@ impl Txn<'_> {
             updated_time: record.received_time,
             logical_clock: record.clock(existing),
         };
-        self.remote_doc_write(&head, existing)?;
+        self.remote_doc_write(&head)?;
         self.origin_remote_projection_write(&head)
     }
 
@@ -1005,7 +1003,7 @@ impl Txn<'_> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         let revision_blob_keys = self
             .watermark_read(&push_watermark)?
-            .and_then(|row| row.cursor)
+            .and_then(|row| row.envelope)
             .map(|json| revision_checkpoint_blob_keys(&json))
             .transpose()?;
         for write in merge {
@@ -1163,7 +1161,7 @@ impl Txn<'_> {
     pub(super) fn merge_reject_envelope(&self, mutation_id: &str) -> Result<(), StorageError> {
         let payload = self
             .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-            .and_then(|row| row.cursor)
+            .and_then(|row| row.envelope)
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
             })?;
@@ -1369,7 +1367,6 @@ impl Txn<'_> {
             return Ok((0, entered));
         }
 
-        self.remote_subscription_state_digest_move(subscription, &entered, &exited)?;
         for member in &exited {
             let identity = self.identity_key.read();
             self.driver.keys(&mut |keys| {
@@ -1485,169 +1482,6 @@ impl Txn<'_> {
                 )
             })?
             .is_empty())
-    }
-
-    pub(super) fn remote_subscription_state_hash(
-        &self,
-        subscription: &str,
-    ) -> Result<Vec<u8>, StorageError> {
-        let cache_key = (
-            self.driver.generation(),
-            self.identity_key.read(),
-            subscription.to_owned(),
-        );
-        if let Some(cached) = self
-            .store()
-            .remote_state_cache
-            .lock()
-            .get(&cache_key)
-            .and_then(|state| state.digest)
-        {
-            return Ok(cached.finish());
-        }
-        let identity = self.identity_key.read();
-        let members = self
-            .driver
-            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-        let digest = self.remote_members_projection_digest(
-            members,
-            &format!("remote subscription {subscription}"),
-        )?;
-        self.subscription_state_write(cache_key, &mut |state| state.digest = Some(digest));
-        Ok(digest.finish())
-    }
-
-    /// Moves a resident subscription digest by the members that entered and left, each by its
-    /// projection head, before the membership changes: the digest is an xor, so a member leaves
-    /// it as it entered. A member with no single head leaves the digest to be derived again.
-    fn remote_subscription_state_digest_move(
-        &self,
-        subscription: &str,
-        entered: &[RemoteMember],
-        exited: &[RemoteMember],
-    ) -> Result<(), StorageError> {
-        let key = (
-            self.driver.generation(),
-            self.identity_key.read(),
-            subscription.to_owned(),
-        );
-        let Some(mut digest) = self
-            .store()
-            .remote_state_cache
-            .lock()
-            .get_mut(&key)
-            .and_then(|state| state.digest.take())
-        else {
-            return Ok(());
-        };
-        let owner = format!("remote subscription {subscription}");
-        let mut moved = SubscriptionStateDigest::default();
-        for member in entered.iter().chain(exited) {
-            let held = self.remote_table_projection_digest_write(
-                &member.table,
-                std::slice::from_ref(member),
-                &owner,
-                &mut moved,
-            );
-            if matches!(held, Err(StorageError::IncompatibleStore(_))) {
-                return Ok(());
-            }
-            held?;
-        }
-        for (target, source) in digest.xor.iter_mut().zip(moved.xor) {
-            *target ^= source;
-        }
-        digest.count = (digest.count + entered.len() as u64).saturating_sub(exited.len() as u64);
-        self.subscription_state_write(key, &mut |state| state.digest = Some(digest));
-        Ok(())
-    }
-
-    pub(super) fn remote_subscription_state_cache_invalidate(&self, subscription: &str) {
-        let generation = self.driver.generation();
-        let identity = self.identity_key.read();
-        if let Some(state) = self.store().remote_state_cache.lock().get_mut(&(
-            generation,
-            identity,
-            subscription.to_owned(),
-        )) {
-            state.digest = None;
-        }
-    }
-
-    pub(super) fn remote_subscription_state_cache_clear(&self) {
-        for state in self.store().remote_state_cache.lock().values_mut() {
-            state.digest = None;
-        }
-    }
-
-    pub(super) fn remote_result_projection_hash(
-        &self,
-        result: &ResultEntry,
-    ) -> Result<Vec<u8>, StorageError> {
-        let members = result_disclosed_rows_from_paths(&result.paths)?
-            .into_iter()
-            .collect::<Vec<_>>();
-        Ok(self
-            .remote_members_projection_digest(members, &format!("retained result {}", result.key))?
-            .finish())
-    }
-
-    pub(super) fn remote_members_projection_digest(
-        &self,
-        mut members: Vec<RemoteMember>,
-        owner: &str,
-    ) -> Result<SubscriptionStateDigest, StorageError> {
-        members.sort_by(|left, right| {
-            (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
-        });
-        let mut digest = SubscriptionStateDigest::default();
-        let mut table_start = 0;
-        while table_start < members.len() {
-            let table = members[table_start].table.clone();
-            let table_end = members[table_start..]
-                .iter()
-                .position(|member| member.table != table)
-                .map_or(members.len(), |offset| table_start + offset);
-            let table_members = &members[table_start..table_end];
-            self.remote_table_projection_digest_write(&table, table_members, owner, &mut digest)?;
-            table_start = table_end;
-        }
-        Ok(digest)
-    }
-
-    pub(super) fn remote_table_projection_digest_write(
-        &self,
-        table: &str,
-        members: &[RemoteMember],
-        owner: &str,
-        digest: &mut SubscriptionStateDigest,
-    ) -> Result<(), StorageError> {
-        for member in members {
-            let identity = self.identity_key.read();
-            let heads = self.driver.keys(&mut |keys| {
-                keys.projections_by_server(&identity, table, &member.server_document_id)
-            })?;
-            for projection in &heads {
-                digest.write(&remote_member_projection_hash(projection));
-                digest.count += 1;
-            }
-            let found = heads.len();
-            match found {
-                0 => {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "{owner} references missing projection {table}:{}",
-                        member.server_document_id
-                    )))
-                }
-                1 => {}
-                _ => {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "{owner} references an ambiguous projection in table {table}"
-                    )))
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn remote_doc_id_read(
@@ -1841,18 +1675,6 @@ impl Txn<'_> {
             _ => None,
         };
 
-        self.watermark_write(
-            &remote_cursor_key_encode(&pull.subscription),
-            0,
-            pull.cursor.as_deref(),
-            pull.received_time,
-        )?;
-        self.origin_remote_cursor_write(
-            &pull.subscription,
-            pull.cursor.as_deref(),
-            pull.result.as_deref().map(|entry| entry.key.as_str()),
-            pull.received_time,
-        )?;
         Ok(RemotePageWriteResult {
             projection,
             projection_deleted,
@@ -1865,7 +1687,7 @@ impl Txn<'_> {
     // document or a pending local edit: the members that entered and the rows the page carries. A
     // member that stayed was checked when it entered, and a row a membership names keeps its
     // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
-    // list per page: see `remote_table_projection_digest_write`.
+    // list per page.
     pub(super) fn remote_page_disclosure_verify(
         &self,
         pull: &RemotePageWrite,
@@ -1960,7 +1782,7 @@ impl Txn<'_> {
             logical_clock,
             updated_time: record.received_time,
         };
-        self.remote_doc_write(&head, existing.as_ref())?;
+        self.remote_doc_write(&head)?;
         self.origin_remote_projection_write(&head)
     }
 
@@ -2089,47 +1911,10 @@ impl Txn<'_> {
             }))
     }
 
-    /// `previous` is the head this write replaces, as read by the caller before any of its own
-    /// writes to this row; the subscription digest is folded from it rather than re-read.
-    pub(super) fn remote_doc_write(
-        &self,
-        state: &RowHead,
-        previous: Option<&RowHead>,
-    ) -> Result<(), StorageError> {
+    pub(super) fn remote_doc_write(&self, state: &RowHead) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let subscriptions = self.driver.keys(&mut |keys| {
-            keys.membership_row_subscriptions(
-                &identity,
-                &state.table,
-                &state.server_document_id,
-                usize::MAX,
-            )
-        })?;
         self.driver
-            .keys(&mut |keys| keys.projection_write(&identity, state))?;
-        if previous.is_none() && !subscriptions.is_empty()
-            || previous.is_some_and(|head| head.server_document_id != state.server_document_id)
-        {
-            self.remote_subscription_state_cache_clear();
-        } else if !subscriptions.is_empty() {
-            let generation = self.driver.generation();
-            let identity = self.identity_key.read();
-            let previous_hash = previous.map(remote_member_projection_hash);
-            let next_hash = remote_member_projection_hash(state);
-            let mut cache = self.store().remote_state_cache.lock();
-            for subscription in subscriptions {
-                if let Some(digest) = cache
-                    .get_mut(&(generation, identity.clone(), subscription))
-                    .and_then(|state| state.digest.as_mut())
-                {
-                    if let Some(previous_hash) = previous_hash.as_ref() {
-                        digest.write(previous_hash);
-                    }
-                    digest.write(&next_hash);
-                }
-            }
-        }
-        Ok(())
+            .keys(&mut |keys| keys.projection_write(&identity, state))
     }
 
     pub(super) fn remote_doc_read(
@@ -2323,14 +2108,14 @@ impl Txn<'_> {
         &self,
         watermark: &str,
         commit_seq: i64,
-        cursor: Option<&str>,
+        envelope: Option<&str>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         self.watermark_write_for_identity(
             &self.identity_key.read(),
             watermark,
             commit_seq,
-            cursor,
+            envelope,
             updated_time,
         )
     }
@@ -2341,12 +2126,12 @@ impl Txn<'_> {
         identity: &str,
         watermark: &str,
         commit_seq: i64,
-        cursor: Option<&str>,
+        envelope: Option<&str>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         let row = Watermark {
             commit_seq,
-            cursor: cursor.map(str::to_owned),
+            envelope: envelope.map(str::to_owned),
             updated_time,
         };
         self.driver

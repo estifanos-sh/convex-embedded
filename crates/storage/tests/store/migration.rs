@@ -98,7 +98,6 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
             }],
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:remote".to_owned()),
             received_time: 100,
             result: Some(Box::new(result.clone())),
         })
@@ -136,7 +135,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     write_remote_view(&store, local_id, server_id, &result);
 
     let source = store.origin().page().read(1, None, 1_000).unwrap();
-    for kind in 14..=17 {
+    for kind in 14..=16 {
         assert!(source.records.iter().any(|record| record.kind == kind));
     }
     let mut target = active;
@@ -150,7 +149,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     assert!(carried
         .records
         .iter()
-        .filter(|record| (14..=17).contains(&record.kind))
+        .filter(|record| (14..=16).contains(&record.kind))
         .all(|record| record.flags == 0));
     support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
     store
@@ -160,15 +159,6 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     store.migration().unbind().unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
-    assert_eq!(
-        store
-            .remote()
-            .cursor()
-            .read("issues:list:{}")
-            .unwrap()
-            .as_deref(),
-        Some("cursor:remote")
-    );
     assert_eq!(
         store
             .remote()
@@ -197,15 +187,6 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
         read_doc(&reopened, "issues", local_id).unwrap()["value"],
         "offline"
     );
-    assert_eq!(
-        reopened
-            .remote()
-            .cursor()
-            .read("issues:list:{}")
-            .unwrap()
-            .as_deref(),
-        Some("cursor:remote")
-    );
 }
 
 #[test]
@@ -223,7 +204,7 @@ fn public_contract_persists_a_monotonic_leader_fence() {
 }
 
 #[test]
-fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projection() {
+fn deleting_remote_subscription_deletes_its_carried_membership_and_projection() {
     let path = storage::testkit::Scratch::path("migration_remote_delete.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
@@ -252,7 +233,6 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
             }],
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:deleted".to_owned()),
             received_time: 10,
             result: None,
         })
@@ -265,11 +245,11 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
     let records = store.origin().page().read(1, None, 1_000).unwrap().records;
     assert!(!records
         .iter()
-        .any(|record| (14..=17).contains(&record.kind)));
+        .any(|record| (14..=16).contains(&record.kind)));
 }
 
 #[test]
-fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active() {
+fn a_carried_membership_cannot_publish_without_its_projection_and_source_stays_active() {
     let path = storage::testkit::Scratch::path("migration_remote_cursor_guard.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
@@ -299,7 +279,6 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
             }],
             merge: vec![],
             blobs: vec![],
-            cursor: Some("cursor:guard".to_owned()),
             received_time: 10,
             result: None,
         })
@@ -330,137 +309,11 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
         .unwrap();
     let error = commit_candidate(&store, &target, candidate.candidate_generation).unwrap_err();
     assert!(error.to_string().contains("has no carried projection"));
-    assert_eq!(
-        store
-            .remote()
-            .cursor()
-            .read("issues:guard")
-            .unwrap()
-            .as_deref(),
-        Some("cursor:guard")
-    );
     assert!(read_doc(&store, "issues", local_id).is_some());
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear scenario reads best unsplit"
-)]
-fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
-    let path = storage::testkit::Scratch::path("migration_result_projection_guard.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    let active = schema('0');
-    store.setup(&active).unwrap();
-    let local_id = "issues|44444444444444444444444444444444";
-    let server_id = "n575pnjjhzf95ze91djp5v26b188xreb";
-    let result = ResultEntry {
-        key: "result:projection-guard".to_owned(),
-        function: "issues:read".to_owned(),
-        args: "{}".to_owned(),
-        schema_hash: active.hash,
-        module_hash: "module:guard".to_owned(),
-        skeleton: br#"{"value":null}"#.to_vec(),
-        paths: serde_json::to_vec(&serde_json::json!([{
-            "path": "/value",
-            "table": "issues",
-            "rowId": server_id,
-        }]))
-        .unwrap(),
-        skeleton_hash: "skeleton:projection-guard".to_owned(),
-        clock: 1.0,
-    };
-    let projection = storage::AuthoritativeRow {
-        table: "issues".to_owned(),
-        local_document_id: Some(local_id.to_owned()),
-        server_document_id: server_id.to_owned(),
-        plain_hash: "plain:result-guard".to_owned(),
-        projection_hash: "projection:result-guard".to_owned(),
-        current_root_id: None,
-        current_node_id: None,
-        row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
-        logical_clock: Some(1.0),
-        received_time: 10,
-    };
-    store
-        .remote()
-        .page()
-        .write(&storage::RemotePageWrite {
-            subscription: "issues:result-projection-guard".to_owned(),
-            members: vec![storage::RemoteMember {
-                table: "issues".to_owned(),
-                server_document_id: server_id.to_owned(),
-            }],
-            projections: vec![projection],
-            merge: vec![],
-            blobs: vec![],
-            cursor: Some("cursor:member-seed".to_owned()),
-            received_time: 9,
-            result: None,
-        })
-        .unwrap();
-    store
-        .remote()
-        .page()
-        .write(&storage::RemotePageWrite {
-            subscription: "issues:result-projection-guard".to_owned(),
-            members: vec![],
-            projections: vec![],
-            merge: vec![],
-            blobs: vec![],
-            cursor: Some("cursor:projection-guard".to_owned()),
-            received_time: 10,
-            result: Some(Box::new(result.clone())),
-        })
-        .unwrap();
-
-    let target = schema('1');
-    let candidate = support::prepare_migration(&store, &target).unwrap();
-    let projection = store
-        .origin()
-        .page()
-        .read(candidate.candidate_generation, None, 1_000)
-        .unwrap()
-        .records
-        .into_iter()
-        .find(|record| record.kind == 14)
-        .unwrap();
-    store
-        .migration()
-        .disposition()
-        .write(
-            candidate.candidate_generation,
-            &projection.identity_key,
-            projection.kind,
-            &projection.record_key,
-            "bad-result-migration",
-            "attempted result projection quarantine",
-            false,
-        )
-        .unwrap();
-
-    let error = commit_candidate(&store, &target, candidate.candidate_generation).unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("references missing projection issues:"));
-    assert_eq!(
-        store
-            .remote()
-            .cursor()
-            .read("issues:result-projection-guard")
-            .unwrap()
-            .as_deref(),
-        Some("cursor:projection-guard")
-    );
-    assert_eq!(
-        store.result().read(&result.key).unwrap(),
-        Some(owned(&result, &[]))
-    );
-    assert!(read_doc(&store, "issues", local_id).is_some());
-}
-
-#[test]
-fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
+fn result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
     let path = storage::testkit::Scratch::path("migration_cursorless_result_paths.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
@@ -490,7 +343,6 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
             projections: vec![],
             merge: vec![],
             blobs: vec![],
-            cursor: None,
             received_time: 10,
             result: Some(Box::new(result.clone())),
         })
@@ -502,15 +354,6 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
     assert_eq!(
         store.result().read(&result.key).unwrap(),
         Some(owned(&result, &[]))
-    );
-    assert_eq!(
-        store
-            .remote()
-            .cursor()
-            .read("issues:cursorless-result")
-            .unwrap(),
-        None,
-        "a cursorless cache entry cannot publish a carried cursor"
     );
 }
 

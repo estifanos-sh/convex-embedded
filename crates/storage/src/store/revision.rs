@@ -157,14 +157,8 @@ impl Txn<'_> {
         self.clear_current_rev(table, document_id)?;
         self.clear_pending_row(table, document_id)?;
         let identity = self.identity_key.read();
-        let held = self
-            .driver
+        self.driver
             .keys(&mut |keys| keys.projection_delete(&identity, table, document_id))?;
-        // A page detaches a row's server id on every write in case a document is keyed by it;
-        // only a head that was there changes a subscription digest.
-        if held {
-            self.remote_subscription_state_cache_clear();
-        }
         Ok(())
     }
 

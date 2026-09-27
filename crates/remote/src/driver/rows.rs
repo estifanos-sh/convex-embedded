@@ -11,16 +11,16 @@ use serde_json::{json, Value as JsonValue};
 
 use super::{
     dispatch::PushLane,
-    history::PreparedMerge,
+    history::{PreparedMerge, Query},
     session::{function_result_error, Session},
-    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
+    subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
 use crate::{
     page::{Answered, Inbox, PageAnswer, PageRequest, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
-    sync::{FunctionResult, SubscriberId, Timestamp, Value},
+    sync::{FunctionResult, SubscriberId, Timestamp},
     RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -129,7 +129,46 @@ pub enum InboxState {
     },
 }
 
+/// Where a scope entry stands, for the counts a tick reports.
+#[derive(Debug, Clone, Copy, Default)]
+struct Standing {
+    /// Its first page's rows are in the store.
+    landed: bool,
+    /// Why it is held back, when it is.
+    back: Option<Mark>,
+}
+
+impl Standing {
+    fn waiting(self) -> bool {
+        self.back.is_none() && !self.landed
+    }
+
+    /// Whether it may open a page.
+    fn opens(self) -> bool {
+        !matches!(self.back, Some(Mark::Invalid | Mark::Failed))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Landed,
+    /// It asks a page no query can: a page size that is not a whole number of at least 1.
+    /// Permanent while the entry stays in the scope.
+    Invalid,
+    /// The handler refused its first page.
+    Refused,
+    /// Its pages' merge history could not be prepared: reported once, and not opened again while
+    /// it stays in the scope.
+    Failed,
+    /// A later page whose cursor continues no held page.
+    Orphaned,
+}
+
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent lifecycle facts: restored, scoped, and what a turn owes"
+)]
 pub struct RowsLane {
     pub pages: BTreeMap<String, HeldPage>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
@@ -139,14 +178,20 @@ pub struct RowsLane {
     restored: bool,
     /// The pages whose rows the store holds: restored, or written since.
     landed: BTreeSet<String>,
-    /// Scope entries whose page the handler refused.
-    refused: BTreeSet<String>,
-    /// Scope entries whose pages' merge history could not be prepared: reported once, and not
-    /// opened again while they stay in the scope.
-    failed: BTreeSet<String>,
-    /// Later pages whose cursor continues no held page: reported once, and opened as soon as one
-    /// does.
-    orphaned: BTreeSet<String>,
+    /// Where each scope entry stands, by key: exactly the scope's keys.
+    standings: BTreeMap<String, Standing>,
+    /// The entries of `standings` waiting on their first page, and those held back.
+    waiting: usize,
+    refused: usize,
+    /// Scope entries that hold no page and are to open one: none failed, orphaned or invalid.
+    opening: BTreeSet<String>,
+    /// Later pages whose cursor continues no held page: reported once, and opened again once a
+    /// page a later page can open after is held.
+    orphans: BTreeSet<String>,
+    /// Whether the scope was ever written, so a restored page no entry names is released.
+    scoped: bool,
+    /// Whether the scope took on an entry no page can serve since the turn last reported one.
+    refusing: bool,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
     ends: BTreeSet<(String, String)>,
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
@@ -158,8 +203,8 @@ pub struct RowsLane {
     reopening: bool,
     /// Pages the observed inbox listed that no re-run has taken up yet.
     backlog: VecDeque<String>,
-    /// Pages to release on the deployment: listed by the inbox but unknown here, or dropped
-    /// because the store could not hold what they answered.
+    /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
+    /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
     /// The store subscriptions of pages held at an epoch the deployment has left, or dropped for
     /// history that went stale. Their rows stay until every scope entry holds a page again, so
@@ -169,6 +214,10 @@ pub struct RowsLane {
     retiring: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
     rebased: bool,
+    /// Scope entries and pages the lane has visited, for the gate that a turn costs what it
+    /// touches.
+    #[cfg(feature = "testkit")]
+    pub visits: std::sync::atomic::AtomicU64,
 }
 
 impl RowsLane {
@@ -184,6 +233,13 @@ impl RowsLane {
         key.strip_prefix(PAGE_KEY)
     }
 
+    /// Counts one scope entry or page visited.
+    pub fn visit(&self) {
+        #[cfg(feature = "testkit")]
+        self.visits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn entry(scope: &str, position: &str) -> String {
         format!("{scope}\u{0}{position}")
     }
@@ -192,9 +248,17 @@ impl RowsLane {
         if let Some(held) = self.pages.remove(page_id) {
             self.unmark(page_id, &held);
         }
+        self.opening.remove(&page.scope);
+        self.orphans.remove(&page.scope);
+        self.mark(&page.scope, Mark::Orphaned, false);
+        if page.primary() {
+            let landed = self.landed.contains(page_id);
+            self.mark(&page.scope, Mark::Landed, landed);
+        }
         self.entries
             .insert(Self::entry(&page.scope, &page.position), page_id.to_owned());
         if let Some((cursor, last)) = page.end() {
+            self.opening.extend(std::mem::take(&mut self.orphans));
             self.ends
                 .insert((format!("{}\0{cursor}", page.function), page_id.to_owned()));
             if let Some(last) = last {
@@ -205,13 +269,118 @@ impl RowsLane {
         self.pages.insert(page_id.to_owned(), page);
     }
 
+    /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
         self.landed.remove(page_id);
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
         self.unmark(page_id, &held);
+        if held.primary() {
+            self.mark(&held.scope, Mark::Landed, false);
+        }
+        if self.entry_pages(&held.scope).next().is_none()
+            && self
+                .standings
+                .get(&held.scope)
+                .is_some_and(|standing| standing.opens())
+        {
+            self.opening.insert(held.scope);
+        }
         true
+    }
+
+    /// Sets one of an entry's marks, keeping the counts; whether it changed.
+    fn mark(&mut self, key: &str, mark: Mark, on: bool) -> bool {
+        let Some(standing) = self.standings.get_mut(key) else {
+            return false;
+        };
+        let before = *standing;
+        if mark == Mark::Landed {
+            standing.landed = on;
+        } else if on && standing.back != Some(Mark::Invalid) {
+            standing.back = Some(mark);
+        } else if !on && standing.back == Some(mark) {
+            standing.back = None;
+        }
+        let after = *standing;
+        let changed = before.landed != after.landed || before.back != after.back;
+        self.count(Some(before), Some(after));
+        if matches!(mark, Mark::Failed) && on {
+            self.opening.remove(key);
+        }
+        changed
+    }
+
+    fn count(&mut self, before: Option<Standing>, after: Option<Standing>) {
+        for (standing, add) in [(before, false), (after, true)] {
+            let Some(standing) = standing else {
+                continue;
+            };
+            for (count, holds) in [
+                (&mut self.waiting, standing.waiting()),
+                (&mut self.refused, standing.back.is_some()),
+            ] {
+                if holds {
+                    *count = if add { *count + 1 } else { *count - 1 };
+                }
+            }
+        }
+    }
+
+    /// Takes up a written scope: entries that left it release their pages, and entries it took on
+    /// open theirs. Costs the scope written and the entries holding pages, never a turn.
+    pub fn rescope(&mut self, scope: &BTreeMap<String, RemoteSubscription>) {
+        self.scoped = true;
+        let left = self
+            .standings
+            .keys()
+            .filter(|key| !scope.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in left {
+            let standing = self.standings.remove(&key);
+            self.count(standing, None);
+            self.opening.remove(&key);
+            self.orphans.remove(&key);
+            self.stale.remove(&key);
+        }
+        for (key, subscription) in scope {
+            if self.standings.contains_key(key) {
+                continue;
+            }
+            let standing = Standing {
+                landed: self
+                    .entries
+                    .get(&Self::entry(key, ""))
+                    .is_some_and(|page_id| self.landed.contains(page_id)),
+                back: (!subscription.paged()).then_some(Mark::Invalid),
+            };
+            self.count(None, Some(standing));
+            self.standings.insert(key.clone(), standing);
+            if !standing.opens() {
+                self.refusing = true;
+            } else if self.entry_pages(key).next().is_none() {
+                self.opening.insert(key.clone());
+            }
+        }
+        let mut after = String::new();
+        while let Some(entry) = self
+            .entries
+            .range::<str, _>((Bound::Excluded(after.as_str()), Bound::Unbounded))
+            .next()
+            .map(|(entry, _)| entry.clone())
+        {
+            let held = entry.split('\0').next().unwrap_or_default();
+            if !scope.contains_key(held) {
+                let pages = self
+                    .entry_pages(held)
+                    .map(|(_, page_id)| page_id.clone())
+                    .collect::<Vec<_>>();
+                self.closing.extend(pages);
+            }
+            after = format!("{held}\u{1}");
+        }
     }
 
     fn unmark(&mut self, page_id: &str, held: &HeldPage) {
@@ -321,8 +490,8 @@ impl RowsLane {
         format!("{position}{}{index:04x}", FIRST.repeat(zeros))
     }
 
-    /// Takes up the pages the store holds, once, and deletes the rows of any page it no longer
-    /// knows: a write that landed without its record.
+    /// Takes up the pages the store holds, once, and deletes the rows of any subscription that
+    /// is no page it knows: a write that landed without its record.
     pub fn restore(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
         if self.restored {
             return Ok(());
@@ -344,6 +513,9 @@ impl RowsLane {
             }
             let result = page.result.as_deref().map(Self::decode).transpose()?;
             let page_id = page_id.to_owned();
+            if self.scoped && !self.standings.contains_key(&page.scope) {
+                self.closing.insert(page_id.clone());
+            }
             self.landed.insert(page_id.clone());
             self.hold(
                 &page_id,
@@ -357,7 +529,7 @@ impl RowsLane {
             );
         }
         for key in keys {
-            if Self::page_id(&key).is_some_and(|page_id| !self.pages.contains_key(page_id))
+            if Self::page_id(&key).is_none_or(|page_id| !self.pages.contains_key(page_id))
                 && !self.superseded.contains(&key)
             {
                 Self::release(session, pulls, key)?;
@@ -399,31 +571,23 @@ impl RowsLane {
 
     /// A page write committed.
     pub fn landed(&mut self, key: &str) {
-        if let Some(page_id) = Self::page_id(key) {
-            if self.pages.contains_key(page_id) {
-                self.landed.insert(page_id.to_owned());
-            }
+        let Some(page_id) = Self::page_id(key) else {
+            return;
+        };
+        let Some(page) = self.pages.get(page_id) else {
+            return;
+        };
+        let scope = page.primary().then(|| page.scope.clone());
+        self.landed.insert(page_id.to_owned());
+        if let Some(scope) = scope {
+            self.mark(&scope, Mark::Landed, true);
         }
     }
 
-    /// Scope entries still waiting on their first page, and those whose page is refused.
+    /// Scope entries still waiting on their first page, and those held back.
     #[must_use]
-    pub fn pending<'a>(&self, scope: impl Iterator<Item = &'a String>) -> (usize, usize) {
-        let mut waiting = 0;
-        let mut refused = 0;
-        for key in scope {
-            if self.refused.contains(key) || self.failed.contains(key) || self.orphaned.contains(key)
-            {
-                refused += 1;
-            } else if !self
-                .entries
-                .get(&Self::entry(key, ""))
-                .is_some_and(|page_id| self.landed.contains(page_id))
-            {
-                waiting += 1;
-            }
-        }
-        (waiting, refused)
+    pub fn pending(&self) -> (usize, usize) {
+        (self.waiting, self.refused)
     }
 
     /// Whether the inbox holds a result, or a listed page, this lane has not taken up.
@@ -463,25 +627,31 @@ impl RowsLane {
         self.ends.clear();
         self.lasts.clear();
         self.landed.clear();
-        self.refused.clear();
-        self.failed.clear();
-        self.orphaned.clear();
+        self.orphans.clear();
         self.stale.clear();
         self.closing.clear();
+        self.opening.clear();
+        self.waiting = 0;
+        self.refused = 0;
+        for (key, standing) in &mut self.standings {
+            *standing = Standing {
+                landed: false,
+                back: standing.back.filter(|back| *back == Mark::Invalid),
+            };
+            if standing.opens() {
+                self.waiting += 1;
+                self.opening.insert(key.clone());
+            } else {
+                self.refused += 1;
+            }
+        }
         self.rebased = true;
         self.clear(session);
     }
 
     /// Releases the superseded pages once every scope entry a page serves holds one again.
     fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
-        if self.superseded.is_empty()
-            || pulls.scope.iter().any(|(key, subscription)| {
-                subscription.paged()
-                    && !self.failed.contains(key)
-                    && !self.orphaned.contains(key)
-                    && self.entry_pages(key).next().is_none()
-            })
-        {
+        if self.superseded.is_empty() || !self.opening.is_empty() {
             return Ok(());
         }
         for key in std::mem::take(&mut self.superseded) {
@@ -548,67 +718,69 @@ impl RowsLane {
         pulls: &mut PullLane,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !session.config.pages {
-            return Ok(tick);
-        }
         self.restore(session, pulls)?;
         self.reopening = false;
         tick.merge(self.retire(session, pushes).await?);
-        let (leaving, mut opening, wanted) = self.plan(pulls);
-        for page_id in &leaving {
-            tick.merge(self.close(session, pushes, pulls, page_id).await?);
+        if std::mem::take(&mut self.refusing) {
+            tick.pull_diagnostics += 1;
+            tick.pull_error = Some(
+                RemoteError::InvalidConfig(
+                    "a replicated query's page size is not a whole number of at least 1".to_owned(),
+                )
+                .describe(),
+            );
         }
-        if self.pages.is_empty() && !wanted {
+        let leaving = self.plan();
+        tick.merge(self.close_all(session, pushes, pulls, leaving).await?);
+        if self.pages.is_empty() && pulls.scope.is_empty() {
             self.settle(session, pulls)?;
             return Ok(tick);
         }
         loop {
             tick.sent += self.subscribe(session).await?;
-            tick.merge(self.open_all(session, pushes, pulls, opening).await?);
+            tick.merge(self.open_all(session, pushes, pulls).await?);
             let taken: Step<'_, RemoteTick> = Box::pin(self.take(session, pushes, pulls));
             tick.merge(taken.await?);
             let rebased = std::mem::take(&mut self.rebased);
             if !rebased && !std::mem::take(&mut self.reopening) {
                 break;
             }
-            let (leaving, reopening, _) = self.plan(pulls);
-            for page_id in &leaving {
-                tick.merge(self.close(session, pushes, pulls, page_id).await?);
-            }
-            opening = reopening;
+            let leaving = self.plan();
+            tick.merge(self.close_all(session, pushes, pulls, leaving).await?);
         }
         self.settle(session, pulls)?;
         Ok(tick)
     }
 
-    /// The pages whose entry left the scope or that are to be released, the entries that hold
-    /// no page yet, and whether the scope holds any entry a page serves.
-    fn plan(&mut self, pulls: &PullLane) -> (Vec<String>, Vec<String>, bool) {
-        let wanted = |key: &String| pulls.scope.get(key).is_some_and(RemoteSubscription::paged);
-        self.refused.retain(|key| wanted(key));
-        self.failed.retain(|key| wanted(key));
-        self.orphaned.retain(|key| wanted(key));
-        self.stale.retain(|key, _| wanted(key));
-        let mut leaving = self
-            .pages
-            .iter()
-            .filter(|(_, page)| !wanted(&page.scope))
-            .map(|(page_id, _)| page_id.clone())
-            .collect::<Vec<_>>();
-        leaving.extend(std::mem::take(&mut self.closing));
-        leaving.sort_unstable();
-        leaving.dedup();
-        let mut any = false;
-        let mut opening = Vec::new();
-        for (key, subscription) in &pulls.scope {
-            if subscription.paged() {
-                any = true;
-                if self.entry_pages(key).next().is_none() && !self.failed.contains(key) {
-                    opening.push(key.clone());
+    /// The pages to release.
+    fn plan(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.closing).into_iter().collect()
+    }
+
+    /// Releases each of `pages`; what a lost socket leaves unreleased is released later.
+    fn close_all<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+        pages: Vec<String>,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(async move {
+            let mut tick = RemoteTick::default();
+            let mut pages = pages.into_iter();
+            while let Some(page_id) = pages.next() {
+                self.visit();
+                match self.close(session, pushes, pulls, &page_id).await {
+                    Ok(closed) => tick.merge(closed),
+                    Err(error) => {
+                        self.closing.insert(page_id);
+                        self.closing.extend(pages);
+                        return Err(error);
+                    }
                 }
             }
-        }
-        (leaving, opening, any)
+            Ok(tick)
+        })
     }
 
     /// Opens the replica's inbox subscription, once.
@@ -635,24 +807,33 @@ impl RowsLane {
         Ok(sent)
     }
 
-    /// Opens each entry of `opening`, a later page once the page it continues is held, in
+    /// Opens each entry that holds no page, a later page once the page it continues is held, in
     /// rounds while a round opens one; what no held page continues stays orphaned, reported once.
     fn open_all<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
-        mut opening: Vec<String>,
     ) -> Step<'a, RemoteTick> {
         Box::pin(async move {
             let mut tick = RemoteTick::default();
+            let mut opening = std::mem::take(&mut self.opening)
+                .into_iter()
+                .collect::<Vec<_>>();
             loop {
                 let mut waiting = Vec::new();
                 let asked = opening.len();
-                for key in opening {
+                let mut keys = opening.into_iter();
+                while let Some(key) = keys.next() {
+                    self.visit();
                     let Some(subscription) = pulls.scope.get(&key).cloned() else {
                         continue;
                     };
+                    if self.entry_pages(&key).next().is_some()
+                        || !self.standings.get(&key).is_some_and(|standing| standing.opens())
+                    {
+                        continue;
+                    }
                     let (after, args) = match self.start(&subscription) {
                         Start::First => (None, subscription.pull_args.clone()),
                         Start::After { page_id, args } => (Some(page_id), args),
@@ -661,13 +842,25 @@ impl RowsLane {
                             continue;
                         }
                     };
-                    let (function, scope) = (subscription.pull_fn, key);
-                    let opened = self.open(session, pushes, pulls, scope, function, args, after);
-                    tick.merge(opened.await?);
+                    let function = subscription.pull_fn;
+                    let opened = self.open(session, pushes, pulls, key.clone(), function, args, after);
+                    match opened.await {
+                        Ok(opened) => tick.merge(opened),
+                        Err(error) => {
+                            self.opening.insert(key);
+                            self.opening.extend(keys);
+                            self.opening.extend(waiting);
+                            return Err(error);
+                        }
+                    }
                 }
                 if waiting.is_empty() || waiting.len() == asked {
-                    let orphaned = waiting.into_iter().collect::<BTreeSet<_>>();
-                    if orphaned.difference(&self.orphaned).next().is_some() {
+                    let mut fresh = false;
+                    for key in waiting {
+                        fresh |= self.mark(&key, Mark::Orphaned, true);
+                        self.orphans.insert(key);
+                    }
+                    if fresh {
                         tick.pull_diagnostics += 1;
                         tick.pull_error = Some(
                             RemoteError::Protocol(
@@ -677,7 +870,6 @@ impl RowsLane {
                             .describe(),
                         );
                     }
-                    self.orphaned = orphaned;
                     return Ok(tick);
                 }
                 opening = waiting;
@@ -835,15 +1027,15 @@ impl RowsLane {
             let Some(page_id) = self.backlog.pop_front() else {
                 break;
             };
+            self.visit();
             if self.pages.contains_key(&page_id) {
                 batch.push(page_id);
             } else {
                 self.closing.insert(page_id);
             }
         }
-        for page_id in std::mem::take(&mut self.closing) {
-            tick.merge(self.close(session, pushes, pulls, &page_id).await?);
-        }
+        let closing = std::mem::take(&mut self.closing).into_iter().collect();
+        tick.merge(self.close_all(session, pushes, pulls, closing).await?);
         if batch.is_empty() {
             return Ok(tick);
         }
@@ -941,7 +1133,7 @@ impl RowsLane {
         Box::pin(async move {
             let mut merges = Vec::with_capacity(answers.len());
             for (index, (answer, held)) in answers.iter().enumerate() {
-                let PageAnswer::Rows { page_id, page, .. } = answer else {
+                let PageAnswer::Rows { page, .. } = answer else {
                     merges.push(Vec::new());
                     continue;
                 };
@@ -949,18 +1141,15 @@ impl RowsLane {
                     merges.push(Vec::new());
                     continue;
                 }
-                let fetch = RemoteSubscription {
-                    pull_fn: held.function.clone(),
-                    pull_args: held.args.clone(),
-                    result_cache_key: Self::key(page_id),
-                    cursor: None,
+                let query = Query {
+                    function: &held.function,
+                    args: &held.args,
                 };
                 let prepared: Step<'_, Vec<PreparedMerge>> = Box::pin(pulls.history.prepare_page(
                     session,
                     pushes,
-                    &fetch,
+                    query,
                     &page.merge,
-                    &mut [],
                 ));
                 merges.push(prepared.await.map_err(|error| (index, error))?);
             }
@@ -1020,12 +1209,17 @@ impl RowsLane {
             }
         }
         if restart {
+            for entry in scopes {
+                if self.standings.get(&entry).is_some_and(|standing| standing.opens()) {
+                    self.opening.insert(entry);
+                }
+            }
             self.stale.insert(scope, (restarts + 1, merge));
             self.reopening = true;
             return Ok(tick);
         }
         self.stale.remove(&scope);
-        if self.failed.insert(scope) {
+        if self.mark(&scope, Mark::Failed, true) {
             tick.pull_diagnostics += 1;
             tick.pull_error = Some(error.describe());
         }
@@ -1049,7 +1243,7 @@ impl RowsLane {
             let page = match answer {
                 PageAnswer::Rows { page_id, page, .. } => {
                     if held.primary() {
-                        self.refused.remove(&held.scope);
+                        self.mark(&held.scope, Mark::Refused, false);
                         self.stale.remove(&held.scope);
                     }
                     held.result.clone_from(&page.result);
@@ -1058,7 +1252,7 @@ impl RowsLane {
                 PageAnswer::Refused {
                     page_id, refused, ..
                 } => {
-                    if held.primary() && self.refused.insert(held.scope.clone()) {
+                    if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
                         tick.pull_diagnostics += 1;
                         tick.pull_error = Some(
                             RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
@@ -1201,13 +1395,16 @@ impl RowsLane {
             epoch: self.epoch,
         };
         let (write, pull_changes) =
-            PullLane::prepare_page(session, page, merge, &key, descriptor, None)?;
+            PullLane::prepare_page(session, page, merge, &key, descriptor)?;
         let receipt = WriteQueue::receipt(&write)?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
-            result: Some(FunctionResult::Value(Value::Null)),
             subscription: key,
-            write: RemoteWrite::Held(write, receipt, record),
+            write: RemoteWrite::Held(Box::new(HeldWrite {
+                page: write,
+                receipt,
+                record,
+            })),
         });
         Ok(())
     }
@@ -1216,7 +1413,6 @@ impl RowsLane {
         let now_ms = session.clock.now_ms()?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
-            result: None,
             subscription: key,
             write: RemoteWrite::SubscriptionDelete { now_ms },
         });

@@ -273,12 +273,7 @@ export class App {
   async capture(user: string, name: string, args: Record<string, unknown>) {
     const answered: unknown = await this.as(user).query(makeFunctionReference<"query">(name), {
       ...args,
-      embeddedTransport: {
-        kind: "capture",
-        installation: this.installation,
-        stack: [],
-        topLevel: true,
-      },
+      embeddedTransport: { installation: this.installation, stack: [] },
     });
     const result = answered as {
       embeddedResult: "eligible";

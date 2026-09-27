@@ -377,13 +377,26 @@ impl History {
     fn new(faults: VecDeque<Fault>) -> Self {
         let path = storage::testkit::Scratch::path("settlement.db");
         let store = reopen_documents_store(&path);
-        let mut page = documents_page_write(ROWS[0]);
+        let (mut page, _) = documents_page_at(ROWS[0], "p1");
         for row in &ROWS[1..] {
             let other = documents_page_write(row);
             page.members.extend(other.members);
             page.projections.extend(other.projections);
         }
-        store.remote().page().write(&page).unwrap();
+        let receipt = WriteQueue::receipt(&page).unwrap();
+        let remote = store.remote();
+        remote
+            .page()
+            .attempt()
+            .write(&page.subscription, &receipt.page_id)
+            .unwrap();
+        remote
+            .held()
+            .write(&page, &receipt, &held_record(&page.subscription))
+            .unwrap();
+        store.close().unwrap();
+        drop(store);
+        let store = reopen_documents_store(&path);
         let locals = ROWS
             .iter()
             .map(|row| store.id().local().read("documents", row).unwrap().unwrap())

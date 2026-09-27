@@ -9,12 +9,11 @@ fn foreground_replay_finishes_only_the_active_remote_write() {
         driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
             future: Box::pin(future::ready(Ok(empty_pull_result()))),
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
+            held: true,
             subscription: "active".to_owned(),
         });
-        driver.subscriptions.writes.stage(PendingRemoteWrite {
+        driver.subscriptions.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
             subscription: "queued".to_owned(),
             write: empty_remote_write("queued"),
         });
@@ -41,7 +40,7 @@ fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
                 Ok(empty_pull_result())
             }),
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
+            held: true,
             subscription: "active".to_owned(),
         });
 
@@ -114,7 +113,7 @@ fn gated_page_write(
                 .unwrap_or_else(|_| Err(storage::StorageError::Unsatisfiable("dropped".to_owned())))
         }),
         pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
+        held: true,
         subscription,
     };
     (gate, thread, active)
@@ -150,7 +149,7 @@ fn assert_fresh_store_resolves(path: &std::path::Path, subscription: &str, commi
         },
     );
     driver.resolve_attempts().unwrap();
-    assert_eq!(driver.recovery_pending.contains(subscription), !committed);
+    assert_eq!(driver.fenced, !committed);
     let receipt = reopened
         .remote()
         .page()
@@ -176,7 +175,7 @@ fn a_native_actor_exit_racing_a_page_write_leaves_a_resolvable_page() {
             let path =
                 storage::testkit::Scratch::path(&format!("remote-actor-exit-race-{lands}.db"));
             let store = reopen_documents_store(&path);
-            let (page, receipt) = documents_page_at("srv1", "documents:1");
+            let (page, receipt) = documents_page_at("srv1", "p1");
             let subscription = page.subscription.clone();
             let (gate, storage_thread, active) = gated_page_write(&store, page, receipt);
 
@@ -388,7 +387,7 @@ fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
                 Ok(empty_pull_result())
             }),
             pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
+            held: true,
             subscription: "active".to_owned(),
         });
 
@@ -439,9 +438,8 @@ fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
         driver.session.connected = true;
         let actor_trace = Arc::clone(&driver.session.actor_trace);
         for subscription in ["first", "second"] {
-            driver.subscriptions.writes.stage(PendingRemoteWrite {
+            driver.subscriptions.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
-                result: Some(FunctionResult::Value(Value::Null)),
                 subscription: subscription.to_owned(),
                 write: empty_remote_write(subscription),
             });
@@ -576,9 +574,8 @@ fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
 
         for index in 0..FRAMES {
             let subscription = format!("owed-{index}");
-            driver.subscriptions.writes.stage(PendingRemoteWrite {
+            driver.subscriptions.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
-                result: Some(FunctionResult::Value(Value::Null)),
                 subscription: subscription.clone(),
                 write: empty_remote_write(&subscription),
             });
@@ -852,9 +849,7 @@ fn an_indeterminate_page_commit_ends_the_actor_before_it_retries_the_page() {
         );
         driver.resolve_attempts().unwrap();
         assert!(
-            driver
-                .recovery_pending
-                .contains(remote::driver::rows::FENCE),
+            driver.fenced,
             "the reopened store does not fence replay behind the repull"
         );
     });

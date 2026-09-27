@@ -1,4 +1,9 @@
-import { defineTable, makeFunctionReference } from "convex/server";
+import {
+  defineTable,
+  makeFunctionReference,
+  type GenericDataModel,
+  type GenericQueryCtx,
+} from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
@@ -8,7 +13,7 @@ import * as fn from "../testkit/registered";
 import { branded } from "../testkit/id";
 import { at, bytes, fields, forged, rows as listed, text } from "../testkit/value";
 import { shape } from "../testkit/wire";
-import { queryCtx } from "../testkit/context";
+import { queryCtx, routedQueryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
 import { ACTOR, frame } from "../testkit/merge/requirement";
@@ -18,7 +23,7 @@ import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { errorMessage } from "../../src/lib/error";
 import { docField } from "../../src/schema/document";
 import { pull as componentPull } from "../../src/component/protocol";
-import { completeQueryRows } from "../../src/server/query";
+import { completeQueryRows, invokeQueryCapture } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { WIRE_SURFACE } from "../../src/contract/generated";
 import { MAX_MATERIALIZE_ROWS } from "../../src/component/bounds";
@@ -80,6 +85,22 @@ const component = componentApi({
     materialize: componentMaterializeReference,
   },
 });
+
+const pageRuntime = {
+  schemaHash: "schema",
+  moduleGraphHash: "modules",
+  contractId: CURRENT_WIRE_CONTRACT_ID,
+};
+
+/** What a page answers for a query's run: its captured rows, completed against the component. */
+async function pageRows(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  functionName: string,
+  args: Record<string, unknown>,
+) {
+  const { result, rows } = await invokeQueryCapture(ctx, component, functionName, args);
+  return await completeQueryRows(ctx, component, pageRuntime, rows, result);
+}
 
 /** Stands in for the component's `protocol:materialize` query over a plain row table. */
 function documentQueryContext(document: Record<string, unknown>) {
@@ -352,18 +373,7 @@ describe("server surface", () => {
       },
     };
 
-    const result = await fn.invoke(embedded.pull, ctx, {
-      request: {
-        kind: "live",
-        functionName: "documents:read",
-        args: {},
-        runtime: {
-          schemaHash: "schema",
-          moduleGraphHash: "modules",
-          contractId: CURRENT_WIRE_CONTRACT_ID,
-        },
-      },
-    });
+    const result = await pageRows(routedQueryCtx(ctx), "documents:read", {});
 
     expect(result).toMatchObject({ merge: [merge] });
     expect(componentQueries).toEqual(["materialize", "pull"]);
@@ -395,17 +405,7 @@ describe("server surface", () => {
         throw new Error("Unexpected query.");
       },
     };
-    const request = {
-      kind: "live",
-      functionName: "documents:read",
-      args: {},
-      runtime: {
-        schemaHash: "schema",
-        moduleGraphHash: "modules",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-      },
-    };
-    const pull = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
+    const pull = async () => await pageRows(routedQueryCtx(ctx), "documents:read", {});
 
     let read = embedded.replicated.query({
       args: {},
@@ -413,7 +413,7 @@ describe("server surface", () => {
       returns: v.any(),
       handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
-    await pull(ctx, { request });
+    await pull();
     expect(rowsSeen).toEqual([
       [
         expect.objectContaining({
@@ -430,7 +430,7 @@ describe("server surface", () => {
       returns: v.any(),
       handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
-    await pull(ctx, { request });
+    await pull();
     expect(rowsSeen).toEqual([
       [expect.objectContaining({ mergeFields: ["body"], mergeKinds: ["text"] })],
     ]);
@@ -448,7 +448,7 @@ describe("server surface", () => {
         return { field: docField("documents", document._id, "body") };
       },
     });
-    await pull(ctx, { request });
+    await pull();
     expect(
       rowsSeen[0],
       "ordinary query results do not turn a stable capability address into content reactivity",
@@ -487,10 +487,8 @@ describe("server surface", () => {
       },
       {
         embeddedTransport: {
-          kind: "capture",
           installation,
           stack: [],
-          topLevel: true,
         },
       },
     );
@@ -525,10 +523,8 @@ describe("server surface", () => {
       {
         id: document._id,
         embeddedTransport: {
-          kind: "capture",
           installation,
           stack: [],
-          topLevel: true,
         },
       },
     );
@@ -782,10 +778,8 @@ describe("server surface", () => {
       },
       {
         embeddedTransport: {
-          kind: "capture",
           installation,
           stack: [],
-          topLevel: true,
         },
       },
     );
@@ -849,7 +843,7 @@ describe("server surface", () => {
           },
         },
         {
-          embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true },
+          embeddedTransport: { installation, stack: [] },
         },
       );
     };
@@ -903,7 +897,7 @@ describe("server surface", () => {
           throw new Error("title-only list must not hydrate body histories");
         },
       },
-      { embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true } },
+      { embeddedTransport: { installation, stack: [] } },
     );
     expect(listResult).toMatchObject({
       result: largeRows.map(({ title }) => title),
@@ -989,40 +983,26 @@ describe("server surface", () => {
       handler: async () => "ready",
     });
     let componentCalls = 0;
-    const result = await fn.invoke(
-      query,
-      {
-        db: {
-          get: async () => null,
-          normalizeId: (table: string, id: string) => (table === "documents" ? id : null),
-        },
-        meta: {
-          getFunctionMetadata: async () => ({
-            name: "documents:read",
-            componentPath: "",
-            type: "query" as const,
-            visibility: "public" as const,
-          }),
-        },
-        runQuery: async () => {
-          componentCalls += 1;
-          throw new Error("Plain query results must not enter the component.");
-        },
+    const ctx = routedQueryCtx({
+      db: {
+        get: async () => null,
+        normalizeId: (table: string, id: string) => (table === "documents" ? id : null),
       },
-      {
-        embeddedTransport: {
-          kind: "live",
-          component: "components/embedded/protocol:pull",
-          runtime: {
-            moduleGraphHash: "modules",
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-            schemaHash: "schema",
-          },
-          stack: [],
-          topLevel: true,
-        },
+      meta: {
+        getFunctionMetadata: async () => ({
+          name: "documents:read",
+          componentPath: "",
+          type: "query" as const,
+          visibility: "public" as const,
+        }),
       },
-    );
+      runQuery: async (reference: unknown, args: unknown) => {
+        if (path(reference) === "documents:read") return await fn.invoke(query, ctx, args);
+        componentCalls += 1;
+        throw new Error("Plain query results must not enter the component.");
+      },
+    });
+    const result = await pageRows(ctx, "documents:read", {});
 
     expect(componentCalls).toBe(0);
     expect(result).toMatchObject({
@@ -1049,38 +1029,24 @@ describe("server surface", () => {
         return { id: at(value, "_id"), headline: at(value, "title") };
       },
     });
-    const result = await fn.invoke(
-      query,
-      {
-        ...documentQueryContext(document),
-        runQuery: async (reference: unknown, args: unknown) => {
-          if (reference === component.protocol.materialize) {
-            return materializeOverlays(() => document, args);
-          }
-          if (reference === component.protocol.pull) {
-            return await fn.invoke(
-              componentPull,
-              { db: { query: () => ({ withIndex: () => ({ unique: async () => null }) }) } },
-              args,
-            );
-          }
-          return "components/embedded";
-        },
+    const ctx = routedQueryCtx({
+      ...documentQueryContext(document),
+      runQuery: async (reference: unknown, args: unknown) => {
+        if (reference === component.protocol.materialize) {
+          return materializeOverlays(() => document, args);
+        }
+        if (reference === component.protocol.pull) {
+          return await fn.invoke(
+            componentPull,
+            { db: { query: () => ({ withIndex: () => ({ unique: async () => null }) }) } },
+            args,
+          );
+        }
+        if (path(reference) === "documents:read") return await fn.invoke(query, ctx, args);
+        return "components/embedded";
       },
-      {
-        embeddedTransport: {
-          kind: "live",
-          component: "",
-          runtime: {
-            moduleGraphHash: "modules",
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-            schemaHash: "schema",
-          },
-          stack: [],
-          topLevel: true,
-        },
-      },
-    );
+    });
+    const result = await pageRows(ctx, "documents:read", {});
 
     expect(at(result, "members")).toEqual([{ table: "documents", rowId: document._id }]);
     expect(at(result, "changes")).toMatchObject([
@@ -1136,10 +1102,8 @@ describe("server surface", () => {
       },
       {
         embeddedTransport: {
-          kind: "capture",
           installation,
           stack: [],
-          topLevel: true,
         },
       },
     );
@@ -2341,7 +2305,7 @@ describe("server surface", () => {
       runQuery: async () => "components/embedded",
     });
     const transport = (installation: string, stack: string[] = []) => ({
-      embeddedTransport: { kind: "capture", installation, stack, topLevel: true },
+      embeddedTransport: { installation, stack },
     });
 
     const handler = (registered: unknown) => (ctx: unknown, callArgs: unknown) =>
@@ -2444,7 +2408,7 @@ describe("server surface", () => {
     });
 
     const result = await registered(parent)(context("documents:parent", "public"), {
-      embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true },
+      embeddedTransport: { installation, stack: [] },
     });
     expect(result).toMatchObject({
       embeddedResult: "eligible",
@@ -2545,7 +2509,7 @@ describe("server surface", () => {
           );
         },
       },
-      { embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true } },
+      { embeddedTransport: { installation, stack: [] } },
     );
     expect(at(result, "result")).toHaveLength(width);
     expect(reads.reduce((total, count) => total + count, 0)).toBe(width);
@@ -3063,7 +3027,17 @@ describe("server surface", () => {
 
     await expect(
       fn.invoke(embedded.pull, ctx, {
-        request: { kind: "live", functionName: "admin:peek", args: {}, runtime: pushRuntime },
+        request: {
+          kind: "causal",
+          functionName: "admin:peek",
+          args: {},
+          runtime: pushRuntime,
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          epoch: 0,
+          cursor: null,
+        },
       }),
     ).rejects.toThrow(/cannot invoke remote query admin:peek/);
     expect(queries).toBe(0);
@@ -3097,11 +3071,11 @@ describe("server surface", () => {
       expect(Object.keys(fields(variant)).sort()).toEqual([...named].sort());
       for (const field of optional) expect(at(variant, field, "optional")).toBe(true);
     }
-    const live = at(pullRequest, "value", 2, "value");
-    expect(at(live, "runtime", "optional")).toBe(false);
-    expect(at(live, "functionName", "optional")).toBe(false);
-    expect(live).not.toHaveProperty("clientId");
-    expect(live).not.toHaveProperty("merge");
+    const checkpoint = at(pullRequest, "value", 2, "value");
+    expect(at(checkpoint, "runtime", "optional")).toBe(false);
+    expect(at(checkpoint, "functionName", "optional")).toBe(false);
+    expect(checkpoint).not.toHaveProperty("clientId");
+    expect(checkpoint).not.toHaveProperty("merge");
     expect(at(upload, "type")).toBe("object");
     expect(Object.keys(fields(at(upload, "value"))).sort()).toEqual(
       [...WIRE_SURFACE.upload.fields].sort(),
