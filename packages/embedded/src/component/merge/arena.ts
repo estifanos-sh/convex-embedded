@@ -1,18 +1,19 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
-import { ByteReader } from "../../merge/bytes";
-import { hex, IdentityError, unhex } from "../../merge/identity";
+import { hex } from "../../merge/identity";
 import type { ObservationTable } from "../../merge/materialize";
 import type { ContainerKind } from "../../merge/model";
-import { type AuthoredOperation, decodeAuthored, encodeAuthored } from "../../merge/operation";
-import { Refusal } from "../../merge/refusal";
+import { type AuthoredOperation, encodeAuthored } from "../../merge/operation";
 import { record } from "../../lib/record";
 import { State, scalarKey, type Observation } from "../../merge/state";
-import { Frame, ROOT } from "../../merge/frame";
+import { Frame, ROOT, operationText } from "../../merge/frame";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
 import { Blobs } from "../blob";
 import { Finding, Tree, type TreeRead, type TreeUpdate } from "./tree";
+import { Held } from "./held";
+import { Lookup } from "./lookup";
+import { Order, Unindexable } from "./order";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
@@ -50,7 +51,13 @@ export interface ArenaRoot {
   readonly count: number;
 }
 
-export type ArenaTree = "groups" | "values" | "root";
+export type ArenaTree = "groups" | "values" | "order" | "root";
+
+/** The values index after a slice, and the order pages it writes beside it. */
+export interface ArenaValues {
+  readonly update: TreeUpdate;
+  readonly order: ReadonlyMap<string, Uint8Array>;
+}
 
 export interface ArenaPage {
   readonly tree: ArenaTree;
@@ -72,17 +79,6 @@ export type ArenaFold =
 
 type Stood = Doc<"checkpoints">["arena"];
 
-/**
- * One operation a values entry holds: the height its group was placed at, its identity, its wire
- * bytes, and for a mark its author's clock, which is what its run is resolved against.
- */
-interface Held {
-  readonly height: bigint;
-  readonly id: string;
-  readonly bytes: string;
-  readonly clock?: readonly (readonly [string, string])[];
-}
-
 /** An entry past this many bytes is one the values index does not keep. */
 const ENTRY_BYTES = 256 * 1024;
 const DIGITS = /^(0|[1-9][0-9]*)$/;
@@ -99,61 +95,6 @@ const identity = (id: string) => {
     counter: BigInt(counter),
     ordinal: Number(ordinal),
   };
-};
-
-const Held = {
-  encode(held: readonly Held[]): string {
-    return JSON.stringify(
-      held
-        .toSorted((left, right) => (left.id < right.id ? -1 : 1))
-        .map(({ height, id, bytes, clock }) =>
-          clock === undefined ? [`${height}`, id, bytes] : [`${height}`, id, bytes, clock],
-        ),
-    );
-  },
-
-  decode(payload: string): Held[] {
-    const parsed: unknown = JSON.parse(payload);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      throw new Finding("arena value entry is malformed");
-    }
-    return parsed.map((entry: unknown): Held => {
-      const [height, id, bytes, clock, ...rest]: unknown[] = Array.isArray(entry) ? entry : [];
-      const leaves = Array.isArray(clock)
-        ? clock.map((leaf: unknown) => {
-            const [actor, counter, ...more]: unknown[] = Array.isArray(leaf) ? leaf : [];
-            return typeof actor === "string" && typeof counter === "string" && more.length === 0
-              ? ([actor, counter] as const)
-              : undefined;
-          })
-        : [];
-      if (
-        typeof height !== "string" ||
-        !DIGITS.test(height) ||
-        typeof id !== "string" ||
-        typeof bytes !== "string" ||
-        (clock !== undefined && !Array.isArray(clock)) ||
-        rest.length > 0
-      ) {
-        throw new Finding("arena value entry is malformed");
-      }
-      const held = leaves.flatMap((leaf) => (leaf === undefined ? [] : [leaf]));
-      if (held.length !== leaves.length) throw new Finding("arena value entry is malformed");
-      return { height: BigInt(height), id, bytes, ...(clock === undefined ? {} : { clock: held }) };
-    });
-  },
-
-  /** The operation an entry holds, decoded by the wire codec that encoded it. */
-  operation(held: Held): AuthoredOperation {
-    try {
-      const reader = new ByteReader(unhex(held.bytes));
-      const authored = decodeAuthored(reader);
-      if (reader.rest.length === 0) return authored;
-    } catch (error) {
-      if (!(error instanceof Refusal || error instanceof IdentityError)) throw error;
-    }
-    throw new Finding(`arena operation ${held.id} is malformed`);
-  },
 };
 
 /** Bytes of history one rebuild step reads: more than any one frame, so a step always advances. */
@@ -248,14 +189,16 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   /**
    * The values index after the groups `placed` (in the order the field placed them, each with its
    * height) are applied: every cell, map key and set member keeps its live contributions — none a
-   * retraction or a later contribution to the slot saw — every count its sum, and every create and
-   * ordered operation its own entry. `undefined` when a group carries what the index does not keep.
+   * retraction or a later contribution to the slot saw — every count its sum, every create and
+   * ordered operation its own entry, and every sequence and text container its {@link Order}.
+   * `undefined` when a group carries what the index does not keep: a visibility group, or an
+   * ordering operation naming what its container's order does not hold.
    */
   static async values(
     root: string,
     placed: readonly { readonly frame: Frame; readonly height: bigint }[],
-    read: TreeRead,
-  ): Promise<TreeUpdate | undefined> {
+    read: { readonly values: TreeRead; readonly order: TreeRead },
+  ): Promise<ArenaValues | undefined> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
     const step = (
       slot: readonly string[],
@@ -276,7 +219,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           throw new Error("A frame reads an operation it does not carry.");
         const bytes = hex(encodeAuthored(authored));
         if (bytes.length > ENTRY_BYTES) return undefined;
-        const held: Held = { height, id: operation.id, bytes };
+        const held = new Held(height, operation.id, bytes);
         // What this operation's author saw: its group's earlier operations and its context.
         const saw = (other: Held) => {
           const { group: owner, actor, counter, ordinal: at } = identity(other.id);
@@ -324,18 +267,40 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             break;
           case "textMarkAssign":
           case "textMarkRetract":
-            step(["operation", operation.id], own({ ...held, clock }));
+            step(["operation", operation.id], own(new Held(height, operation.id, bytes, clock)));
             break;
           default:
             step(["operation", operation.id], own(held));
         }
       }
     }
+    const lookup = new Lookup(root, read.values);
+    const order = new Order(lookup, read.order);
+    try {
+      for (const { frame, height } of placed) {
+        for (const operation of frame.group.operations) {
+          if (Order.ordering(operation)) await order.apply(operation, height);
+        }
+      }
+    } catch (error) {
+      if (error instanceof Unindexable) return undefined;
+      throw error;
+    }
+    const { pages, entries, places } = await order.flush();
+    for (const [id, place] of places) {
+      step(["operation", id], (payload) => {
+        if (payload === undefined) throw new Finding(`arena holds no ${id} to place`);
+        return Held.encode(
+          Held.decode(payload).map((held) => (held.id === id ? held.at(place) : held)),
+        );
+      });
+    }
     const changes = new Map<string, (held: string | undefined) => string | undefined>();
     for (const [slot, applied] of steps) {
       changes.set(slot, (held) => applied.reduce((current, apply) => apply(current), held));
     }
-    return await Tree.update(root, changes, read);
+    for (const [key, value] of entries) changes.set(key, () => value);
+    return { update: await Tree.update(root, changes, read.values, lookup.pages), order: pages };
   }
 
   /**
@@ -366,13 +331,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         counts.set(container, payload);
         continue;
       }
+      if (typeof tag === "string" && Order.tags.has(tag)) continue;
       for (const held of Held.decode(payload)) {
         const { group, actor, counter, ordinal } = identity(held.id);
         const entry = groups.get(group) ?? { actor, counter, height: held.height, operations: [] };
         if (entry.height !== held.height) {
           throw new Finding(`arena group ${group} holds two heights`);
         }
-        entry.operations.push([ordinal, Held.operation(held)]);
+        entry.operations.push([ordinal, held.operation]);
         if (held.clock !== undefined) {
           entry.clock = new Map(held.clock.map(([leaf, at]) => [leaf, BigInt(at)]));
         }
@@ -417,6 +383,26 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         const range = q.eq("fieldId", fieldId).eq("build", build).eq("tree", tree);
         return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
       });
+  }
+
+  /** The container the operation `id` the values index holds belongs to, if it holds one. */
+  static async container(this: void, lookup: Lookup, id: string): Promise<string | undefined> {
+    const payload = await lookup.get(JSON.stringify(["operation", id]));
+    const [held] = payload === undefined ? [] : Held.decode(payload);
+    if (held === undefined) return undefined;
+    const { operation: authored } = held;
+    if (!("address" in authored)) return undefined;
+    return authored.address === null ? ROOT : operationText(authored.address);
+  }
+
+  /** Point reads of the values tree `root` names in `build`. */
+  lookup(fieldId: Id<"fields">, build: string, root: string): Lookup {
+    return new Lookup(root, this.#reader(fieldId, build, "values", new Map()));
+  }
+
+  /** The order index of `build`, read through `values`, its values tree. */
+  order(fieldId: Id<"fields">, build: string, values: Lookup): Order {
+    return new Order(values, this.#reader(fieldId, build, "order", new Map()));
   }
 
   /** A reader of one tree's leaves that remembers the row of every leaf it read. */
@@ -468,6 +454,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const rows = {
       groups: new Map<string, Id<"arenaPages">>(),
       values: new Map<string, Id<"arenaPages">>(),
+      order: new Map<string, Id<"arenaPages">>(),
     };
     const records = frames.map(Arena.record);
     const groups = await Arena.insert(
@@ -481,7 +468,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         : await Arena.values(
             stood.values,
             frames.map((frame, index) => ({ frame, height: records[index]?.height ?? 0n })),
-            this.#reader(fieldId, build, "values", rows.values),
+            {
+              values: this.#reader(fieldId, build, "values", rows.values),
+              order: this.#reader(fieldId, build, "order", rows.order),
+            },
           );
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];
@@ -504,14 +494,17 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     };
     tree("groups", groups);
     // Where the values index stops, no root names its pages any more, and collection takes them.
-    if (values !== undefined) tree("values", values);
+    if (values !== undefined) {
+      tree("values", values.update);
+      for (const [position, bytes] of values.order) page("order", position, bytes);
+    }
     const causal = clock === undefined ? undefined : Arena.causal(clock);
     if (causal !== undefined) page("root", "causal", causal.bytes);
     return {
       root: {
         build,
         groups: groups.root,
-        ...(values === undefined ? {} : { values: values.root }),
+        ...(values === undefined ? {} : { values: values.update.root }),
         count: stood.count + frames.length,
       },
       causal: causal?.digest,
@@ -710,8 +703,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   /**
    * One bounded step of collecting a field's dead arena pages: those of every build but the one
    * its current checkpoint names, the one a rebuild in flight writes, and the one a first fold
-   * starts, and the values pages of a live build whose values index stopped. At most `limit` rows
-   * a call; `isDone` once none remain.
+   * starts, and the values and order pages of a live build whose values index stopped. At most
+   * `limit` rows a call; `isDone` once none remain.
    */
   async collect(
     this: Arena<MutationCtx>,
@@ -739,12 +732,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     ];
     let deleted = 0;
     for (const build of stopped) {
-      const dead = await this.#range(field._id, build, "values").take(limit - deleted + 1);
-      for (const held of dead.slice(0, limit - deleted)) {
-        await this.ctx.db.delete("arenaPages", held._id);
+      for (const tree of ["values", "order"] as const) {
+        const dead = await this.#range(field._id, build, tree).take(limit - deleted + 1);
+        for (const held of dead.slice(0, limit - deleted)) {
+          await this.ctx.db.delete("arenaPages", held._id);
+        }
+        if (dead.length > limit - deleted) return { deleted: limit, isDone: false };
+        deleted += dead.length;
       }
-      if (dead.length > limit - deleted) return { deleted: limit, isDone: false };
-      deleted += dead.length;
     }
     let after: string | undefined;
     for (;;) {

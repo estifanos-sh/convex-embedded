@@ -1,0 +1,983 @@
+import { sha256Digest } from "../../lib/sha";
+import { hex } from "../../merge/identity";
+import type { Operation, Priority } from "../../merge/model";
+import { comparePriority } from "../../merge/priority";
+import type { SlotBoundary } from "../../merge/state";
+import { Held } from "./held";
+import type { Lookup } from "./lookup";
+import { Finding, Tree, type TreeRead } from "./tree";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/**
+ * Bits of a key's hash per level: a key's level is its hash's leading zero bits over this, so one
+ * key in `2 ** FANOUT` starts a page at each level and a page holds that many entries on average.
+ */
+const FANOUT = 5;
+/** The key of the first page at every level, which no item starts. */
+const START = "^";
+/** Bytes of an item's hash that key the pages it starts; two that collide are a finding. */
+const NAME = 6;
+
+/** A priority as the order keeps it: the height its group was placed at, and its operation. */
+type Stamp = readonly [string, string];
+
+interface Run {
+  readonly op: string;
+  readonly start: number;
+  end: number;
+  /** Retracted offsets, as sorted disjoint `[from, to)` spans. */
+  hidden: [number, number][];
+}
+
+/** One item of a container's walk: a sequence placement, or a run of one text insertion. */
+interface Item {
+  readonly id: string;
+  readonly height: string;
+  items: number;
+  shown: number;
+  /** A placement's element, when it is not the placement itself (a move's). */
+  readonly element?: string;
+  readonly run?: Run;
+}
+
+/** One child of an interior page: its key, digest, and subtree totals. */
+interface Child {
+  readonly key: string;
+  /** Empty for a page this update made, until it is written. */
+  digest: string;
+  total: number;
+  shown: number;
+  lowest: Stamp | null;
+}
+
+interface Page {
+  readonly container: string;
+  readonly level: number;
+  readonly key: string;
+  up: string | null;
+  items: Item[];
+  children: Child[];
+  /** The digest of the bytes it was read as; absent for a page this update made. */
+  readonly stored?: string;
+}
+
+/** Placements of one element: the winning one, whether an insert introduces it, and retraction. */
+interface Element {
+  best: string | null;
+  height: string | null;
+  inserted: boolean;
+  retracted: boolean;
+}
+
+/**
+ * Where a placement's operation keeps it: the leaf it sits in, and for an insert whose element a
+ * move or a retraction has touched, that element's placements.
+ */
+interface Spot {
+  readonly leaf: string;
+  readonly element?: Element;
+}
+
+/** An ordering operation names something the index does not hold: it cannot keep this history. */
+export class Unindexable extends Error {}
+
+/**
+ * What a fold leaves of the order: the pages it writes, the values entries of its own it changes,
+ * and the place each operation it moved or placed now holds.
+ */
+export interface OrderUpdate {
+  readonly pages: ReadonlyMap<string, Uint8Array>;
+  readonly entries: ReadonlyMap<string, string | undefined>;
+  readonly places: ReadonlyMap<string, string>;
+}
+
+const priorityOf = ([height, op]: Stamp): Priority => {
+  const [actor = "", counter = "0", ordinal = "0"] = op.split(":");
+  return [BigInt(height), actor, BigInt(counter), BigInt(ordinal)];
+};
+const below = (left: Stamp, right: Stamp) =>
+  comparePriority(priorityOf(left), priorityOf(right)) < 0;
+const lowest = (left: Stamp | null, right: Stamp | null): Stamp | null =>
+  left === null ? right : right === null ? left : below(right, left) ? right : left;
+const stampOf = (item: Item): Stamp => [item.height, item.run?.op ?? item.id];
+
+/** The scalar `op/offset` as its insertion and offset. */
+const scalarOf = (scalar: string): { op: string; offset: number } => {
+  const slash = scalar.lastIndexOf("/");
+  const offset = Number(scalar.slice(slash + 1));
+  if (slash < 0 || !Number.isSafeInteger(offset)) throw new Unindexable(`scalar ${scalar}`);
+  return { op: scalar.slice(0, slash), offset };
+};
+
+/** Rendered offsets among the first `count` of a run's offsets from its start. */
+const shownBefore = (run: Run, count: number) => {
+  const end = run.start + count;
+  let hidden = 0;
+  for (const [from, to] of run.hidden) {
+    if (from >= end) break;
+    hidden += Math.min(to, end) - from;
+  }
+  return count - hidden;
+};
+
+const runItem = (
+  op: string,
+  height: string,
+  start: number,
+  end: number,
+  hidden: [number, number][],
+): Item => {
+  const items = end - start;
+  return {
+    id: `${op}/${start}`,
+    height,
+    items,
+    shown: items - hidden.reduce((total, [from, to]) => total + to - from, 0),
+    run: { op, start, end, hidden },
+  };
+};
+
+/**
+ * The walk order of every sequence and text container, as the arena keeps it: each container's
+ * placements and text runs, in the order `State` walks them, paged by rank. A placement lands
+ * where `State`'s walk puts it: after its anchor, before the first item whose priority is lower
+ * (every item between descends from a sibling that outranks it). A text run splits only where a
+ * later insertion anchors inside it.
+ *
+ * Pages form a B-tree over rank whose shape is a function of the item set alone: an item whose
+ * identity hashes to level `k` starts a page at every level below `k`, so a page holds about
+ * `2 ** FANOUT` entries, siblings in order share it, and a walk reads one page per level. Each
+ * page is keyed by a hash of the item that starts it and names its parent; an interior page keeps
+ * each child's digest, items, rendered items and lowest priority. The values index holds the
+ * rest, so its root names the order too: the entry of each operation that places an item keeps
+ * the leaf it sits in (a text insertion, each of its runs'), an insert's entry its element's
+ * winning placement once a move or retraction touches it (an `e` entry, for an element no insert
+ * in the container introduces), and each container's top level and digest is an `o` entry. A
+ * fold touches those in the leaves it touches anyway. A rank costs one leaf and its ancestors; an
+ * insertion, a split and a rendered count cost the pages on one path.
+ */
+export class Order {
+  /** The values-index tags whose entries are the order's, never an operation's. */
+  static readonly tags: ReadonlySet<string> = new Set(["e", "o"]);
+
+  /** Whether `operation` changes a container's order. */
+  static ordering(this: void, operation: Operation): boolean {
+    switch (operation.type) {
+      case "sequenceInsert":
+      case "sequenceMove":
+      case "sequenceRetract":
+      case "textInsert":
+      case "textRetract":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  readonly #pages = new Map<string, Page>();
+  readonly #dirty = new Set<Page>();
+  readonly #entries = new Map<string, string | undefined>();
+  readonly #places = new Map<string, string>();
+  /**
+   * The leaf each item this order placed or moved sits in, by item. A place is written back only
+   * when the order is flushed, so a judgment that walks a tail never reads the places a split
+   * moves.
+   */
+  readonly #moved = new Map<string, string>();
+  /** Operations whose items this order placed: their values entries hold no place yet. */
+  readonly #fresh = new Set<string>();
+  /** Each container's top level, and the digest its top page was read at. */
+  readonly #tops = new Map<string, { level: number; stored?: string } | null>();
+  readonly #names = new Map<string, { level: number; name: string }>();
+
+  constructor(
+    private readonly values: Lookup,
+    private readonly read: TreeRead,
+  ) {}
+
+  static #position(container: string, level: number, key: string) {
+    return `${container}/${level}/${key}`;
+  }
+
+  static #key(...parts: string[]) {
+    return JSON.stringify(parts);
+  }
+
+  /** An item's level, and the key of every page it starts: a prefix of its hash. */
+  #name(id: string): { level: number; name: string } {
+    const held = this.#names.get(id);
+    if (held !== undefined) return held;
+    const digest = sha256Digest(encoder.encode(`order\0${id}`));
+    let zeros = 0;
+    for (const byte of digest) {
+      zeros += byte === 0 ? 8 : Math.clz32(byte) - 24;
+      if (byte !== 0) break;
+    }
+    const named = { level: Math.floor(zeros / FANOUT), name: hex(digest.subarray(0, NAME)) };
+    this.#names.set(id, named);
+    return named;
+  }
+
+  static #encode(page: Page): Uint8Array {
+    const entries =
+      page.level === 0
+        ? page.items.map((item) =>
+            item.run === undefined
+              ? item.element === undefined
+                ? [item.id, item.height, item.shown]
+                : [item.id, item.height, item.shown, item.element]
+              : [item.id, item.height, item.run.end, item.run.hidden],
+          )
+        : page.children.map(({ key, digest, total, shown, lowest: least }) =>
+            least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
+          );
+    return encoder.encode(JSON.stringify([page.up, entries]));
+  }
+
+  static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
+    const malformed = () => new Finding(`order page ${Order.#position(container, level, key)}`);
+    const parsed: unknown = JSON.parse(decoder.decode(bytes));
+    if (!Array.isArray(parsed) || parsed.length !== 2) throw malformed();
+    const [up, entries]: unknown[] = parsed;
+    if ((up !== null && typeof up !== "string") || !Array.isArray(entries)) throw malformed();
+    const count = (value: unknown) => {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw malformed();
+      return value;
+    };
+    const text = (value: unknown) => {
+      if (typeof value !== "string") throw malformed();
+      return value;
+    };
+    const page: Page = {
+      container,
+      level,
+      key,
+      up,
+      items: [],
+      children: [],
+      stored: Tree.digest(new Uint8Array(bytes)),
+    };
+    for (const entry of entries) {
+      if (!Array.isArray(entry)) throw malformed();
+      const fields: unknown[] = entry;
+      if (level > 0) {
+        const [child, digest, total, shown, height, op, ...rest] = fields;
+        if (rest.length > 0 || (height === undefined) !== (op === undefined)) throw malformed();
+        page.children.push({
+          key: text(child),
+          digest: text(digest),
+          total: count(total),
+          shown: count(shown),
+          lowest: height === undefined ? null : [text(height), text(op)],
+        });
+        continue;
+      }
+      const [id, height, third, fourth, ...rest] = fields;
+      if (rest.length > 0) throw malformed();
+      const name = text(id);
+      if (!name.includes("/")) {
+        const shown = count(third);
+        if (shown > 1) throw malformed();
+        page.items.push({
+          id: name,
+          height: text(height),
+          items: 1,
+          shown,
+          ...(fourth === undefined ? {} : { element: text(fourth) }),
+        });
+        continue;
+      }
+      const { op, offset: start } = scalarOf(name);
+      if (!Array.isArray(fourth)) throw malformed();
+      const hidden = fourth.map((span: unknown): [number, number] => {
+        if (!Array.isArray(span) || span.length !== 2) throw malformed();
+        const [from, to]: unknown[] = span;
+        return [count(from), count(to)];
+      });
+      page.items.push(runItem(op, text(height), start, count(third), hidden));
+    }
+    return page;
+  }
+
+  async #place(key: string): Promise<string | undefined> {
+    if (this.#entries.has(key)) return this.#entries.get(key);
+    return await this.values.get(key);
+  }
+
+  async #top(container: string): Promise<{ level: number; stored?: string } | null> {
+    const held = this.#tops.get(container);
+    if (held !== undefined) return held;
+    const payload = await this.#place(Order.#key("o", container));
+    let top: { level: number; stored?: string } | null = null;
+    if (payload !== undefined) {
+      const parsed: unknown = JSON.parse(payload);
+      const [level, digest]: unknown[] = Array.isArray(parsed) ? parsed : [];
+      if (typeof level !== "number" || typeof digest !== "string") {
+        throw new Finding(`order top of ${container} is malformed`);
+      }
+      top = { level, stored: digest };
+    }
+    this.#tops.set(container, top);
+    return top;
+  }
+
+  async #topPage(container: string): Promise<Page | undefined> {
+    const top = await this.#top(container);
+    return top === null ? undefined : await this.#page(container, top.level, START);
+  }
+
+  #made(container: string, level: number, key: string, up: string | null): Page {
+    const page: Page = { container, level, key, up, items: [], children: [] };
+    this.#pages.set(Order.#position(container, level, key), page);
+    this.#dirty.add(page);
+    return page;
+  }
+
+  async #page(container: string, level: number, key: string): Promise<Page> {
+    const page = await this.#held(container, level, key);
+    if (page === undefined) {
+      throw new Finding(`order page ${Order.#position(container, level, key)} is missing`);
+    }
+    return page;
+  }
+
+  /** The page at `level` keyed `key` if one is stored, checked against its parent's digest. */
+  async #held(container: string, level: number, key: string): Promise<Page | undefined> {
+    const position = Order.#position(container, level, key);
+    const held = this.#pages.get(position);
+    if (held !== undefined) return held;
+    const bytes = (await this.read([[position, position]])).get(position);
+    if (bytes === undefined) return undefined;
+    const page = Order.#decode(container, level, key, bytes);
+    this.#pages.set(position, page);
+    const check = (named: string | undefined, digest: string | undefined) => {
+      if (named !== undefined && named !== "" && digest !== undefined && named !== digest) {
+        throw new Finding(`order page ${position} is corrupt`);
+      }
+    };
+    if (page.up === null) {
+      const top = await this.#top(container);
+      if (top?.level !== level || key !== START)
+        throw new Finding(`order page ${position} is loose`);
+      check(top.stored, page.stored);
+    } else {
+      const parent = this.#pages.get(Order.#position(container, level + 1, page.up));
+      check(parent?.children.find((child) => child.key === key)?.digest, page.stored);
+    }
+    for (const child of page.children) {
+      check(
+        child.digest,
+        this.#pages.get(Order.#position(container, level - 1, child.key))?.stored,
+      );
+    }
+    return page;
+  }
+
+  async #child(page: Page, child: Child): Promise<Page> {
+    const below = await this.#page(page.container, page.level - 1, child.key);
+    if (below.up !== page.key) throw new Finding(`order page ${child.key} names another parent`);
+    return below;
+  }
+
+  async #parent(page: Page): Promise<{ parent: Page; at: number } | undefined> {
+    if (page.up === null) return undefined;
+    const parent = await this.#page(page.container, page.level + 1, page.up);
+    const at = parent.children.findIndex(({ key }) => key === page.key);
+    if (at < 0) throw new Finding(`order page ${page.key} is not its parent's`);
+    return { parent, at };
+  }
+
+  static #sum(page: Page): { total: number; shown: number; lowest: Stamp | null } {
+    let total = 0;
+    let shown = 0;
+    let least: Stamp | null = null;
+    if (page.level === 0) {
+      for (const item of page.items) {
+        total += item.items;
+        shown += item.shown;
+        least = lowest(least, stampOf(item));
+      }
+    } else {
+      for (const child of page.children) {
+        total += child.total;
+        shown += child.shown;
+        least = lowest(least, child.lowest);
+      }
+    }
+    return { total, shown, lowest: least };
+  }
+
+  /** Mark `page` changed and carry its totals to every ancestor. */
+  async #refresh(page: Page): Promise<void> {
+    this.#dirty.add(page);
+    for (let at = page; ;) {
+      const found = await this.#parent(at);
+      if (found === undefined) return;
+      const child = found.parent.children[found.at];
+      if (child === undefined) return;
+      Object.assign(child, Order.#sum(at));
+      this.#dirty.add(found.parent);
+      at = found.parent;
+    }
+  }
+
+  /** Items and rendered items before the item at `index` of `leaf` in the walk. */
+  async #before(leaf: Page, index: number): Promise<{ items: number; shown: number }> {
+    let items = 0;
+    let shown = 0;
+    for (const item of leaf.items.slice(0, index)) {
+      items += item.items;
+      shown += item.shown;
+    }
+    for (let at = leaf; ;) {
+      const found = await this.#parent(at);
+      if (found === undefined) return { items, shown };
+      for (const child of found.parent.children.slice(0, found.at)) {
+        items += child.total;
+        shown += child.shown;
+      }
+      at = found.parent;
+    }
+  }
+
+  /**
+   * The item `id` in the leaf keyed `leaf` of `container`, and its index there: `undefined` when
+   * that leaf does not hold it, as for an item of another container, which keys its own leaves.
+   */
+  async #found(
+    container: string,
+    leaf: string,
+    id: string,
+  ): Promise<{ page: Page; at: number } | undefined> {
+    const page = await this.#held(container, 0, leaf);
+    const at = page?.items.findIndex((item) => item.id === id) ?? -1;
+    return page === undefined || at < 0 ? undefined : { page, at };
+  }
+
+  /** The place the operation `id` holds: this fold's, else what its values entry keeps. */
+  async #placeOf(id: string): Promise<string | undefined> {
+    const held = this.#places.get(id);
+    if (held !== undefined || this.#fresh.has(id)) return held;
+    const payload = await this.values.get(JSON.stringify(["operation", id]));
+    return payload === undefined ? undefined : Held.place(payload, id);
+  }
+
+  /** The spot a placement's operation keeps; `undefined` for any other operation. */
+  async #spot(id: string): Promise<Spot | undefined> {
+    const place = await this.#placeOf(id);
+    const moved = this.#moved.get(id);
+    if (place === undefined) return moved === undefined ? undefined : { leaf: moved };
+    if (!place.startsWith("[")) return { leaf: moved ?? place };
+    const parsed: unknown = JSON.parse(place);
+    const [leaf, best, height, retracted, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
+    if (
+      typeof leaf !== "string" ||
+      typeof best !== "string" ||
+      typeof height !== "string" ||
+      rest.length > 0
+    ) {
+      return undefined;
+    }
+    return {
+      leaf: moved ?? leaf,
+      element: { best, height, inserted: true, retracted: retracted === 1 },
+    };
+  }
+
+  #setSpot(id: string, { leaf, element }: Spot) {
+    this.#places.set(
+      id,
+      element === undefined
+        ? leaf
+        : JSON.stringify([leaf, element.best, element.height, element.retracted ? 1 : 0]),
+    );
+  }
+
+  /** The placement `id` of `container`, if the order holds it. */
+  async #placement(container: string, id: string) {
+    const spot = await this.#spot(id);
+    const found = spot === undefined ? undefined : await this.#found(container, spot.leaf, id);
+    return found?.page.items[found.at]?.run === undefined ? found : undefined;
+  }
+
+  /** The insert of element `id` in `container`, if one introduces it there. */
+  async #inserted(container: string, id: string) {
+    const found = await this.#placement(container, id);
+    const item = found?.page.items[found.at];
+    return item === undefined || item.element !== undefined ? undefined : item;
+  }
+
+  async #runs(op: string): Promise<{ length: number; starts: [number, string][] } | undefined> {
+    const payload = await this.#placeOf(op);
+    if (payload === undefined) return undefined;
+    const parsed: unknown = JSON.parse(payload);
+    const [length, ...rest]: unknown[] = Array.isArray(parsed) ? parsed : [];
+    const starts: [number, string][] = [];
+    for (let at = 0; at + 1 < rest.length; at += 2) {
+      const [start, leaf] = [rest[at], rest[at + 1]];
+      if (typeof start !== "number" || typeof leaf !== "string") {
+        throw new Finding(`order runs of ${op} are malformed`);
+      }
+      starts.push([start, this.#moved.get(`${op}/${start}`) ?? leaf]);
+    }
+    if (typeof length !== "number") throw new Finding(`order runs of ${op} are malformed`);
+    return { length, starts };
+  }
+
+  #setRuns(op: string, length: number, starts: readonly [number, string][]) {
+    this.#places.set(
+      op,
+      JSON.stringify([length, ...starts.toSorted(([left], [right]) => left - right).flat()]),
+    );
+  }
+
+  /** Record that `item` sits in the leaf keyed `leaf`. */
+  #home(item: Item, leaf: string): void {
+    this.#moved.set(item.id, leaf);
+  }
+
+  /**
+   * The leaf where an item lands once `rank` items precede it — the one holding the item it
+   * follows, since a page starts at the item that keys it; the first leaf at rank 0 — and the
+   * index it takes there.
+   */
+  async #leafAt(container: string, rank: number): Promise<{ page: Page; at: number }> {
+    let page = await this.#topPage(container);
+    if (page === undefined) throw new Unindexable(`order of ${container} is empty`);
+    // The last unit of the item the new one follows.
+    let remaining = rank - 1;
+    while (page.level > 0) {
+      const child =
+        remaining < 0
+          ? page.children[0]
+          : page.children.find((each) => {
+              if (remaining < each.total) return true;
+              remaining -= each.total;
+              return false;
+            });
+      if (child === undefined) throw new Unindexable(`order rank ${rank} is past ${container}`);
+      page = await this.#child(page, child);
+    }
+    if (remaining < 0) return { page, at: 0 };
+    for (const [at, item] of page.items.entries()) {
+      if (remaining >= item.items) {
+        remaining -= item.items;
+        continue;
+      }
+      if (remaining !== item.items - 1) {
+        throw new Unindexable(`order rank ${rank} falls inside an item`);
+      }
+      return { page, at: at + 1 };
+    }
+    throw new Unindexable(`order rank ${rank} is past ${container}`);
+  }
+
+  /** Insert `item` so that `rank` items precede it, splitting a page at each level it starts one. */
+  async #insert(container: string, rank: number, item: Item): Promise<void> {
+    if ((await this.#top(container)) === null) {
+      this.#made(container, 0, START, null);
+      this.#tops.set(container, { level: 0 });
+    }
+    let { page, at } = await this.#leafAt(container, rank);
+    page.items.splice(at, 0, item);
+    const { level, name } = this.#name(item.id);
+    const leaf = level > 0 ? name : page.key;
+    const touched: Page[] = [page];
+    for (let depth = 0; depth < level; depth += 1) {
+      // Two items of one container whose names collide would key one page: never trusted.
+      if ((await this.#held(container, depth, name)) !== undefined) {
+        throw new Finding(`order page ${Order.#position(container, depth, name)} is ended twice`);
+      }
+      const right = this.#made(container, depth, name, page.up);
+      if (depth === 0) {
+        right.items = page.items.splice(at);
+        for (const moved of right.items) {
+          if (moved !== item) this.#home(moved, name);
+        }
+      } else {
+        right.children = page.children.splice(at);
+        for (const child of right.children) {
+          const moved = await this.#page(container, depth - 1, child.key);
+          moved.up = name;
+          this.#dirty.add(moved);
+        }
+      }
+      let parent: Page;
+      if (page.up === null) {
+        parent = this.#made(container, depth + 1, START, null);
+        parent.children.push({ key: page.key, digest: "", ...Order.#sum(page) });
+        page.up = START;
+        right.up = START;
+        this.#tops.set(container, { level: depth + 1 });
+      } else parent = await this.#page(container, depth + 1, page.up);
+      const index = parent.children.findIndex(({ key }) => key === page.key) + 1;
+      parent.children.splice(index, 0, { key: name, digest: "", ...Order.#sum(right) });
+      touched.push(right);
+      page = parent;
+      at = index;
+    }
+    this.#home(item, leaf);
+    for (const each of touched) await this.#refresh(each);
+  }
+
+  /** The rank of the first item at or after `from` whose priority is below `stamp`. */
+  async #firstBelow(container: string, from: number, stamp: Stamp): Promise<number> {
+    const top = await this.#topPage(container);
+    if (top === undefined) return 0;
+    const search = async (page: Page, start: number): Promise<number | undefined> => {
+      let at = start;
+      if (page.level === 0) {
+        for (const item of page.items) {
+          if (at >= from && below(stampOf(item), stamp)) return at;
+          at += item.items;
+        }
+        return undefined;
+      }
+      for (const child of page.children) {
+        if (child.lowest !== null && below(child.lowest, stamp) && from < at + child.total) {
+          const found = await search(await this.#child(page, child), at);
+          if (found !== undefined) return found;
+        }
+        at += child.total;
+      }
+      return undefined;
+    };
+    return (await search(top, 0)) ?? Order.#sum(top).total;
+  }
+
+  /** The `index`th rendered item's identity: a placement, or a scalar `op/offset`. */
+  async #nth(container: string, index: number): Promise<string> {
+    let page = await this.#topPage(container);
+    let remaining = index;
+    while (page !== undefined && page.level > 0) {
+      const child = page.children.find((each) => {
+        if (remaining < each.shown) return true;
+        remaining -= each.shown;
+        return false;
+      });
+      page = child === undefined ? undefined : await this.#child(page, child);
+    }
+    for (const item of page?.items ?? []) {
+      if (remaining >= item.shown) {
+        remaining -= item.shown;
+        continue;
+      }
+      if (item.run === undefined) return item.id;
+      let offset = item.run.start;
+      for (const [from, to] of item.run.hidden) {
+        if (offset + remaining < from) break;
+        remaining -= from - offset;
+        offset = to;
+      }
+      return `${item.run.op}/${offset + remaining}`;
+    }
+    throw new Unindexable(`order has no rendered item ${index}`);
+  }
+
+  /**
+   * An element's placements: kept by its insert's spot, where an element no move or retraction
+   * touched is implicit (its insert wins and renders), or, for an element no insert in this
+   * container introduces, by an `e` entry.
+   */
+  async #element(container: string, id: string): Promise<Element> {
+    const insert = await this.#inserted(container, id);
+    if (insert !== undefined) {
+      const spot = await this.#spot(id);
+      return spot?.element ?? { best: id, height: insert.height, inserted: true, retracted: false };
+    }
+    const payload = await this.#place(Order.#key("e", container, id));
+    if (payload === undefined)
+      return { best: null, height: null, inserted: false, retracted: false };
+    const parsed: unknown = JSON.parse(payload);
+    const [best, height, inserted, retracted]: unknown[] = Array.isArray(parsed) ? parsed : [];
+    if (
+      (best !== null && typeof best !== "string") ||
+      (height !== null && typeof height !== "string")
+    ) {
+      throw new Finding(`order element ${id} is malformed`);
+    }
+    return { best, height, inserted: inserted === 1, retracted: retracted === 1 };
+  }
+
+  async #setElement(container: string, id: string, element: Element) {
+    const spot =
+      (await this.#inserted(container, id)) === undefined ? undefined : await this.#spot(id);
+    if (spot !== undefined) {
+      const implicit = element.best === id && !element.retracted;
+      this.#setSpot(id, { leaf: spot.leaf, ...(implicit ? {} : { element }) });
+      return;
+    }
+    this.#entries.set(
+      Order.#key("e", container, id),
+      JSON.stringify([
+        element.best,
+        element.height,
+        element.inserted ? 1 : 0,
+        element.retracted ? 1 : 0,
+      ]),
+    );
+  }
+
+  /** Render a placement exactly while it wins its element, the element is inserted and live. */
+  async #show(container: string, placement: string | null, element: Element) {
+    if (placement === null) return;
+    const placed = await this.#placement(container, placement);
+    const item = placed?.page.items[placed.at];
+    if (placed === undefined || item === undefined) return;
+    const shown = item.id === element.best && element.inserted && !element.retracted ? 1 : 0;
+    if (item.shown === shown) return;
+    item.shown = shown;
+    await this.#refresh(placed.page);
+  }
+
+  /** The run holding scalar `op/offset`, splitting it so the scalar ends its run when `split`. */
+  async #scalar(
+    container: string,
+    scalar: string,
+    split: boolean,
+  ): Promise<{ page: Page; at: number; offset: number } | undefined> {
+    const { op, offset } = scalarOf(scalar);
+    const runs = await this.#runs(op);
+    if (runs === undefined || offset >= runs.length) return undefined;
+    let home: [number, string] | undefined;
+    for (const each of runs.starts) if (each[0] <= offset) home = each;
+    if (home === undefined) throw new Finding(`order runs of ${op} start past 0`);
+    const found = await this.#found(container, home[1], `${op}/${home[0]}`);
+    const item = found?.page.items[found.at];
+    const run = item?.run;
+    if (found === undefined || item === undefined || run === undefined) return undefined;
+    if (!split || offset + 1 >= run.end) return { ...found, offset };
+    const cut = offset + 1;
+    const { items: rank } = await this.#before(found.page, found.at);
+    const tail = runItem(
+      op,
+      item.height,
+      cut,
+      run.end,
+      run.hidden.flatMap(([from, to]): [number, number][] =>
+        Math.max(from, cut) < to ? [[Math.max(from, cut), to]] : [],
+      ),
+    );
+    run.end = cut;
+    run.hidden = run.hidden.flatMap(([from, to]): [number, number][] =>
+      from < Math.min(to, cut) ? [[from, Math.min(to, cut)]] : [],
+    );
+    item.items = cut - run.start;
+    item.shown = shownBefore(run, item.items);
+    await this.#refresh(found.page);
+    this.#setRuns(op, runs.length, [...runs.starts, [cut, ""]]);
+    await this.#insert(container, rank + item.items, tail);
+    const again = await this.#runs(op);
+    const leaf = again?.starts.find(([start]) => start === home[0])?.[1] ?? home[1];
+    const moved = await this.#found(container, leaf, item.id);
+    if (moved === undefined) throw new Finding(`order run ${item.id} left its leaf`);
+    return { ...moved, offset };
+  }
+
+  /** Apply one ordering operation of a group placed at `height` to its container's order. */
+  async apply(operation: Operation, height: bigint): Promise<void> {
+    const stamp: Stamp = [`${height}`, operation.id];
+    switch (operation.type) {
+      case "sequenceInsert":
+      case "sequenceMove": {
+        const container = operation.containerId;
+        let after = 0;
+        if (operation.afterPositionId !== null) {
+          const anchor = await this.#placement(container, operation.afterPositionId);
+          if (anchor === undefined) throw new Unindexable(`anchor ${operation.afterPositionId}`);
+          after = (await this.#before(anchor.page, anchor.at)).items + 1;
+        }
+        const at = await this.#firstBelow(container, after, stamp);
+        this.#fresh.add(operation.id);
+        // An insert introduces its element: no earlier placement can name it, so it wins and
+        // renders, and its element stays implicit.
+        if (operation.type === "sequenceInsert" && operation.elementId === operation.id) {
+          await this.#insert(container, at, {
+            id: operation.id,
+            height: stamp[0],
+            items: 1,
+            shown: 1,
+          });
+          return;
+        }
+        await this.#insert(container, at, {
+          id: operation.id,
+          height: stamp[0],
+          items: 1,
+          shown: 0,
+          element: operation.elementId,
+        });
+        const element: Element =
+          operation.type === "sequenceInsert"
+            ? { best: null, height: null, inserted: true, retracted: false }
+            : await this.#element(container, operation.elementId);
+        const previous = element.best;
+        if (element.height === null || below([element.height, element.best ?? ""], stamp)) {
+          element.best = operation.id;
+          element.height = stamp[0];
+        }
+        await this.#setElement(container, operation.elementId, element);
+        await this.#show(container, previous, element);
+        await this.#show(container, element.best, element);
+        return;
+      }
+      case "sequenceRetract": {
+        const container = operation.containerId;
+        const element = await this.#element(container, operation.elementId);
+        element.retracted = true;
+        await this.#setElement(container, operation.elementId, element);
+        await this.#show(container, element.best, element);
+        return;
+      }
+      case "textInsert": {
+        const container = operation.containerId;
+        const length = Array.from(operation.text).length;
+        if (length === 0) return;
+        let after = 0;
+        if (operation.afterScalarId !== null) {
+          const anchor = await this.#scalar(container, operation.afterScalarId, true);
+          if (anchor === undefined) throw new Unindexable(`anchor ${operation.afterScalarId}`);
+          const item = anchor.page.items[anchor.at];
+          after = (await this.#before(anchor.page, anchor.at)).items + (item?.items ?? 0);
+        }
+        const at = await this.#firstBelow(container, after, stamp);
+        this.#setRuns(operation.id, length, [[0, ""]]);
+        this.#fresh.add(operation.id);
+        await this.#insert(container, at, runItem(operation.id, stamp[0], 0, length, []));
+        return;
+      }
+      case "textRetract": {
+        const container = operation.containerId;
+        for (const scalar of operation.scalarIds) {
+          const found = await this.#scalar(container, scalar, false);
+          const item = found?.page.items[found.at];
+          const run = item?.run;
+          if (found === undefined || item === undefined || run === undefined) continue;
+          const { offset } = found;
+          if (run.hidden.some(([from, to]) => offset >= from && offset < to)) continue;
+          const merged: [number, number][] = [];
+          for (const span of [...run.hidden, [offset, offset + 1] as [number, number]].toSorted(
+            (left, right) => left[0] - right[0],
+          )) {
+            const last = merged.at(-1);
+            if (last !== undefined && last[1] === span[0]) last[1] = span[1];
+            else merged.push([span[0], span[1]]);
+          }
+          run.hidden = merged;
+          item.shown -= 1;
+          await this.#refresh(found.page);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /**
+   * The holders `State.holders` answers for an element, sequence-range or text-range slot of an
+   * active container of the right kind, read from its order: `undefined` when a boundary's anchor
+   * is not one of the container's items or the range is inverted. A range's rendered items are
+   * listed only when there are `members` of them; otherwise only their count answers, since no
+   * requirement naming `members` can hold.
+   */
+  async holders(
+    container: string,
+    slot:
+      | { readonly kind: "element"; readonly element: string }
+      | {
+          readonly kind: "sequenceRange" | "textRange";
+          readonly from: SlotBoundary;
+          readonly to: SlotBoundary;
+        },
+    members: number,
+  ): Promise<readonly string[] | "other" | undefined> {
+    if (slot.kind === "element") {
+      const element = await this.#element(container, slot.element);
+      return element.best !== null && element.inserted && !element.retracted ? [element.best] : [];
+    }
+    const text = slot.kind === "textRange";
+    /** A cut's item rank and the rendered items before it. */
+    const cut = async ({
+      affinity,
+      anchor,
+    }: SlotBoundary): Promise<{ items: number; shown: number } | undefined> => {
+      if (anchor === "start") return { items: 0, shown: 0 };
+      if (anchor === "end") {
+        const top = await this.#topPage(container);
+        if (top === undefined) return { items: 0, shown: 0 };
+        const { total, shown } = Order.#sum(top);
+        return { items: total, shown };
+      }
+      const found = text
+        ? await this.#scalar(container, anchor, false)
+        : { offset: 0, ...(await this.#placement(container, anchor)) };
+      const item = found?.page?.items[found.at ?? -1];
+      if (found?.page === undefined || found.at === undefined || item === undefined) {
+        return undefined;
+      }
+      const offset = found.offset - (item.run?.start ?? 0);
+      const before = await this.#before(found.page, found.at);
+      const inside = affinity === "left" ? offset + 1 : offset;
+      const shown =
+        item.run === undefined ? (inside > 0 ? item.shown : 0) : shownBefore(item.run, inside);
+      return { items: before.items + inside, shown: before.shown + shown };
+    };
+    const start = await cut(slot.from);
+    const end = await cut(slot.to);
+    if (start === undefined || end === undefined || start.items > end.items) return undefined;
+    if (end.shown - start.shown !== members) return "other";
+    const out: string[] = [];
+    for (let index = 0; index < members; index += 1)
+      out.push(await this.#nth(container, start.shown + index));
+    return out;
+  }
+
+  /**
+   * Every page this order changed, with each digest carried to its parent and each container's
+   * top, and every values entry it changed.
+   */
+  async flush(): Promise<OrderUpdate> {
+    for (const id of this.#moved.keys()) {
+      const slash = id.indexOf("/");
+      if (slash < 0) {
+        const spot = await this.#spot(id);
+        if (spot !== undefined) this.#setSpot(id, spot);
+        continue;
+      }
+      const op = id.slice(0, slash);
+      const runs = await this.#runs(op);
+      if (runs !== undefined) this.#setRuns(op, runs.length, runs.starts);
+    }
+    const pages = new Map<string, Uint8Array>();
+    const tops = new Map<string, string>();
+    for (const page of [...this.#dirty]) {
+      for (
+        let at = await this.#parent(page);
+        at !== undefined;
+        at = await this.#parent(at.parent)
+      ) {
+        this.#dirty.add(at.parent);
+      }
+    }
+    for (const page of [...this.#dirty].toSorted((left, right) => left.level - right.level)) {
+      const bytes = Order.#encode(page);
+      const digest = Tree.digest(bytes);
+      if (digest !== page.stored) {
+        pages.set(Order.#position(page.container, page.level, page.key), bytes);
+      }
+      if (page.up === null) {
+        tops.set(page.container, JSON.stringify([page.level, digest]));
+        continue;
+      }
+      const found = await this.#parent(page);
+      const child = found?.parent.children[found.at];
+      if (found === undefined || child === undefined) continue;
+      child.digest = digest;
+    }
+    for (const [container, top] of tops) this.#entries.set(Order.#key("o", container), top);
+    return { pages, entries: this.#entries, places: this.#places };
+  }
+}

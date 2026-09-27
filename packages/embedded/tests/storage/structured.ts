@@ -740,10 +740,13 @@ describe("structured-editor workload", () => {
       expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
       expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
     }
-    // A merge carries a requirement, judged on the folded field (the requirement finding).
+    // A merge's text-range requirement is judged by folding a document whose checkpoint is small,
+    // and otherwise from the text's order in the arena, whose reads follow the order's depth,
+    // never the document: at 100 blocks it folds, at 1k it walks the order.
     const [s, l] = [small.merge ?? fail(), large.merge ?? fail()];
     expect(l.documentsWritten, "merge").toBe(s.documentsWritten);
-    expect(l.bytesRead, "merge").toBeLessThanOrEqual(s.bytesRead * 256);
+    expect(l.documentsRead, "merge").toBeLessThanOrEqual(s.documentsRead + 4);
+    expect(l.bytesRead, "merge").toBeLessThanOrEqual(s.bytesRead * 1.25);
   }, 1_800_000);
 });
 

@@ -6,7 +6,7 @@ import { convexTest, type TestConvex } from "convex-test";
 import { api, internal } from "../../src/component/_generated/api";
 import { Blobs } from "../../src/component/blob";
 import { Arena } from "../../src/component/merge/arena";
-import type { TreeRead } from "../../src/component/merge/tree";
+import { Tree, type TreeRead } from "../../src/component/merge/tree";
 import type { commitRequestValidator, mergeEffectValidator } from "../../src/component/model";
 import { Effects } from "../../src/component/merge/effect";
 import { rootKind } from "../../src/component/merge/engine";
@@ -235,7 +235,7 @@ export class Host {
       done = page.isDone;
     }
     if (root === undefined) return { root: named, pages, live: 0 };
-    const tree = async (name: "groups" | "values" | "root") =>
+    const tree = async (name: "groups" | "values" | "order" | "root") =>
       new Map(
         await this.convex.run(async (ctx) =>
           (
@@ -251,6 +251,7 @@ export class Host {
     const trees = {
       groups: await tree("groups"),
       values: await tree("values"),
+      order: await tree("order"),
       root: await tree("root"),
     };
     const reader =
@@ -261,10 +262,31 @@ export class Host {
             ranges.some(([first, last]) => position >= first && position <= last),
           ),
         );
+    // The order pages each container's top reaches.
+    let order = 0;
+    const entries =
+      root.values === undefined ? [] : await Tree.entries(root.values, reader(trees.values));
+    for (const [key, payload] of entries) {
+      const [tag, container]: unknown[] = JSON.parse(key);
+      if (tag !== "o" || typeof container !== "string") continue;
+      const [top]: unknown[] = JSON.parse(payload);
+      const pending: [number, string][] = [[Number(top), "^"]];
+      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+        const [level, at] = next;
+        const bytes = trees.order.get(`${container}/${level}/${at}`);
+        if (bytes === undefined) throw new Error(`order page ${container}/${level}/${at} missing`);
+        order += 1;
+        const [, entries]: unknown[] = JSON.parse(new TextDecoder().decode(bytes));
+        if (level === 0 || !Array.isArray(entries)) continue;
+        for (const entry of entries) {
+          if (Array.isArray(entry)) pending.push([level - 1, String(entry[0])]);
+        }
+      }
+    }
     return {
       root,
       pages,
-      live: trees.groups.size + trees.values.size + trees.root.size,
+      live: trees.groups.size + trees.values.size + trees.root.size + order,
       records: (await Arena.records(root.groups, reader(trees.groups)))
         .map((record) => ({ ...record, height: record.height.toString() }))
         .toSorted((left, right) => (left.id < right.id ? -1 : 1)),

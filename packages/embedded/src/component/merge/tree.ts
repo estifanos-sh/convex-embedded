@@ -20,7 +20,7 @@ const STRIDE = 6;
  */
 export const RANGES = 256;
 /** A directory node's page sits at this mark and its position, before every leaf. */
-const NODE = "/";
+export const NODE = "/";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -28,7 +28,7 @@ const decoder = new TextDecoder();
  * One entry of a directory node: a leaf, or a child node standing for its subtree, with the
  * digest of its page and the entries and bytes it holds.
  */
-interface Named {
+export interface Named {
   readonly position: string;
   readonly digest: string;
   readonly count: number;
@@ -104,6 +104,11 @@ export class Tree {
   /** The root of a tree holding nothing. */
   static readonly empty = EMPTY;
 
+  /** A key's hash bits, which a leaf's position prefixes. */
+  static bits(this: void, key: string, paths: Map<string, string>): string {
+    return bits(key, paths);
+  }
+
   /** The digest a page is named by. */
   static digest(this: void, bytes: Uint8Array): string {
     return digestOf(bytes);
@@ -140,7 +145,7 @@ export class Tree {
   }
 
   /** The entries of the node at `prefix`, checked against the digest its parent names it by. */
-  static #node(bytes: ArrayBuffer | undefined, prefix: string, digest: string): Named[] {
+  static node(bytes: ArrayBuffer | undefined, prefix: string, digest: string): Named[] {
     if (bytes === undefined) throw new Finding(`arena node ${prefix} is missing`);
     const view = new Uint8Array(bytes);
     if (digestOf(view) !== digest) throw new Finding(`arena node ${prefix} is corrupt`);
@@ -199,7 +204,7 @@ export class Tree {
   }
 
   /** A leaf's entries, checked against the node entry that names it. */
-  static #entries(
+  static leaf(
     bytes: ArrayBuffer | undefined,
     named: Named,
     paths: Map<string, string>,
@@ -235,7 +240,7 @@ export class Tree {
     return entries;
   }
 
-  static #leaf(position: string, entries: ReadonlyMap<string, string>) {
+  static #made(position: string, entries: ReadonlyMap<string, string>) {
     const bytes = encoder.encode(JSON.stringify([...entries].toSorted(byKey)));
     let size = 0;
     for (const [key, payload] of entries) size += sizeOf(key, payload);
@@ -252,9 +257,29 @@ export class Tree {
    * beneath the deepest interior position they reach. Only the directory nodes on the changed
    * keys' paths are read, and a child node off them stands in its parent by its totals. A page
    * whose bytes do not digest to the name its node gives it is a finding: the tree is dropped,
-   * never trusted.
+   * never trusted. A page in `held` was read already and is not read again.
    */
-  static async update(root: string, changes: Changes, read: TreeRead): Promise<TreeUpdate> {
+  static async update(
+    root: string,
+    changes: Changes,
+    source: TreeRead,
+    held: ReadonlyMap<string, ArrayBuffer> = new Map(),
+  ): Promise<TreeUpdate> {
+    /** The `wanted` pages among the tree's known positions `order`, each held one not read again. */
+    const read = async (order: readonly string[], wanted: ReadonlySet<string>) => {
+      const out = new Map<string, ArrayBuffer>();
+      const rest = new Set<string>();
+      for (const position of wanted) {
+        const kept = held.get(position);
+        if (kept === undefined) rest.add(position);
+        else out.set(position, kept);
+      }
+      if (rest.size === 0) return out;
+      for (const [position, bytes] of await source(Tree.ranges(order, rest))) {
+        out.set(position, bytes);
+      }
+      return out;
+    };
     /** Every directory node read, by position, with its bytes and entries. */
     const nodes = new Map<string, { bytes: Uint8Array; entries: Named[] }>();
     const load = async (wanted: ReadonlyMap<string, string>) => {
@@ -265,12 +290,10 @@ export class Tree {
       const order = [
         ...new Set([...known, ...[...wanted.keys()].map((at) => NODE + at)]),
       ].toSorted();
-      const pages = await read(
-        Tree.ranges(order, new Set([...wanted.keys()].map((at) => NODE + at))),
-      );
+      const pages = await read(order, new Set([...wanted.keys()].map((at) => NODE + at)));
       for (const [prefix, digest] of wanted) {
         const bytes = pages.get(NODE + prefix);
-        const entries = Tree.#node(bytes, prefix, digest);
+        const entries = Tree.node(bytes, prefix, digest);
         nodes.set(prefix, { bytes: new Uint8Array(bytes ?? new ArrayBuffer(0)), entries });
       }
     };
@@ -323,11 +346,11 @@ export class Tree {
       );
       if (missing.size === 0) return;
       const order = [...named.keys(), ...opaque.keys()].toSorted();
-      const pages = await read(Tree.ranges(order, missing));
+      const pages = await read(order, missing);
       for (const position of missing) {
         const held = named.get(position);
         if (held !== undefined) {
-          loaded.set(position, Tree.#entries(pages.get(position), held, paths));
+          loaded.set(position, Tree.leaf(pages.get(position), held, paths));
         }
       }
     };
@@ -453,7 +476,7 @@ export class Tree {
         if (held !== undefined) leaves.set(position, held);
         continue;
       }
-      const { bytes, named: made } = Tree.#leaf(position, entries);
+      const { bytes, named: made } = Tree.#made(position, entries);
       leaves.set(position, made);
       if (held?.digest !== made.digest) written.set(position, bytes);
     }
@@ -516,7 +539,7 @@ export class Tree {
     ];
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       named.add(NODE + next.prefix);
-      const entries = Tree.#node(pages.get(NODE + next.prefix), next.prefix, next.digest);
+      const entries = Tree.node(pages.get(NODE + next.prefix), next.prefix, next.digest);
       const count = entries.reduce((total, entry) => total + entry.count, 0);
       const size = entries.reduce((total, entry) => total + entry.size, 0);
       if (
@@ -558,7 +581,7 @@ export class Tree {
       if (held.position !== "" && parent !== undefined && fits(parent.count, parent.size)) {
         throw new Finding(`arena leaf ${held.position} should merge`);
       }
-      out.push(...Tree.#entries(pages.get(held.position), held, paths));
+      out.push(...Tree.leaf(pages.get(held.position), held, paths));
     }
     const stray = [...pages.keys()].find((position) => !named.has(position));
     if (stray !== undefined) throw new Finding(`arena page ${stray} is named by no node`);

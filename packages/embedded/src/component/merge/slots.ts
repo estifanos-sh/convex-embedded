@@ -2,12 +2,26 @@ import { Update, type Frame } from "../../merge/frame.js";
 import { Refusal } from "../../merge/refusal.js";
 import { ROOT } from "../../merge/frame.js";
 import { operationText } from "../../merge/frame.js";
-import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model.js";
-import type { Requirement } from "../../merge/requirement.js";
+import type {
+  ContainerKind,
+  Located,
+  MergeScalar,
+  Operation,
+  Priority,
+} from "../../merge/model.js";
+import type { Boundary, Requirement } from "../../merge/requirement.js";
+import type { SlotBoundary } from "../../merge/state.js";
 import { comparePriority } from "../../merge/priority.js";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Placed } from "./admission.js";
 import { MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES } from "../../merge/limits.js";
+import { encodeScalarText } from "../../merge/frame.js";
+import { MAX_SOURCE_EFFECTS } from "../bounds";
+import { Arena } from "./arena.js";
+import { Effects } from "./effect.js";
+import type { Lookup } from "./lookup.js";
+import { Order, Unindexable } from "./order.js";
+import { Finding, Tree } from "./tree.js";
 
 type Field = Doc<"fields">;
 type SlotRow = Doc<"slots">;
@@ -43,6 +57,20 @@ interface Slot {
 }
 
 export type Verdict = "held" | "notHeld" | "unknown";
+
+/** The order a judgment reads: the arena's, with the tail it has not folded, and its values. */
+interface Opened {
+  readonly order: Order;
+  readonly values: Lookup;
+  readonly tail: readonly Located[];
+}
+
+/**
+ * Checkpoint bytes past which a requirement walks the order rather than folding: a walk reads a
+ * values leaf for each identity it locates and a page per level, a few of each at any size, while
+ * a fold reads the checkpoint whole, so below this folding reads less.
+ */
+export const WALKED = 32 * 1024;
 
 const priority = (best: Best): Priority => [best.height, best.actorId, best.counter, best.ordinal];
 
@@ -114,6 +142,11 @@ export class Slots {
   readonly #rows = new Map<string, SlotRow | null>();
   /** Containers the groups this view places create; they cannot have rows yet. */
   readonly #created = new Set<string>();
+  /** The order an element or range requirement reads: the arena's, the tail and this update on it. */
+  #order?: Opened | "fold";
+  /** Containers whose order has taken in the tail and every frame this judgment placed. */
+  readonly #caught = new Set<string>();
+  readonly #placed: Located[] = [];
 
   constructor(
     private readonly ctx: QueryCtx,
@@ -171,15 +204,30 @@ export class Slots {
         if (verdict !== "held") return verdict;
       }
       if ((await this.#apply(frame, height)) === "unknown") return "unknown" as const;
+      if (frame === frames.at(-1)) break;
+      if ((await this.#place(Slots.#located(frame, height))) === "unknown")
+        return "unknown" as const;
     }
     return "held" as const;
   }
 
   async #holds(rootKind: ContainerKind, requirement: Requirement): Promise<Verdict> {
-    if (requirement.holds !== "operation") return "unknown";
     const { selector } = requirement;
-    if (selector.kind !== "map" && selector.kind !== "cell") return "unknown";
     const container = requirement.address === null ? ROOT : operationText(requirement.address);
+    if (
+      selector.kind === "element" ||
+      selector.kind === "sequenceRange" ||
+      selector.kind === "textRange"
+    ) {
+      try {
+        return await this.#ordered(rootKind, container, requirement);
+      } catch (error) {
+        if (error instanceof Unindexable || error instanceof Finding) return "unknown";
+        throw error;
+      }
+    }
+    if (requirement.holds !== "operation") return "unknown";
+    if (selector.kind !== "map" && selector.kind !== "cell") return "unknown";
     const kind = await this.#activeKind(rootKind, container);
     if (kind === "unknown") return "unknown";
     if (kind !== (selector.kind === "map" ? "map" : "cell")) return "notHeld";
@@ -189,6 +237,134 @@ export class Slots {
     const wanted =
       requirement.operation === null ? undefined : operationText(requirement.operation);
     return holder === wanted ? "held" : "notHeld";
+  }
+
+  static #located(frame: Frame, height: bigint): Located[] {
+    const { group } = frame;
+    return group.operations.map((operation) => ({
+      group,
+      operation,
+      priority: [
+        height,
+        group.actorId,
+        BigInt(group.counter),
+        BigInt(operation.id.slice(operation.id.lastIndexOf(":") + 1)),
+      ],
+    }));
+  }
+
+  /**
+   * The order the field's newest checkpoint's arena names, or `fold` when that checkpoint has
+   * none to read (a restore's, a finding's, or one the order index does not keep) or is small
+   * enough that folding it reads less, whose requirements then fold. The tail it has not folded
+   * is read once; the fold cadence bounds it.
+   */
+  async #open(): Promise<Opened | "fold"> {
+    if (this.#order !== undefined) return this.#order;
+    const [checkpoint] = await this.ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", this.field._id).eq("epoch", this.field.epoch),
+      )
+      .order("desc")
+      .take(1);
+    const arena = checkpoint?.arena;
+    const stood = arena !== undefined && "build" in arena ? arena : undefined;
+    if (checkpoint !== undefined && (stood?.values === undefined || checkpoint.bytes <= WALKED))
+      return (this.#order = "fold");
+    const effects = await new Effects(this.ctx).tail(
+      this.field,
+      checkpoint?.throughCursor,
+      MAX_SOURCE_EFFECTS + 1,
+    );
+    if (effects.length > MAX_SOURCE_EFFECTS) return (this.#order = "fold");
+    const tail = effects.flatMap((effect) =>
+      Update.decode(new Uint8Array(effect.bytes)).frames.flatMap((frame) =>
+        Slots.#located(frame, Arena.record(frame).height),
+      ),
+    );
+    const arenas = new Arena(this.ctx);
+    const build = stood?.build ?? `${this.field.epoch}`;
+    const values = arenas.lookup(this.field._id, build, stood?.values ?? Tree.empty);
+    return (this.#order = { order: arenas.order(this.field._id, build, values), values, tail });
+  }
+
+  /** Take `placed` into every container order this judgment has read. */
+  async #place(placed: readonly Located[]): Promise<Verdict> {
+    this.#placed.push(...placed);
+    if (this.#caught.size === 0) return "held";
+    const opened = await this.#open();
+    if (opened === "fold") return "unknown";
+    try {
+      for (const { operation, priority } of placed) {
+        if ("containerId" in operation && this.#caught.has(operation.containerId))
+          await opened.order.apply(operation, priority[0]);
+      }
+    } catch (error) {
+      if (error instanceof Unindexable || error instanceof Finding) return "unknown";
+      throw error;
+    }
+    return "held";
+  }
+
+  /** Whether an operation of another container than `container` is `id`. */
+  async #elsewhere(opened: Opened, container: string, id: string): Promise<boolean> {
+    for (const { operation } of [...opened.tail, ...this.#placed]) {
+      if (operation.id === id)
+        return "containerId" in operation && operation.containerId !== container;
+    }
+    const held = await Arena.container(opened.values, id);
+    return held !== undefined && held !== container;
+  }
+
+  /**
+   * An element, sequence-range or text-range requirement judged from its container's order in the
+   * arena, the tail and the frames this update placed before it: a rank, a rendered count and the
+   * members named each cost the order's depth, never the container's size or history.
+   */
+  async #ordered(
+    rootKind: ContainerKind,
+    container: string,
+    requirement: Requirement,
+  ): Promise<Verdict> {
+    const kind = await this.#activeKind(rootKind, container);
+    if (kind === "unknown") return "unknown";
+    const { selector } = requirement;
+    if (kind !== (selector.kind === "textRange" ? "text" : "sequence")) return "notHeld";
+    const opened = await this.#open();
+    if (opened === "fold") return "unknown";
+    const { order, tail } = opened;
+    if (!this.#caught.has(container)) {
+      this.#caught.add(container);
+      for (const { operation, priority } of [...tail, ...this.#placed]) {
+        if ("containerId" in operation && operation.containerId === container)
+          await order.apply(operation, priority[0]);
+      }
+    }
+    const spell = selector.kind === "textRange" ? encodeScalarText : operationText;
+    const boundary = ({ affinity, anchor }: Boundary): SlotBoundary => ({
+      affinity,
+      anchor: typeof anchor === "string" ? anchor : spell(anchor),
+    });
+    const slot =
+      selector.kind === "element"
+        ? { kind: "element" as const, element: operationText(selector.element) }
+        : selector.kind === "sequenceRange" || selector.kind === "textRange"
+          ? { kind: selector.kind, from: boundary(selector.from), to: boundary(selector.to) }
+          : undefined;
+    if (slot === undefined) return "unknown";
+    const members = requirement.holds === "members" ? requirement.members.length : 1;
+    const holders = await order.holders(container, slot, members);
+    if (holders === undefined || holders === "other") return "notHeld";
+    if (requirement.holds === "members")
+      return requirement.members.every((member, at) => spell(member) === holders[at])
+        ? "held"
+        : "notHeld";
+    if (requirement.operation !== null)
+      return holders.includes(operationText(requirement.operation)) ? "held" : "notHeld";
+    if (holders.length > 0 || slot.kind !== "element") return "notHeld";
+    // An element another container's insert introduces is no slot of this one: the fold refuses it.
+    return (await this.#elsewhere(opened, container, slot.element)) ? "notHeld" : "held";
   }
 
   /**

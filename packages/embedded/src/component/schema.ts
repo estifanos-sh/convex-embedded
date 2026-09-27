@@ -310,7 +310,7 @@ export default defineSchema({
   arenaPages: defineTable({
     fieldId: v.id("fields"),
     build: v.string(),
-    tree: v.union(v.literal("groups"), v.literal("values"), v.literal("root")),
+    tree: v.union(v.literal("groups"), v.literal("values"), v.literal("order"), v.literal("root")),
     position: v.string(),
     bytes: v.bytes(),
   }).index("by_fieldid_and_build_and_tree_and_position", ["fieldId", "build", "tree", "position"]),

@@ -42,8 +42,8 @@ type Witnesses = Extract<
  * operations, asks the deployment to fold the field: one writer's unfolded tail stays under the
  * budget without a push reading what another push or the fold writes.
  */
-const FOLD_EVERY_HEIGHT = 32n;
-const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
+export const FOLD_EVERY_HEIGHT = 32n;
+export const FOLD_GROUP_OPERATIONS = FOLD_OPERATIONS / Number(FOLD_EVERY_HEIGHT);
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;

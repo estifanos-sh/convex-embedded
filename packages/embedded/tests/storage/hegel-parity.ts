@@ -4,6 +4,9 @@ import { expect, test } from "vitest";
 
 import { Arena } from "../../src/component/merge/arena";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
+import { Lookup } from "../../src/component/merge/lookup";
+import { Order } from "../../src/component/merge/order";
+import { State } from "../../src/merge/state";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import { record } from "../../src/lib/record";
 import { Checkpoint, Frame, ROOT, Update } from "../../src/merge/frame";
@@ -218,10 +221,9 @@ const placement = (frames: readonly Frame[]): { frame: Frame; height: bigint }[]
   return out;
 };
 
-/** An arena values tree folded slice by slice into an in-memory page table. */
-class Index {
+/** One arena tree's pages in memory. */
+class Pages {
   readonly #pages = new Map<string, ArrayBuffer>();
-  root = Tree.empty;
 
   readonly read: TreeRead = async (ranges) =>
     new Map(
@@ -230,14 +232,80 @@ class Index {
       ),
     );
 
+  write(written: ReadonlyMap<string, Uint8Array>, removed: readonly string[] = []) {
+    for (const position of removed) this.#pages.delete(position);
+    for (const [position, bytes] of written) this.#pages.set(position, bytes.slice().buffer);
+  }
+}
+
+/** An arena values tree and its order pages folded slice by slice into in-memory page tables. */
+class Index {
+  readonly #values = new Pages();
+  readonly #order = new Pages();
+  root = Tree.empty;
+
+  get read(): TreeRead {
+    return this.#values.read;
+  }
+
   /** Fold one slice; `false` when the index does not keep it. */
   async fold(slice: readonly { frame: Frame; height: bigint }[]): Promise<boolean> {
-    const next = await Arena.values(this.root, slice, this.read);
+    const next = await Arena.values(this.root, slice, {
+      values: this.#values.read,
+      order: this.#order.read,
+    });
     if (next === undefined) return false;
-    for (const position of next.removed) this.#pages.delete(position);
-    for (const [position, bytes] of next.written) this.#pages.set(position, bytes.slice().buffer);
-    this.root = next.root;
+    this.#values.write(next.update.written, next.update.removed);
+    this.#order.write(next.order);
+    this.root = next.update.root;
     return true;
+  }
+
+  /**
+   * Every sequence and text container's rendered items as the index's order reads them, beside
+   * what `State` walks from the same frames, for the containers the frames hold.
+   */
+  async ordered(kind: Kind, frames: readonly Frame[]) {
+    const state = new State(
+      {
+        epoch: "0",
+        containers: [{ id: ROOT, kind: rootKind(kind) }],
+        groups: frames.map(({ group }) => group),
+      },
+      new Map(frames.map((frame) => [frame.group.id, Arena.record(frame).height])),
+    );
+    const containers = new Map<string, "sequenceRange" | "textRange">();
+    for (const { group } of frames) {
+      for (const operation of group.operations) {
+        if (operation.type.startsWith("sequence") && "containerId" in operation)
+          containers.set(operation.containerId, "sequenceRange");
+        if (operation.type.startsWith("text") && "containerId" in operation)
+          containers.set(operation.containerId, "textRange");
+      }
+    }
+    const index = new Order(new Lookup(this.root, this.#values.read), this.#order.read);
+    const out: { container: string; index: unknown; state: unknown }[] = [];
+    for (const [container, range] of containers) {
+      const slot = {
+        kind: range,
+        from: { affinity: "left" as const, anchor: "start" },
+        to: { affinity: "right" as const, anchor: "end" },
+      };
+      const located = frames.flatMap((frame) =>
+        frame.group.operations.flatMap((operation) =>
+          "containerId" in operation && operation.containerId === container
+            ? [{ group: frame.group, operation, priority: state.priority(frame.group, operation) }]
+            : [],
+        ),
+      );
+      const walked = State.ordered(slot, located, located);
+      out.push({
+        container,
+        index: await index.holders(container, slot, walked?.length ?? 0),
+        state: walked,
+      });
+    }
+    return out;
   }
 
   async observed(kind: Kind): Promise<unknown> {
@@ -261,22 +329,27 @@ const certify = async (
   kind: Kind,
   order: readonly { frame: Frame; height: bigint }[],
   cuts: readonly number[],
-): Promise<number | undefined> => {
+): Promise<{ checked: number; ordered: number } | undefined> => {
   const index = new Index();
   let at = 0;
   let checked = 0;
+  let ordered = 0;
   for (const cut of [...cuts.filter((each) => each > 0 && each < order.length), order.length]) {
     if (cut <= at) continue;
     if (!(await index.fold(order.slice(at, cut)))) return undefined;
     at = cut;
     const folded = order.slice(0, at).map(({ frame }) => frame);
     expect(await index.observed(kind), `cut ${at}`).toEqual(materialized(kind, folded));
+    for (const { container, index: read, state } of await index.ordered(kind, folded)) {
+      expect(read, `cut ${at} order of ${container}`).toEqual(state);
+      ordered += 1;
+    }
     checked += 1;
   }
   const rebuilt = new Index();
   if (!(await rebuilt.fold(order))) throw new Error("a rebuild refused what the folds kept");
   expect(rebuilt.root).toBe(index.root);
-  return checked;
+  return { checked, ordered };
 };
 
 /** The container kinds a table renders something for. */
@@ -304,6 +377,7 @@ const rendered = (table: unknown): string[] =>
 test("the values index reads every kind as the engine does at every fold cut", async () => {
   const reached = new Map<string, number>();
   let compared = 0;
+  let ordered = 0;
   await hegel.testAsync(async (tc) => {
     const { kind, frames: raw } = delivery(tc, true);
     const order = placement(raw.map((frame) => Frame.decode(frame)));
@@ -318,7 +392,8 @@ test("the values index reads every kind as the engine does at every fold cut", a
       cuts.toSorted((left, right) => left - right),
     );
     if (checked === undefined) return;
-    compared += checked;
+    compared += checked.checked;
+    ordered += checked.ordered;
     for (const each of rendered(
       materialized(
         kind,
@@ -328,7 +403,8 @@ test("the values index reads every kind as the engine does at every fold cut", a
       reached.set(each, (reached.get(each) ?? 0) + 1);
     }
   }, settings(500));
-  console.log(JSON.stringify({ compared, reached: Object.fromEntries(reached) }));
+  console.log(JSON.stringify({ compared, ordered, reached: Object.fromEntries(reached) }));
+  expect(ordered).toBeGreaterThan(0);
   for (const each of ["cell", "count", "set", "map", "sequence", "text", "tree"]) {
     expect(reached.get(each) ?? 0, each).toBeGreaterThan(0);
   }
@@ -410,7 +486,7 @@ test.each([
     expect({ order, ...rust(apply, "doc", delivered) }).toEqual({ order, ...left });
     const folded = placement(delivered.map((frame) => Frame.decode(frame)));
     const cuts = Array.from({ length: folded.length + 1 }, (_, cut) => cut);
-    expect(await certify("doc", folded, cuts)).toBeGreaterThan(0);
+    expect((await certify("doc", folded, cuts))?.checked).toBeGreaterThan(0);
   }
 });
 

@@ -679,6 +679,12 @@ describe("spreadsheet workload", () => {
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, 2);
       await world.host.folds();
+      // Cell edits past the fold threshold, then a fold: nothing the seed left stays unfolded, so a
+      // requirement is judged on the arena and the same tail at every sheet size. The tail's own
+      // cost is gated in tests/server/ranges.
+      for (let filler = 0; filler < 4; filler += 1)
+        await device.sheet.author(await edit(device, "r0", "k0", filler));
+      await world.host.fold({ table: "sheets", rowId: hosted, field: "sheet" });
       const measure = async (operation: () => Promise<unknown>) => {
         await operation();
         return world.cost ?? fail();
@@ -725,11 +731,13 @@ describe("spreadsheet workload", () => {
       expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
       expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
     }
-    // A formula carries requirements, and a requirement is judged on the folded field, so what it
-    // reads follows the sheet (the requirement finding). Pinned so a fix under it is seen.
+    // A formula's range requirement is judged by folding a sheet whose checkpoint is small, and
+    // otherwise from the rows' order in the arena, whose reads follow the order's depth and the
+    // identities it locates, never the sheet (tests/server/ranges): at 100 rows it folds, at 1k it
+    // walks the order, reading about half what folding 1k rows does.
     const [s, l] = [small.formula ?? fail(), large.formula ?? fail()];
-    expect(l.documentsRead, "formula").toBeLessThanOrEqual(s.documentsRead + 32);
-    expect(l.bytesRead, "formula").toBeLessThanOrEqual(s.bytesRead * 64);
+    expect(l.documentsRead, "formula").toBeLessThanOrEqual(s.documentsRead * 2 + 4);
+    expect(l.bytesRead, "formula").toBeLessThanOrEqual(s.bytesRead * 3);
     const [readSmall, readLarge] = [reads[100] ?? fail(), reads[1_000] ?? fail()];
     expect(readLarge.calls).toBe(readSmall.calls);
     expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);

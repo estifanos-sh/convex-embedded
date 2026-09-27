@@ -1,7 +1,10 @@
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS } from "../../src/component/commit";
 import { FieldEngine } from "../../src/component/merge/engine";
+import { Order } from "../../src/component/merge/order";
+import { WALKED } from "../../src/component/merge/slots";
 import { bytesHash } from "../../src/lib/hash";
 import type { ContextLeaf } from "../../src/merge/clock";
 import { ROOT, encodeScalarText, operationText, type Frame } from "../../src/merge/frame";
@@ -10,7 +13,7 @@ import { CONTAINER_KINDS, type AuthoredOperation } from "../../src/merge/operati
 import type { Boundary, Requirement } from "../../src/merge/requirement";
 import { State, type Slot } from "../../src/merge/state";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
-import { ACTOR, OTHER, THIRD, frame, operationId } from "../testkit/merge/requirement";
+import { ACTOR, LOW, OTHER, THIRD, frame, operationId } from "../testkit/merge/requirement";
 
 const at: Address = { table: "documents", rowId: "documents:ranges", field: "body" };
 const encoder = new TextEncoder();
@@ -94,12 +97,30 @@ async function push(host: Host, authored: Frame, id: string): Promise<string> {
  * inserts, moves, retractions, republication of a key, and with `retracting` a retracted key —
  * each group carrying an element, sequence-range or text-range requirement most of the time, its
  * members read from the author's view or from the whole field, sometimes perturbed. The
- * deployment's verdict is held to the folded engine's on every step.
+ * deployment's verdict is held to the folded engine's on every step. A group no author sees pads
+ * the field first, so its checkpoint is past what the deployment would rather fold and every
+ * requirement is judged from the order.
  */
 async function walk(seed: number, steps: number, retracting: boolean) {
   const random = new Random(seed);
   const host = new Host();
   const engine = new FieldEngine(0n);
+  const pad = frame(
+    LOW,
+    0n,
+    [],
+    [
+      {
+        type: "mapAssign",
+        address: null,
+        key: encoder.encode("pad"),
+        value: { kind: "string", value: "p".repeat(48 * 1024) },
+      },
+    ],
+  );
+  expect(await push(host, pad, `${seed}:pad`)).toBe("applied");
+  engine.replay(pad.bytes.slice().buffer);
+  await host.fold(at);
   const log: Applied[] = [];
   const authors = ACTORS.map(() => ({ counter: 0n, view: 0 }));
   const containers: Ordered[] = [];
@@ -309,6 +330,13 @@ async function walk(seed: number, steps: number, retracting: boolean) {
 }
 
 describe("an element or range requirement pushed to the deployment agrees with the fold", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test.each([2, 4, 6])(
     "walk without retracted keys (seed %i)",
     async (seed) => {
@@ -343,6 +371,7 @@ async function judged(
   others: number,
   tail = 0,
 ): Promise<Cost> {
+  // Folds run only where this calls one: the scheduler's are held by fake timers.
   const host = new Host();
   const leaves: ContextLeaf[] = [];
   let counter = 0n;
@@ -445,25 +474,57 @@ async function judged(
     ]);
   }
   await host.fold(at);
-  // An unfolded tail the requirement's container holds, judged on top of the arena.
-  for (let each = 0; each < tail; each += 1) await commit(history());
+  // An unfolded tail the requirement's container holds, judged on top of the arena: `tail` groups
+  // each one operation short of what schedules a fold, inserts and retractions at its start.
+  for (let each = 0; each < tail; each += 1) {
+    const operations: AuthoredOperation[] = [];
+    while (operations.length < FOLD_GROUP_OPERATIONS - 1) {
+      const id = operationId(ACTOR, counter, operations.length);
+      operations.push(content(target, null));
+      if (operations.length < FOLD_GROUP_OPERATIONS - 1)
+        operations.push(
+          text
+            ? {
+                type: "textRetract",
+                address: target,
+                scalarIds: Array.from({ length: 8 }, (_, offset) => scalar(id, offset)),
+              }
+            : { type: "sequenceRetract", address: target, elementId: id },
+        );
+    }
+    await commit(operations);
+  }
   return await commit([content(target, text ? scalar(inserted, 7) : inserted)], [requirement]);
 }
 
 /**
- * The deployment judges an element or range requirement on the folded field — its checkpoint and
- * tail — so what a push stating one reads follows the field and the container's history. These
- * gates state the bound the fix must meet (the order's depth: the log of what it holds) and fail
- * until it does: the requirement finding, to be judged from the arena's values index with an
- * order paged by position.
+ * An element or range requirement is judged from its container's order in the arena and the
+ * bounded tail: what it reads follows the order's depth, a logarithmic factor, never the field or
+ * the container's history. Ten times the containers or the history may add a directory or order
+ * page; it never adds what the field or the history holds.
  */
 describe("an element or range requirement costs what it names, not the field or its history", () => {
-  test.fails.each(["text", "sequence"] as const)(
-    "%s requirement over a 256-operation unfolded tail, history 480 vs 4800",
-    async (shape) => {
-      const small = await judged(shape, "history", 480, 8);
-      const large = await judged(shape, "history", 4_800, 8);
-      console.table({ shape, small, large });
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The longest tail a writer leaves unfolded: a group at a `FOLD_EVERY_HEIGHT` multiple or of
+  // `FOLD_GROUP_OPERATIONS` schedules a fold, so at most one short of each.
+  const FULL = Number(FOLD_EVERY_HEIGHT) - 1;
+  test.each([
+    ["text", 0],
+    ["sequence", 0],
+    ["text", FULL],
+    ["sequence", FULL],
+  ] as const)(
+    "%s requirement over an unfolded tail of %i groups, history 480 vs 4800",
+    async (shape, tail) => {
+      const small = await judged(shape, "history", 480, tail);
+      const large = await judged(shape, "history", 4_800, tail);
+      console.table({ shape, tail, small, large });
       expect(large.documentsRead).toBeLessThanOrEqual(
         Math.ceil((small.documentsRead * Math.log(4_800)) / Math.log(480)),
       );
@@ -478,7 +539,7 @@ describe("an element or range requirement costs what it names, not the field or 
   for (const shape of shapes) {
     for (const grow of ["field", "history"] as const) {
       const [one, ten] = [480, 4_800];
-      test.fails(`${shape} requirement, ${grow} ${one} vs ${ten}`, async () => {
+      test(`${shape} requirement, ${grow} ${one} vs ${ten}`, async () => {
         const small = await judged(shape, grow, one);
         const large = await judged(shape, grow, ten);
         console.table({ shape, grow, small, large });
@@ -494,4 +555,131 @@ describe("an element or range requirement costs what it names, not the field or 
       }, 180_000);
     }
   }
+});
+
+/**
+ * A text field holding one eight-scalar insertion and a pad of `pad` bytes, folded, and the
+ * bytes its checkpoint holds.
+ */
+async function padded(pad: number) {
+  const host = new Host();
+  const target = operationId(ACTOR, 0n, 0);
+  const inserted = operationId(ACTOR, 0n, 2);
+  const created = frame(
+    ACTOR,
+    0n,
+    [],
+    [
+      { type: "containerCreate", kind: CONTAINER_KINDS.indexOf("text") },
+      {
+        type: "mapAssign",
+        address: null,
+        key: encoder.encode("t"),
+        value: { kind: "container", operationId: target },
+      },
+      { type: "textInsert", address: target, after: null, text: encoder.encode("abcdefgh") },
+    ],
+  );
+  const padding = frame(
+    ACTOR,
+    1n,
+    [{ actor: ACTOR, counter: 0n, height: 1n }],
+    [
+      {
+        type: "mapAssign",
+        address: null,
+        key: encoder.encode("pad"),
+        value: { kind: "string", value: "p".repeat(pad) },
+      },
+    ],
+  );
+  expect(await push(host, created, "pad:0")).toBe("applied");
+  expect(await push(host, padding, "pad:1")).toBe("applied");
+  // Fillers, so the tail is long enough to fold.
+  for (const counter of [2n, 3n]) {
+    const filler = frame(
+      ACTOR,
+      counter,
+      [{ actor: ACTOR, counter: counter - 1n, height: counter }],
+      [
+        {
+          type: "mapAssign",
+          address: null,
+          key: encoder.encode("f"),
+          value: { kind: "string", value: `${counter}` },
+        },
+      ],
+    );
+    expect(await push(host, filler, `pad:${counter}`)).toBe("applied");
+  }
+  await host.fold(at);
+  const fieldId = await host.fieldId(at);
+  const bytes = await host.convex.run(async (ctx) => {
+    const [checkpoint] = await ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", 0),
+      )
+      .order("desc")
+      .take(1);
+    return checkpoint?.bytes ?? 0;
+  });
+  /** The verdicts on a text-range requirement missing one member, then one holding them all. */
+  const verdicts = async () => {
+    const seen = [{ actor: ACTOR, counter: 3n, height: 4n }];
+    const members = Array.from({ length: 8 }, (_, offset) => scalar(inserted, offset));
+    const requirement = (named: Uint8Array[]): Requirement => ({
+      address: target,
+      selector: {
+        kind: "textRange",
+        from: { affinity: "right", anchor: scalar(inserted, 0) },
+        to: { affinity: "left", anchor: scalar(inserted, 7) },
+      },
+      holds: "members",
+      members: named,
+    });
+    const edit: AuthoredOperation = {
+      type: "textInsert",
+      address: target,
+      after: scalar(inserted, 7),
+      text: encoder.encode("i"),
+    };
+    return [
+      await push(host, frame(ACTOR, 4n, seen, [edit], [requirement(members.slice(1))]), "pad:4"),
+      await push(host, frame(ACTOR, 4n, seen, [edit], [requirement(members)]), "pad:5"),
+    ];
+  };
+  return { bytes, verdicts };
+}
+
+/**
+ * A field whose checkpoint holds at most `WALKED` bytes has its element and range requirements
+ * judged by folding it, and one past that from its order; both give every requirement one verdict.
+ */
+describe("a range requirement walks the order exactly past WALKED checkpoint bytes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  test("a checkpoint at WALKED folds, one byte past walks, and both judge alike", async () => {
+    // The checkpoint grows byte for byte with the pad, so one probe finds the pad that meets it.
+    const probe = 20_000;
+    const pad = probe + WALKED - (await padded(probe)).bytes;
+    const walked = vi.spyOn(Order.prototype, "holders");
+    const results = [];
+    for (const size of [pad, pad + 1]) {
+      const field = await padded(size);
+      walked.mockClear();
+      const verdicts = await field.verdicts();
+      results.push({ bytes: field.bytes, walks: walked.mock.calls.length, verdicts });
+    }
+    expect(results).toEqual([
+      { bytes: WALKED, walks: 0, verdicts: ["requirementNotHeld", "applied"] },
+      { bytes: WALKED + 1, walks: 2, verdicts: ["requirementNotHeld", "applied"] },
+    ]);
+  }, 180_000);
 });

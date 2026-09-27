@@ -356,8 +356,23 @@ a map key, or a set member holds its live contributions (none a retraction or a 
 to the slot saw); a count its sum; a container create and every sequence, text and tree operation
 its own entry, a mark with its author's clock. An entry keeps the operation's wire bytes and
 height, and a read replays the entries through the one `State`, never a second fold. A group the
-index cannot keep (a visibility control, or an entry past `ENTRY_BYTES`) leaves the index absent
-for that build rather than wrong.
+index cannot keep (a visibility control, an entry past `ENTRY_BYTES`, or an ordering operation
+naming an item its container's order does not hold) leaves the index absent for that build rather
+than wrong.
+
+Beside it, every sequence and text container keeps its walk order (`Order`): its placements and
+text runs in the order `State` walks them, in `order` pages that form a B-tree over rank. An item
+whose identity hashes to level `k` starts a page at every level below `k`, so a page holds about
+32 entries, neighbours in order share it, and the shape is a function of the item set alone. A
+page is keyed by the hash of the item that starts it and names its parent; an interior page keeps
+each child's digest, items, rendered items and lowest priority. The values entry of each
+operation that places an item keeps the leaf it sits in (and an insert's, its element's winning
+placement once a move or retraction touches it), and each container's top page is an `o` entry,
+so the values root names the order and a fold rewrites those entries in the leaves it touches
+anyway. An element, sequence-range or text-range requirement is judged from the order, the
+bounded tail and the update's earlier frames: it reads a values leaf per identity it locates and
+one page per level, never the container's size or history. A field whose checkpoint is smaller
+than a walk reads is judged by folding it.
 
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group
