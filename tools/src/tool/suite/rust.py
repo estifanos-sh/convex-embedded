@@ -34,37 +34,53 @@ class Rust:
             gates = [arg for gate in self.COST for arg in ("--test", gate)]
             self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], extra)
             return None
-        selected: list[str] = []
+        affected = None
         if changed:
             affected = self.affected()
             if affected is None:
                 self.shell.say("No Rust crate changed in the working-copy change.")
                 return None
             self.shell.say(f"nextest filter: {affected}")
-            selected = ["-E", affected]
-        extra, packages = self.packages(extra)
-        if packages:
-            selected = ["-E", " | ".join(f"package({name})" for name in packages)]
-        return self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
+        command = ["cargo", "nextest", "run", *self.SELECTION]
+        return self.hygienic(command, self.select(extra, affected))
 
     @classmethod
-    def packages(cls, extra: list[str]) -> tuple[list[str], list[str]]:
-        """Turn `-p <crate>` into a filter over one workspace build.
+    def select(cls, extra: list[str], affected: str | None = None) -> list[str]:
+        """Fold every `-p <crate>` and `-E <filterset>` in `extra` into one filterset.
 
         Narrowing the build by package unifies other features, so every crate below it rebuilds,
-        and the next full run rebuilds them back.
+        and the next full run rebuilds them back; a package is a filter over one workspace build
+        instead. nextest runs a test any one `-E` matches, so a package filter passed beside the
+        caller's would widen it: one expression intersects them. Name filters stay positional,
+        where nextest intersects them with the filterset.
         """
         rest: list[str] = []
         names: list[str] = []
+        filters: list[str] = []
         args = iter(extra)
         for arg in args:
-            if arg in {"-p", "--package"}:
+            if arg == "--":
+                rest += [arg, *args]
+            elif arg in {"-p", "--package"}:
                 names.append(next(args, ""))
             elif arg.startswith("--package="):
                 names.append(arg.removeprefix("--package="))
+            elif arg in {"-E", "--filterset"}:
+                filters.append(next(args, ""))
+            elif arg.startswith("--filterset="):
+                filters.append(arg.removeprefix("--filterset="))
             else:
                 rest.append(arg)
-        return rest, [name for name in names if name]
+        packages = " | ".join(f"package({name})" for name in names if name)
+        filters = [term for term in filters if term]
+        union = (
+            " | ".join(f"({term})" for term in filters) if len(filters) > 1 else "".join(filters)
+        )
+        terms = [term for term in (affected or "", packages, union) if term]
+        if not terms:
+            return rest
+        expression = " & ".join(f"({term})" for term in terms) if len(terms) > 1 else terms[0]
+        return ["-E", expression, *rest]
 
     def affected(self) -> str | None:
         """Return a nextest filter over the changed crates and every crate depending on them."""

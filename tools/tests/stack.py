@@ -6,6 +6,7 @@ from repo import Repo
 from tool.commands.stack import Stack
 from tool.core.output import Output
 from tool.core.shell import Shell
+from tool.core.table import Table
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -165,3 +166,20 @@ def test_a_restack_onto_the_same_destination_reuses_the_copies_above_it(repo: Re
 
     assert repo.field('description(glob:"second*")', "commit_id") == copies
     assert repo.described(f'description(glob:"first*") & {target}::') == ["first"]
+
+
+def test_a_paragraph_long_title_is_cut_to_the_width_of_a_plain_table(
+    repo: Repo,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trunk = repo.commit("trunk")
+    title = "lane: " + "a first line that runs on as a whole paragraph " * 4
+    lane = repo.commit(title.strip(), trunk)
+    target = repo.commit("target", trunk)
+    repo.jj("new", "--quiet", target)
+
+    repo.stack(lane, onto=target)
+
+    [row] = [line for line in capsys.readouterr().out.splitlines() if "lane: a first" in line]
+    assert len(row) == Table.WIDTH
+    assert row.endswith("…")

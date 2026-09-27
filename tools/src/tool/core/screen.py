@@ -160,7 +160,7 @@ class Screen:
                 justify="right" if index in table.right else "left",
                 no_wrap=index == table.wide,
                 overflow="ellipsis" if index == table.wide else "fold",
-                max_width=max(12, width - rest) if index == table.wide else None,
+                max_width=max(table.NARROWEST, width - rest) if index == table.wide else None,
             )
         for row in table.rows:
             grid.add_row(*(Text(text, style=style) for text, style in row))

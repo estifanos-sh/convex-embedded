@@ -107,6 +107,7 @@ class Stack(Command):
                 for change, fate, note, title in self.fates
             ),
             wide=3,
+            fit=True,
         )
 
     def revset(self, revision: str) -> str:

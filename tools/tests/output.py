@@ -8,6 +8,7 @@ from tool.core.meter import Meter
 from tool.core.output import Output
 from tool.core.report import Report, Step
 from tool.core.screen import Screen
+from tool.core.table import Table
 from tool.core.tally import Tally
 
 if TYPE_CHECKING:
@@ -188,3 +189,24 @@ def test_off_a_terminal_a_step_line_reads_like_a_task_line() -> None:
         "✓ affected  512 run, 0 failed, 0 skipped  3m26s",
         "· smoke     needs unit",
     ]
+
+
+def test_a_fitted_plain_table_cuts_its_wide_column_to_the_width() -> None:
+    table = Table(
+        ("change", "title"),
+        ((("qpuywkyu", ""), ("word " * 40, "")), (("uqyqouoz", ""), ("short", ""))),
+        wide=1,
+        fit=True,
+    )
+
+    assert table.plain().splitlines() == [
+        "change    title",
+        "qpuywkyu  " + ("word " * 13)[:61] + "…",
+        "uqyqouoz  short",
+    ]
+
+
+def test_a_plain_table_keeps_a_wide_column_whole_unless_it_fits() -> None:
+    table = Table(("log",), ((("target/tool/logs/" + "x" * 100, ""),),), wide=0)
+
+    assert table.plain().splitlines()[1] == "target/tool/logs/" + "x" * 100
