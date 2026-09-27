@@ -10,6 +10,7 @@ from repo import Repo
 from tool.commands.mutants import Mutants
 from tool.commands.validate import Validate
 from tool.core.budget import Budget, Lease
+from tool.core.error import FailureError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.tree import Tree
@@ -23,13 +24,20 @@ if TYPE_CHECKING:
 
 # Two crates judge a survivor again: merge and storage.
 CRATES = 2
+NAME = "crates/merge/src/a.rs:1: replace a with b"
+SLOW = "crates/merge/src/a.rs:2: replace b with loop {}"
 
 
 @dataclass(frozen=True, slots=True)
 class Recorder(Shell):
-    """A shell that runs nothing: cargo-mutants answers each pass with the next scripted status."""
+    """A shell that runs nothing: cargo-mutants answers each pass with the next scripted status.
+
+    Each pass writes the next scripted verdicts to `mutants.out`, or else `NAME` as missed on a
+    status of 2 and as timed out on 3.
+    """
 
     statuses: list[int] = field(default_factory=list)
+    verdicts: list[dict[str, list[str]]] = field(default_factory=list)
     calls: list[tuple[list[str], dict[str, str]]] = field(default_factory=list)
     held: list[int] = field(default_factory=list)
     listed: int = 2
@@ -57,10 +65,16 @@ class Recorder(Shell):
         merged = self.merge(self.env, env or {})
         self.held.append(len(Budget.open(merged).holders()))
         self.calls.append(([str(arg) for arg in args], merged))
-        missed = self.cwd / "target/mutants.out/missed.txt"
-        missed.parent.mkdir(parents=True, exist_ok=True)
-        missed.write_text("crates/merge/src/a.rs:1: replace a with b\n")
-        return self.statuses.pop(0)
+        status = self.statuses.pop(0)
+        default = {Mutants.SURVIVED: {"missed": [NAME]}, Mutants.TIMED_OUT: {"timeout": [NAME]}}
+        verdicts = self.verdicts.pop(0) if self.verdicts else default.get(status, {})
+        out = self.cwd / "target/mutants.out"
+        out.mkdir(parents=True, exist_ok=True)
+        for verdict in Mutants.VERDICTS:
+            (out / f"{verdict}.txt").write_text(
+                "".join(f"{name}\n" for name in verdicts.get(verdict, [])),
+            )
+        return status
 
     @override
     def say(self, message: str) -> None: ...
@@ -86,9 +100,20 @@ def _score(
     jobs: int | None = None,
     listed: int = 2,
 ) -> Recorder:
-    shell = Recorder(tmp_path, env, statuses=statuses, listed=listed)
-    Mutants(Workspace(tmp_path), shell, Output()).score(["-f", "crates/merge/src/a.rs"], [], jobs)
+    return _judge(Recorder(tmp_path, env, statuses=statuses, listed=listed), jobs)
+
+
+def _judge(shell: Recorder, jobs: int | None = None, extra: list[str] | None = None) -> Recorder:
+    Mutants(Workspace(shell.cwd), shell, Output()).score(
+        ["-f", "crates/merge/src/a.rs"],
+        extra or [],
+        jobs,
+    )
     return shell
+
+
+def _examined(args: list[str]) -> list[str]:
+    return [args[at + 1] for at, arg in enumerate(args) if arg == "--re"]
 
 
 def _profiles(shell: Recorder) -> list[str]:
@@ -127,10 +152,78 @@ def test_the_cost_and_bench_binaries_judge_only_what_every_other_pass_missed(
     first, storage, cost = (args for args, _ in shell.calls)
     assert "--re" not in first
     assert "--test-package" not in first
-    name = "crates/merge/src/a.rs:1: replace a with b"
     for later in (storage, cost):
-        assert later[later.index("--re") + 1] == f"^{re.escape(name)}$"
+        assert _examined(later) == [f"^{re.escape(NAME)}$"]
         assert later.count("--test-package") == CRATES
+
+
+def test_a_timeout_beside_a_missed_mutant_still_carries_the_missed_one_on(
+    tmp_path: Path,
+    env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # cargo-mutants exits 3 whenever a mutant timed out, even when others were missed.
+    shell = _judge(
+        Recorder(
+            tmp_path,
+            env,
+            statuses=[3, 0],
+            verdicts=[{"missed": [NAME], "timeout": [SLOW]}, {"caught": [NAME]}],
+        ),
+    )
+    assert _profiles(shell) == ["mutants", "mutants"]
+    assert _examined(shell.calls[1][0]) == [f"^{re.escape(NAME)}$"]
+    assert f"timeout  {SLOW}" in capsys.readouterr().out
+
+
+def test_a_mutant_every_pass_missed_fails_whatever_timed_out_beside_it(
+    tmp_path: Path,
+    env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missed = {"missed": [NAME], "timeout": [SLOW]}
+    with pytest.raises(FailureError):
+        _judge(Recorder(tmp_path, env, statuses=[3, 3, 3], verdicts=[missed, missed, missed]))
+    shown = capsys.readouterr().out
+    assert f"missed  {NAME}" in shown
+    assert f"timeout  {SLOW}" in shown
+
+
+def test_only_timeouts_pass_and_are_listed(
+    tmp_path: Path,
+    env: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _profiles(_score(tmp_path, env, [3])) == ["mutants"]
+    assert f"timeout  {NAME}" in capsys.readouterr().out
+
+
+def test_a_status_cargo_mutants_gives_no_verdicts_with_fails(
+    tmp_path: Path,
+    env: dict[str, str],
+) -> None:
+    with pytest.raises(FailureError):
+        _score(tmp_path, env, [1])
+
+
+@pytest.mark.parametrize(
+    "examine",
+    [["--re", "merge"], ["--re=merge"], ["-F", "merge"], ["-Fmerge"]],
+)
+def test_later_passes_judge_exactly_the_survivors_despite_a_callers_filters(
+    tmp_path: Path,
+    env: dict[str, str],
+    examine: list[str],
+) -> None:
+    exclude = ["--exclude-re", "replace visit"]
+    shell = _judge(Recorder(tmp_path, env, statuses=[2, 0]), extra=[*examine, *exclude])
+    first, later = (args for args, _ in shell.calls)
+    assert (
+        first[first.index("--exclude-re") - len(examine) : first.index("--exclude-re")] == examine
+    )
+    assert _examined(later) == [f"^{re.escape(NAME)}$"]
+    assert not any(arg.startswith(("--re=", "-F")) for arg in later)
+    assert later[later.index("--exclude-re") + 1] == "replace visit"
 
 
 def test_validation_holds_no_slot_between_its_steps(

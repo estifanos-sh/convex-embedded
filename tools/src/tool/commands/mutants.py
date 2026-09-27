@@ -29,9 +29,12 @@ class Mutants(Command):
     # Each pass's name in the result, in `PASSES` order.
     JUDGES: ClassVar[tuple[str, ...]] = ("own crate", "merge + storage", "cost + bench")
     VERDICTS: ClassVar[tuple[str, ...]] = ("caught", "missed", "timeout", "unviable")
-    # cargo-mutants exits 2 when a mutant survived and 3 when the only failures were timeouts.
+    # cargo-mutants exits 0 when every mutant was caught, 2 when one was missed, and 3 when one
+    # timed out, whether or not another was missed.
     SURVIVED = 2
     TIMED_OUT = 3
+    JUDGED: ClassVar[frozenset[int]] = frozenset((0, SURVIVED, TIMED_OUT))
+    EXAMINE: ClassVar[frozenset[str]] = frozenset(("--re", "-F"))
     # A tree copy builds merge and storage cold, about what six incremental mutant builds in the
     # warm checkout cost; each copy gets this many of the lease's cores.
     COPY_CORES = 3
@@ -219,38 +222,65 @@ class Mutants(Command):
                 "600",
                 "--output",
                 "target",
-                *judge,
-                *extra,
                 *scope,
+                *judge,
                 env={"NEXTEST_PROFILE": profile},
                 check=False,
             )
 
-        status = self.SURVIVED
-        chosen: list[str] = []
+        # cargo-mutants examines the union of every `--re`, so a later pass drops the caller's
+        # and names the survivors alone; they already passed the caller's `--exclude-re`.
+        narrowed = self.unexamined(extra)
+        chosen: list[str] = [*extra]
         judged: list[tuple[str, dict[str, list[str]]]] = []
         for (profile, packages), judge in zip(self.PASSES, self.JUDGES, strict=True):
             status = run(profile, *packages, *chosen)
-            judged.append((judge, self.verdicts()))
-            if status != self.SURVIVED:
+            verdicts = self.verdicts()
+            # Exit 3 means some mutant timed out, whether or not others were missed, so the
+            # verdicts come from `mutants.out`; a status without verdicts is a failed run.
+            if status not in self.JUDGED or (status == self.SURVIVED and not verdicts["missed"]):
+                raise FailureError(
+                    what="cargo mutants",
+                    code=status,
+                    detail="see target/mutants.out/debug.log",
+                )
+            judged.append((judge, verdicts))
+            if not verdicts["missed"]:
                 break
             # One mutant a line; its name has spaces.
-            missed = judged[-1][1]["missed"]
-            chosen = [arg for name in missed for arg in ("--re", f"^{re.escape(name)}$")]
+            chosen = [
+                *(arg for name in verdicts["missed"] for arg in ("--re", f"^{re.escape(name)}$")),
+                *narrowed,
+            ]
         self.output.table(self.table(judged))
-        for name in judged[-1][1]["missed"] if status == self.SURVIVED else ():
+        # A mutant that runs the suite past the timeout cannot be told from one that loops
+        # forever, which the tests detect; it counts as caught and is listed, so a slow test can
+        # be found.
+        for name in (name for _, verdicts in judged for name in verdicts["timeout"]):
+            self.output.result(f"  timeout  {name}")
+        missed = judged[-1][1]["missed"]
+        for name in missed:
             self.output.result(f"  missed  {name}")
-        # A mutant that runs the suite past the timeout (an unbounded loop) was detected, not
-        # missed.
-        if status == self.TIMED_OUT:
-            shell.say("Every surviving mutant timed out; see target/mutants.out/timeout.txt.")
-            status = 0
-        if status != 0:
+        if missed:
             raise FailureError(
                 what="cargo mutants",
-                code=status,
+                code=self.SURVIVED,
                 detail="see target/mutants.out/missed.txt",
             )
+
+    @classmethod
+    def unexamined(cls, extra: list[str]) -> list[str]:
+        """Drop every `--re` (`-F`) from the caller's arguments before cargo test's `--`."""
+        kept: list[str] = []
+        rest = iter(extra)
+        for arg in rest:
+            if arg == "--":
+                kept.extend((arg, *rest))
+            elif arg in cls.EXAMINE:
+                next(rest, None)
+            elif not arg.startswith(("--re=", "-F")):
+                kept.append(arg)
+        return kept
 
     def verdicts(self) -> dict[str, list[str]]:
         """Read the last pass's mutants by verdict from cargo-mutants' `mutants.out`."""
