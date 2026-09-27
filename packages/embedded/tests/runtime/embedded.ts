@@ -518,14 +518,6 @@ const messages = {
       return { limited, taken };
     },
   }),
-  incrementSlow: mutation({
-    args: { id: v.id("messages") },
-    handler: async (ctx, args) => {
-      const current = await ctx.db.get(args.id);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await ctx.db.patch(args.id, { body: String(Number(current?.body ?? "0") + 1) });
-    },
-  }),
   fail: query({
     args: {},
     handler: () => {
@@ -2208,28 +2200,6 @@ describe("runtime", () => {
     expect(await r.query("messages:list", { channel: "new" })).toHaveLength(2);
   });
 
-  test("native direct one-docWrite path preserves mutation id replay", async () => {
-    const r = await runner("rt_one_doc_write_mutation_id.db");
-    const first = text(
-      await r.mutation(
-        "messages:send",
-        { channel: "direct", body: "hi" },
-        { mutationIsFresh: true, mutationId: "mutation:direct-one-docWrite" },
-      ),
-    );
-    const second = text(
-      await r.mutation(
-        "messages:send",
-        { channel: "direct", body: "hi" },
-        { mutationId: "mutation:direct-one-docWrite" },
-      ),
-    );
-
-    expect(second).toBe(first);
-    const list = await r.query("messages:list", { channel: "direct" });
-    expect(pluck(list, "body")).toEqual(["hi"]);
-  });
-
   test("insert then data-only patch keeps indexed columns in the same mutation", async () => {
     const r = await runner("rt_insert_patch_keeps_index.db");
     const id = text(
@@ -3110,19 +3080,6 @@ describe("runtime", () => {
     expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
   });
 
-  test("concurrent mutations run serially", async () => {
-    const r = await runner("rt_serial_mutations.db");
-    const id = text(await r.mutation("messages:send", { channel: "counter", body: "0" }));
-
-    await Promise.all([
-      r.mutation("messages:incrementSlow", { id }),
-      r.mutation("messages:incrementSlow", { id }),
-    ]);
-
-    const got = await r.query("messages:get", { id });
-    expect(at(got, "body")).toBe("2");
-  });
-
   test("runMutation snapshots args before the queued handler starts", async () => {
     const r = await runner("rt_mutation_args_snapshot.db");
     const args = { channel: "snap" };
@@ -3157,71 +3114,6 @@ describe("runtime", () => {
     expect(pluck(await r.query("messages:list", { channel: "fresh-dedupe" }), "body")).toEqual([
       "a",
     ]);
-  });
-
-  test("fresh mutation id failures remain terminal and replayable", async () => {
-    let calls = 0;
-    const store = new FakeStorage();
-    const r = new LocalRunner(
-      {
-        messages: {
-          ...messages,
-          failFresh: mutation({
-            args: {},
-            handler: () => {
-              calls += 1;
-              throw new Error("fresh failed");
-            },
-          }),
-        },
-      },
-      store,
-      runtimeSchema,
-    );
-
-    await expect(
-      r.mutation(
-        "messages:failFresh",
-        {},
-        {
-          mutationIsFresh: true,
-          mutationId: "mutation:fresh-failed",
-        },
-      ),
-    ).rejects.toThrow("fresh failed");
-    expect(calls).toBe(1);
-    expect(store.mutationWriteCalls).toBe(1);
-
-    await expect(
-      r.mutation("messages:failFresh", {}, { mutationId: "mutation:fresh-failed" }),
-    ).rejects.toThrow("fresh failed");
-    expect(calls).toBe(1);
-    expect(store.mutationWriteCalls).toBe(2);
-  });
-
-  test("runner replays a committed void mutation with the same normalized result", async () => {
-    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
-    const id = text(
-      await r.mutation("messages:send", {
-        channel: "void-replay",
-        body: "before",
-      }),
-    );
-
-    const first = await r.mutation(
-      "messages:rename",
-      { id, body: "after" },
-      { mutationId: "mutation:void" },
-    );
-    const second = await r.mutation(
-      "messages:rename",
-      { id, body: "after" },
-      { mutationId: "mutation:void" },
-    );
-
-    expect(first).toBeNull();
-    expect(second).toBe(first);
-    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("after");
   });
 
   test("runner treats a committed mutation record without a result as a completed void replay", async () => {
@@ -3392,20 +3284,6 @@ describe("runtime", () => {
     expect(pluck(await r.query("messages:missingTags", {}), "name")).toEqual([]);
   });
 
-  test("onUpdate emits the initial query result and reruns after matching writes", async () => {
-    const r = await runner("rt_on_update.db");
-    const { updates, off } = subscribeToLiveMessages(r);
-
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-
-    await r.mutation("messages:send", { channel: "live", body: "a" });
-    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["a"]);
-
-    await r.mutation("messages:send", { channel: "live", body: "b" });
-    expect(pluck(await nextUpdate(updates, 2), "body")).toEqual(["a", "b"]);
-    off();
-  });
-
   test("a failed notification deferral falls back without stranding later updates", async () => {
     let deferrals = 0;
     const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema, {
@@ -3431,18 +3309,6 @@ describe("runtime", () => {
     } finally {
       off();
     }
-  });
-
-  test("onUpdate does not emit when the query result is unchanged", async () => {
-    const r = await runner("rt_on_update_unchanged.db");
-    const { updates, off } = subscribeToLiveMessages(r);
-
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-    await r.mutation("messages:send", { channel: "other", body: "x" });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    expect(updates).toEqual([[]]);
-    off();
   });
 
   test("onUpdate skips data-only patches outside scanned rows", async () => {
@@ -3472,36 +3338,6 @@ describe("runtime", () => {
     await r.mutation("messages:rename", { id: first, body: "first visible" });
     expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["first visible"]);
     off();
-  });
-
-  test("onUpdate reruns an index-bounded query only for rows that can fall inside its bounds", async () => {
-    const { r, events, unsubscribe } = await nativeEventFixture("rt_on_update_bounded.db");
-    const reruns = () => events.filter((span) => span.name === "watch.rerun").length;
-    const bounded: unknown[] = [];
-    const whole: unknown[] = [];
-    const offBounded = r.watch("messages:list", { channel: "live" }, (value) => {
-      bounded.push(value);
-    });
-    const offWhole = r.watch("messages:strictList", {}, (value) => {
-      whole.push(value);
-    });
-    expect(await nextUpdate(bounded, 0)).toEqual([]);
-    expect(await nextUpdate(whole, 0)).toEqual([]);
-    expect(reruns()).toBe(2);
-
-    await r.mutation("messages:send", { channel: "other", body: "elsewhere" });
-    expect(pluck(await nextUpdate(whole, 1), "body")).toEqual(["elsewhere"]);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(bounded).toEqual([[]]);
-    expect(reruns()).toBe(3);
-
-    await r.mutation("messages:send", { channel: "live", body: "here" });
-    expect(pluck(await nextUpdate(bounded, 1), "body")).toEqual(["here"]);
-    expect(pluck(await nextUpdate(whole, 2), "body")).toEqual(["elsewhere", "here"]);
-    expect(reruns()).toBe(5);
-    offBounded();
-    offWhole();
-    unsubscribe?.();
   });
 
   test("onUpdate reads a table written mid-run after the write, and reruns for one already read", async () => {

@@ -485,42 +485,6 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
 }
 
 #[test]
-fn rejected_settlement_keeps_only_its_closed_code() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let store = test_store("remote-terminal-settlement-rejected.db");
-    storage::testkit::envelope_write(
-        &store,
-        "rejected",
-        1,
-        &replay_envelope_json("rejected", 1),
-        1,
-    )
-    .unwrap();
-    let envelope = PushEnvelope::decode(&replay_envelope_json("rejected", 1)).unwrap();
-    let mut driver = test_driver(store, TraceTransport { trace });
-
-    let (tick, outcome) = driver
-        .pushes
-        .complete(
-            &driver.session,
-            envelope,
-            &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
-            RemoteTick::default(),
-            0,
-            None,
-        )
-        .unwrap();
-    assert_eq!(outcome, PushOutcome::Rejected);
-    assert_eq!(tick.settlements.len(), 1);
-    let settlement = &tick.settlements[0];
-    assert_eq!(settlement.mutation_id, "rejected");
-    assert_eq!(settlement.function, "documents:write");
-    assert_eq!(settlement.outcome.as_str(), "rejected");
-    assert_eq!(settlement.outcome.code(), Some("EMBEDDED_DIVERGENCE"));
-    assert!(settlement.retained_revisions.is_empty());
-}
-
-#[test]
 fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let store = test_store("remote-terminal-settlement-inadmissible.db");

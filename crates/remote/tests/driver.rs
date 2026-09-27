@@ -78,6 +78,8 @@ mod rows;
 mod scale;
 #[path = "driver/scope.rs"]
 mod scope;
+#[path = "driver/settlement.rs"]
+mod settlement;
 #[path = "driver/store.rs"]
 mod store;
 #[path = "driver/verdict.rs"]

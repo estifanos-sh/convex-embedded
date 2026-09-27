@@ -1,278 +1,362 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import type { FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
+import type { Doc } from "../../src/component/_generated/dataModel";
 import { Admission } from "../../src/component/merge/admission";
 import { FieldEngine, rootKind } from "../../src/component/merge/engine";
-import { Rows } from "../../src/component/merge/rows";
 import { Fields } from "../../src/component/merge/field";
+import { Rows } from "../../src/component/merge/rows";
 import { bytesHash } from "../../src/lib/hash";
 import { Frame } from "../../src/merge/frame";
-import { hex, unhex, hostedWriter, hostedActor } from "../../src/merge/identity";
+import { hex, hostedActor, hostedWriter, unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
-import { ACTOR, frame } from "../testkit/merge/requirement";
+import { settings } from "../testkit/merge/history";
+import { frame } from "../testkit/merge/requirement";
 
 vi.setConfig({ testTimeout: 300_000 });
 
-const counter: Address = { table: "documents", rowId: "documents:job", field: "views" };
-const tags: Address = { table: "documents", rowId: "documents:job", field: "tags" };
-const title: Address = { table: "documents", rowId: "documents:job", field: "title" };
+type Kind = "count" | "set" | "text";
+
+const KINDS = ["count", "set", "text"] as const;
+
+const fields: Record<Kind, Address> = {
+  count: { table: "documents", rowId: "documents:job", field: "views" },
+  set: { table: "documents", rowId: "documents:job", field: "tags" },
+  text: { table: "documents", rowId: "documents:job", field: "title" },
+};
 
 type Intent =
   | { op: "splice"; index: number; delete: number; insert: string }
   | { op: "add"; delta: number }
-  | { op: "add" | "delete"; value: unknown };
+  | { op: "add" | "delete"; value: string };
 
-async function author(
-  host: Host,
-  at: Address,
-  kind: "count" | "set" | "text",
-  action: string,
-  intent: Intent,
-) {
-  return await host.convex.mutation(api.protocol.author, { ...at, kind, action, intent });
-}
+type Authored = FunctionReturnType<typeof api.protocol.author>;
 
-/** One device group under `actor` carrying exactly what a count or set intent authors. */
-async function device(
-  at: Address,
-  kind: "count" | "set",
-  intent: Intent,
-  id: string,
-  actor = ACTOR,
-  counter = 0n,
-): Promise<MergeEffect> {
-  const operations = FieldEngine.stateless(kind, intent);
-  if (!operations) throw new Error("not a stateless intent");
-  const authored = frame(actor, counter, [], operations);
-  const payload = authored.bytes.slice().buffer;
-  return {
-    effectId: id,
-    actorId: hex(actor),
-    ...at,
-    kind,
-    paged: false,
-    payload,
-    hash: await bytesHash(payload),
-    intent,
-  };
-}
+type Answer<T> = { ok: T } | { refused: string | undefined };
 
-async function value(host: Host, at: Address, kind: "count" | "set" | "text"): Promise<unknown> {
-  return await host.convex.run(async (ctx) => {
-    const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
-    if (field === null) throw new Error("field missing");
-    const folded = await new Fields(ctx).fold(field);
-    return folded.engine.materialize(kind);
-  });
-}
+const ACTIONS = ["a", "b", "c", "d"] as const;
+const MEMBERS = ["x", "y", "z"] as const;
 
-async function groups(host: Host, at: Address): Promise<string[]> {
-  return await host.convex.run(async (ctx) => {
-    const fieldId = await host.fieldIdIn(ctx, at);
-    const rows = await ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) => q.eq("fieldId", fieldId).eq("epoch", 0))
-      .collect();
-    return rows.map((row) => row.groupId);
-  });
-}
-
-const inadmissible = (refusal: string) => (error: unknown) =>
-  error instanceof ConvexError &&
-  error.data.code === "EMBEDDED_INADMISSIBLE" &&
-  error.data.refusal === refusal;
-
-describe("a hosted job authors merge groups under the field's hosted writer", () => {
-  test("a job and an offline device adding to one count converge in either order", async () => {
-    const jobFirst = new Host();
-    await author(jobFirst, counter, "count", "digest:1", { op: "add", delta: 5 });
-    await jobFirst.push([await device(counter, "count", { op: "add", delta: 3 }, "d1")]);
-
-    const deviceFirst = new Host();
-    await deviceFirst.push([await device(counter, "count", { op: "add", delta: 3 }, "d1")]);
-    await author(deviceFirst, counter, "count", "digest:1", { op: "add", delta: 5 });
-
-    expect(await value(jobFirst, counter, "count")).toEqual(
-      await value(deviceFirst, counter, "count"),
-    );
-    expect(Number(await value(jobFirst, counter, "count"))).toBe(8);
-  });
-
-  test("a job and a device adding set members converge in either order", async () => {
-    const jobFirst = new Host();
-    await author(jobFirst, tags, "set", "tag:bot", { op: "add", value: "bot" });
-    await jobFirst.push([await device(tags, "set", { op: "add", value: "human" }, "d1")]);
-
-    const deviceFirst = new Host();
-    await deviceFirst.push([await device(tags, "set", { op: "add", value: "human" }, "d1")]);
-    await author(deviceFirst, tags, "set", "tag:bot", { op: "add", value: "bot" });
-
-    const settled = await value(jobFirst, tags, "set");
-    expect(settled).toEqual(await value(deviceFirst, tags, "set"));
-    expect(JSON.stringify(settled)).toContain("bot");
-    expect(JSON.stringify(settled)).toContain("human");
-  });
-
-  test("a job's text splice stands on everything the field holds", async () => {
-    const host = new Host();
-    await author(host, title, "text", "title:1", {
-      op: "splice",
-      index: 0,
-      delete: 0,
-      insert: "ab",
-    });
-    await author(host, title, "text", "title:2", {
-      op: "splice",
-      index: 1,
-      delete: 0,
-      insert: "X",
-    });
-    expect(await value(host, title, "text")).toBe("aXb");
-  });
-
-  test("a job retry with the same action applies one group, even after the field moved on", async () => {
-    const host = new Host();
-    const intent = { op: "add", delta: 5 } as const;
-    const first = await author(host, counter, "count", "digest:1", intent);
-    expect(first.applied).toBe(true);
-    await host.push([await device(counter, "count", { op: "add", delta: 3 }, "d1")]);
-    const retry = await author(host, counter, "count", "digest:1", intent);
-    expect(retry).toEqual({ ...first, applied: false });
-    expect(await groups(host, counter)).toHaveLength(2);
-    expect(Number(await value(host, counter, "count"))).toBe(8);
-  });
-
-  test("the same action with another intent is refused and authors nothing", async () => {
-    const host = new Host();
-    await author(host, counter, "count", "digest:1", { op: "add", delta: 5 });
-    await expect(
-      author(host, counter, "count", "digest:1", { op: "add", delta: 6 }),
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ConvexError && error.data.code === "EMBEDDED_MUTATION_ID_REUSE",
-    );
-    expect(await groups(host, counter)).toHaveLength(1);
-  });
-
-  test("a refused job group spends no counter", async () => {
-    const host = new Host();
-    await expect(
-      author(host, title, "text", "title:bad", { op: "splice", index: 4, delete: 0, insert: "x" }),
-    ).rejects.toSatisfy(inadmissible("intentMismatch"));
-    const next = await author(host, title, "text", "title:good", {
-      op: "splice",
-      index: 0,
-      delete: 0,
-      insert: "x",
-    });
-    expect(next.counter).toBe("0");
-    const after = await author(host, title, "text", "title:bad", {
-      op: "splice",
-      index: 9,
-      delete: 0,
-      insert: "x",
-    }).catch(() => undefined);
-    expect(after).toBeUndefined();
-    const last = await author(host, title, "text", "title:end", {
-      op: "splice",
-      index: 1,
-      delete: 0,
-      insert: "y",
-    });
-    expect(last.counter).toBe("1");
-    expect(last.actorId).toBe(next.actorId);
-  });
-
-  test("a job authors only as its field's hosted writer, which no device can claim", async () => {
-    const host = new Host();
-    const authored = await author(host, counter, "count", "digest:1", { op: "add", delta: 5 });
-    const hosted = await hostedWriter(counter, 0);
-    expect(authored.actorId).toBe(hosted);
-    expect(hostedActor(authored.actorId)).toBe(hosted);
-    expect(hostedActor(hex(ACTOR))).toBeUndefined();
-    expect(authored.actorId).not.toBe(hex(ACTOR));
-    // A UUIDv4 device draw has version nibble 4 where a hosted writer has 0.
-    expect(authored.actorId[12]).toBe("0");
-
-    const forged = await device(
-      counter,
-      "count",
-      { op: "add", delta: 1 },
-      "forged",
-      Uint8Array.from(Buffer.from(hosted, "hex")),
-      1n,
-    );
-    await expect(host.push([forged])).rejects.toSatisfy(inadmissible("actorMismatch"));
-    expect(await groups(host, counter)).toHaveLength(1);
-
-    await expect(
-      host.convex.mutation(api.protocol.author, {
-        ...counter,
-        kind: "count",
-        action: "digest:2",
-        intent: { op: "add", delta: 1 },
-        actorId: hex(ACTOR),
-      } as never),
-    ).rejects.toThrow();
-    expect(await groups(host, counter)).toHaveLength(1);
-  });
-
-  test("the hosted writer is one actor per field epoch, however many jobs write", async () => {
-    const host = new Host();
-    const actors = new Set<string>();
-    for (let run = 0; run < 5; run += 1) {
-      const authored = await author(host, counter, "count", `run:${run}`, { op: "add", delta: 1 });
-      actors.add(authored.actorId);
-      expect(authored.counter).toBe(String(run));
+async function outcome<T>(run: Promise<T>): Promise<Answer<T>> {
+  try {
+    return { ok: await run };
+  } catch (error) {
+    if (!(error instanceof ConvexError)) {
+      return { refused: error instanceof Error ? error.message : undefined };
     }
-    expect(actors.size).toBe(1);
-    expect(await hostedWriter(tags, 0)).not.toBe([...actors][0]);
-  });
+    const data: unknown = error.data;
+    if (typeof data !== "object" || data === null) return { refused: undefined };
+    const refusal = "refusal" in data ? data.refusal : "code" in data ? data.code : undefined;
+    return { refused: typeof refusal === "string" ? refusal : undefined };
+  }
+}
 
-  test("of two jobs authored from one snapshot, the later placement is refused and its retry lands next", async () => {
-    // Convex serializes the two transactions under OCC, and convex-test runs them one at a time,
-    // so the race is staged by hand: job B derives its group from the snapshot job A also read,
-    // A commits first, and B's stale group then reaches placement.
-    const host = new Host();
-    await author(host, counter, "count", "seed", { op: "add", delta: 1 });
-    const hosted = unhex(await hostedWriter(counter, 0));
-    const stale = await host.convex.run(async (ctx) => {
-      const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
+/**
+ * What the fields must hold after every step: a count is the sum of every add that landed; a set
+ * member is present once an add of it landed after every job delete of it, since a job's delete
+ * covers what the field held and a device group here names an empty context; a text is its
+ * splices applied in order.
+ */
+class Model {
+  count = 0;
+  text = "";
+  readonly members = new Set<string>();
+  readonly actions = new Map<string, { kind: Kind; intent: Intent; answer: Authored }>();
+  readonly counters: Record<Kind, number> = { count: 0, set: 0, text: 0 };
+  readonly groups: Record<Kind, number> = { count: 0, set: 0, text: 0 };
+
+  apply(kind: Kind, intent: Intent, hosted: boolean) {
+    this.groups[kind] += 1;
+    if (intent.op === "splice") {
+      this.text =
+        this.text.slice(0, intent.index) +
+        intent.insert +
+        this.text.slice(intent.index + intent.delete);
+    } else if ("delta" in intent) {
+      this.count += intent.delta;
+    } else if (intent.op === "add") {
+      this.members.add(intent.value);
+    } else if (hosted) {
+      this.members.delete(intent.value);
+    }
+  }
+}
+
+class Run {
+  readonly host = new Host();
+  readonly model = new Model();
+  devices = 0;
+
+  constructor(readonly tc: hegel.TestCase) {}
+
+  intent(kind: Kind, inRange = false): Intent {
+    if (kind === "count") {
+      return { op: "add", delta: this.tc.draw(gs.integers({ minValue: -3, maxValue: 5 })) };
+    }
+    if (kind === "set") {
+      return {
+        op: this.tc.draw(gs.sampledFrom(["add", "delete"] as const)),
+        value: this.tc.draw(gs.sampledFrom(MEMBERS)),
+      };
+    }
+    const length = this.model.text.length;
+    const index = this.tc.draw(
+      gs.integers({ minValue: 0, maxValue: inRange ? length : length + 1 }),
+    );
+    const remove =
+      index > length ? 0 : this.tc.draw(gs.integers({ minValue: 0, maxValue: length - index }));
+    return {
+      op: "splice",
+      index,
+      delete: remove,
+      insert: this.tc.draw(gs.sampledFrom(inRange ? ["p", "qr"] : ["", "p", "qr"])),
+    };
+  }
+
+  /** A job's `author` call, or one inside a mutation that also writes a row and then throws. */
+  async job(
+    kind: Kind,
+    action: string,
+    intent: Intent,
+    thrown: boolean,
+  ): Promise<Answer<Authored>> {
+    const args = { ...fields[kind], kind, action, intent };
+    if (!thrown) return await outcome(this.host.convex.mutation(api.protocol.author, args));
+    return await outcome(
+      this.host.convex.run(async (ctx) => {
+        await ctx.db.insert("blobs", {
+          hash: `row:${action}`,
+          bytes: 0,
+          chunks: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        });
+        await ctx.runMutation(api.protocol.author, args);
+        throw new Error("rolled back");
+      }),
+    );
+  }
+
+  landed(kind: Kind, action: string, intent: Intent, answer: Authored) {
+    this.model.counters[kind] += 1;
+    this.model.actions.set(action, { kind, intent, answer });
+    this.model.apply(kind, intent, true);
+  }
+
+  async author(kind: Kind, thrown: boolean) {
+    const action = this.tc.draw(gs.sampledFrom(ACTIONS));
+    const prior = this.model.actions.get(action);
+    const on = prior?.kind ?? kind;
+    const intent =
+      prior !== undefined && this.tc.draw(gs.booleans()) ? prior.intent : this.intent(on);
+    const answer = await this.job(on, action, intent, thrown);
+    const outOfRange =
+      intent.op === "splice" &&
+      (intent.index > this.model.text.length || (intent.delete === 0 && intent.insert === ""));
+    if (thrown) {
+      const reused = prior !== undefined && JSON.stringify(prior.intent) !== JSON.stringify(intent);
+      expect(answer).toEqual({
+        refused: reused
+          ? "EMBEDDED_MUTATION_ID_REUSE"
+          : outOfRange
+            ? "intentMismatch"
+            : "rolled back",
+      });
+      return;
+    }
+    if (prior !== undefined) {
+      if (JSON.stringify(prior.intent) === JSON.stringify(intent)) {
+        expect(answer).toEqual({ ok: { ...prior.answer, applied: false } });
+      } else {
+        expect(answer).toEqual({ refused: "EMBEDDED_MUTATION_ID_REUSE" });
+      }
+      return;
+    }
+    if (outOfRange) {
+      expect(answer).toEqual({ refused: "intentMismatch" });
+      return;
+    }
+    if (!("ok" in answer)) throw new Error(`job refused: ${answer.refused}`);
+    const authored = answer.ok;
+    expect(authored.applied).toBe(true);
+    expect(authored.actorId).toBe(await hostedWriter(fields[on], 0));
+    expect(hostedActor(authored.actorId)).toBe(authored.actorId);
+    expect(authored.counter).toBe(String(this.model.counters[on]));
+    this.landed(on, action, intent, authored);
+  }
+
+  /** A device group with an empty context, or one forged under the field's hosted writer. */
+  async device(kind: "count" | "set", forged: boolean) {
+    const intent = this.intent(kind);
+    const operations = FieldEngine.stateless(kind, intent);
+    if (!operations) throw new Error("not a stateless intent");
+    this.devices += 1;
+    const actor = forged
+      ? unhex(await hostedWriter(fields[kind], 0))
+      : unhex(`dd${this.devices.toString(16).padStart(30, "0")}`);
+    const counter = forged ? BigInt(this.model.counters[kind]) : 0n;
+    const payload = frame(actor, counter, [], operations).bytes.slice().buffer;
+    const effect: MergeEffect = {
+      effectId: `device:${this.devices}`,
+      actorId: hex(actor),
+      ...fields[kind],
+      kind,
+      paged: false,
+      payload,
+      hash: await bytesHash(payload),
+      intent,
+    };
+    const pushed = await outcome(this.host.push([effect]));
+    if (forged) {
+      expect(pushed).toEqual({ refused: "actorMismatch" });
+      return;
+    }
+    expect(pushed).toMatchObject({ ok: { result: { outcome: "applied" } } });
+    this.model.apply(kind, intent, false);
+  }
+
+  async field(kind: Kind): Promise<Doc<"fields"> | null> {
+    const at = fields[kind];
+    return await this.host.convex.run(
+      async (ctx) =>
+        await ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", at.table).eq("rowId", at.rowId).eq("field", at.field),
+          )
+          .unique(),
+    );
+  }
+
+  /**
+   * Convex serializes two jobs under OCC and convex-test runs them one at a time, so the race is
+   * staged: job B derives its group from the snapshot job A also reads, A commits, and B's stale
+   * group then reaches placement: the same bytes as A's are A's group, any other is refused.
+   */
+  async stale(kind: Kind) {
+    if ((await this.field(kind)) === null) return;
+    const intent = this.intent(kind, true);
+    const hosted = unhex(await hostedWriter(fields[kind], 0));
+    const derived = await this.host.convex.run(async (ctx) => {
+      const field = await ctx.db.get(await this.host.fieldIdIn(ctx, fields[kind]));
       if (field === null) throw new Error("field missing");
-      const snapshot = (await new Fields(ctx).fold(field)).engine;
-      return (await snapshot.author("count", hosted, { op: "add", delta: 7 }))?.bytes.slice()
-        .buffer;
+      const engine = (await new Fields(ctx).fold(field)).engine;
+      return (await engine.author(kind, hosted, intent))?.bytes.slice().buffer;
     });
-    if (stale === undefined) throw new Error("job B authored nothing");
-    await author(host, counter, "count", "job:a", { op: "add", delta: 2 });
-    const judged = await host.convex.run(async (ctx) => {
-      const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
+    if (derived === undefined) return;
+    const action = `stale:${this.model.actions.size}`;
+    const first = this.intent(kind, true);
+    const landed = await this.job(kind, action, first, false);
+    if (!("ok" in landed)) throw new Error(`job refused: ${landed.refused}`);
+    this.landed(kind, action, first, landed.ok);
+    const judged = await this.host.convex.run(async (ctx) => {
+      const field = await ctx.db.get(await this.host.fieldIdIn(ctx, fields[kind]));
       if (field === null) throw new Error("field missing");
-      const frames = [Frame.decode(new Uint8Array(stale))];
+      const frames = [Frame.decode(new Uint8Array(derived))];
       return new Admission(
         await Rows.open(ctx, field, await new Fields(ctx).canonical(field), frames),
-        rootKind("count"),
+        rootKind(kind),
       ).judge(frames, new Set());
     });
-    expect(judged).toEqual({ refused: "duplicateIdentity" });
-    const retried = await author(host, counter, "count", "job:b", { op: "add", delta: 7 });
-    expect(retried.counter).toBe("2");
-    expect(Number(await value(host, counter, "count"))).toBe(10);
-  });
+    expect(judged).toEqual(
+      JSON.stringify(intent) === JSON.stringify(first)
+        ? { placed: [] }
+        : { refused: "duplicateIdentity" },
+    );
+  }
+
+  async check() {
+    const held = await this.host.convex.run(async (ctx) => {
+      const out: Partial<Record<Kind, { value: unknown; groups: string[] }>> = {};
+      for (const kind of KINDS) {
+        const at = fields[kind];
+        const found = await ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", at.table).eq("rowId", at.rowId).eq("field", at.field),
+          )
+          .unique();
+        if (found === null) continue;
+        const groups = await ctx.db
+          .query("groups")
+          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+            q.eq("fieldId", found._id).eq("epoch", 0),
+          )
+          .collect();
+        out[kind] = {
+          value: (await new Fields(ctx).fold(found)).engine.materialize(kind),
+          groups: groups.map((row) => row.groupId),
+        };
+      }
+      return { out, rows: (await ctx.db.query("blobs").collect()).length };
+    });
+    expect(held.rows).toBe(0);
+    expect(Number(held.out.count?.value ?? 0)).toBe(this.model.count);
+    expect(held.out.text?.value ?? "").toBe(this.model.text);
+    const members = held.out.set?.value ?? [];
+    expect(Array.isArray(members) ? new Set(members.map(String)) : members).toEqual(
+      this.model.members,
+    );
+    for (const kind of KINDS) {
+      const groups = held.out[kind]?.groups ?? [];
+      expect(groups).toHaveLength(this.model.groups[kind]);
+      const hosted = await hostedWriter(fields[kind], 0);
+      expect(new Set(groups).size).toBe(groups.length);
+      expect(groups.filter((id) => id.startsWith(hosted))).toHaveLength(this.model.counters[kind]);
+    }
+  }
+}
+
+describe("a hosted job authors merge groups under the field's hosted writer", () => {
+  test("under drawn jobs, retries, rollbacks, refusals, stale snapshots and device pushes, a job authors only as its epoch's hosted writer, applies one group per action, lands with its row writes or not at all, spends no counter on a refusal, never forks its chain, and converges with device groups", async () => {
+    await hegel.testAsync(async (tc) => {
+      const run = new Run(tc);
+      const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
+      for (let step = 0; step < steps; step += 1) {
+        const kind = tc.draw(gs.sampledFrom(KINDS));
+        const device = kind === "text" ? "count" : kind;
+        switch (
+          tc.draw(gs.sampledFrom(["job", "rollback", "device", "forged", "stale"] as const))
+        ) {
+          case "job":
+            await run.author(kind, false);
+            break;
+          case "rollback":
+            await run.author(kind, true);
+            break;
+          case "device":
+            await run.device(device, false);
+            break;
+          case "forged":
+            await run.device(device, true);
+            break;
+          case "stale":
+            await run.stale(kind);
+            break;
+        }
+        await run.check();
+      }
+    }, settings(300));
+  }, 600_000);
 
   test.each([
-    ["count", counter, { op: "add", delta: 1 }],
-    ["set", tags, { op: "add", value: "tag" }],
+    ["count", fields.count, { op: "add", delta: 1 }],
+    ["set", fields.set, { op: "add", value: "tag" }],
   ] as const)(
     "a %s job authors from the checkpoint's clock and the tail, in the same reads at 1x and 10x history, as the folded field would",
     async (kind, at, intent) => {
       const job = async (history: number) => {
         const host = new Host();
         for (let run = 0; run < history; run += 1) {
-          await author(host, at, kind, `history:${run}`, {
-            ...intent,
-            ...("value" in intent ? { value: `v${run}` } : {}),
+          await host.convex.mutation(api.protocol.author, {
+            ...at,
+            kind,
+            action: `history:${run}`,
+            intent: { ...intent, ...("value" in intent ? { value: `v${run}` } : {}) },
           });
         }
         await host.folds();

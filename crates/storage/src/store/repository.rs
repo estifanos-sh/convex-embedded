@@ -301,12 +301,21 @@ impl Txn<'_> {
             }
             Ok(manifest)
         } else {
+            // A pull discloses no lineage for a field without history whose canonical key is its
+            // final key, so the first write records the key its groups name: a settlement that
+            // rejects one reads it back.
+            let epoch = if let Some(epoch) = self.merge_lineage_epoch(at)? {
+                epoch
+            } else {
+                self.merge_lineage_ensure(at)?;
+                0
+            };
             let manifest = crate::types::MergeFieldManifest {
                 table: at.table.to_owned(),
                 row_id: at.row_id.to_owned(),
                 field: at.field.to_owned(),
                 kind,
-                epoch: self.merge_lineage_epoch(at)?.unwrap_or(0),
+                epoch,
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),

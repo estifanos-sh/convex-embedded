@@ -89,7 +89,13 @@ export class Pull {
         ordinal + MAX_PULL_CHECKPOINT_CHUNKS + 1,
       );
       const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
-      if (chunks.some((chunk, index) => chunk.ordinal !== ordinal + index))
+      // Collection deletes a blob's row, then each base it stands on, before any of their chunks,
+      // over as many slices as it takes, so a slice that stops at a missing base or chunk is partly
+      // collected and reads as stale, never torn.
+      if (
+        chunks.length !== Math.min(MAX_PULL_CHECKPOINT_CHUNKS, blob.chunks - ordinal) ||
+        chunks.some((chunk, index) => chunk.ordinal !== ordinal + index)
+      )
         return { kind: "stale" as const };
       return {
         checkpoint: manifest,
