@@ -69,6 +69,38 @@ fn a_page_answer_counts_as_a_pull() {
     assert_eq!(device.settle().pull_attempted, 1);
 }
 
+/// A re-run that answers exactly what its page already holds, as one dirtied by a write that left
+/// the row as it was does, is taken up as it is, before a restart and after: the store does not
+/// refuse it, and the page is neither dropped nor opened again.
+#[test]
+fn a_re_run_answering_what_its_page_holds_keeps_the_page() {
+    let mut device = holding("rows-rerun-same.db", 1);
+    let page = device.page_of(0);
+    let row = device.model().pages[&page].members[0].0.clone();
+    let value = device.model().rows[&row].clone();
+    for round in 0..4 {
+        if round == 2 {
+            device.restart();
+        }
+        device.model().counters = Counters::default();
+        device.model().write(&row, Some(value.clone()));
+        let tick = device.settle();
+        assert_eq!(
+            tick.pull_error, None,
+            "the store refused an unchanged re-run"
+        );
+        let model = device.model();
+        let counters = (
+            model.counters.reruns,
+            model.counters.closes,
+            model.counters.opens,
+        );
+        drop(model);
+        assert_eq!(counters, (1, 0, 0));
+        assert_eq!(device.pages(), BTreeSet::from([page.clone()]));
+    }
+}
+
 #[test]
 fn one_change_re_runs_its_one_page_once_whatever_the_replica_holds() {
     let small = tail(4);

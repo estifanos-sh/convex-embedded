@@ -526,10 +526,12 @@ impl PageAttempt<'_> {
                         ));
                     }
                 }
+                // A page the store already holds under this receipt resolves as applied whether
+                // or not the attempt lands, so it names no previous page to fall back to.
                 let attempt = RemotePageAttempt {
                     subscription: subscription.to_owned(),
                     page_id: page_id.to_owned(),
-                    previous_page_id: previous,
+                    previous_page_id: previous.filter(|previous| previous != page_id),
                     opened_by: txn.store().open_id,
                     ready_to_repull: false,
                 };
