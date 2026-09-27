@@ -303,6 +303,7 @@ impl Txn<'_> {
     }
 
     /// Moves a pending or accepted effect to `status`; answers whether it moved.
+    #[inline(never)]
     pub(super) fn merge_effect_status_write(
         &self,
         at: &FieldAt<'_>,

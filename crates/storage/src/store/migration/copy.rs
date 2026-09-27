@@ -444,6 +444,7 @@ impl Txn<'_> {
     /// where the target contract's checks and the queue policy judge them and materialization
     /// reads them. A device field is kept once, in its generation's table, so this copy is made
     /// only while a migration runs.
+    #[inline(never)]
     fn candidate_local_fields_copy_step(
         &self,
         source_generation: i64,

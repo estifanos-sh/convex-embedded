@@ -203,13 +203,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    fn local_row(&self, identity: &str, table: &str, id: &str) -> Key {
-        self.table(Table::LocalFields)
-            .text(identity)
-            .text(table)
-            .text(id)
-    }
-
     /// Each device field of a row with its value's JSON, by field.
     pub(crate) fn local_fields(
         &mut self,
@@ -218,7 +211,7 @@ impl Keys<'_> {
         id: &str,
         visit: &mut dyn FnMut(&str, &str) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let prefix = self.local_row(identity, table, id);
+        let prefix = self.key(Table::LocalFields, &[identity, table, id]);
         self.range(
             &prefix,
             None,
@@ -233,7 +226,7 @@ impl Keys<'_> {
     }
 
     pub(crate) fn local_fields_delete(&mut self, identity: &str, table: &str, id: &str) {
-        let prefix = self.local_row(identity, table, id);
+        let prefix = self.key(Table::LocalFields, &[identity, table, id]);
         self.clear(&prefix);
     }
 
@@ -245,7 +238,7 @@ impl Keys<'_> {
         from_id: &str,
         to_id: &str,
     ) -> Result<(), StorageError> {
-        let prefix = self.local_row(identity, table, from_id);
+        let prefix = self.key(Table::LocalFields, &[identity, table, from_id]);
         let mut held = Vec::new();
         self.range(
             &prefix,
@@ -259,7 +252,7 @@ impl Keys<'_> {
         )?;
         for (field, value) in held {
             let key = self
-                .local_row(identity, table, to_id)
+                .key(Table::LocalFields, &[identity, table, to_id])
                 .text(&field)
                 .into_bytes();
             if self.read(&key)?.is_none() {
@@ -362,11 +355,6 @@ impl Keys<'_> {
     #[cfg(feature = "testkit")]
     pub(crate) fn projection_pages_count(&mut self) -> Result<usize, StorageError> {
         let prefix = self.table(Table::ProjectionPages);
-        let mut count = 0;
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {
-            count += 1;
-            Ok(true)
-        })?;
-        Ok(count)
+        self.count(&prefix)
     }
 }

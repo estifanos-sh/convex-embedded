@@ -109,10 +109,7 @@ impl Stored {
 
 impl Keys<'_> {
     fn meta_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.table(Table::Meta)
-            .text(identity)
-            .text(key)
-            .into_bytes()
+        self.key(Table::Meta, &[identity, key]).into_bytes()
     }
 
     pub(crate) fn meta_read(
@@ -145,7 +142,7 @@ impl Keys<'_> {
         mutation_id: Option<&str>,
         changed_tables: &str,
     ) -> Result<(), StorageError> {
-        let key = self.table(Table::Commits).text(identity).int(commit_seq);
+        let key = self.key(Table::Commits, &[identity]).int(commit_seq);
         if self.read(key.as_bytes())?.is_some() {
             return Err(held("__embedded_commits.commit_seq"));
         }
@@ -175,7 +172,7 @@ impl Keys<'_> {
 
     /// The highest commit sequence the commits table holds for `identity`.
     pub(crate) fn commits_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.table(Table::Commits).text(identity);
+        let prefix = self.key(Table::Commits, &[identity]);
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.int()?;
@@ -190,7 +187,7 @@ impl Keys<'_> {
         identity: &str,
         bound: i64,
     ) -> Result<i64, StorageError> {
-        let prefix = self.table(Table::Commits).text(identity);
+        let prefix = self.key(Table::Commits, &[identity]);
         let mut doomed = Vec::new();
         self.range(
             &prefix,
@@ -224,9 +221,7 @@ impl Keys<'_> {
     }
 
     fn mutation_key(&self, identity: &str, mutation_id: &str) -> Key {
-        self.table(Table::Mutations)
-            .text(identity)
-            .text(mutation_id)
+        self.key(Table::Mutations, &[identity, mutation_id])
     }
 
     fn mutation_stored(
@@ -312,7 +307,7 @@ impl Keys<'_> {
 
     /// The highest commit sequence a mutation of `identity` holds.
     pub(crate) fn mutations_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.table(Table::Mutations).text(identity);
+        let prefix = self.key(Table::Mutations, &[identity]);
         let mut high = 0;
         self.range(
             &prefix,
@@ -335,7 +330,7 @@ impl Keys<'_> {
         identity: &str,
         bound: i64,
     ) -> Result<i64, StorageError> {
-        let prefix = self.table(Table::Mutations).text(identity);
+        let prefix = self.key(Table::Mutations, &[identity]);
         let mut doomed = Vec::new();
         self.range(
             &prefix,
@@ -360,10 +355,7 @@ impl Keys<'_> {
     }
 
     fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.table(Table::Blobs)
-            .text(identity)
-            .text(key)
-            .into_bytes()
+        self.key(Table::Blobs, &[identity, key]).into_bytes()
     }
 
     pub(crate) fn blob_read(

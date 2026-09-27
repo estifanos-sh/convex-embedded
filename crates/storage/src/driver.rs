@@ -6,6 +6,12 @@ use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys};
 
+#[cold]
+#[inline(never)]
+fn not_run() -> StorageError {
+    StorageError::Unsatisfiable("keyspace work did not run".to_owned())
+}
+
 /// A checkpoint the store asks for: one bounded step of folding and merging, or all of it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Checkpoint {
@@ -247,12 +253,10 @@ impl Driver {
         let mut work = Some(work);
         let mut out = None;
         self.keys_run(&mut |keys| {
-            if let Some(work) = work.take() {
-                out = Some(work(keys)?);
-            }
+            out = work.take().map(|work| work(keys)).transpose()?;
             Ok(())
         })?;
-        out.ok_or_else(|| StorageError::Unsatisfiable("keyspace work did not run".to_owned()))
+        out.ok_or_else(not_run)
     }
 
     fn keys_run(

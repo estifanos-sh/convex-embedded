@@ -146,6 +146,33 @@ impl Keys<'_> {
         Self::table_at(table, self.generation)
     }
 
+    /// The key of `table` that `fields` spell, each a text field, in the active generation.
+    pub(crate) fn key(&self, table: Table, fields: &[&str]) -> Key {
+        fields
+            .iter()
+            .fold(self.table(table), |key, field| key.text(field))
+    }
+
+    /// Whether any entry lies under `prefix`.
+    pub(crate) fn held(&mut self, prefix: &Key) -> Result<bool, StorageError> {
+        let mut held = false;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            held = true;
+            Ok(false)
+        })?;
+        Ok(held)
+    }
+
+    /// How many entries lie under `prefix`.
+    pub(crate) fn count(&mut self, prefix: &Key) -> Result<usize, StorageError> {
+        let mut count = 0;
+        self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {
+            count += 1;
+            Ok(true)
+        })?;
+        Ok(count)
+    }
+
     pub(crate) fn table_at(table: Table, generation: i64) -> Key {
         let generation = if table.frozen() { 0 } else { generation };
         Key::new(TABLES)

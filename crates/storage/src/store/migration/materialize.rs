@@ -156,6 +156,7 @@ impl Txn<'_> {
         Ok(keep)
     }
 
+    #[inline(never)]
     pub(in crate::store) fn origin_page_read(
         &self,
         generation: i64,

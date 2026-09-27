@@ -886,6 +886,7 @@ impl Txn<'_> {
         Ok(RemoteSettlementWriteResult { projection })
     }
 
+    #[inline(never)]
     pub(super) fn remote_push_commit_seq(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -956,6 +957,7 @@ impl Txn<'_> {
         Ok(projection)
     }
 
+    #[inline(never)]
     pub(super) fn remote_push_reject(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -2333,6 +2335,7 @@ impl Txn<'_> {
         )
     }
 
+    #[inline(never)]
     pub(super) fn watermark_write_for_identity(
         &self,
         identity: &str,
@@ -2352,6 +2355,7 @@ impl Txn<'_> {
         })
     }
 
+    #[inline(never)]
     pub(super) fn watermark_read(
         &self,
         watermark: &str,

@@ -6,12 +6,12 @@ use crate::error::StorageError;
 
 impl Keys<'_> {
     pub(crate) fn replica_read(&mut self, identity: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = self.table(Table::Replicas).text(identity);
+        let key = self.key(Table::Replicas, &[identity]);
         self.read(key.as_bytes())
     }
 
     pub(crate) fn replica_write(&mut self, identity: &str, replica_id: &[u8]) {
-        let key = self.table(Table::Replicas).text(identity).into_bytes();
+        let key = self.key(Table::Replicas, &[identity]).into_bytes();
         self.write(key, replica_id.to_vec());
     }
 

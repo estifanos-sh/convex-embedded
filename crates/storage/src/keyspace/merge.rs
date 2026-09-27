@@ -332,7 +332,7 @@ impl Keys<'_> {
         after: Option<(&str, &str, &str)>,
         limit: usize,
     ) -> Result<Vec<MergeFieldManifest>, StorageError> {
-        let prefix = self.table(Table::MergeManifest).text(identity);
+        let prefix = self.key(Table::MergeManifest, &[identity]);
         let after = after.map(|(table, row, field)| {
             prefix
                 .clone()
@@ -407,7 +407,7 @@ impl Keys<'_> {
         after: (&str, &str, &str, i64),
         limit: usize,
     ) -> Result<Vec<MergeCheckpoint>, StorageError> {
-        let prefix = self.table(Table::MergeCheckpoint).text(identity);
+        let prefix = self.key(Table::MergeCheckpoint, &[identity]);
         let after = prefix
             .clone()
             .text(after.0)
@@ -606,7 +606,7 @@ impl Keys<'_> {
         after: (&str, &str, &str, i64, &str),
         limit: usize,
     ) -> Result<Vec<MergeEffectRecord>, StorageError> {
-        let prefix = self.table(Table::MergeEffectsById).text(identity);
+        let prefix = self.key(Table::MergeEffectsById, &[identity]);
         let after = prefix
             .clone()
             .text(after.0)

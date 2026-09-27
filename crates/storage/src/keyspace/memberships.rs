@@ -19,19 +19,27 @@ pub(crate) struct Range<'a> {
 
 impl Keys<'_> {
     fn membership_key(&self, identity: &str, subscription: &str, member: &RemoteMember) -> Key {
-        self.table(Table::Memberships)
-            .text(identity)
-            .text(subscription)
-            .text(&member.table)
-            .text(&member.server_document_id)
+        self.key(
+            Table::Memberships,
+            &[
+                identity,
+                subscription,
+                &member.table,
+                &member.server_document_id,
+            ],
+        )
     }
 
     fn membership_row_key(&self, identity: &str, subscription: &str, member: &RemoteMember) -> Key {
-        self.table(Table::MembershipsByRow)
-            .text(identity)
-            .text(&member.table)
-            .text(&member.server_document_id)
-            .text(subscription)
+        self.key(
+            Table::MembershipsByRow,
+            &[
+                identity,
+                &member.table,
+                &member.server_document_id,
+                subscription,
+            ],
+        )
     }
 
     pub(crate) fn membership_write(
@@ -103,7 +111,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.table(Table::Memberships).text(identity);
+        let prefix = self.key(Table::Memberships, &[identity]);
         let mut out: Vec<String> = Vec::new();
         loop {
             let after = out.last().map(|last| prefix.clone().text(last).end());

@@ -63,16 +63,11 @@ fn bound(job: &ScheduledJob) -> i64 {
 
 impl Keys<'_> {
     fn schedule_key(&self, identity: &str, job_id: &str) -> Vec<u8> {
-        self.table(Table::Schedules)
-            .text(identity)
-            .text(job_id)
-            .into_bytes()
+        self.key(Table::Schedules, &[identity, job_id]).into_bytes()
     }
 
     fn schedule_state_prefix(&self, identity: &str, state: &str) -> Key {
-        self.table(Table::SchedulesByState)
-            .text(identity)
-            .text(state)
+        self.key(Table::SchedulesByState, &[identity, state])
     }
 
     fn schedule_index_key(&self, identity: &str, job: &ScheduledJob) -> Vec<u8> {
@@ -154,7 +149,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let prefix = self.table(Table::Schedules).text(identity);
+        let prefix = self.key(Table::Schedules, &[identity]);
         let mut jobs = Vec::new();
         self.range(
             &prefix,
@@ -166,7 +161,11 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        jobs.sort_by(|a, b| (a.due_time, &a.job_id).cmp(&(b.due_time, &b.job_id)));
+        jobs.sort_by(|a, b| {
+            a.due_time
+                .cmp(&b.due_time)
+                .then_with(|| a.job_id.cmp(&b.job_id))
+        });
         Ok(jobs)
     }
 
@@ -203,7 +202,11 @@ impl Keys<'_> {
                 jobs.push(job);
             }
         }
-        jobs.sort_by(|a, b| (a.due_time, &a.job_id).cmp(&(b.due_time, &b.job_id)));
+        jobs.sort_by(|a, b| {
+            a.due_time
+                .cmp(&b.due_time)
+                .then_with(|| a.job_id.cmp(&b.job_id))
+        });
         Ok(jobs)
     }
 }

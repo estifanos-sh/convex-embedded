@@ -84,11 +84,10 @@ impl Dirty {
 
 impl Keys<'_> {
     fn rev_key(&self, identity: &str, key: &RevKey) -> Key {
-        self.table(Table::Revs)
-            .text(identity)
-            .text(&key.row.table)
-            .text(&key.row.document_id)
-            .text(&key.rev_id)
+        self.key(
+            Table::Revs,
+            &[identity, &key.row.table, &key.row.document_id, &key.rev_id],
+        )
     }
 
     pub(crate) fn rev_write(&mut self, identity: &str, state: &RevState, now_ms: i64) {
@@ -145,15 +144,11 @@ impl Keys<'_> {
     }
 
     fn dirty_key(&self, identity: &str, row: &RowKey) -> Key {
-        self.table(Table::DirtyHeads)
-            .text(identity)
-            .text(&row.table)
-            .text(&row.document_id)
+        self.key(Table::DirtyHeads, &[identity, &row.table, &row.document_id])
     }
 
     fn dirty_seq_key(&self, identity: &str, dirty: &Dirty) -> Vec<u8> {
-        self.table(Table::DirtyHeadsBySeq)
-            .text(identity)
+        self.key(Table::DirtyHeadsBySeq, &[identity])
             .int(dirty.updated_commit_seq)
             .text(&dirty.row.table)
             .text(&dirty.row.document_id)
@@ -242,7 +237,7 @@ impl Keys<'_> {
     /// Every pending change of `identity`, by the sequence that last touched it, then table and
     /// row.
     pub(crate) fn dirty_list(&mut self, identity: &str) -> Result<Vec<Dirty>, StorageError> {
-        let prefix = self.table(Table::DirtyHeadsBySeq).text(identity);
+        let prefix = self.key(Table::DirtyHeadsBySeq, &[identity]);
         let mut rows = Vec::new();
         self.range(
             &prefix,
@@ -269,7 +264,7 @@ impl Keys<'_> {
 
     /// The highest commit sequence a pending change of `identity` holds, or 0.
     pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.table(Table::DirtyHeadsBySeq).text(identity);
+        let prefix = self.key(Table::DirtyHeadsBySeq, &[identity]);
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.int()?;

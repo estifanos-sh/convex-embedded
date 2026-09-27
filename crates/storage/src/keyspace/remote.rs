@@ -78,7 +78,7 @@ fn attempt_decode(subscription: String, bytes: &[u8]) -> Result<RemotePageAttemp
 
 impl Keys<'_> {
     fn watermark_key(&self, identity: &str, watermark: &str) -> Key {
-        self.table(Table::Remote).text(identity).text(watermark)
+        self.key(Table::Remote, &[identity, watermark])
     }
 
     pub(crate) fn remote_read(
@@ -146,7 +146,9 @@ impl Keys<'_> {
             Ok(())
         })?;
         out.sort_by(|left, right| {
-            (left.commit_seq, &left.watermark).cmp(&(right.commit_seq, &right.watermark))
+            left.commit_seq
+                .cmp(&right.commit_seq)
+                .then_with(|| left.watermark.cmp(&right.watermark))
         });
         Ok(out)
     }
@@ -180,9 +182,7 @@ impl Keys<'_> {
     }
 
     fn receipt_key(&self, identity: &str, subscription: &str) -> Key {
-        self.table(Table::RemotePageReceipts)
-            .text(identity)
-            .text(subscription)
+        self.key(Table::RemotePageReceipts, &[identity, subscription])
     }
 
     /// The page id of the receipt `subscription` holds.
@@ -208,9 +208,7 @@ impl Keys<'_> {
     }
 
     fn attempt_key(&self, identity: &str, subscription: &str) -> Key {
-        self.table(Table::RemotePageAttempts)
-            .text(identity)
-            .text(subscription)
+        self.key(Table::RemotePageAttempts, &[identity, subscription])
     }
 
     pub(crate) fn page_attempt_read(
@@ -248,7 +246,7 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<RemotePageAttempt>, StorageError> {
-        let prefix = self.table(Table::RemotePageAttempts).text(identity);
+        let prefix = self.key(Table::RemotePageAttempts, &[identity]);
         let after = after.map(|after| prefix.clone().text(after).into_bytes());
         let mut out = Vec::new();
         self.range(

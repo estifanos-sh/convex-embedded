@@ -50,20 +50,17 @@ fn head_decode(
 }
 
 impl Keys<'_> {
-    fn projection_key(&self, identity: &str, table: &str, local_document_id: &str) -> Key {
-        self.table(Table::Projections)
-            .text(identity)
-            .text(table)
-            .text(local_document_id)
-    }
-
     fn projection_server_key(&self, identity: &str, head: &RowHead) -> Vec<u8> {
-        self.table(Table::ProjectionsByServer)
-            .text(identity)
-            .text(&head.table)
-            .text(&head.server_document_id)
-            .text(&head.local_document_id)
-            .into_bytes()
+        self.key(
+            Table::ProjectionsByServer,
+            &[
+                identity,
+                &head.table,
+                &head.server_document_id,
+                &head.local_document_id,
+            ],
+        )
+        .into_bytes()
     }
 
     pub(crate) fn projection_read(
@@ -72,7 +69,7 @@ impl Keys<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        let key = self.projection_key(identity, table, local_document_id);
+        let key = self.key(Table::Projections, &[identity, table, local_document_id]);
         self.read(key.as_bytes())?
             .map(|bytes| head_decode(table, local_document_id, &bytes))
             .transpose()
@@ -91,7 +88,7 @@ impl Keys<'_> {
         let keys: Vec<Vec<u8>> = order
             .iter()
             .map(|&at| {
-                self.projection_key(identity, table, local_ids[at])
+                self.key(Table::Projections, &[identity, table, local_ids[at]])
                     .into_bytes()
             })
             .collect();
@@ -116,7 +113,10 @@ impl Keys<'_> {
         let index = self.projection_server_key(identity, head);
         self.write(index, Vec::new());
         let key = self
-            .projection_key(identity, &head.table, &head.local_document_id)
+            .key(
+                Table::Projections,
+                &[identity, &head.table, &head.local_document_id],
+            )
             .into_bytes();
         self.write(key, head_encode(head));
         Ok(())
@@ -135,7 +135,7 @@ impl Keys<'_> {
         let index = self.projection_server_key(identity, &held);
         self.delete(index);
         let key = self
-            .projection_key(identity, table, local_document_id)
+            .key(Table::Projections, &[identity, table, local_document_id])
             .into_bytes();
         self.delete(key);
         Ok(true)
@@ -174,7 +174,7 @@ impl Keys<'_> {
     }
 
     fn result_key(&self, identity: &str, key: &str) -> Key {
-        self.table(Table::Results).text(identity).text(key)
+        self.key(Table::Results, &[identity, key])
     }
 
     pub(crate) fn result_read(
@@ -224,7 +224,7 @@ impl Keys<'_> {
         identity: &str,
         visit: &mut PathVisit<'_>,
     ) -> Result<(), StorageError> {
-        let prefix = self.table(Table::Results).text(identity);
+        let prefix = self.key(Table::Results, &[identity]);
         self.range(
             &prefix,
             None,

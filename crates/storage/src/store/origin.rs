@@ -56,6 +56,7 @@ impl Txn<'_> {
         )
     }
 
+    #[inline(never)]
     pub(super) fn origin_record_write(
         &self,
         generation: i64,

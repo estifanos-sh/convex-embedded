@@ -42,10 +42,7 @@ fn index(mapping: &IdMapping) -> Option<(Table, &str)> {
 
 impl Keys<'_> {
     fn mapping_key(&self, identity: &str, table: &str, local_id: &str) -> Key {
-        self.table(Table::IdMappings)
-            .text(identity)
-            .text(table)
-            .text(local_id)
+        self.key(Table::IdMappings, &[identity, table, local_id])
     }
 
     fn mapping_index_key(&self, identity: &str, mapping: &IdMapping) -> Option<Vec<u8>> {
@@ -125,7 +122,7 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.table(Table::IdMappings).text(identity).text(table);
+        let prefix = self.key(Table::IdMappings, &[identity, table]);
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -138,7 +135,9 @@ impl Keys<'_> {
             },
         )?;
         out.sort_by(|left, right| {
-            (left.created_time, &left.local_id).cmp(&(right.created_time, &right.local_id))
+            left.created_time
+                .cmp(&right.created_time)
+                .then_with(|| left.local_id.cmp(&right.local_id))
         });
         Ok(out)
     }
@@ -169,7 +168,9 @@ impl Keys<'_> {
             }
         }
         out.sort_by(|left, right| {
-            (left.created_time, &left.local_id).cmp(&(right.created_time, &right.local_id))
+            left.created_time
+                .cmp(&right.created_time)
+                .then_with(|| left.local_id.cmp(&right.local_id))
         });
         Ok(out)
     }

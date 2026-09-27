@@ -69,16 +69,11 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
 
 impl Keys<'_> {
     fn file_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.table(Table::Files)
-            .text(identity)
-            .text(storage_id)
-            .into_bytes()
+        self.key(Table::Files, &[identity, storage_id]).into_bytes()
     }
 
     fn upload_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.table(Table::Uploads)
-            .text(identity)
-            .text(storage_id)
+        self.key(Table::Uploads, &[identity, storage_id])
             .into_bytes()
     }
 
@@ -143,7 +138,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<PendingUpload>, StorageError> {
-        let prefix = self.table(Table::Uploads).text(identity);
+        let prefix = self.key(Table::Uploads, &[identity]);
         let mut uploads = Vec::new();
         self.range(
             &prefix,
@@ -156,29 +151,21 @@ impl Keys<'_> {
             },
         )?;
         uploads.sort_by(|a, b| {
-            (a.created_time, &a.local_storage_id).cmp(&(b.created_time, &b.local_storage_id))
+            a.created_time
+                .cmp(&b.created_time)
+                .then_with(|| a.local_storage_id.cmp(&b.local_storage_id))
         });
         Ok(uploads)
     }
 
     pub(crate) fn upload_count(&mut self, identity: &str) -> Result<usize, StorageError> {
-        let prefix = self.table(Table::Uploads).text(identity);
-        let mut count = 0usize;
-        self.range(&prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {
-            count += 1;
-            Ok(true)
-        })?;
-        Ok(count)
+        let prefix = self.key(Table::Uploads, &[identity]);
+        self.count(&prefix)
     }
 
     pub(crate) fn upload_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.table(Table::Uploads).text(identity);
-        let mut held = false;
-        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
-            held = true;
-            Ok(false)
-        })?;
-        Ok(held)
+        let prefix = self.key(Table::Uploads, &[identity]);
+        self.held(&prefix)
     }
 
     /// Deletes the upload `owner` holds claimed; answers whether it did.
