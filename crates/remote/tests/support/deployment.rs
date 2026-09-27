@@ -5,12 +5,14 @@
 //! clock.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound;
 
 use serde_json::{json, Value as JsonValue};
 
 use remote::driver::rows::RowsLane;
 use remote::sync::{QueryId, StateModification};
 
+use super::stepped::{Pace, Stepped};
 use super::*;
 
 /// Rows per page past which a page splits, at twice this: a model's `bound` unless it sets its own.
@@ -21,6 +23,8 @@ pub(crate) const PIECES: usize = 3;
 /// `OPEN_PIECES`.
 pub(crate) const OPEN: usize = 32;
 pub(crate) const FUNCTION: &str = "t:list";
+/// Turns in a row that move nothing before a device short of settled is stuck.
+const IDLE_TURNS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -124,6 +128,8 @@ pub(crate) struct Model {
     pub(crate) settlements: VecDeque<FunctionResult>,
     /// Every message the replica sent.
     pub(crate) sent: Vec<ClientMessage>,
+    /// Events the replica took off the socket.
+    pub(crate) taken: usize,
 }
 
 impl Default for Model {
@@ -160,7 +166,15 @@ impl Model {
             connect_failures: 0,
             settlements: VecDeque::new(),
             sent: Vec::new(),
+            taken: 0,
         }
+    }
+
+    /// The next event on the socket, counted as taken.
+    fn take(&mut self) -> Option<TransportEvent> {
+        let event = self.events.pop_front()?;
+        self.taken += 1;
+        Some(event)
     }
 
     fn dirty(&self) -> Vec<String> {
@@ -182,9 +196,22 @@ impl Model {
         if self.revoked.contains(&page.group) {
             return Vec::new();
         }
+        if let (Some(after), Some(through)) = (&page.after, &page.through) {
+            if after >= through {
+                return Vec::new();
+            }
+        }
+        let after = page
+            .after
+            .as_ref()
+            .map_or(Bound::Unbounded, Bound::Excluded);
+        let through = page
+            .through
+            .as_ref()
+            .map_or(Bound::Unbounded, Bound::Included);
         self.rows
-            .iter()
-            .filter(|(id, row)| row.group == page.group && page.contains(id))
+            .range::<String, _>((after, through))
+            .filter(|(_, row)| row.group == page.group)
             .map(|(id, row)| (id.clone(), row.clone()))
             .collect()
     }
@@ -653,19 +680,19 @@ impl RemoteTransport for Deployment {
     }
 
     fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        let event = self
-            .lock()
-            .events
-            .pop_front()
-            .unwrap_or(TransportEvent::Timeout);
+        let event = self.lock().take().unwrap_or(TransportEvent::Timeout);
         future::ready(Ok(event)).boxed()
     }
 
+    /// The event leaves the socket when the wait resolves, not when it is asked for: the actor
+    /// races this wait against a page write and drops it when the write lands first.
     fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        match self.lock().events.pop_front() {
-            Some(event) => future::ready(Ok(event)).boxed(),
-            None => future::pending().boxed(),
-        }
+        let deployment = &*self;
+        std::future::poll_fn(move |_| match deployment.lock().take() {
+            Some(event) => std::task::Poll::Ready(Ok(event)),
+            None => std::task::Poll::Pending,
+        })
+        .boxed()
     }
 
     fn arm_wake(&mut self, _delay: Duration) {}
@@ -702,6 +729,8 @@ pub(crate) struct Device {
     pub(crate) schema: storage::StoreSchema,
     pub(crate) scope: Vec<RemoteSubscription>,
     pub(crate) model: Arc<Mutex<Model>>,
+    /// How long each queued store write waits on the polls of the turns beside it.
+    pub(crate) pace: Pace,
 }
 
 impl Device {
@@ -728,6 +757,7 @@ impl Device {
             schema,
             scope: Vec::new(),
             model: Arc::new(Mutex::new(model)),
+            pace: Pace::default(),
         };
         device.start(store);
         device
@@ -758,7 +788,7 @@ impl Device {
         // deadline is ever reached, and a turn under load cannot time out where it did not before.
         let mut driver = RemoteDriver::open(
             test_config(),
-            NativeStore::new(store),
+            Stepped::new(store, self.pace.clone()),
             self.transport(),
             StepClock::default(),
             remote::testkit::Unreachable,
@@ -847,10 +877,14 @@ impl Device {
     }
 
     /// Runs the actor's pull turns until the deployment has nothing more to say and every page
-    /// write has landed.
+    /// write has landed. The bound is progress, never a count of turns: a turn that sends nothing,
+    /// takes nothing off the socket and lands no write moved nothing, and a device that stops
+    /// moving short of settled is stuck.
     pub(crate) fn settle(&mut self) -> RemoteTick {
         let mut settled = RemoteTick::default();
-        for _ in 0..1_000 {
+        let mut idle = 0;
+        loop {
+            let before = self.progress();
             let tick = task::block_on(self.driver().pull(|| false)).unwrap();
             settled.rows_applied += tick.rows_applied;
             settled.pull_attempted += tick.pull_attempted;
@@ -861,8 +895,31 @@ impl Device {
             if self.settled() {
                 return settled;
             }
+            idle = if self.progress() == before {
+                idle + 1
+            } else {
+                0
+            };
+            assert!(
+                idle < IDLE_TURNS,
+                "the device stopped moving short of settled"
+            );
         }
-        panic!("the device never settled");
+    }
+
+    /// What a turn moves: messages the replica sent, events it took off the socket, and the page
+    /// writes it still owes.
+    fn progress(&mut self) -> (usize, usize, usize) {
+        let (sent, taken) = {
+            let model = self.model();
+            (model.sent.len(), model.taken)
+        };
+        let writes = &self.driver().subscriptions.writes;
+        (
+            sent,
+            taken,
+            writes.pending.len() + usize::from(writes.active.is_some()),
+        )
     }
 
     /// The pages the device holds.

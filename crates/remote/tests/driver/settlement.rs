@@ -327,11 +327,15 @@ impl RemoteTransport for Deployment {
         future::ready(Ok(event)).boxed()
     }
 
+    /// The event leaves the socket when the wait resolves, not when it is asked for: the actor
+    /// races this wait against a page write and drops it when the write lands first.
     fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        match self.hosted().events.pop_front() {
-            Some(event) => future::ready(Ok(event)).boxed(),
-            None => future::pending().boxed(),
-        }
+        let deployment = &*self;
+        std::future::poll_fn(move |_| match deployment.hosted().events.pop_front() {
+            Some(event) => std::task::Poll::Ready(Ok(event)),
+            None => std::task::Poll::Pending,
+        })
+        .boxed()
     }
 
     fn arm_wake(&mut self, _delay: Duration) {}

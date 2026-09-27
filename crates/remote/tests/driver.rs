@@ -50,6 +50,9 @@ mod task;
 #[path = "support/deployment.rs"]
 mod deployment;
 
+#[path = "support/stepped.rs"]
+mod stepped;
+
 use task::Notify;
 
 #[path = "driver/actor.rs"]

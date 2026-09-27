@@ -12,6 +12,7 @@ use serde_json::Value as JsonValue;
 use remote::driver::rows::RowsLane;
 
 use super::deployment::*;
+use super::stepped::Pace;
 use super::*;
 
 /// A device holding one page of `B` rows over each of `groups` groups.
@@ -261,6 +262,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
         schema: storage::testkit::schema(),
         scope,
         model,
+        pace: Pace::default(),
     };
     device.start(store);
     let mut per_change = Vec::new();
@@ -564,6 +566,10 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
 fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
     hegel::Hegel::new(|tc: hegel::TestCase| {
         let mut device = Device::new("rows-consistency.db", seeded(2, 4));
+        // Page writes land a fixed number of polls late, in turn, so socket ingress lands between
+        // a write's start and its commit in one repeatable order rather than the scheduler's. It
+        // is not drawn, so the derandomized histories stay the ones they were.
+        device.pace.write(vec![0, 1, 3, 0, 2]);
         let steps = tc.draw(gs::integers::<usize>().min_value(4).max_value(32));
         for _ in 0..steps {
             step(&mut device, &tc);
