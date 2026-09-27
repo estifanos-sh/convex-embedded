@@ -17,8 +17,9 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Inbox, PageAnswer, PageRequest, PAGE_BATCH},
+    page::{Answered, Inbox, PageAnswer, PageRequest, PAGE_BATCH},
     protocol, pull,
+    push::ReplicaId,
     sync::{FunctionResult, SubscriberId, Timestamp, Value},
     RemoteError, RemoteResult, RemoteTick,
 };
@@ -33,6 +34,8 @@ pub const FENCE: &str = PAGE_KEY;
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
+/// Retired replicas one store read takes up.
+const RETIRED_BATCH: usize = 8;
 
 /// The query a held page runs, as the replica opened it.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +93,13 @@ pub struct RowsLane {
     /// Pages to release on the deployment: listed by the inbox but unknown here, or dropped
     /// because the store could not hold what they answered.
     closing: BTreeSet<String>,
+    /// The store subscriptions of pages held at an epoch the deployment has left. Their rows stay
+    /// until every scope entry holds a page again, so a rebase never empties a query.
+    superseded: Vec<String>,
+    /// The replica whose store this lane last took up retired replicas for.
+    retiring: Option<String>,
+    /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
+    rebased: bool,
 }
 
 impl RowsLane {
@@ -165,10 +175,17 @@ impl RowsLane {
             let remote = store.remote();
             Ok((remote.held().list()?, remote.subscription().list()?))
         })?;
+        if let Some(first) = held.first() {
+            self.epoch = first.epoch;
+        }
         for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
+            if page.epoch != self.epoch {
+                self.superseded.push(page.subscription);
+                continue;
+            }
             let result = page.result.as_deref().map(Self::decode).transpose()?;
             let page_id = page_id.to_owned();
             self.landed.insert(page_id.clone());
@@ -184,7 +201,9 @@ impl RowsLane {
             );
         }
         for key in keys {
-            if Self::page_id(&key).is_some_and(|page_id| !self.pages.contains_key(page_id)) {
+            if Self::page_id(&key).is_some_and(|page_id| !self.pages.contains_key(page_id))
+                && !self.superseded.contains(&key)
+            {
                 Self::release(session, pulls, key)?;
             }
         }
@@ -276,6 +295,76 @@ impl RowsLane {
         self.backlog.clear();
     }
 
+    /// The deployment holds pages at `epoch`, and none of this replica's: every page held is
+    /// superseded, the inbox is taken up again there, and each scope entry opens a page again.
+    fn rebase(&mut self, session: &mut Session, epoch: i64) {
+        self.epoch = epoch;
+        let pages = std::mem::take(&mut self.pages);
+        self.superseded
+            .extend(pages.into_keys().map(|page_id| Self::key(&page_id)));
+        self.entries.clear();
+        self.landed.clear();
+        self.refused.clear();
+        self.closing.clear();
+        self.rebased = true;
+        self.clear(session);
+    }
+
+    /// Releases the superseded pages once every scope entry a page serves holds one again.
+    fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+        if self.superseded.is_empty()
+            || pulls.scope.iter().any(|(key, subscription)| {
+                subscription.paged() && self.entry_pages(key).next().is_none()
+            })
+        {
+            return Ok(());
+        }
+        for key in std::mem::take(&mut self.superseded) {
+            Self::release(session, pulls, key)?;
+        }
+        Ok(())
+    }
+
+    /// Asks the deployment to remove the pages of every replica this store left, once for each
+    /// replica the store takes on.
+    fn retire<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(async move {
+            let mut tick = RemoteTick::default();
+            let replica = session.replica()?;
+            if self.retiring.as_deref() == Some(replica.as_str()) {
+                return Ok(tick);
+            }
+            loop {
+                let left = session
+                    .store
+                    .read(|store| Ok(store.remote().retired().list(RETIRED_BATCH)?))?;
+                if left.is_empty() {
+                    break;
+                }
+                for bytes in left {
+                    if let Some(left) = <[u8; 16]>::try_from(bytes.as_slice())
+                        .ok()
+                        .and_then(ReplicaId::decode)
+                    {
+                        let request = PageRequest::Remove {
+                            replica_id: left.as_str().to_owned(),
+                        };
+                        tick.merge(self.request(session, pushes, request).await?.1);
+                    }
+                    session
+                        .store
+                        .write(move |store| Ok(store.remote().retired().delete(&bytes)?))?;
+                }
+            }
+            self.retiring = Some(replica.as_str().to_owned());
+            Ok(tick)
+        })
+    }
+
     /// Brings the held pages in line with the scope: pages whose entry left are closed, entries
     /// without a page open one, and the inbox is taken up.
     pub fn sync<'a>(
@@ -298,21 +387,31 @@ impl RowsLane {
             return Ok(tick);
         }
         self.restore(session, pulls)?;
-        let (leaving, opening, wanted) = self.plan(pulls);
+        tick.merge(self.retire(session, pushes).await?);
+        let (leaving, mut opening, wanted) = self.plan(pulls);
         for page_id in &leaving {
             tick.merge(self.close(session, pushes, pulls, page_id).await?);
         }
         if self.pages.is_empty() && !wanted {
+            self.settle(session, pulls)?;
             return Ok(tick);
         }
-        tick.sent += self.subscribe(session).await?;
-        for key in &opening {
-            let Some(subscription) = pulls.scope.get(key).cloned() else {
-                continue;
-            };
-            tick.merge(self.open(session, pushes, pulls, key, &subscription).await?);
+        loop {
+            tick.sent += self.subscribe(session).await?;
+            for key in &opening {
+                let Some(subscription) = pulls.scope.get(key).cloned() else {
+                    continue;
+                };
+                tick.merge(self.open(session, pushes, pulls, key, &subscription).await?);
+            }
+            let taken: Step<'_, RemoteTick> = Box::pin(self.take(session, pushes, pulls));
+            tick.merge(taken.await?);
+            if !std::mem::take(&mut self.rebased) {
+                break;
+            }
+            opening = self.plan(pulls).1;
         }
-        tick.merge(self.advance(session, pushes, pulls).await?);
+        self.settle(session, pulls)?;
         Ok(tick)
     }
 
@@ -443,13 +542,20 @@ impl RowsLane {
 
     /// Takes up the next batch the inbox lists, one at a time: a batch is re-run only once every
     /// page write the lane staged has landed, so no answer is ever written over one still queued.
+    /// A rebase it meets opens the scope's pages again in the same turn.
     pub fn advance<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
     ) -> Step<'a, RemoteTick> {
-        Box::pin(self.take(session, pushes, pulls))
+        Box::pin(async move {
+            let mut tick = self.take(session, pushes, pulls).await?;
+            if self.rebased {
+                tick.merge(self.sync(session, pushes, pulls).await?);
+            }
+            Ok(tick)
+        })
     }
 
     async fn take(
@@ -489,7 +595,13 @@ impl RowsLane {
             };
             let inbox = Inbox::decode(value.clone())?;
             *observed = Some(latest);
-            self.backlog.extend(inbox.page_ids);
+            match inbox {
+                Answered::Pages(inbox) => self.backlog.extend(inbox.page_ids),
+                Answered::Rebase(epoch) => {
+                    self.rebase(session, epoch);
+                    return Ok(tick);
+                }
+            }
         }
         let mut batch = Vec::with_capacity(PAGE_BATCH);
         while batch.len() < PAGE_BATCH {
@@ -574,7 +686,13 @@ impl RowsLane {
             let FunctionResult::Value(value) = result else {
                 return Err(function_result_error(PAGE_ENDPOINT, &result));
             };
-            Ok((PageAnswer::decode(value)?, tick))
+            match PageAnswer::decode(value)? {
+                Answered::Pages(answers) => Ok((answers, tick)),
+                Answered::Rebase(epoch) => {
+                    self.rebase(session, epoch);
+                    Ok((Vec::new(), tick))
+                }
+            }
         })
     }
 
@@ -768,6 +886,7 @@ impl RowsLane {
             args: serde_json::to_string(&held.args)?,
             position: held.position.clone(),
             result: held.result.as_ref().map(Self::encode),
+            epoch: self.epoch,
         };
         let (write, pull_changes) =
             PullLane::prepare_page(session, page, merge, &key, descriptor, None)?;

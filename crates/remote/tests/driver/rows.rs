@@ -58,6 +58,7 @@ struct Counters {
     reruns: usize,
     rerun_pages: usize,
     rows_returned: usize,
+    rebases: usize,
 }
 
 /// The deployment: rows, the pages the replica holds, and the one inbox it publishes.
@@ -73,7 +74,13 @@ struct Model {
     /// The newest commit timestamp, which a new session's versions continue from.
     clock: Option<remote::sync::Timestamp>,
     events: VecDeque<TransportEvent>,
+    /// The row-sync epoch; `rotate` moves it and collects every page.
+    epoch: i64,
+    /// The replicas whose pages a removal asked the deployment to collect.
+    removed: Vec<String>,
     inbox: Option<QueryId>,
+    /// The epoch the inbox subscription asked at.
+    inbox_epoch: i64,
     delivered: Option<Vec<String>>,
     offline: bool,
     counters: Counters,
@@ -136,6 +143,18 @@ impl Model {
         self.publish();
     }
 
+    /// An operator's `rows.rotate`: every replica is behind, and the old epoch's pages go.
+    fn rotate(&mut self) {
+        self.epoch += 1;
+        self.pages.clear();
+        self.publish();
+    }
+
+    fn rebase(&mut self) -> JsonValue {
+        self.counters.rebases += 1;
+        json!({ "code": "EMBEDDED_REBASE", "epoch": remote::Number::encode(self.epoch) })
+    }
+
     fn online(&mut self) {
         self.offline = false;
         self.publish();
@@ -147,13 +166,23 @@ impl Model {
             return;
         }
         let Some(query_id) = self.inbox else { return };
-        let dirty = self.dirty();
+        let behind = self.inbox_epoch != self.epoch;
+        let dirty = if behind {
+            vec![format!("rebase:{}", self.epoch)]
+        } else {
+            self.dirty()
+        };
         if self.delivered.as_ref() == Some(&dirty) {
             return;
         }
         self.delivered = Some(dirty.clone());
         self.counters.inbox_results += 1;
-        let value = Value::try_from(json!({ "pageIds": dirty })).unwrap();
+        let answer = if behind {
+            self.rebase()
+        } else {
+            json!({ "pageIds": dirty })
+        };
+        let value = Value::try_from(answer).unwrap();
         self.transition(
             None,
             vec![StateModification::QueryUpdated {
@@ -200,6 +229,14 @@ impl Model {
     }
 
     fn serve(&mut self, request: &JsonValue) -> JsonValue {
+        if request["kind"] == "remove" {
+            self.removed
+                .push(request["replicaId"].as_str().unwrap().to_owned());
+            return json!({ "pages": [] });
+        }
+        if request["epoch"].as_f64().and_then(remote::Number::decode) != Some(self.epoch) {
+            return self.rebase();
+        }
         let answers = match request["kind"].as_str() {
             Some("open") => {
                 self.counters.opens += 1;
@@ -387,6 +424,14 @@ impl Model {
                             if query.args.get().contains("\"inbox\"") =>
                         {
                             self.counters.query_adds += 1;
+                            let args: JsonValue = serde_json::from_str(query.args.get()).unwrap();
+                            let request = args
+                                .get(0)
+                                .map_or(&args["request"], |first| &first["request"]);
+                            self.inbox_epoch = request["epoch"]
+                                .as_f64()
+                                .and_then(remote::Number::decode)
+                                .unwrap();
                             self.inbox = Some(query.query_id);
                             self.delivered = None;
                             added = true;
@@ -852,6 +897,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
                     args: entry.pull_args.to_string(),
                     position: String::new(),
                     result: None,
+                    epoch: 0,
                 },
             )
             .unwrap();
@@ -1033,9 +1079,10 @@ enum Step {
     Offline,
     Settle,
     Restart,
+    Rotate,
 }
 
-const STEPS: [Step; 14] = [
+const STEPS: [Step; 15] = [
     Step::Hold,
     Step::Hold,
     Step::Insert,
@@ -1050,6 +1097,7 @@ const STEPS: [Step; 14] = [
     Step::Offline,
     Step::Settle,
     Step::Restart,
+    Step::Rotate,
 ];
 
 /// One drawn step of the consistency law.
@@ -1103,6 +1151,7 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
             device.settle();
         }
         Step::Restart if !offline => device.restart(),
+        Step::Rotate => device.model().rotate(),
         _ => {}
     }
 }
@@ -1326,4 +1375,104 @@ fn a_page_write_lost_to_a_crash_reopens_its_query() {
             .collect::<BTreeSet<_>>()
     );
     assert_eq!(device.driver().read_pending().unwrap().scope, 0);
+}
+
+fn rebase(groups: u8) -> (usize, usize, usize, usize) {
+    let mut device = holding(&format!("rows-rebase-{groups}.db"), groups);
+    let before = device.pages();
+    device.model().counters = Counters::default();
+    device.model().rotate();
+    device.settle();
+    let after = device.pages();
+    assert!(after.is_disjoint(&before), "every page is opened again");
+    let model_pages = device.model().pages.clone();
+    assert_eq!(after, model_pages.keys().cloned().collect::<BTreeSet<_>>());
+    for (id, page) in &model_pages {
+        let expected = device
+            .model()
+            .window(page)
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(device.held(id), expected);
+    }
+    for key in before {
+        assert!(device
+            .driver()
+            .db()
+            .remote()
+            .member()
+            .list(&RowsLane::key(&key))
+            .unwrap()
+            .is_empty());
+    }
+    let counters = &device.model().counters;
+    (
+        counters.rebases,
+        counters.opens,
+        counters.closes,
+        counters.reruns,
+    )
+}
+
+/// After `rows.rotate` the replica is answered `EMBEDDED_REBASE`, opens one page per query it
+/// holds at the new epoch, and releases the old pages only once the new ones hold their rows.
+#[test]
+fn a_rotated_epoch_rebases_the_replica_which_opens_its_pages_again() {
+    let small = rebase(4);
+    let large = rebase(40);
+    assert_eq!(small, (1, 4, 0, 0));
+    assert_eq!(large, (1, 40, 0, 0));
+}
+
+/// The epoch a replica's pages were opened at survives a restart: nothing is opened again.
+#[test]
+fn a_restarted_replica_keeps_the_epoch_it_rebased_to() {
+    let mut device = holding("rows-rebase-restart.db", 3);
+    device.model().rotate();
+    device.settle();
+    let held = device.pages();
+    let page = device.page_of(1);
+    let row = device.model().pages[&page].members[0].0.clone();
+    device.model().offline = true;
+    device.model().write(
+        &row,
+        Some(Row {
+            group: 1,
+            title: "while closed".to_owned(),
+        }),
+    );
+    device.model().offline = false;
+    device.model().counters = Counters::default();
+    device.restart();
+    assert_eq!(device.held(&page)[&row].title, "while closed");
+    let rebases = device.model().counters.rebases;
+    let opens = device.model().counters.opens;
+    assert_eq!((rebases, opens), (0, 0));
+    assert_eq!(device.pages(), held);
+}
+
+/// A cleared store's replica, and one a reclaimed replay left, are removed on the deployment
+/// once, and the store forgets them.
+#[test]
+fn a_replica_the_store_left_is_removed_once() {
+    let mut device = holding("rows-retire.db", 2);
+    let store = device.driver().db();
+    let cleared = store.replica().id().unwrap();
+    store.identity().clear().unwrap();
+    let rotated = store.replica().id().unwrap();
+    store.replica().rotate().unwrap();
+    device.settle();
+    device.write_scope();
+    let hex = |bytes: [u8; 16]| {
+        remote::push::ReplicaId::decode(bytes)
+            .unwrap()
+            .as_str()
+            .to_owned()
+    };
+    let mut removed = device.model().removed.clone();
+    removed.sort_unstable();
+    let mut expected = vec![hex(cleared), hex(rotated)];
+    expected.sort_unstable();
+    assert_eq!(removed, expected);
+    assert!(store.remote().retired().list(8).unwrap().is_empty());
 }

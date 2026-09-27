@@ -144,6 +144,8 @@ pub struct RemoteHeldPage {
     pub position: String,
     /// The page's own retained result, as JSON, which the entry's result is composed from.
     pub result: Option<String>,
+    /// The row-sync epoch the deployment opened the page at.
+    pub epoch: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

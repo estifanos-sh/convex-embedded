@@ -71,6 +71,7 @@ pub(crate) enum Table {
     RemoteHeldPages = 50,
     MergeEffectsPending = 51,
     ResultsByMember = 52,
+    RemoteRetiredReplicas = 53,
 }
 
 impl Table {
@@ -83,7 +84,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 42] = [
+    const GENERATION: [Self; 43] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -126,6 +127,7 @@ impl Table {
         Self::RemoteHeldPages,
         Self::MergeEffectsPending,
         Self::ResultsByMember,
+        Self::RemoteRetiredReplicas,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

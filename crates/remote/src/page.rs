@@ -27,6 +27,29 @@ pub struct Inbox {
     pub page_ids: Vec<String>,
 }
 
+/// What an inbox read or a page request answered: its pages, or the epoch the deployment holds
+/// pages at when the replica is at another (`EMBEDDED_REBASE`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answered<T> {
+    Pages(T),
+    Rebase(i64),
+}
+
+impl<T> Answered<T> {
+    fn rebase(fields: &Map<String, JsonValue>) -> RemoteResult<Option<Self>> {
+        if fields.get("code").and_then(JsonValue::as_str) != Some("EMBEDDED_REBASE") {
+            return Ok(None);
+        }
+        let epoch = fields
+            .get("epoch")
+            .and_then(JsonValue::as_f64)
+            .and_then(codec::Number::decode)
+            .filter(|_| fields.len() == 2)
+            .ok_or_else(|| RemoteError::protocol("an embedded rebase names no epoch"))?;
+        Ok(Some(Self::Rebase(epoch)))
+    }
+}
+
 impl Inbox {
     /// The inbox subscription's arguments for `replica_id` at `epoch`.
     pub fn args(
@@ -52,12 +75,15 @@ impl Inbox {
         })
     }
 
-    pub fn decode(value: Value) -> RemoteResult<Self> {
+    pub fn decode(value: Value) -> RemoteResult<Answered<Self>> {
         let JsonValue::Object(mut fields) = JsonValue::from(value) else {
             return Err(RemoteError::protocol(
                 "embedded:pull inbox must be an object",
             ));
         };
+        if let Some(rebase) = Answered::rebase(&fields)? {
+            return Ok(rebase);
+        }
         let ids = fields.remove("pageIds");
         if !fields.is_empty() {
             return Err(RemoteError::protocol(
@@ -70,7 +96,7 @@ impl Inbox {
                 "embedded:pull inbox lists too many pages",
             ));
         }
-        Ok(Self { page_ids })
+        Ok(Answered::Pages(Self { page_ids }))
     }
 }
 
@@ -88,6 +114,10 @@ pub enum PageRequest {
     Close {
         page_id: String,
     },
+    /// Every page of a replica this store left, which the deployment removes in slices.
+    Remove {
+        replica_id: String,
+    },
 }
 
 impl PageRequest {
@@ -98,6 +128,7 @@ impl PageRequest {
         epoch: i64,
     ) -> RemoteResult<ConvexArgs> {
         let mut request = Map::new();
+        let mut replica_id = replica_id;
         let kind = match self {
             Self::Open {
                 function,
@@ -126,6 +157,10 @@ impl PageRequest {
             Self::Close { page_id } => {
                 request.insert("pageId".to_owned(), JsonValue::from(page_id.as_str()));
                 "close"
+            }
+            Self::Remove { replica_id: left } => {
+                replica_id = left.as_str();
+                "remove"
             }
         };
         request.insert("kind".to_owned(), JsonValue::from(kind));
@@ -175,12 +210,15 @@ impl PageAnswer {
     }
 
     /// Every page an `embedded:page` result answers, in order.
-    pub fn decode(value: Value) -> RemoteResult<Vec<Self>> {
+    pub fn decode(value: Value) -> RemoteResult<Answered<Vec<Self>>> {
         let JsonValue::Object(mut fields) = JsonValue::from(value) else {
             return Err(RemoteError::protocol(
                 "embedded:page result must be an object",
             ));
         };
+        if let Some(rebase) = Answered::rebase(&fields)? {
+            return Ok(rebase);
+        }
         let Some(JsonValue::Array(pages)) = fields.remove("pages") else {
             return Err(RemoteError::protocol("embedded:page result has no pages"));
         };
@@ -189,7 +227,11 @@ impl PageAnswer {
                 "embedded:page result carries unknown fields",
             ));
         }
-        pages.into_iter().map(Self::decode_one).collect()
+        pages
+            .into_iter()
+            .map(Self::decode_one)
+            .collect::<RemoteResult<_>>()
+            .map(Answered::Pages)
     }
 
     fn decode_one(json: JsonValue) -> RemoteResult<Self> {

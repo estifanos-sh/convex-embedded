@@ -17,12 +17,14 @@ export default defineSchema({
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.
    */
-  pages: defineTable(pageValidator.fields).index("by_replicaid_and_identity_and_epoch_and_dirty", [
-    "replicaId",
-    "identity",
-    "epoch",
-    "dirty",
-  ]),
+  pages: defineTable(pageValidator.fields)
+    .index("by_replicaid_and_identity_and_epoch_and_dirty", [
+      "replicaId",
+      "identity",
+      "epoch",
+      "dirty",
+    ])
+    .index("by_epoch", ["epoch"]),
 
   /**
    * One topic a clean page's reads depend on, and the keys `lo < key <= hi` it covered there.
@@ -31,13 +33,22 @@ export default defineSchema({
    */
   holders: defineTable({
     topic: v.bytes(),
+    /** The table the topic reads, which `rows.touch` finds it by. */
+    table: v.string(),
     replicaId: v.string(),
     lo: v.bytes(),
     hi: v.bytes(),
     pageId: v.id("pages"),
   })
     .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
-    .index("by_pageid", ["pageId"]),
+    .index("by_pageid", ["pageId"])
+    .index("by_table", ["table"]),
+
+  /**
+   * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page
+   * belongs to one, and a replica at another is answered `EMBEDDED_REBASE`.
+   */
+  epochs: defineTable({ epoch: v.number() }),
 
   /** Each index range shape some page reads; inserted once, never updated. */
   shapes: defineTable(shapeValidator.fields).index("by_table_and_index_and_length", [

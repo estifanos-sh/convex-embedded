@@ -153,14 +153,39 @@ const inspect = {
     handler: async (ctx) => await ctx.db.query("shapes").collect(),
   }),
   jobs: queryGeneric({
-    args: { recent: v.optional(v.number()) },
-    handler: async (ctx, { recent }) =>
+    args: { recent: v.optional(v.number()), name: v.optional(v.string()) },
+    handler: async (ctx, { recent, name }) =>
       (recent === undefined
         ? await ctx.db.system.query("_scheduled_functions").collect()
         : await ctx.db.system.query("_scheduled_functions").order("desc").take(recent)
       )
-        .filter((job) => job.state.kind === "pending" && job.name === "rows:fan")
-        .map((job) => ({ id: job._id, args: job.args[0] as Record<string, unknown> })),
+        .filter((job) => job.state.kind === "pending" && job.name === (name ?? "rows:fan"))
+        .map((job) => ({
+          id: job._id,
+          name: job.name,
+          args: job.args[0] as Record<string, unknown>,
+        })),
+  }),
+  holdersOf: queryGeneric({
+    args: { replicaId: v.string() },
+    handler: async (ctx, { replicaId }) => {
+      const pages = await ctx.db
+        .query("pages")
+        .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
+          q.eq("replicaId", replicaId),
+        )
+        .collect();
+      let count = 0;
+      for (const held of pages) {
+        count += (
+          await ctx.db
+            .query("holders")
+            .withIndex("by_pageid", (q) => q.eq("pageId", held._id))
+            .collect()
+        ).length;
+      }
+      return count;
+    },
   }),
   /** Copies a page and its holders to `replicas` more replicas, numbered from `from`. */
   clone: mutationGeneric({
@@ -209,7 +234,7 @@ const inspect = {
   }),
 };
 
-export type Job = { id: string; args: Record<string, unknown> };
+export type Job = { id: string; name: string; args: Record<string, unknown> };
 
 export const runtime = {
   schemaHash: "schema",
@@ -273,22 +298,60 @@ export class App {
 
   /** One page request under `user`, with what its transaction read and wrote. */
   async page(user: string, request: Record<string, unknown>) {
+    const { answered, cost } = await this.answer(user, request);
+    if (!("pages" in answered)) throw new Error(`the page request was answered ${answered.code}`);
+    return { answered, cost };
+  }
+
+  /** One page request under `user`, answered as it is: its pages, or a rebase. */
+  async answer(user: string, request: Record<string, unknown>) {
     return await this.as(user).run(async (ctx) => {
       const answered = await ctx.runMutation(makeFunctionReference<"mutation">("app:page"), {
         request: { replicaId: REPLICA, epoch: 0, runtime, ...request },
       });
-      return { answered: answered as { pages: PageResult[] }, cost: await measured(ctx) };
+      return {
+        answered: answered as { pages: PageResult[] } | Rebase,
+        cost: await measured(ctx),
+      };
     });
   }
 
   /** The replica's inbox as `user` reads it, with what the read cost. */
-  async inbox(user: string, replicaId = REPLICA) {
+  async inbox(user: string, replicaId = REPLICA, epoch = 0) {
+    const { answered, cost } = await this.listed(user, replicaId, epoch);
+    if (!("pageIds" in answered)) throw new Error(`the inbox was answered ${answered.code}`);
+    return { pageIds: answered.pageIds, cost };
+  }
+
+  /** The replica's inbox at `epoch`, answered as it is: its dirty pages, or a rebase. */
+  async listed(user: string, replicaId = REPLICA, epoch = 0) {
     return await this.as(user).run(async (ctx) => {
       const answered = (await ctx.runQuery(makeFunctionReference<"query">("app:pull"), {
-        request: { kind: "inbox", replicaId, epoch: 0, runtime },
-      })) as { pageIds: string[] };
-      return { pageIds: answered.pageIds, cost: await measured(ctx) };
+        request: { kind: "inbox", replicaId, epoch, runtime },
+      })) as { pageIds: string[] } | Rebase;
+      return { answered, cost: await measured(ctx) };
     });
+  }
+
+  /** An operator's call to one of the component's row-sync mutations, measured. */
+  async operate<T>(name: string, args: Record<string, unknown>) {
+    return await this.convex.run(async (ctx) => {
+      const result = (await ctx.runMutation(child<"mutation">(name), args)) as T;
+      return { result, cost: await measured(ctx) };
+    });
+  }
+
+  /** Every pending job named `name`, including those the jobs schedule, until none is left. */
+  async drain(name: string): Promise<Cost[]> {
+    const costs: Cost[] = [];
+    for (
+      let jobs = await this.inspect<Job[]>("jobs", { name });
+      jobs.length > 0;
+      jobs = await this.inspect<Job[]>("jobs", { name })
+    ) {
+      for (const job of jobs) costs.push(await this.fanJob(job));
+    }
+    return costs;
   }
 
   /** Adds `count` pages to `user`'s replica that no write reaches, in bounded slices. */
@@ -339,7 +402,7 @@ export class App {
   /** Runs one fan job as the scheduler would, measured, and retires its scheduled entry. */
   async fanJob(job: Job): Promise<Cost> {
     const cost = await this.convex.run(async (ctx) => {
-      await ctx.runMutation(child<"mutation">("rows/fan"), job.args);
+      await ctx.runMutation(child<"mutation">(job.name.replace(":", "/")), job.args);
       return await measured(ctx);
     });
     await this.convex.run(async (ctx) => {
@@ -369,7 +432,10 @@ export class App {
     return costs;
   }
 
-  async inspect<T>(name: "holders" | "pages" | "shapes" | "jobs", args: Record<string, unknown>) {
+  async inspect<T>(
+    name: "holders" | "holdersOf" | "pages" | "shapes" | "jobs",
+    args: Record<string, unknown>,
+  ) {
     return await this.convex.run(
       async (ctx) => (await ctx.runQuery(child<"query">(`inspect/${name}`), args)) as T,
     );
@@ -379,6 +445,8 @@ export class App {
     await this.convex.run(write);
   }
 }
+
+export type Rebase = { code: "EMBEDDED_REBASE"; epoch: number };
 
 export type PageResult = {
   pageId: string;

@@ -26,6 +26,7 @@ import {
   liveResultValidator,
   replicatedMergeRow,
 } from "./query";
+import { rebaseValidator } from "./page";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 const pullRequestValidator = v.union(
@@ -99,6 +100,7 @@ const pullReturnsValidator = v.union(
   }),
   liveResultValidator,
   v.object({ pageIds: v.array(v.string()) }),
+  rebaseValidator,
   v.object({
     checkpoint: mergeCheckpointManifestValidator,
     chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
@@ -168,6 +170,8 @@ export class Pull {
           message: "Replica ID must be a nonzero lowercase 32-hex value.",
         });
       }
+      const epoch = await ctx.runQuery(component.rows.epoch, {});
+      if (epoch !== args.epoch) return { code: "EMBEDDED_REBASE" as const, epoch };
       const identity = await identityAttribute(ctx);
       const pageIds = await ctx.runQuery(component.rows.inbox, {
         ...(identity === null ? {} : { identity }),

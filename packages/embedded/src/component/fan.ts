@@ -13,6 +13,8 @@ export const FAN_ROWS = 1_024;
 export const FAN_RANGES = 3_000;
 /** Row holders one range reads at a time. */
 const ROW_HOLDERS = 64;
+/** Holders one `rows.touch` slice dirties: each reads and deletes it and reads its page. */
+export const TOUCH_HOLDERS = 1_000;
 
 /**
  * A row a replicated mutation wrote, as the fan finds what held it: its id, and each field its
@@ -89,6 +91,20 @@ export class Fan {
       }
     }
     return null;
+  }
+
+  /**
+   * Dirties the pages up to `TOUCH_HOLDERS` of the table's holders reach, as a write to each of
+   * their topics would; whether any remain. Found holders are deleted, so the next slice starts
+   * where this one stopped with no cursor.
+   */
+  async touch(table: string): Promise<boolean> {
+    const held = await this.ctx.db
+      .query("holders")
+      .withIndex("by_table", (q) => q.eq("table", table))
+      .take(TOUCH_HOLDERS);
+    for (const holder of held) await this.#hit(holder);
+    return held.length === TOUCH_HOLDERS;
   }
 
   get #spent(): boolean {

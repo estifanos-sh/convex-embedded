@@ -1,4 +1,5 @@
-//! Each identity's replica id: `[Replicas][identity]` → the id's bytes.
+//! Each identity's replica id: `[Replicas][identity]` → the id's bytes; and the replicas it
+//! left, whose pages the deployment still holds: `[RemoteRetiredReplicas][identity][id]` → none.
 
 use super::table::Table;
 use super::Keys;
@@ -31,6 +32,43 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, value| {
                 out.push((fields.text()?, value.to_vec()));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub(crate) fn retired_write(&mut self, identity: &str, replica_id: &[u8]) {
+        let key = self
+            .table(Table::RemoteRetiredReplicas)
+            .text(identity)
+            .bytes(replica_id);
+        self.write(key.into_bytes(), Vec::new());
+    }
+
+    pub(crate) fn retired_delete(&mut self, identity: &str, replica_id: &[u8]) {
+        let key = self
+            .table(Table::RemoteRetiredReplicas)
+            .text(identity)
+            .bytes(replica_id);
+        self.delete(key.into_bytes());
+    }
+
+    /// Up to `limit` of the replicas the identity left, in id order.
+    pub(crate) fn retired(
+        &mut self,
+        identity: &str,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>, StorageError> {
+        let prefix = self.table(Table::RemoteRetiredReplicas).text(identity);
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                out.push(fields.bytes()?);
                 Ok(true)
             },
         )?;

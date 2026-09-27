@@ -77,7 +77,8 @@ impl Identity<'_> {
         })
     }
 
-    /// Deletes everything under the active identity partition and mints it a new replica.
+    /// Deletes everything under the active identity partition and mints it a new replica. The
+    /// replica it left is kept as retired, so the deployment can be told to remove its pages.
     pub fn clear(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
@@ -89,7 +90,12 @@ impl Identity<'_> {
                 ));
             }
             let replica_id = crate::store::writer::replica_id_create()?;
+            let left = txn.read_replica_for_identity(&identity_key)?;
             txn.atomic(|| {
+                let mut retired = txn
+                    .driver
+                    .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;
+                retired.extend(left);
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
                     #[expect(
@@ -100,6 +106,9 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key);
+                    for replica in &retired {
+                        keys.retired_write(&identity_key, replica);
+                    }
                     keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.membership_cache_clear();

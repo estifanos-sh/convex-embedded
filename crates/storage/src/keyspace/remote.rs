@@ -6,8 +6,8 @@
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
 //! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
-//!   was opened for, its query and arguments, its position among the entry's pages, and its own
-//!   retained result.
+//!   was opened for, its query and arguments, its position among the entry's pages, its own
+//!   retained result, and the epoch it was opened at.
 
 use super::counts::Count;
 use super::key::Key;
@@ -298,7 +298,8 @@ impl Keys<'_> {
             .text(&page.function)
             .text(&page.args)
             .text(&page.position)
-            .opt_text(page.result.as_deref());
+            .opt_text(page.result.as_deref())
+            .int(page.epoch);
         self.write(key, record.into_bytes());
     }
 
@@ -328,6 +329,7 @@ impl Keys<'_> {
                     args: values.text()?,
                     position: values.text()?,
                     result: values.opt_text()?,
+                    epoch: values.int()?,
                 });
                 Ok(true)
             },

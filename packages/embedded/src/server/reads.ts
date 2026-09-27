@@ -26,7 +26,7 @@ export class Reads {
   constructor(private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>) {}
 
   row(table: string, id: string): void {
-    this.#add({ topic: bytes(IndexKey.topic([table, null, id])), lo: EMPTY, hi: EMPTY });
+    this.#add({ topic: bytes(IndexKey.topic([table, null, id])), table, lo: EMPTY, hi: EMPTY });
   }
 
   /** A range read of `index` bounded by `range`, or the part of it a paginated read covered. */
@@ -44,7 +44,7 @@ export class Reads {
     let hi = upper === undefined ? TOP : bytes(IndexKey.encode([upper.value]));
     if (upper !== undefined && upper.inclusive) hi = bytes(IndexKey.above(new Uint8Array(hi)));
     if (paged === undefined) {
-      this.#add({ topic, lo, hi, shape });
+      this.#add({ topic, table, lo, hi, shape });
       return;
     }
     const last = paged.rows.at(-1);
@@ -59,8 +59,8 @@ export class Reads {
     const far = done || paged.filtered ? undefined : edge;
     const read =
       paged.order === "asc"
-        ? { topic, lo, hi: far ?? hi, shape }
-        : { topic, lo: far ?? lo, hi, shape };
+        ? { topic, table, lo, hi: far ?? hi, shape }
+        : { topic, table, lo: far ?? lo, hi, shape };
     this.#add({ ...read, page: { order: paged.order, edge, rows: paged.rows.length } });
   }
 

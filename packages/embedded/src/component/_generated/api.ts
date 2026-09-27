@@ -10,6 +10,7 @@
 
 import type * as blob from "../blob.js";
 import type * as bounds from "../bounds.js";
+import type * as collection from "../collection.js";
 import type * as commit from "../commit.js";
 import type * as crons from "../crons.js";
 import type * as cursor from "../cursor.js";
@@ -50,6 +51,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   blob: typeof blob;
   bounds: typeof bounds;
+  collection: typeof collection;
   commit: typeof commit;
   crons: typeof crons;
   cursor: typeof cursor;

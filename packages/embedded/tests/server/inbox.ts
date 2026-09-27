@@ -113,7 +113,7 @@ describe("the inbox", () => {
     expect(measured[1]).toEqual(measured[0]);
   }, 120_000);
 
-  test("subscriptions: beside 1k and 10k held pages the inbox is one read of one range, and each change re-runs it once", async () => {
+  test("subscriptions: beside 1k and 10k held pages the inbox reads one range and the epoch, and each change re-runs it once", async () => {
     const measured = [];
     for (const held of [1_000, 10_000]) {
       const app = new App();
@@ -129,7 +129,7 @@ describe("the inbox", () => {
       measured.push({ quiet: quiet.cost, dirty: dirty.cost, listed: dirty.pageIds.length });
       expect(subscription.reruns).toBe(1);
     }
-    expect(measured[0]?.quiet.queries).toBe(1);
+    expect(measured[0]?.quiet.queries).toBe(2);
     expect(measured[0]?.listed).toBe(1);
     expect(measured[1]).toEqual(measured[0]);
   }, 300_000);

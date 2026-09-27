@@ -547,6 +547,7 @@ impl Txn<'_> {
                     Table::MergeEffectsPending,
                     Table::MergeCheckpoint,
                     Table::Replicas,
+                    Table::RemoteRetiredReplicas,
                 ],
             );
             keys.documents_drop_except(generation, &kept)

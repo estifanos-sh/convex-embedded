@@ -9,7 +9,7 @@ use crate::store::{
 };
 use crate::types::HeldRow;
 
-scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage }
+scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired }
 
 subviews!(Remote {
     cursor: Cursor,
@@ -23,6 +23,7 @@ subviews!(Remote {
     projection: ProjectionHead,
     page: RemotePage,
     held: HeldPage,
+    retired: Retired,
 });
 
 subviews!(RemotePage {
@@ -605,6 +606,30 @@ impl UnresolvedAttempt<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.page_attempt_unresolved(&identity))
+        })
+    }
+}
+
+impl Retired<'_> {
+    /// Up to `limit` of the replicas this identity left (a clear, or a reclaimed replay), whose
+    /// pages the deployment still holds until it is told to remove them.
+    pub fn list(&self, limit: usize) -> Result<Vec<Vec<u8>>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.retired(&identity, limit))
+        })
+    }
+
+    /// Forgets a retired replica once the deployment has taken its removal.
+    pub fn delete(&self, replica_id: &[u8]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.atomic(|| {
+                txn.driver.keys(&mut |keys| {
+                    keys.retired_delete(&identity, replica_id);
+                    Ok(())
+                })
+            })
         })
     }
 }

@@ -169,7 +169,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:a9aeb65685a140d7292d11bbba2274d8fd9dadfbb7635eec05740068778082d0";
+                  contractId: "sha256:4a0adc17e51431ca62f5a8f234db74dc6fe955af43dd828904487d1ed8775710";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -244,7 +244,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:a9aeb65685a140d7292d11bbba2274d8fd9dadfbb7635eec05740068778082d0";
+                  contractId: "sha256:4a0adc17e51431ca62f5a8f234db74dc6fe955af43dd828904487d1ed8775710";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -558,7 +558,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:a9aeb65685a140d7292d11bbba2274d8fd9dadfbb7635eec05740068778082d0";
+            contractId: "sha256:4a0adc17e51431ca62f5a8f234db74dc6fe955af43dd828904487d1ed8775710";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -808,6 +808,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         boolean,
         Name
       >;
+      epoch: FunctionReference<"query", "internal", {}, number, Name>;
       inbox: FunctionReference<
         "query",
         "internal",
@@ -843,6 +844,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         } | null>,
         Name
       >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        { identity?: string; replicaId: string },
+        null,
+        Name
+      >;
+      rotate: FunctionReference<"mutation", "internal", {}, number, Name>;
+      touch: FunctionReference<
+        "mutation",
+        "internal",
+        { table: string },
+        null,
+        Name
+      >;
       write: FunctionReference<
         "mutation",
         "internal",
@@ -859,6 +875,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             holders: Array<{
               hi: ArrayBuffer;
               lo: ArrayBuffer;
+              table: string;
               topic: ArrayBuffer;
             }>;
             lo?: ArrayBuffer;

@@ -227,7 +227,14 @@ impl Txn<'_> {
 
     pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
         let replica_id = replica_id_create()?;
-        self.write_replica_for_identity(&self.identity_key.read(), replica_id)?;
+        let identity_key = self.identity_key.read();
+        if let Some(left) = self.read_replica_for_identity(&identity_key)? {
+            self.driver.keys(&mut |keys| {
+                keys.retired_write(&identity_key, &left);
+                Ok(())
+            })?;
+        }
+        self.write_replica_for_identity(&identity_key, replica_id)?;
         *self.store().replica_id.lock() = Some(replica_id);
         Ok(replica_id)
     }

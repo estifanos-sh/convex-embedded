@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
+import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { internalMutation, mutation, query } from "./server";
@@ -74,6 +75,62 @@ export const fan = internalMutation({
         rows: rows.slice(rest.row),
         at: { ...rest, row: 0 },
       });
+    }
+    return null;
+  },
+});
+
+export const epoch = query({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => await new Pages(ctx).epoch(),
+});
+
+/**
+ * An operator's action after a deployment restore: every replica is answered `EMBEDDED_REBASE`
+ * and opens its pages again at the new epoch, and the old epoch's pages are collected in slices.
+ */
+export const rotate = mutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const { from, to } = await new Pages(ctx).rotate();
+    await ctx.scheduler.runAfter(0, internal.rows.collect, { selection: { epoch: from } });
+    return to;
+  },
+});
+
+/** Removes a replica a cleared store left: its pages and holders, in slices. */
+export const remove = mutation({
+  args: { identity: v.optional(v.string()), replicaId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, selection) => {
+    await ctx.scheduler.runAfter(0, internal.rows.collect, { selection });
+    return null;
+  },
+});
+
+export const collect = internalMutation({
+  args: { selection: collectionValidator },
+  returns: v.null(),
+  handler: async (ctx, { selection }) => {
+    if (await new Collection(ctx).run(selection)) {
+      await ctx.scheduler.runAfter(0, internal.rows.collect, { selection });
+    }
+    return null;
+  },
+});
+
+/**
+ * An operator's action after writes that bypassed the replicated builders (a dashboard edit, an
+ * import, a raw mutation): dirties every page that read `table`, one slice at a time.
+ */
+export const touch = mutation({
+  args: { table: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { table }) => {
+    if (await new Fan(ctx).touch(table)) {
+      await ctx.scheduler.runAfter(0, api.rows.touch, { table });
     }
     return null;
   },

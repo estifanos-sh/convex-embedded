@@ -49,7 +49,15 @@ const pageRequestValidator = v.union(
   }),
   v.object({ kind: v.literal("rerun"), ...scope, pageIds: v.array(v.string()) }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
+  /** Releases every page of the replica named, as a cleared store's leftover. */
+  v.object({ kind: v.literal("remove"), ...scope }),
 );
+
+/** A replica whose epoch is not the deployment's holds no page there: it opens them again. */
+export const rebaseValidator = v.object({
+  code: v.literal("EMBEDDED_REBASE"),
+  epoch: v.number(),
+});
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
@@ -68,6 +76,7 @@ const pageResultValidator = v.union(
 
 type PageRequest = Infer<typeof pageRequestValidator>;
 type PageResult = Infer<typeof pageResultValidator>;
+type Answered = { pages: PageResult[] } | Infer<typeof rebaseValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Order = "asc" | "desc";
@@ -105,21 +114,17 @@ interface Run {
  * so any later write finds the page's holders.
  */
 export class Page {
-  readonly mutation: RegisteredMutation<
-    "public",
-    { request: PageRequest },
-    Promise<{ pages: PageResult[] }>
-  >;
+  readonly mutation: RegisteredMutation<"public", { request: PageRequest }, Promise<Answered>>;
 
   constructor(private readonly installation: Embedded) {
     this.mutation = mutationGeneric({
       args: { request: pageRequestValidator },
-      returns: v.object({ pages: v.array(pageResultValidator) }),
-      handler: async (ctx, { request }) => ({ pages: await this.serve(ctx, request) }),
+      returns: v.union(v.object({ pages: v.array(pageResultValidator) }), rebaseValidator),
+      handler: async (ctx, { request }) => await this.serve(ctx, request),
     });
   }
 
-  private async serve(ctx: Ctx, request: PageRequest): Promise<PageResult[]> {
+  private async serve(ctx: Ctx, request: PageRequest): Promise<Answered> {
     if (ReplicaId.decode(request.replicaId) === undefined) {
       throw new ConvexError({
         code: "EMBEDDED_INVALID_REPLICA_ID",
@@ -134,11 +139,18 @@ export class Page {
       epoch: request.epoch,
     };
     const { rows } = this.installation.component;
+    if (request.kind === "remove") {
+      const { epoch: _any, ...replica } = scope;
+      await ctx.runMutation(rows.remove, replica);
+      return { pages: [] };
+    }
+    const epoch = await ctx.runQuery(rows.epoch, {});
+    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
     if (request.kind === "close") {
       await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
-      return [{ pageId: request.pageId, closed: true }];
+      return { pages: [{ pageId: request.pageId, closed: true }] };
     }
-    if (request.kind === "open") return [await this.open(ctx, scope, request)];
+    if (request.kind === "open") return { pages: [await this.open(ctx, scope, request)] };
     if (request.pageIds.length > PAGE_BATCH) {
       throw new Error(`An embedded page re-run takes at most ${PAGE_BATCH} pages.`);
     }
@@ -149,7 +161,7 @@ export class Page {
       if (page === null) results.push({ pageId, closed: true });
       else results.push(...(await this.rerun(ctx, scope, request.runtime, page)));
     }
-    return results;
+    return { pages: results };
   }
 
   private async open(
@@ -322,7 +334,13 @@ export class Page {
       const hi = (asc ? span.end?.far : near) ?? read.hi;
       const edge = span.end === undefined ? read.page.edge : span.end.edge;
       paged = { order, lo, hi, edge };
-      return { topic: read.topic, lo, hi, ...(read.shape ? { shape: read.shape } : {}) };
+      return {
+        topic: read.topic,
+        table: read.table,
+        lo,
+        hi,
+        ...(read.shape ? { shape: read.shape } : {}),
+      };
     });
     return {
       result,
@@ -349,7 +367,7 @@ export class Page {
           : {}),
       members: await this.members(run.rows),
       dirty: false,
-      holders: run.reads.map(({ topic, lo, hi }) => ({ topic, lo, hi })),
+      holders: run.reads.map(({ topic, table, lo, hi }) => ({ topic, table, lo, hi })),
       shapes: run.reads.flatMap(({ shape }) => (shape === undefined ? [] : [shape])),
     };
   }

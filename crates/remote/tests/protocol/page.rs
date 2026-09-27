@@ -1,4 +1,4 @@
-use remote::page::{Inbox, PageAnswer, PageRequest, INBOX_PAGES, PAGE_BATCH};
+use remote::page::{Answered, Inbox, PageAnswer, PageRequest, INBOX_PAGES, PAGE_BATCH};
 use remote::push::RuntimeWireIdentity;
 use remote::sync::Value;
 use serde_json::{json, Value as JsonValue};
@@ -15,15 +15,20 @@ fn value(json: JsonValue) -> Value {
     Value::try_from(json).unwrap()
 }
 
+fn pages<T>(answered: Answered<T>) -> T {
+    match answered {
+        Answered::Pages(pages) => pages,
+        Answered::Rebase(epoch) => panic!("answered a rebase to {epoch}"),
+    }
+}
+
 #[test]
 fn an_inbox_lists_at_most_its_bound_and_nothing_else() {
     let ids = (0..INBOX_PAGES)
         .map(|id| format!("p{id}"))
         .collect::<Vec<_>>();
     assert_eq!(
-        Inbox::decode(value(json!({ "pageIds": ids })))
-            .unwrap()
-            .page_ids,
+        pages(Inbox::decode(value(json!({ "pageIds": ids }))).unwrap()).page_ids,
         ids
     );
     let over = (0..=INBOX_PAGES)
@@ -67,7 +72,8 @@ fn a_rerun_takes_at_most_one_batch_of_pages() {
 
 #[test]
 fn every_page_answer_decodes_to_its_kind() {
-    let answers = PageAnswer::decode(value(json!({ "pages": [
+    let answers = pages(
+        PageAnswer::decode(value(json!({ "pages": [
         {
             "pageId": "a",
             "members": [{ "table": "t", "rowId": "r1" }],
@@ -80,7 +86,8 @@ fn every_page_answer_decodes_to_its_kind() {
         { "pageId": "c", "closed": true },
         { "pageId": "d", "refused": "not a member", "removed": [] },
     ] })))
-    .unwrap();
+        .unwrap(),
+    );
     let ids = answers.iter().map(PageAnswer::page_id).collect::<Vec<_>>();
     assert_eq!(ids, ["a", "b", "c", "d"]);
     assert!(
@@ -107,4 +114,43 @@ fn a_malformed_page_answer_is_refused() {
             "{page}"
         );
     }
+}
+
+#[test]
+fn a_replica_behind_the_epoch_is_answered_a_rebase_by_the_inbox_and_the_page_endpoint() {
+    let rebase = json!({ "code": "EMBEDDED_REBASE", "epoch": 7.0 });
+    assert_eq!(
+        Inbox::decode(value(rebase.clone())).unwrap(),
+        Answered::Rebase(7)
+    );
+    assert_eq!(
+        PageAnswer::decode(value(rebase)).unwrap(),
+        Answered::Rebase(7)
+    );
+    for malformed in [
+        json!({ "code": "EMBEDDED_REBASE" }),
+        json!({ "code": "EMBEDDED_REBASE", "epoch": 0.5 }),
+        json!({ "code": "EMBEDDED_REBASE", "epoch": 1.0, "pages": [] }),
+    ] {
+        assert!(
+            Inbox::decode(value(malformed.clone())).is_err(),
+            "{malformed}"
+        );
+        assert!(
+            PageAnswer::decode(value(malformed.clone())).is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn a_removal_names_the_replica_it_removes_not_the_one_asking() {
+    let args = PageRequest::Remove {
+        replica_id: "02".to_owned(),
+    }
+    .args(&runtime(), "01", 3)
+    .unwrap();
+    let request = &JsonValue::from(Value::Object(args))["request"];
+    assert_eq!(request["kind"], "remove");
+    assert_eq!(request["replicaId"], "02");
 }

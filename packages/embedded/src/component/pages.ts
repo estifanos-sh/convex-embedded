@@ -21,6 +21,7 @@ export const shapeValidator = v.object({
  */
 export const readValidator = v.object({
   topic: v.bytes(),
+  table: v.string(),
   lo: v.bytes(),
   hi: v.bytes(),
   shape: v.optional(shapeValidator),
@@ -54,7 +55,7 @@ export const pageValidator = v.object({
 /** A page as a re-run leaves it, with the holders and shapes its reads name. */
 export const pageInputValidator = v.object({
   ...pageFields,
-  holders: v.array(v.object({ topic: v.bytes(), lo: v.bytes(), hi: v.bytes() })),
+  holders: v.array(v.object({ topic: v.bytes(), table: v.string(), lo: v.bytes(), hi: v.bytes() })),
   shapes: v.array(shapeValidator),
 });
 
@@ -102,6 +103,26 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       )
       .take(INBOX_PAGES);
     return dirty.map((page) => page._id);
+  }
+
+  /** The epoch every page belongs to: 0 until `rotate` first runs. */
+  async epoch(): Promise<number> {
+    return (await this.ctx.db.query("epochs").first())?.epoch ?? 0;
+  }
+
+  /**
+   * Moves row sync to a fresh epoch and answers the one it left. The epoch is drawn rather than
+   * counted: a restore brings back an older counter, which would issue again an epoch that some
+   * replica already holds pages at.
+   */
+  async rotate(this: Pages<MutationCtx>): Promise<{ from: number; to: number }> {
+    const current = await this.ctx.db.query("epochs").first();
+    const from = current?.epoch ?? 0;
+    let to = from;
+    while (to === from) to = Math.floor(Math.random() * 2 ** 52);
+    if (current === null) await this.ctx.db.insert("epochs", { epoch: to });
+    else await this.ctx.db.patch("epochs", current._id, { epoch: to });
+    return { from, to };
   }
 
   async #owned(scope: Scope, id: Id<"pages">): Promise<Doc<"pages"> | null> {
