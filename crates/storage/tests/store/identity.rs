@@ -157,3 +157,28 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
         ("unauthenticated".to_owned(), None)
     );
 }
+
+/// Law: clearing an identity sweeps the payloads only its records referenced, and keeps every
+/// payload another identity's records still reference.
+#[test]
+fn clearing_an_identity_sweeps_only_the_payloads_no_other_identity_references() {
+    let path = storage::testkit::Scratch::path("identity_clear_payloads.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
+    store.setup(&schema()).unwrap();
+    store.identity().write("identity:b", None).unwrap();
+    file_write(&store, "b-0", b"kept by b");
+    let kept = payloads(&store);
+    store.identity().write("identity:a", None).unwrap();
+    for index in 0..3 {
+        file_write(
+            &store,
+            &format!("a-{index}"),
+            format!("only a {index}").as_bytes(),
+        );
+    }
+    assert_eq!(payloads(&store), kept + 3);
+    store.identity().clear().unwrap();
+    assert_eq!(payloads(&store), kept);
+    store.identity().write("identity:b", None).unwrap();
+    assert!(store.file().read("b-0").unwrap().is_some());
+}

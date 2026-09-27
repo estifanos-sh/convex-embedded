@@ -40,10 +40,22 @@ pub(crate) fn settings(cases: u64) -> hegel::Settings {
             .derandomize(false)
             .database(std::env::var("HEGEL_DB").ok())
     } else {
-        settings
+        let settings = settings
             .test_cases(setting("HEGEL_CASES", cases))
             .derandomize(true)
-            .database(None)
+            .database(None);
+        // A mutant needs a witness, not a minimal one: shrinking a failing drawn store history can
+        // outlast the mutant's timeout and report a caught mutant as timed out.
+        if std::env::var("NEXTEST_PROFILE").is_ok_and(|profile| profile.starts_with("mutants")) {
+            settings.phases([
+                hegel::Phase::Explicit,
+                hegel::Phase::Reuse,
+                hegel::Phase::Generate,
+                hegel::Phase::Target,
+            ])
+        } else {
+            settings
+        }
     }
 }
 
@@ -309,7 +321,10 @@ pub(crate) fn paged_ids(store: &EmbeddedStore, spec: &ReadSpec, page_size: usize
         }
         ids.extend(page_ids);
         match page.cursor {
-            Some(next) => cursor = Some(next),
+            Some(next) => {
+                assert_ne!(cursor.as_ref(), Some(&next), "a page repeated its cursor");
+                cursor = Some(next);
+            }
             None => return ids,
         }
     }
@@ -539,4 +554,33 @@ pub(crate) fn data_bytes(path: &std::path::Path) -> u64 {
 /// Bytes every file of the store holds.
 pub(crate) fn stored_bytes(path: &std::path::Path) -> u64 {
     files_bytes(path, |name, file| file.starts_with(name))
+}
+
+/// Stores a file of `bytes` under `storage_id`, whose payload the store keeps by hash.
+pub(crate) fn file_write(store: &EmbeddedStore, storage_id: &str, bytes: &[u8]) {
+    store
+        .file()
+        .write(&storage::FileStore {
+            bytes: bytes.to_vec(),
+            metadata: storage::FileMetadata {
+                storage_id: storage_id.to_owned(),
+                sha256: "0".repeat(64),
+                size: i64::try_from(bytes.len()).expect("size"),
+                content_type: None,
+                source: None,
+                created_time: 1,
+                updated_time: 1,
+            },
+        })
+        .expect("file");
+}
+
+/// How many record payloads the store holds, referenced or not.
+pub(crate) fn payloads(store: &EmbeddedStore) -> usize {
+    store
+        .entries()
+        .expect("entries")
+        .iter()
+        .filter(|(label, _, _)| label == "OriginPayload")
+        .count()
 }

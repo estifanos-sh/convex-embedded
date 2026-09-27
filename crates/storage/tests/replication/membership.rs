@@ -1359,3 +1359,96 @@ fn a_refused_page_leaves_the_membership_the_next_page_diffs_against() {
     drop(store);
     assert_eq!(listed(&reopen(&path)), vec![OTHER.to_owned()]);
 }
+
+/// A retained result under `key` disclosing `rows`.
+fn disclosing(key: &str, rows: &[&str]) -> ResultEntry {
+    let members = rows
+        .iter()
+        .map(|id| format!(r#"{{"table":"issues","rowId":"{id}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    ResultEntry {
+        key: key.to_owned(),
+        function: "issues:get".to_owned(),
+        args: "{}".to_owned(),
+        schema_hash: "0".repeat(64),
+        module_hash: "module".to_owned(),
+        skeleton: b"{}".to_vec(),
+        paths: format!(r#"{{"rows":[],"members":[{members}]}}"#).into_bytes(),
+        skeleton_hash: format!("skeleton:{key}"),
+        clock: 1.0,
+    }
+}
+
+/// `subscription`'s page holding `rows`, carrying `result` as the page's own result.
+fn owning(subscription: &str, rows: &[&str], result: Option<&str>, at: i64) -> RemotePageWrite {
+    RemotePageWrite {
+        result: result.map(|key| {
+            Box::new(ResultEntry {
+                paths: b"[]".to_vec(),
+                ..disclosing(key, &[])
+            })
+        }),
+        ..snapshot(
+            subscription,
+            rows.iter().map(|id| member(id)).collect(),
+            rows.iter().map(|id| projection(id, id, 1.0, at)).collect(),
+            &format!("{subscription}:{at}"),
+            at,
+        )
+    }
+}
+
+/// Whether the store holds the row `owning` wrote for `server_id`, which it titles by that id.
+fn held(store: &EmbeddedStore, server_id: &str) -> bool {
+    rows(store).iter().any(|row| row["title"] == server_id)
+}
+
+/// Law: a row that leaves a subscription keeps its projection exactly while a retained result
+/// other than the leaving page's own still discloses it; the page's own result, which the page
+/// replaces, never keeps it.
+#[test]
+fn a_leaving_row_is_kept_exactly_while_another_retained_result_discloses_it() {
+    const A: &str = "a575pnjjhzf95ze91djp5v26b188xreb";
+    const B: &str = "b575pnjjhzf95ze91djp5v26b188xreb";
+    const C: &str = "c575pnjjhzf95ze91djp5v26b188xreb";
+    const D: &str = "d575pnjjhzf95ze91djp5v26b188xreb";
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("membership_disclosed_exit.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+    let write = |page: &RemotePageWrite| store.remote().page().write(page).unwrap();
+
+    write(&owning("issues:list", &[A, B], None, 1));
+    assert!(store
+        .result()
+        .write(&disclosing("issues:get:a", &[A]))
+        .unwrap());
+    let left = write(&owning("issues:list", &[], None, 2));
+    assert_eq!(left.projection_deleted, 1, "only the undisclosed row goes");
+    assert!(held(&store, A), "a row another result discloses went");
+    assert!(!held(&store, B));
+
+    // The page's own result discloses C and D as its members; another result discloses D, and
+    // sorts after it among D's disclosures.
+    write(&owning("issues:own", &[C, D], Some("issues:get:own"), 3));
+    assert!(store
+        .result()
+        .write(&disclosing("issues:get:zzz", &[D]))
+        .unwrap());
+    let left = write(&owning("issues:own", &[], Some("issues:get:own"), 4));
+    assert_eq!(
+        left.projection_deleted, 1,
+        "the page's own result kept a row"
+    );
+    assert!(
+        !held(&store, C),
+        "the replaced result kept a row it no longer discloses"
+    );
+    assert!(held(&store, D), "a row another result discloses went");
+}

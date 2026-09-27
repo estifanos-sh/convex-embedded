@@ -307,8 +307,8 @@ fn span(rows: u32) -> Bound {
 }
 
 /// Engine work of a default-order page of 5 bounded by `_id` to `SPAN` rows, of the page after
-/// it, and of counting those rows by the bound and by `by_id`.
-fn bounded(rows: u32) -> (u64, u64, u64, u64) {
+/// it, of counting those rows by the bound and by `by_id`, and of a page bounded to one id.
+fn bounded(rows: u32) -> (u64, u64, u64, u64, u64) {
     let store = seeded(rows as usize);
     let spec = ReadSpec {
         table: "issues".to_owned(),
@@ -328,7 +328,7 @@ fn bounded(rows: u32) -> (u64, u64, u64, u64) {
         .page()
         .read(&ReadSpec {
             cursor: first.cursor,
-            ..spec
+            ..spec.clone()
         })
         .expect("next page");
     let next_work = store.work() - before;
@@ -349,7 +349,27 @@ fn bounded(rows: u32) -> (u64, u64, u64, u64) {
         assert_eq!(counted, Some(i64::try_from(SPAN).expect("span")));
         store.work() - before
     };
-    (first_work, next_work, count(None), count(Some("by_id")))
+    let before = store.work();
+    let point = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            bounds: Some(vec![Bound::Eq {
+                value: ColValue::Text(scattered(rows / 2)),
+            }]),
+            cursor: None,
+            ..spec
+        })
+        .expect("point page");
+    let point_work = store.work() - before;
+    assert_eq!(support::doc_ids(&point).len(), 1);
+    (
+        first_work,
+        next_work,
+        count(None),
+        count(Some("by_id")),
+        point_work,
+    )
 }
 
 /// Law: a default-order page bounded by `_id` reads the ids within the bound, never the table,
@@ -360,14 +380,15 @@ fn an_id_bounded_page_and_count_cost_the_rows_within_the_bound() {
     let large = bounded(10_000);
     println!(
         "cost matrix: id-bounded default-order page work 1k={} 10k={}, resumed 1k={} 10k={}; \
-         count of {SPAN} by bound 1k={} 10k={}, by_id 1k={} 10k={}",
-        small.0, large.0, small.1, large.1, small.2, large.2, small.3, large.3
+         count of {SPAN} by bound 1k={} 10k={}, by_id 1k={} 10k={}; one id 1k={} 10k={}",
+        small.0, large.0, small.1, large.1, small.2, large.2, small.3, large.3, small.4, large.4
     );
     for (label, small, large) in [
         ("first page", small.0, large.0),
         ("resumed page", small.1, large.1),
         ("bounded count", small.2, large.2),
         ("by_id count", small.3, large.3),
+        ("one-id page", small.4, large.4),
     ] {
         assert!(
             large <= small + 8 && large <= 2 * SPAN as u64 + 8,

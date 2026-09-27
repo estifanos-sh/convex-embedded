@@ -8,8 +8,20 @@ use storage::{
 use storage::{EmbeddedStore, MergeFieldKind, MergeOperation, StoreSchema};
 
 fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
-        .expect("open document store");
+    document_store_as(path, kind, "")
+}
+
+fn document_store_as(
+    path: &std::path::Path,
+    kind: MergeFieldKind,
+    identity: &str,
+) -> EmbeddedStore {
+    let store = EmbeddedStore::open(
+        path.to_str().expect("temporary path is UTF-8"),
+        "",
+        identity,
+    )
+    .expect("open document store");
     store
         .setup(&StoreSchema {
             hash: "1".repeat(64),
@@ -674,5 +686,164 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
     assert_eq!(
         value["body"], "",
         "the merge field kept a plain value from the cold pull seed: {row}"
+    );
+}
+
+const PULLED: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+
+/// A page disclosing the pulled row and `effects` on its body, the source's history at epoch 0.
+fn pulled_page(effects: Vec<storage::RemoteMergeEffect>) -> storage::RemotePageWrite {
+    storage::RemotePageWrite {
+        subscription: "issues:merge:{}".to_owned(),
+        members: vec![storage::RemoteMember {
+            table: "issues".to_owned(),
+            server_document_id: PULLED.to_owned(),
+        }],
+        projections: vec![storage::AuthoritativeRow {
+            table: "issues".to_owned(),
+            local_document_id: None,
+            server_document_id: PULLED.to_owned(),
+            plain_hash: "plain".to_owned(),
+            projection_hash: "projection".to_owned(),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(format!(
+                r#"{{"_id":"{PULLED}","_creationTime":1,"title":"remote","body":""}}"#
+            )),
+            logical_clock: Some(1.0),
+            received_time: 10,
+        }],
+        merge: vec![storage::RemoteMergeChange {
+            table: "issues".to_owned(),
+            document_id: PULLED.to_owned(),
+            field: "body".to_owned(),
+            kind: MergeFieldKind::Text,
+            epoch: 0,
+            lineage: [0x1c; 32],
+            checkpoint: None,
+            effects,
+            accepted_cursor: None,
+            lazy: false,
+        }],
+        blobs: Vec::new(),
+        cursor: Some("cursor:page".to_owned()),
+        received_time: 10,
+        result: None,
+    }
+}
+
+/// A store that pulled the row, and the row's local id there.
+fn pulled_store(name: &str) -> (EmbeddedStore, String) {
+    let store = document_store_as(
+        &storage::testkit::Scratch::path(name),
+        MergeFieldKind::Text,
+        name,
+    );
+    store
+        .remote()
+        .page()
+        .write(&pulled_page(Vec::new()))
+        .expect("the row");
+    let local_id = store
+        .id()
+        .local()
+        .read("issues", PULLED)
+        .expect("mapping")
+        .expect("the pulled row");
+    (store, local_id)
+}
+
+fn keystroke(
+    store: &EmbeddedStore,
+    local_id: &str,
+    index: usize,
+    insert: &str,
+) -> storage::MergeWireOp {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: local_id.to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: MergeOperation::TextSplice {
+                        index: i64::try_from(index).expect("index"),
+                        delete: 0,
+                        insert: insert.to_owned(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("keystroke")
+        .merge_ops
+        .into_iter()
+        .next()
+        .expect("one merge op")
+}
+
+/// Law: a replica's accepted frontier is the frontier of the groups the deployment accepted,
+/// whatever it holds pending: a replica with more pending groups on a pulled field than one index
+/// batch reads holds, after a pull, the accepted frontier of a replica that pulled the same groups
+/// and authored none.
+#[test]
+fn a_pulled_field_s_accepted_frontier_names_none_of_its_pending_groups() {
+    const PENDING: usize = 150;
+    let (source, source_id) = pulled_store("accepted_source.db");
+    let accepted: Vec<storage::RemoteMergeEffect> = (0..3)
+        .map(|index| {
+            let effect = keystroke(&source, &source_id, index, "x");
+            storage::RemoteMergeEffect {
+                effect_id: effect.effect_id,
+                cursor: format!("cursor:{index:08}"),
+                payload: effect.payload,
+                hash: effect.hash,
+            }
+        })
+        .collect();
+    let (device, device_id) = pulled_store("accepted_device.db");
+    let (observer, observer_id) = pulled_store("accepted_observer.db");
+    for store in [&device, &observer] {
+        store
+            .remote()
+            .page()
+            .write(&pulled_page(accepted[..2].to_vec()))
+            .expect("accepted groups");
+    }
+    for index in 0..PENDING {
+        keystroke(&device, &device_id, index, "y");
+    }
+    for store in [&device, &observer] {
+        store
+            .remote()
+            .page()
+            .write(&pulled_page(accepted[2..].to_vec()))
+            .expect("one more accepted group");
+    }
+    let manifest = |store: &EmbeddedStore, id: &str| {
+        store
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", id, "body"))
+            .expect("read the manifest")
+            .expect("the pulled field")
+    };
+    let held = manifest(&device, &device_id);
+    let clean = manifest(&observer, &observer_id);
+    assert!(device
+        .merge()
+        .field(FieldAt::new("issues", &device_id, "body"))
+        .has_pending()
+        .expect("has pending"));
+    assert_eq!(clean.accepted_frontier, clean.frontier);
+    assert_ne!(held.frontier, held.accepted_frontier);
+    assert_eq!(
+        held.accepted_frontier, clean.accepted_frontier,
+        "the accepted frontier names a pending group"
     );
 }

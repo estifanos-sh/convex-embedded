@@ -1041,3 +1041,144 @@ fn reopening_a_store_at_its_schema_digests_no_layout_and_parses_no_manifest() {
         store.close().unwrap();
     }
 }
+
+/// How many queue-policy records the store holds, in every generation.
+fn policy_records(store: &EmbeddedStore) -> usize {
+    store.origin_count(13).unwrap()
+}
+
+/// Law: a candidate's queue-policy records are temporary. Once its policy completes the store
+/// holds none of them, and its cleanup deletes a full page (256) of them a step, however they
+/// spread across identities: hundreds of identities holding a threshold each, and one whose queued
+/// mutation left hundreds of markers.
+#[test]
+fn queue_policy_cleanup_deletes_every_policy_record_a_full_page_a_step() {
+    const IDENTITIES: usize = 300;
+    const INSERTS: usize = 300;
+    const PAGE: usize = 256;
+    let path = storage::testkit::Scratch::path("migration_policy_cleanup.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "writer").unwrap();
+    store.setup(&schema('0')).unwrap();
+    let inserts: Vec<String> = (0..INSERTS).map(|at| format!("local:{at:04}")).collect();
+    storage::testkit::envelope_write(
+        &store,
+        "m-queued",
+        1,
+        &serde_json::json!({"mutationId": "m-queued", "commitSeq": 1, "localInserts": inserts})
+            .to_string(),
+        1,
+    )
+    .unwrap();
+    let generation = support::prepare_migration(&store, &schema('1'))
+        .unwrap()
+        .candidate_generation;
+    let policy = |complete: bool, identities: &[String]| {
+        let thresholds: Vec<_> = identities
+            .iter()
+            .map(|identity| serde_json::json!({"identityKey": identity, "commitSeq": 1}))
+            .collect();
+        store
+            .migration()
+            .policy()
+            .write(
+                generation,
+                &serde_json::json!({"collectComplete": complete, "thresholds": thresholds})
+                    .to_string(),
+            )
+            .unwrap()
+    };
+    let mut identities: Vec<String> = (0..IDENTITIES)
+        .map(|at| format!("identity:{at:03}"))
+        .collect();
+    identities.push("writer".to_owned());
+    assert!(!policy(false, &identities[..150]));
+    let mut done = policy(true, &identities[150..]);
+    let mut most = policy_records(&store);
+    let mut removed = Vec::new();
+    for _ in 0..64 {
+        if done {
+            break;
+        }
+        let before = policy_records(&store);
+        done = policy(true, &[]);
+        let after = policy_records(&store);
+        most = most.max(after);
+        if after < before {
+            removed.push((before, before - after));
+        }
+    }
+    assert!(done, "the queue policy never completed");
+    assert_eq!(most, IDENTITIES + 1 + INSERTS);
+    assert_eq!(
+        policy_records(&store),
+        0,
+        "a policy record outlived the policy"
+    );
+    for (held, step) in &removed {
+        assert_eq!(
+            *step,
+            PAGE.min(*held),
+            "a cleanup step deleted {step} of {held}"
+        );
+    }
+}
+
+/// Law: deleting an old generation sweeps exactly the payloads no record references: every
+/// orphan goes, however many pages of payloads there are, every referenced payload stays, and each
+/// step that deletes payloads reports how many.
+#[test]
+fn deleting_a_generation_sweeps_exactly_the_unreferenced_payloads() {
+    const FILES: usize = 600;
+    const KEPT: usize = 50;
+    let path = storage::testkit::Scratch::path("migration_payload_sweep.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    let active = schema('0');
+    store.setup(&active).unwrap();
+    let before = support::payloads(&store);
+    for index in 0..FILES {
+        support::file_write(
+            &store,
+            &format!("file-{index:04}"),
+            format!("bytes {index}").as_bytes(),
+        );
+    }
+    assert_eq!(support::payloads(&store), before + FILES);
+    for index in KEPT..FILES {
+        store.file().delete(&format!("file-{index:04}")).unwrap();
+    }
+    let target = schema('1');
+    let candidate = support::prepare_migration(&store, &target).unwrap();
+    commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
+    let old = *store
+        .migration()
+        .prepare(&target)
+        .unwrap()
+        .deleted_generations
+        .first()
+        .expect("the old generation to delete");
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        assert!(steps <= 64, "deleting the old generation never finished");
+        let held = support::payloads(&store);
+        let step = store.migration().delete().step(old).unwrap();
+        let swept = held - support::payloads(&store);
+        if swept > 0 {
+            assert_eq!(
+                step.records, swept,
+                "a sweep step misreported its deletions"
+            );
+        }
+        if step.done {
+            break;
+        }
+    }
+    assert_eq!(support::payloads(&store), before + KEPT);
+    for index in 0..KEPT {
+        assert!(store
+            .file()
+            .read(&format!("file-{index:04}"))
+            .unwrap()
+            .is_some());
+    }
+}

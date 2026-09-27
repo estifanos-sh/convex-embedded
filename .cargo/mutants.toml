@@ -48,4 +48,7 @@ exclude_re = [
   # merge is due; a run still starts only when the newest segment reaches the next older one, so
   # the segment-count and rewrite bounds hold either way.
   'crates/lsm/src/engine.rs:.*replace \+= with [-*]= in Engine::tier',
+  # A pending batch shorter than the page is the index's end: reading on from its last key finds
+  # an empty range, which ends the loop with the same visits, one seek later.
+  'crates/storage/src/keyspace/merge.rs:.*replace < with > in Keys<._>::effects_pending',
 ]
