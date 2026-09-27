@@ -1,0 +1,28 @@
+id: no-deadline-wait
+language: typescript
+severity: error
+message: A test waits for a condition against a wall-clock deadline; poll with testkit `until`.
+note: |
+  A deadline shorter than the test timeout is a verdict, so a loaded machine fails a test whose
+  condition would have held (AGENTS.md, Cost gates). `vi.waitFor` and `vi.waitUntil` carry one (a
+  second by default), and so does a loop that polls against a clock read. Wait on the condition
+  itself with `until` (tests/testkit/runtime.ts), drive the code on fake timers, or await the
+  promise or span that marks the event; the test timeout is the only hang guard.
+files:
+  - packages/*/tests/unit/**/*.ts
+  - packages/*/tests/runtime/**/*.ts
+  - packages/*/tests/server/**/*.ts
+  - packages/*/tests/storage/**/*.ts
+  - packages/*/tests/surface/**/*.ts
+rule:
+  any:
+    - pattern: vi.waitFor($$$)
+    - pattern: vi.waitUntil($$$)
+    - all:
+        - any:
+            - kind: while_statement
+            - kind: do_statement
+        - has:
+            stopBy: end
+            kind: call_expression
+            regex: ^(?:performance\.now|Date\.now|getTimerTime|getWallTime)\(\)$

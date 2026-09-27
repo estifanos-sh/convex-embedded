@@ -1,4 +1,4 @@
-import { nextUpdate } from "../testkit/runtime";
+import { nextUpdate, until } from "../testkit/runtime";
 import { emptyRemoteTick } from "../testkit/fake/remote";
 import {
   entry,
@@ -11,7 +11,7 @@ import {
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import type { GenericValidator, Value } from "convex/values";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { RemoteTick, StoredDoc } from "../../src/storage/types";
 import type { Span } from "../../src/runtime/trace";
@@ -150,12 +150,7 @@ function runnerWithMappedMessage(id: string): { hosted: string; r: Runner } {
 }
 
 async function publishedKey(store: SeamStore): Promise<string> {
-  await vi.waitFor(
-    () => {
-      if (store.scope === undefined) throw new Error("scope not published");
-    },
-    { timeout: 1_000 },
-  );
+  await until(() => store.scope !== undefined);
   return store.subscription.resultCacheKey;
 }
 
@@ -520,12 +515,7 @@ describe("the read seam", () => {
       (value) => updates.push(value),
       (error) => errors.push(error),
     );
-    await vi.waitFor(
-      () => {
-        if (updates.length === 0 && errors.length === 0) throw new Error("no first evaluation");
-      },
-      { timeout: 1_000 },
-    );
+    await until(() => updates.length > 0 || errors.length > 0);
     off();
     expect(updates).toEqual([]);
     expect(errors).toHaveLength(1);

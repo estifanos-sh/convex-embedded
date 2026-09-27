@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
@@ -7,6 +7,15 @@ import { Retention } from "../../src/component/retention";
 import { Host, type Address } from "../testkit/hosted";
 
 vi.setConfig({ testTimeout: 120_000 });
+
+// A hold lapses on the wall clock. Freezing `Date` keeps a live hold live however slowly a loaded
+// machine runs the folds before the collection that must see it; expired holds are written expired.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const views: Address = { table: "documents", rowId: "documents:retained", field: "views" };
 

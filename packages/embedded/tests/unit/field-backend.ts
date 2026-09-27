@@ -8,6 +8,7 @@ import { Change, type Commit } from "../../src/runtime/change";
 import type { FieldRef, MergeFieldPort } from "../../src/storage/types";
 import { surface } from "../testkit/native";
 import { at, forged } from "../testkit/value";
+import { until } from "../testkit/runtime";
 
 const token = (byte: number, key = `token-${byte}`) => ({
   bytes: Uint8Array.of(byte).buffer,
@@ -83,7 +84,7 @@ test("flush waits for a durable fence and reports its failure", async () => {
   );
 
   const flushed = backend.flush();
-  await vi.waitFor(() => expect(fence).toHaveBeenCalledOnce());
+  await until(() => expect(fence).toHaveBeenCalledOnce());
   rejectFence(new Error("WAL sync failed"));
   await expect(flushed).rejects.toThrow("WAL sync failed");
   await backend.close();
@@ -120,12 +121,12 @@ test("flush follows the in-flight publication and close waits for its fence", as
 
   const authored = group(backend);
   const flushed = backend.flush();
-  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  await until(() => expect(apply).toHaveBeenCalledOnce());
   expect(fence).not.toHaveBeenCalled();
   const closed = backend.close();
   finishApply();
   await authored;
-  await vi.waitFor(() => expect(fence).toHaveBeenCalledOnce());
+  await until(() => expect(fence).toHaveBeenCalledOnce());
   let closeSettled = false;
   void closed.then(() => {
     closeSettled = true;
@@ -158,7 +159,7 @@ test("two concurrent flushes each fence and terminal close reports a failed fenc
   const closing = backend.close();
   const firstFailed = expect(first).rejects.toThrow("first WAL sync failed");
   const closingFailed = expect(closing).rejects.toThrow("first WAL sync failed");
-  await vi.waitFor(() => expect(fence).toHaveBeenCalledTimes(2));
+  await until(() => expect(fence).toHaveBeenCalledTimes(2));
   fences[0].reject(new Error("first WAL sync failed"));
   fences[1].resolve();
   await firstFailed;
@@ -228,7 +229,7 @@ test("native field status clears when an applied settlement arrives without tabl
   expect(backend.status.get().draft).toBe(true);
   pending = false;
   settle(false);
-  await vi.waitFor(() => expect(backend.status.get().draft).toBe(false));
+  await until(() => expect(backend.status.get().draft).toBe(false));
   await backend.close();
 });
 
@@ -251,7 +252,7 @@ test("native field applied settlement preserves draft while durable work remains
     },
   );
   settle(false);
-  await vi.waitFor(() => expect(hasPending).toHaveBeenCalledTimes(2));
+  await until(() => expect(hasPending).toHaveBeenCalledTimes(2));
   expect(backend.status.get().draft).toBe(true);
   pending = false;
   await backend.close();
@@ -286,12 +287,12 @@ test("native field settlement refreshes again when pending status is in flight",
     },
   );
   settle(false);
-  await vi.waitFor(() => expect(pendingReads).toBe(2));
+  await until(() => expect(pendingReads).toBe(2));
   pending = false;
   settle(false);
   resolveInFlight!(true);
-  await vi.waitFor(() => expect(pendingReads).toBe(3));
-  await vi.waitFor(() => expect(backend.status.get().draft).toBe(false));
+  await until(() => expect(pendingReads).toBe(3));
+  await until(() => expect(backend.status.get().draft).toBe(false));
   await backend.close();
 });
 
@@ -315,7 +316,7 @@ test("native field rejection refreshes pending", async () => {
   );
   pending = false;
   settle(true);
-  await vi.waitFor(() => expect(backend.status.get().draft).toBe(false));
+  await until(() => expect(backend.status.get().draft).toBe(false));
   expect(hasPending).toHaveBeenCalledTimes(2);
   await backend.close();
 });
@@ -343,7 +344,7 @@ test("native field settlement refreshes content on rejection", async () => {
   pending = false;
   version = 2;
   settle(true);
-  await vi.waitFor(() => expect(backend.status.get().draft).toBe(false));
+  await until(() => expect(backend.status.get().draft).toBe(false));
   expect(events).toContain("change");
   await backend.close();
 });
@@ -374,7 +375,7 @@ test("native field committed change does not emit after close begins", async () 
   const events: string[] = [];
   subscribe(backend, (event) => events.push(event.type));
   emitEvent({ change: Change.wholesale(["documents"]), source: "local" });
-  await vi.waitFor(() => expect(manifestReads).toBe(2));
+  await until(() => expect(manifestReads).toBe(2));
   const eventsBeforeClose = events.length;
   const closing = backend.close();
   resolveManifest!({ epoch: 1, version: 2 });
@@ -461,7 +462,7 @@ test("native field settlement refresh is silent after close", async () => {
   const events: string[] = [];
   subscribe(backend, (event) => events.push(event.type));
   settle(false);
-  await vi.waitFor(() => expect(reads).toBe(2));
+  await until(() => expect(reads).toBe(2));
   const eventsBeforeClose = events.length;
   const closing = backend.close();
   pending = false;
@@ -497,7 +498,7 @@ test("native field settlement cannot clear an active publication", async () => {
     },
   );
   const publishing = group(backend);
-  await vi.waitFor(() => expect(backend.status.get().draft).toBe(true));
+  await until(() => expect(backend.status.get().draft).toBe(true));
   settle(false);
   await Promise.resolve();
   expect(backend.status.get().draft).toBe(true);
@@ -539,7 +540,7 @@ test("native field close rejects new work while an existing publication drains",
     async () => undefined,
   );
   const existing = group(backend);
-  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  await until(() => expect(execute).toHaveBeenCalledTimes(1));
   const closing = backend.close();
 
   await expect(group(backend)).rejects.toSatisfy(closed);
@@ -679,7 +680,7 @@ test("native field publication drives the local status, flush, and change bounda
   void published.then(() => {
     publicationSettled = true;
   });
-  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  await until(() => expect(apply).toHaveBeenCalledOnce());
   expect(backend.status.get().draft).toBe(true);
   let flushed = false;
   void backend.flush().then(() => {
@@ -729,7 +730,7 @@ test("native field fallback change callbacks begin after local publication settl
     settled = true;
   });
   await published;
-  await vi.waitFor(() => expect(observed).toHaveLength(1));
+  await until(() => expect(observed).toHaveLength(1));
   expect(observed).toEqual([
     { settled: true, status: { lifecycle: "ready", draft: false, error: null } },
   ]);
@@ -765,7 +766,7 @@ test("native fields publish committed remote imports and restores for their tabl
   materialized = '"1"';
   version = 2;
   committed?.({ change: Change.wholesale(["documents"]), source: "local" });
-  await vi.waitFor(() =>
+  await until(() =>
     expect(observed).toEqual([[1n, { lifecycle: "ready", draft: false, error: null }]]),
   );
 
@@ -773,7 +774,7 @@ test("native fields publish committed remote imports and restores for their tabl
   epoch = 5;
   version = 1;
   committed?.({ change: Change.wholesale(["documents"]), source: "local" });
-  await vi.waitFor(() =>
+  await until(() =>
     expect(observed).toEqual([
       [1n, { lifecycle: "ready", draft: false, error: null }],
       [2n, { lifecycle: "ready", draft: false, error: null }],
@@ -815,11 +816,11 @@ test("a remote commit landing during a group that then fails is still announced"
   const publishing = group(backend);
   version = 2;
   committed?.({ change: Change.wholesale(["documents"]), source: "remote" });
-  await vi.waitFor(() => expect(fail).toBeDefined());
+  await until(() => expect(fail).toBeDefined());
   fail(new Error("refused"));
   await expect(publishing).rejects.toThrow("refused");
 
-  await vi.waitFor(() => expect(events).toContain("change"));
+  await until(() => expect(events).toContain("change"));
   await backend.close();
 });
 
@@ -877,7 +878,7 @@ test("a restore reaches the handle as a committed change and reads continue", as
 
   epoch = 5;
   committed?.({ change: Change.wholesale(["documents"]), source: "local" });
-  await vi.waitFor(() => expect(changes).toEqual([0]));
+  await until(() => expect(changes).toEqual([0]));
   await expect(field.root.list(pageArgs)).resolves.toMatchObject({ page: [] });
   expect(native.manifestRead).toHaveBeenCalledTimes(2);
 });
@@ -956,8 +957,8 @@ test("native field serializes manifest refreshes across consecutive remote trans
   transition();
   expect(manifests).toHaveBeenCalledTimes(2);
   resolveFirst?.({ epoch: 4, version: 2 });
-  await vi.waitFor(() => expect(manifests).toHaveBeenCalledTimes(3));
-  await vi.waitFor(() => expect(changes).toHaveLength(2));
+  await until(() => expect(manifests).toHaveBeenCalledTimes(3));
+  await until(() => expect(changes).toHaveLength(2));
 });
 
 test("visibility publication has an isolated authorized lifecycle", async () => {
@@ -996,7 +997,7 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
   subscribe(backend, (event) => events.push(event));
   const targetGroupId = token(10, "cg_target");
   const publication = backend.group.visibility.assign({ targetGroupId, visible: false });
-  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  await until(() => expect(apply).toHaveBeenCalledOnce());
   expect(backend.status.get().draft).toBe(true);
   expect(encode).toHaveBeenCalledWith(
     address,

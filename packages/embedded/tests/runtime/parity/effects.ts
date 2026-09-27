@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
+import { Core } from "../../../src/runtime/core";
 import { Parity, ids, shape, type Outcome } from "../../testkit/parity";
-import { waitUntil } from "../../testkit/runtime";
 
 let parity: Parity;
 
@@ -12,49 +12,84 @@ beforeAll(async () => {
 afterAll(() => parity.close());
 
 /**
- * The marks both sides leave after their scheduled work settles. `convex-test` runs jobs on fake
- * timers, so the hosted side runs first under them and the embedded side on real ones.
+ * Both sides run their scheduled work on one fake clock, advanced only by the test: `convex-test`
+ * runs jobs on fake timers, and the embedded scheduler reads its due times from the runtime's
+ * clock, which is anchored to the store clock once and then advanced by the (fake) timer.
  */
-async function marks(
-  steps: Array<[name: string, args: Record<string, unknown>]>,
-): Promise<[Outcome[], Outcome[]]> {
-  vi.useFakeTimers();
-  const hosted: Outcome[] = [];
-  try {
+class Timeline {
+  private constructor(readonly parity: Parity) {}
+
+  /** Opens a parity pair under fake timers, the fake wall clock set to the runtime's own. */
+  static async open(name: string): Promise<Timeline> {
+    vi.useFakeTimers();
+    const parity = await Parity.open(name);
+    const core = Reflect.get(parity.runner, "core");
+    if (!(core instanceof Core)) throw new Error("the runner has no core");
+    vi.setSystemTime(core.now());
+    return new Timeline(parity);
+  }
+
+  close(): void {
+    try {
+      this.parity.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  /** The marks both sides leave after their scheduled work settles. */
+  async marks(
+    steps: Array<[name: string, args: Record<string, unknown>]>,
+  ): Promise<[Outcome[], Outcome[]]> {
+    const { parity } = this;
+    const hosted: Outcome[] = [];
     for (const [name, args] of steps) {
       hosted.push(await parity.one("hosted", "mutation", name, args));
       await parity.convex.finishAllScheduledFunctions(vi.runAllTimers);
     }
-  } finally {
-    vi.useRealTimers();
+    const embedded: Outcome[] = [];
+    for (const [name, args] of steps)
+      embedded.push(await parity.one("embedded", "mutation", name, args));
+    await this.settle();
+    hosted.push(await parity.one("hosted", "query", "marks"));
+    embedded.push(await parity.one("embedded", "query", "marks"));
+    return [hosted, embedded];
   }
-  const embedded: Outcome[] = [];
-  for (const [name, args] of steps)
-    embedded.push(await parity.one("embedded", "mutation", name, args));
-  await waitUntil(
-    async () => (await parity.runner.rows.read("_scheduled_jobs", null)).rows,
-    (jobs) => jobs.every((job) => job.state !== "pending" && job.state !== "running"),
-    "scheduled jobs to settle",
-    5_000,
-  );
-  hosted.push(await parity.one("hosted", "query", "marks"));
-  embedded.push(await parity.one("embedded", "query", "marks"));
-  return [hosted, embedded];
+
+  /**
+   * Fires the embedded scheduler's timers until no job is pending or running. A job's run awaits
+   * the native store, which no fake timer drives, so each round reads the jobs again (letting that
+   * work finish) before firing whatever timer it armed next.
+   */
+  private async settle(): Promise<void> {
+    for (;;) {
+      const jobs = (await this.parity.runner.rows.read("_scheduled_jobs", null)).rows;
+      if (jobs.every((job) => job.state !== "pending" && job.state !== "running")) return;
+      await vi.runAllTimersAsync();
+    }
+  }
 }
 
 const jobIds = /^[0-9]+_scheduled_functions$|^_scheduled_functions\|[0-9a-f]{32}$/;
 
 describe("scheduler parity", () => {
+  let timeline: Timeline;
+
+  beforeAll(async () => {
+    timeline = await Timeline.open("parity_scheduler");
+  });
+
+  afterAll(() => timeline.close());
+
   test("runAfter and runAt order jobs by their due time, not by scheduling order", async () => {
-    const now = Date.now();
-    const [hosted, embedded] = await marks([
+    const [hosted, embedded] = await timeline.marks([
       [
         "schedule",
         {
           jobs: [
             { after: 40, label: "late" },
             { after: 0, label: "now" },
-            { at: now + 20, label: "mid" },
+            { atFromNow: 20, label: "mid" },
           ],
         },
       ],
@@ -64,7 +99,7 @@ describe("scheduler parity", () => {
   });
 
   test("a job canceled in its own mutation, or later by id, never runs", async () => {
-    const [hosted, embedded] = await marks([
+    const [hosted, embedded] = await timeline.marks([
       [
         "schedule",
         {
@@ -81,7 +116,7 @@ describe("scheduler parity", () => {
   });
 
   test("a mutation that throws after scheduling leaves no job", async () => {
-    const [hosted, embedded] = await marks([
+    const [hosted, embedded] = await timeline.marks([
       ["schedule", { jobs: [{ after: 0, label: "lost" }], fail: true }],
     ]);
     expect(embedded).toEqual(hosted);
@@ -89,7 +124,7 @@ describe("scheduler parity", () => {
   });
 
   test("a scheduled job that schedules another runs the chain", async () => {
-    const [hosted, embedded] = await marks([["chain", { depth: 2 }]]);
+    const [hosted, embedded] = await timeline.marks([["chain", { depth: 2 }]]);
     expect(embedded.at(-1)).toEqual(hosted.at(-1));
     expect(embedded.at(-1)).toEqual({
       ok: ["now", "mid", "late", "kept", "chain-2", "chain-1", "chain-0"],
@@ -97,6 +132,7 @@ describe("scheduler parity", () => {
   });
 
   test("runAfter refuses a negative or non-finite delay the way Convex does", async () => {
+    const { parity } = timeline;
     for (const after of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
       const [h, e] = await parity.step("mutation", "schedule", {
         jobs: [{ after, label: "never" }],

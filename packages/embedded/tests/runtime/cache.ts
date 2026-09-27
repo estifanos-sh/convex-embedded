@@ -1,4 +1,4 @@
-import { nextUpdate } from "../testkit/runtime";
+import { nextUpdate, settled, until } from "../testkit/runtime";
 import { emptyRemoteTick } from "../testkit/fake/remote";
 import {
   entry,
@@ -12,7 +12,7 @@ import {
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import type { Value } from "convex/values";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { Span } from "../../src/runtime/trace";
 import { EmbeddedError, errorMessage } from "../../src/lib/error";
@@ -231,25 +231,30 @@ function pullDisclosure(r: Runner, changedTables: string[], changedResults: stri
   consumeRemoteTick(memberTick(changedTables, changedResults), r);
 }
 
+const watching = (span: Span) => span.name === "watch.notify" || span.name === "watch.rerun";
+
+/** Whether every watch notification and rerun the runner opened has closed. */
+function quiet(r: Runner): boolean {
+  const open = new Set<string>();
+  for (const span of traces.get(r) ?? []) {
+    if (!watching(span)) continue;
+    if (span.end === undefined) open.add(span.id);
+    else open.delete(span.id);
+  }
+  return open.size === 0;
+}
+
 async function repeatResultPull(r: Runner, key: string, evaluations: number): Promise<void> {
   for (let evaluation = 0; evaluation < evaluations; evaluation += 1) {
-    pullResultSkeleton(r, [key]);
-    r.invalidate(["messages"], "remote");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settled(r.trace, () => {
+      pullResultSkeleton(r, [key]);
+      r.invalidate(["messages"], "remote");
+    });
   }
 }
 
-async function waitFor(check: () => boolean, message: string): Promise<void> {
-  await vi.waitFor(
-    () => {
-      if (!check()) throw new Error(message);
-    },
-    { timeout: 1_000 },
-  );
-}
-
 async function firstResultKey(store: CacheStore): Promise<string> {
-  await waitFor(() => store.scope !== undefined, "scope not published");
+  await until(() => store.scope !== undefined);
   return store.subscription.resultCacheKey;
 }
 
@@ -311,7 +316,7 @@ async function inlineIdProbe(): Promise<{
   const updates: unknown[] = [];
   const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
   await nextUpdate(updates, 0);
-  await waitFor(() => store.scope !== undefined, "scope not published");
+  await until(() => store.scope !== undefined);
   const key = store.subscription.resultCacheKey;
   await store.result.write(
     makeEntry(
@@ -431,7 +436,7 @@ describe("retained-result cache read path", () => {
     const updates: unknown[] = [];
     const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
     await nextUpdate(updates, 0);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await until(() => quiet(r));
     const before = updates.length;
 
     store.docs.set(id, {
@@ -441,8 +446,7 @@ describe("retained-result cache read path", () => {
       title: "t",
       body: "two",
     });
-    r.invalidate(["messages"], "local");
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await settled(r.trace, () => r.invalidate(["messages"], "local"));
     expect(updates.length).toBe(before);
     off();
   });
@@ -531,15 +535,13 @@ describe("retained-result cache read path", () => {
     );
     await repeatResultPull(r, key, 2);
 
-    await waitFor(
-      () =>
-        events.some(
-          (e) =>
-            e.name === "cache.serve" &&
-            e.error ===
-              `EMBEDDED_DESYNC: retained result references unmapped id messages/${hostedIdNamed("Gone")} at /0/_id: storage invariant`,
-        ),
-      "expected a desync report",
+    await until(() =>
+      events.some(
+        (e) =>
+          e.name === "cache.serve" &&
+          e.error ===
+            `EMBEDDED_DESYNC: retained result references unmapped id messages/${hostedIdNamed("Gone")} at /0/_id: storage invariant`,
+      ),
     );
     expect(updates).toEqual([[]]);
     off();
@@ -623,9 +625,8 @@ describe("retained-result cache read path", () => {
     );
     pullResultSkeleton(r, [key]);
 
-    await vi.waitFor(async () => {
-      expect((await cacheStats(r)).cacheServes).toBe(1);
-    });
+    await until(async () => (await cacheStats(r)).cacheServes > 0);
+    expect((await cacheStats(r)).cacheServes).toBe(1);
     const rowId = at(updates[0], "rowId");
     expect(rowId).toBeLocalId("messages");
     expect(rowId).toBe(id);
@@ -718,15 +719,13 @@ describe("retained-result cache read path", () => {
     );
     await repeatResultPull(r, key, 2);
 
-    await waitFor(
-      () =>
-        events.some(
-          (e) =>
-            e.name === "cache.serve" &&
-            e.error ===
-              `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /row/_id: storage invariant`,
-        ),
-      "expected a desync report",
+    await until(() =>
+      events.some(
+        (e) =>
+          e.name === "cache.serve" &&
+          e.error ===
+            `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /row/_id: storage invariant`,
+      ),
     );
     expect(updates).toEqual([{ total: 0, label: "local" }]);
     off();
@@ -747,8 +746,7 @@ describe("retained-result cache read path", () => {
     await store.result.write(
       makeEntry(key, [null], [{ path: "/0", table: "messages", rowId: hostedIdNamed("L2") }]),
     );
-    pullResultSkeleton(r, [key]);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await settled(r.trace, () => pullResultSkeleton(r, [key]));
     expect(updates.length).toBe(1);
     const reads = store.resultReads;
 
@@ -774,8 +772,7 @@ describe("retained-result cache read path", () => {
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
     await store.result.write(makeEntry(key, []));
-    pullResultSkeleton(r, [key]);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await settled(r.trace, () => pullResultSkeleton(r, [key]));
     expect(updates.length).toBe(1);
     expect(updates[0]).toEqual([]);
 
@@ -869,8 +866,7 @@ describe("retained-result cache read path", () => {
     await store.result.write(
       makeEntry(key, null, [{ path: "", table: "messages", rowId: hostedIdNamed("D4") }]),
     );
-    pullResultSkeleton(r, [key]);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await settled(r.trace, () => pullResultSkeleton(r, [key]));
 
     store.dirtyDelete(
       id,
@@ -921,7 +917,7 @@ describe("retained-result cache read path", () => {
     const r = runner(store);
     const hosted = r.watch("cache:point", { id: hostedIdNamed("Shared") }, () => {});
     const local = r.watch("cache:point", { id }, () => {});
-    await waitFor(() => store.scope !== undefined, "scope not published");
+    await until(() => store.scope !== undefined);
     expect(store.scope?.subscriptions.length).toBe(1);
     const key = store.subscription.resultCacheKey;
     await store.result.write(
@@ -933,7 +929,7 @@ describe("retained-result cache read path", () => {
     expect(store.results.has(key)).toBe(true);
 
     local();
-    await waitFor(() => !store.results.has(key), "the last watch never dropped the shared entry");
+    await until(() => !store.results.has(key));
   });
 
   test("the native result binding round-trips an Int64/Bytes skeleton (S3 FFI)", async () => {
@@ -1115,7 +1111,7 @@ describe("hosted ids in typed v.id arguments", () => {
 
     expect(await nextUpdate(updates, 0)).toBeNull();
     expect(errors).toEqual([]);
-    await waitFor(() => store.scope !== undefined, "scope not published");
+    await until(() => store.scope !== undefined);
     expect(at(store.subscription.args, "id")).toBe(hostedIdNamed("P"));
 
     const id = localId("messages", "fa");
@@ -1149,7 +1145,7 @@ describe("hosted ids in typed v.id arguments", () => {
       store.seedDoc(message(id, "twin"), hostedIdNamed("C"));
       const r = runner(store);
       const off = r.watch("cache:point", appArgs, () => {});
-      await waitFor(() => store.scope !== undefined, "scope not published");
+      await until(() => store.scope !== undefined);
       const subscription = store.subscription;
       off();
       return { key: subscription.resultCacheKey, args: subscription.args };
@@ -1194,7 +1190,7 @@ describe("hosted ids in typed v.id arguments", () => {
       () => {},
       (error) => errors.push(error),
     );
-    await waitFor(() => errors.length > 0, "expected a wrong-table validation error");
+    await until(() => errors.length > 0);
     expect(errorMessage(errors[0])).toMatch(/must be an id for table messages/);
     off();
   });

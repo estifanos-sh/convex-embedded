@@ -1,6 +1,6 @@
 import { Value, commitTsPlaceholder } from "../../src/runtime/value";
 import { Failure } from "../../src/runtime/failure";
-import { nextUpdate, reported, temporaryPath as tmp } from "../testkit/runtime";
+import { nextUpdate, reported, settled, temporaryPath as tmp, until } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
 import { reference } from "../testkit/component";
@@ -25,7 +25,7 @@ import {
   defineTable,
 } from "convex/server";
 import { convexToJson, ConvexError, v } from "convex/values";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { Span } from "../../src/runtime/trace";
 import type {
@@ -620,15 +620,6 @@ function subscribeToLiveMessages(r: Runner): {
     updates.push(value);
   });
   return { updates, off };
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
-  await vi.waitFor(
-    async () => {
-      if (!(await check())) throw new Error(message);
-    },
-    { timeout: 1_000 },
-  );
 }
 
 /**
@@ -2692,7 +2683,7 @@ describe("runtime", () => {
         (span) =>
           span.name === "store.commit" && span.attributes.tables?.toString() === "_scheduled_jobs",
       );
-    await waitFor(() => jobCommits().length >= 3, "timed out waiting for scheduler commits");
+    await until(() => jobCommits().length >= 3);
     expect(await r.query("messages:list", { channel: "sched-events" })).toMatchObject([
       { body: "scheduled" },
     ]);
@@ -2830,13 +2821,10 @@ describe("runtime", () => {
       updatedTime: now - 2,
     });
     const r = new LocalRunner({ messages }, store, runtimeSchema);
-    await vi.waitFor(
-      async () =>
-        expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
-          { body: "scheduled" },
-        ]),
-      { timeout: 10_000, interval: 10 },
-    );
+    await until(async () => rows(await r.query("messages:list", { channel: "resume" })).length > 0);
+    expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
+      { body: "scheduled" },
+    ]);
     expect(await store.schedule.lease.write(store.clock.read() + 1_000)).toBeUndefined();
     await store.close();
   });
@@ -2857,9 +2845,8 @@ describe("runtime", () => {
     });
     const r = new LocalRunner({ messages }, store, runtimeSchema);
 
-    await waitFor(
+    await until(
       async () => rows(await r.query("messages:list", { channel: "future-resume" })).length === 1,
-      "scheduler did not wake a persisted future job",
     );
     expect(await store.schedule.read()).toMatchObject([
       { jobId: "job:future-resume", state: "complete" },
@@ -2883,9 +2870,8 @@ describe("runtime", () => {
       }),
     );
 
-    await waitFor(
+    await until(
       async () => rows(await r.query("messages:list", { channel: "run-at" })).length === 1,
-      "scheduler never ran a runAt job whose time had already passed",
     );
     expect(await store.schedule.read()).toMatchObject([{ jobId, state: "complete" }]);
     await store.close();
@@ -2914,9 +2900,8 @@ describe("runtime", () => {
     ]);
     const r = new LocalRunner({ messages }, store, runtimeSchema);
 
-    await waitFor(
+    await until(
       async () => rows(await r.query("messages:list", { channel: "running-resume" })).length === 1,
-      "scheduler did not reclaim an expired running job",
     );
     expect(await store.schedule.read()).toMatchObject([
       { jobId: "job:running-resume", state: "complete" },
@@ -3331,8 +3316,9 @@ describe("runtime", () => {
     });
 
     expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["first"]);
-    await r.mutation("messages:rename", { id: second, body: "second hidden" });
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await settled(r.trace, () =>
+      r.mutation("messages:rename", { id: second, body: "second hidden" }),
+    );
     expect(updates.map((update) => pluck(update, "body"))).toEqual([["first"]]);
 
     await r.mutation("messages:rename", { id: first, body: "first visible" });
@@ -3473,10 +3459,7 @@ describe("runtime", () => {
     });
 
     expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["a"]);
-    await waitFor(
-      () => remoteScopes.at(-1)?.subscriptions.length === 1,
-      "watch did not publish its hosted query subscription",
-    );
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 1);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       {
         fn: "messages:list",
@@ -3486,7 +3469,7 @@ describe("runtime", () => {
     ]);
 
     r.invalidate(["messages"], "remote");
-    await waitFor(() => updates.length > 0, "watch did not remain active");
+    await until(() => updates.length > 0);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       {
         fn: "messages:list",
@@ -3496,7 +3479,7 @@ describe("runtime", () => {
     ]);
 
     off();
-    await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 0, "watch was not revoked");
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 0);
   });
 
   test("onUpdate publishes overlapping queries as independent subscriptions", async () => {
@@ -3506,16 +3489,13 @@ describe("runtime", () => {
     const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     const stopLive = r.watch("messages:list", { channel: "live" }, () => undefined);
     const stopOther = r.watch("messages:list", { channel: "other" }, () => undefined);
-    await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 2, "queries were collapsed");
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 2);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       { fn: "messages:list", args: { channel: "live" }, resultCacheKey: expect.any(String) },
       { fn: "messages:list", args: { channel: "other" }, resultCacheKey: expect.any(String) },
     ]);
     stopLive();
-    await waitFor(
-      () => remoteScopes.at(-1)?.subscriptions.length === 1,
-      "removed query subscription remained active",
-    );
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 1);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       { fn: "messages:list", args: { channel: "other" }, resultCacheKey: expect.any(String) },
     ]);
@@ -3543,9 +3523,8 @@ describe("runtime", () => {
     });
 
     const off = r.watch("messages:get", { id: localId }, () => undefined);
-    await waitFor(
+    await until(
       () => at(remoteScopes.at(-1)?.subscriptions[0]?.args, "id") === "messages|server-query-id",
-      "watch scope did not translate its query id",
     );
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       {
@@ -3585,10 +3564,7 @@ describe("runtime", () => {
       },
       () => undefined,
     );
-    await waitFor(
-      () => remoteScopes.at(-1)?.subscriptions[0]?.cursor !== undefined,
-      "pagination watch did not publish its offline boundary",
-    );
+    await until(() => remoteScopes.at(-1)?.subscriptions[0]?.cursor !== undefined);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       {
         fn: "messages:page",
@@ -3628,10 +3604,7 @@ describe("runtime", () => {
     });
 
     expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["local"]);
-    await waitFor(
-      () => remoteScopes.at(-1)?.subscriptions.length === 1,
-      "watch did not publish its query subscription",
-    );
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 1);
 
     const remoteId = "messages|remote-live";
     const hiddenRemoteId = "messages|remote-hidden";
@@ -3680,10 +3653,7 @@ describe("runtime", () => {
     r.invalidate(["messages"], "remote");
 
     expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["local", "remote"]);
-    await waitFor(
-      () => remoteScopes.at(-1)?.subscriptions.length === 1,
-      "watch subscription changed after remote invalidation",
-    );
+    await until(() => remoteScopes.at(-1)?.subscriptions.length === 1);
     expect(remoteScopes.at(-1)?.subscriptions).toEqual([
       { fn: "messages:list", args: { channel: "live" }, resultCacheKey: expect.any(String) },
     ]);

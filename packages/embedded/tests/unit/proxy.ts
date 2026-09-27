@@ -6,7 +6,7 @@ import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
 import { Program } from "../../src/browser/program";
-import { commitSpan, reported } from "../testkit/runtime";
+import { commitSpan, reported, until } from "../testkit/runtime";
 import { locks as pageLocks, type PageLocks } from "../testkit/browser/locks";
 import type { Signal } from "../../src/lib/signal";
 
@@ -120,12 +120,12 @@ describe("worker runner death surfacing", () => {
     const compiled = Promise.withResolvers<Program>();
     const { runner } = runnerOver(worker, {}, () => compiled.promise);
 
-    await vi.waitUntil(() => worker.requests.length > 0);
+    await until(() => worker.requests.length > 0);
     expect(worker.requests).toEqual([expect.objectContaining({ op: "init", compiling: true })]);
     expect(worker.requests[0]).not.toHaveProperty("program");
 
     compiled.resolve(new Program(module, true, metadata));
-    await vi.waitUntil(() => worker.requests.length > 1);
+    await until(() => worker.requests.length > 1);
     const handed = worker.requests[1];
     expect(handed?.op === "program" ? handed.program : undefined).toEqual({
       metadata,
@@ -141,7 +141,7 @@ describe("worker runner death surfacing", () => {
       throw new Error("the artifact did not compile");
     });
 
-    await vi.waitUntil(() => worker.requests.length > 1);
+    await until(() => worker.requests.length > 1);
     expect(worker.requests.map((request) => request.op)).toEqual(["init", "program"]);
     expect(worker.requests[1]).not.toHaveProperty("program");
     runner.terminate();
@@ -166,7 +166,7 @@ describe("worker runner death surfacing", () => {
     expect(worker.requests).toEqual([]);
     const opened = runner.open(undefined);
     opened.catch(() => undefined);
-    await vi.waitUntil(() => worker.requests.length > 0);
+    await until(() => worker.requests.length > 0);
     expect(worker.requests[0]?.op).toBe("init");
     expect(source).toHaveBeenCalledTimes(1);
     expect(compile).toHaveBeenCalledTimes(1);
@@ -321,12 +321,10 @@ describe("worker runner death surfacing", () => {
     await settled();
     worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
     await opened;
-    await vi.waitFor(() =>
-      expect(worker.requests.some((request) => request.op === "owner")).toBe(true),
-    );
+    await until(() => worker.requests.some((request) => request.op === "owner"));
     expect(held).toBe(true);
 
-    await vi.waitFor(() => expect(worker.terminated).toBe(true));
+    await until(() => worker.terminated);
 
     expect(held).toBe(false);
     expect(frames.at(-1)?.local?.status).toBe("failed");
@@ -404,13 +402,20 @@ describe("worker runner death surfacing", () => {
   });
 
   test("uses the dedicated initialization timeout instead of the ordinary request timeout", async () => {
-    const worker = fakeWorker();
-    const { opened } = runnerOver(worker, { initTimeoutMs: 40, requestTimeoutMs: 5 });
+    vi.useFakeTimers();
+    try {
+      const worker = fakeWorker();
+      const { opened } = runnerOver(worker, { initTimeoutMs: 40, requestTimeoutMs: 5 });
+      const refused = expect(opened).rejects.toMatchObject({ code: "EMBEDDED_RUNTIME" });
 
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    expect(worker.terminated).toBe(false);
-    await expect(opened).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
-    expect(worker.terminated).toBe(true);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(worker.terminated).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await refused;
+      expect(worker.terminated).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("treats initialization timeout as a no-progress watchdog", async () => {

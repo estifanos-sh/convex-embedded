@@ -1,5 +1,5 @@
 import { emptyRemoteTick } from "../testkit/fake/remote";
-import { withRemote, workerPage } from "../testkit/runtime";
+import { until, withRemote, workerPage } from "../testkit/runtime";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -264,7 +264,7 @@ describe("Recovery", () => {
     const recovery = new Recovery(worker, () => undefined);
 
     recovery.changed(true);
-    await vi.waitFor(() => expect(spans).toHaveLength(4));
+    await until(() => spans.length === 4);
 
     expect(bounds).toEqual([
       WAL_WRITE_STEP_FRAMES,

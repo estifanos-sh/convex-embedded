@@ -3,9 +3,9 @@ import { EmbeddedError } from "../../src/lib/error";
 import type { Value } from "convex/values";
 import { commitTsPlaceholder } from "../../src/runtime/value";
 
-import { temporaryPath as tmp } from "../testkit/runtime";
+import { temporaryPath as tmp, until } from "../testkit/runtime";
 
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
@@ -1493,7 +1493,8 @@ describe("native storage details", () => {
       return null;
     });
     await doc.flush();
-    await vi.waitFor(() => expect(changes).toEqual([0]));
+    await until(() => changes.length > 0);
+    expect(changes).toEqual([0]);
     expect(doc.status.get()).toEqual({ lifecycle: "ready", draft: true, error: null });
     expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null });
     await expect(doc.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });

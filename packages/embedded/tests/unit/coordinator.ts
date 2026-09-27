@@ -2,7 +2,7 @@ import type { FieldRef } from "../../src/storage/types";
 import { FakeOpfs } from "../testkit/fake/opfs";
 import { FakePthreads } from "../testkit/fake/pthreads";
 import type { RunnerRoute } from "../../src/runtime/runner";
-import { withRemote } from "../testkit/runtime";
+import { until, withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import {
@@ -11,7 +11,6 @@ import {
   BundleIdentity,
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import {
   deserializeError,
@@ -129,7 +128,7 @@ describe("browser deployment coordination", () => {
     await started;
 
     expect(result(responses, 1)).toEqual({ id: 1, op: "result", result: false });
-    await waitUntil(() => result(responses, 2) !== undefined);
+    await until(() => result(responses, 2) !== undefined);
     expect(result(responses, 2)).toEqual({ id: 2, op: "result" });
     expect(opens).toBe(1);
     await runtime.close();
@@ -238,7 +237,7 @@ describe("browser deployment coordination", () => {
     );
 
     const started = runtime.start();
-    await waitUntil(() => order.includes("fence"));
+    await until(() => order.includes("fence"));
     expect(result(responses, 1)).toBeUndefined();
     loaded.resolve();
     await started;
@@ -288,7 +287,7 @@ describe("browser deployment coordination", () => {
     await runtime.start();
 
     expect(result(responses, 1)?.error?.message).toContain("lock manager unavailable");
-    await waitUntil(() => closed.length > 0);
+    await until(() => closed.length > 0);
     expect(closed).toEqual(["owner"]);
   });
 
@@ -323,7 +322,7 @@ describe("browser deployment coordination", () => {
       runnerId: "owner",
     });
 
-    await waitUntil(() => result(responses, 2) !== undefined);
+    await until(() => result(responses, 2) !== undefined);
     expect(mergeFieldHasPending).toHaveBeenCalledOnce();
     expect(opened).toEqual([{ field: "body", rowId: "documents:1", table: "documents" }]);
     expect(result(responses, 2)).toEqual({ id: 2, op: "result", result: false });
@@ -381,7 +380,7 @@ describe("browser deployment coordination", () => {
     await runtime.start();
     const first = one(workers);
     first.reopen?.(new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"));
-    await waitUntil(() => workers.length === 2 && runtime.state.kind === "leader");
+    await until(() => workers.length === 2 && runtime.state.kind === "leader");
 
     expect(closed).toEqual(["store1"]);
     expect(paths).toEqual(["documents.db", "documents.db"]);
@@ -432,7 +431,7 @@ describe("browser deployment coordination", () => {
       runnerId: "owner",
       watchId: 1,
     });
-    await waitUntil(() => watched.length === 1);
+    await until(() => watched.length === 1);
     one(workers).reopen?.(
       new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"),
     );
@@ -443,8 +442,8 @@ describe("browser deployment coordination", () => {
       path: "query",
       runnerId: "owner",
     });
-    await waitUntil(() => workers.length === 2 && runtime.state.kind === "leader");
-    await waitUntil(() => result(responses, 3) !== undefined);
+    await until(() => workers.length === 2 && runtime.state.kind === "leader");
+    await until(() => result(responses, 3) !== undefined);
 
     expect(closed).toEqual(["store1"]);
     expect(watched).toEqual(["store1", "store2"]);
@@ -472,7 +471,7 @@ describe("browser deployment coordination", () => {
     one(workers).reopen?.(
       new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"),
     );
-    await waitUntil(() => responses.some((response) => response.op === "terminal"));
+    await until(() => responses.some((response) => response.op === "terminal"));
 
     const terminal = responses.find((response) => response.op === "terminal");
     expect(terminal).toMatchObject({
@@ -502,7 +501,7 @@ describe("browser deployment coordination", () => {
     expect(workerClosed).toBe(false);
 
     closeReady.resolve();
-    await waitUntil(() => result(responses, 2) !== undefined);
+    await until(() => result(responses, 2) !== undefined);
     expect(closed).toEqual(["owner"]);
     expect(workerClosed).toBe(true);
   });
@@ -527,7 +526,7 @@ describe("browser deployment coordination", () => {
 
     await runtime.start();
     runtime.handle({ runnerId: "owner", id: 2, op: "close" });
-    await waitUntil(() => result(responses, 2) !== undefined);
+    await until(() => result(responses, 2) !== undefined);
 
     expect(result(responses, 2)).toMatchObject({
       error: { message: expect.stringContaining("deferred sync failed") },
@@ -908,7 +907,7 @@ describe("browser deployment coordination", () => {
       path: "upload",
       runnerId: "second",
     });
-    await waitUntil(() => authored.length === 1);
+    await until(() => authored.length === 1);
     expect(authored).toEqual(["first-old"]);
 
     await old.close();
@@ -918,8 +917,8 @@ describe("browser deployment coordination", () => {
       openRuntime: async () => runtimeFor("first-new"),
     });
     await next.start();
-    await waitUntil(() => result(followerResponses, 2) !== undefined);
-    await waitUntil(() => result(followerResponses, 3) !== undefined);
+    await until(() => result(followerResponses, 2) !== undefined);
+    await until(() => result(followerResponses, 3) !== undefined);
 
     expect(result(followerResponses, 2)?.error).toBeUndefined();
     expect(authored).toEqual(["first-old", "first-new"]);
@@ -1054,14 +1053,6 @@ function result(
     (response): response is Extract<WorkerResponse, { op: "result" }> =>
       response.op === "result" && response.id === id,
   );
-}
-
-async function waitUntil(predicate: () => boolean): Promise<void> {
-  const deadline = getTimerTime() + 2_000;
-  while (!predicate()) {
-    if (getTimerTime() >= deadline) throw new Error("Timed out waiting for coordinator state.");
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
 }
 
 function deferred<T>() {

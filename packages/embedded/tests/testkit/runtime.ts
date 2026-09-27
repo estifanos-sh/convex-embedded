@@ -1,3 +1,5 @@
+import { vi } from "vitest";
+
 import {
   EmbeddedClient,
   type EmbeddedClientOptions,
@@ -62,14 +64,46 @@ export class FrameRunner extends FakeRunner {
   }
 }
 
-export async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
-  const started = getTimerTime();
-  while (updates.length <= seen) {
-    if (getTimerTime() - started > 1_000) {
-      throw new Error(`timed out waiting for update ${seen + 1}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
+/**
+ * Polls `check` until it holds: returns anything but `false` without throwing, so it takes a
+ * predicate or an assertion. There is no deadline: the test's timeout is the hang guard, so a
+ * loaded machine makes the wait longer and never changes its verdict. Under fake timers each poll
+ * advances the fake clock, as `vi.waitFor` does.
+ */
+export async function until(check: () => unknown): Promise<void> {
+  for (;;) {
+    try {
+      if ((await check()) !== false) return;
+    } catch {}
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(1);
+    else await new Promise((resolve) => setTimeout(resolve, 1));
   }
+}
+
+/**
+ * Runs `act`, then waits until the watch work it started has finished: at least one watch
+ * notification or rerun opened, and every one opened since has closed. A test that asserts a watch
+ * did not emit waits on this instead of a sleep, which a loaded machine outlasts.
+ */
+export async function settled(trace: Trace, act: () => unknown): Promise<void> {
+  const open = new Set<string>();
+  let started = false;
+  const stop = trace.subscribe((span) => {
+    if (span.name !== "watch.notify" && span.name !== "watch.rerun") return;
+    started = true;
+    if (span.end === undefined) open.add(span.id);
+    else open.delete(span.id);
+  });
+  try {
+    await act();
+    await until(() => started && open.size === 0);
+  } finally {
+    stop();
+  }
+}
+
+export async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
+  await until(() => updates.length > seen);
   const update = updates[seen];
   if (update === undefined) throw new Error(`update ${seen + 1} is missing`);
   return update;

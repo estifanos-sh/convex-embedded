@@ -11,7 +11,6 @@ import type { Recovery, RecoveryLane } from "../../src/browser/recovery";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
-import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { RecordingIngress } from "../testkit/ingress";
 import { at, fields, first, forged } from "../testkit/value";
@@ -1053,15 +1052,21 @@ describe("the browser loop over the shared remote schedule", () => {
       busy: (remote: boolean) => lifecycle.push(remote ? "active" : "settled"),
     });
 
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    state.remote.stop();
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(10);
+      state.remote.stop();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(lifecycle).toEqual(["active", "settled"]);
   });
 
   test("offline then online cannot idle until a socket opens again", async () => {
     const sockets = stubWebSocket();
+    vi.useFakeTimers();
     try {
       const frames: ConnectionFrame[] = [];
       let releaseFirstPull!: () => void;
@@ -1086,7 +1091,7 @@ describe("the browser loop over the shared remote schedule", () => {
       state.remote.network.write(false);
       state.remote.network.write(true);
       releaseFirstPull();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
 
       expect(held.kind === "open" ? fields(held.socket).closes : undefined).toBe(1);
       expect(state.remote.socket).toEqual({ kind: "invalidated", refused: false });
@@ -1095,7 +1100,7 @@ describe("the browser loop over the shared remote schedule", () => {
       expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
       state.remote.wake(true);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await vi.advanceTimersByTimeAsync(10);
       expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
       void state.remote.transport.connect({
@@ -1105,11 +1110,12 @@ describe("the browser loop over the shared remote schedule", () => {
       first(sockets).readyState = StubSocket.OPEN;
       first(sockets).onopen?.(forged({}));
       state.remote.wake(true);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.advanceTimersByTimeAsync(20);
       state.remote.stop();
 
       expect(frames).toContainEqual({ replication: { status: "online", sync: "idle" } });
     } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });
@@ -1240,27 +1246,26 @@ describe("the browser loop over the shared remote schedule", () => {
           frame.replication.error.message === "UNAUTHENTICATED",
       ).length;
 
-    state.remote.loop();
-    const firstDeadline = getTimerTime() + 1_000;
-    while (failed() < 1) {
-      if (getTimerTime() >= firstDeadline) throw new Error("first pull did not fail");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failed()).toBe(1);
 
-    state.remote.network.write(true);
-    expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
-    const secondDeadline = getTimerTime() + 1_000;
-    while (failed() < 2) {
-      if (getTimerTime() >= secondDeadline) throw new Error("second failure was not reported");
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      state.remote.network.write(true);
+      expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failed()).toBeGreaterThanOrEqual(2);
+      expect(frames.at(-1)).toEqual({
+        replication: {
+          error: { code: "EMBEDDED_REPLICATION", message: "UNAUTHENTICATED" },
+          status: "error",
+        },
+      });
+      state.remote.stop();
+    } finally {
+      vi.useRealTimers();
     }
-    expect(frames.at(-1)).toEqual({
-      replication: {
-        error: { code: "EMBEDDED_REPLICATION", message: "UNAUTHENTICATED" },
-        status: "error",
-      },
-    });
-    state.remote.stop();
     expect(pulls).toBeGreaterThanOrEqual(2);
   });
 
@@ -1275,20 +1280,22 @@ describe("the browser loop over the shared remote schedule", () => {
     };
     const state = workerState({ store: { remote } });
 
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const idlePulls = pulls;
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    expect(pulls).toBe(idlePulls);
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(20);
+      const idlePulls = pulls;
+      await vi.advanceTimersByTimeAsync(550);
+      expect(pulls).toBe(idlePulls);
 
-    await remote.scope.write({ subscriptions: [] });
-    const deadline = getTimerTime() + 1_000;
-    while (pulls === idlePulls && getTimerTime() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await remote.scope.write({ subscriptions: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      state.remote.stop();
+
+      expect(pulls).toBe(idlePulls + 1);
+    } finally {
+      vi.useRealTimers();
     }
-    state.remote.stop();
-
-    expect(pulls).toBe(idlePulls + 1);
   });
 
   test("a local commit withdraws the idle claim until the actor answers", async () => {
@@ -1299,15 +1306,20 @@ describe("the browser loop over the shared remote schedule", () => {
       runner: { invalidate: () => undefined, rerun: () => undefined },
     });
 
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(frames).toContainEqual({ replication: { status: "online", sync: "idle" } });
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(frames).toContainEqual({ replication: { status: "online", sync: "idle" } });
 
-    state.trace.publish(commitSpan("local", ["documents"]));
+      state.trace.publish(commitSpan("local", ["documents"]));
 
-    expect(state.remote.pending).toBeUndefined();
-    expect(frames.at(-1)).toEqual({ replication: { status: "online", sync: "queued" } });
-    state.remote.stop();
+      expect(state.remote.pending).toBeUndefined();
+      expect(frames.at(-1)).toEqual({ replication: { status: "online", sync: "queued" } });
+      state.remote.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // The turn in flight when the commit lands carries a `pending` snapshot that predates it, and the
@@ -1339,19 +1351,22 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    state.remote.loop();
-    while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    state.trace.publish(commitSpan("local", ["documents"]));
-    for (const listener of listeners)
-      listener({ change: Change.wholesale(["documents"]), source: "local" });
-    expect(state.remote.pending).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(1);
+      state.trace.publish(commitSpan("local", ["documents"]));
+      for (const listener of listeners)
+        listener({ change: Change.wholesale(["documents"]), source: "local" });
+      expect(state.remote.pending).toBeUndefined();
 
-    releasePull();
-    const deadline = getTimerTime() + 1_000;
-    while (pulls < 2 && getTimerTime() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      releasePull();
+      await vi.advanceTimersByTimeAsync(0);
+      state.remote.stop();
+    } finally {
+      vi.useRealTimers();
     }
-    state.remote.stop();
 
     expect(state.remote.pending).toEqual(EMPTY_PENDING);
     expect(pulls).toBe(2);
@@ -1383,8 +1398,13 @@ describe("the browser loop over the shared remote schedule", () => {
       };
     };
 
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(20);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(pulls).toBe(1);
     expect(stops).toEqual(["trace"]);
@@ -1417,8 +1437,14 @@ describe("the browser loop over the shared remote schedule", () => {
     const reopened: unknown[] = [];
     state.reopen = (error) => reopened.push(error);
 
-    state.remote.loop();
-    await vi.waitFor(() => expect(state.remote.control?.state).toBe("stopped"));
+    vi.useFakeTimers();
+    try {
+      state.remote.loop();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.remote.control?.state).toBe("stopped");
 
     expect(pulls).toBe(1);
     expect(reopened).toHaveLength(1);
@@ -1549,8 +1575,13 @@ test("a resident actor with an indeterminate commit asks its owner to reopen, no
     throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
   };
 
-  await state.remote.ensure(RESTART_REMOTE, () => undefined);
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  vi.useFakeTimers();
+  try {
+    await state.remote.ensure(RESTART_REMOTE, () => undefined);
+    await vi.advanceTimersByTimeAsync(700);
+  } finally {
+    vi.useRealTimers();
+  }
 
   expect(starts).toHaveLength(1);
   expect(state.remote.retrying).toBe(false);

@@ -12,6 +12,7 @@ import { defineFunctions } from "../testkit/functions";
 import { localIdForKey } from "../testkit/id";
 import { RetainedResultStore } from "../testkit/result";
 import { embedded } from "../testkit/schema";
+import { until } from "../testkit/runtime";
 
 /**
  * One write costs the watches it touches. With 1x and 10x open watches, each reading its own
@@ -120,6 +121,8 @@ function sorting(): () => void {
   };
 }
 
+const rows = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
+
 async function measure(watches: number): Promise<Cost> {
   const store = new RetainedResultStore(runtimeSchema, true);
   for (let channel = 0; channel < watches; channel += 1) {
@@ -150,7 +153,8 @@ async function measure(watches: number): Promise<Cost> {
       },
     ),
   );
-  await vi.waitFor(() => expect(values.size).toBe(watches));
+  await until(() => values.size >= watches);
+  expect(values.size).toBe(watches);
   await watch.publish();
   await quiet();
   const openScans = scopeScans;
@@ -164,7 +168,8 @@ async function measure(watches: number): Promise<Cost> {
   counted.bounds = 0;
   scopeScans = 0;
   watch.invalidate(write(probe));
-  await vi.waitFor(() => expect(values.get("c0")).toHaveLength(2));
+  await until(() => rows(values.get("c0")) >= 2);
+  expect(values.get("c0")).toHaveLength(2);
   await watch.publish();
   await quiet();
   const local = { reruns, bounds: counted.bounds, scopeScans };
@@ -173,7 +178,8 @@ async function measure(watches: number): Promise<Cost> {
   store.docs.set(pulled._id, pulled);
   counted.hashes = 0;
   watch.invalidate(write(pulled), "remote");
-  await vi.waitFor(() => expect(values.get("c0")).toHaveLength(3));
+  await until(() => rows(values.get("c0")) >= 3);
+  expect(values.get("c0")).toHaveLength(3);
   await watch.publish();
   await quiet();
   const remoteHashes = counted.hashes;

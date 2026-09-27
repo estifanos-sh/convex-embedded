@@ -1,5 +1,5 @@
 import { emptyRemoteTick } from "../testkit/fake/remote";
-import { prebuiltClient } from "../testkit/runtime";
+import { prebuiltClient, until } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +31,6 @@ import {
   type TextFieldCapability,
 } from "../../src/schema/document";
 import { e } from "../../src/schema/values";
-import { getTimerTime } from "../../src/lib/time";
 import { Codec } from "../../src/storage/call";
 import { NativeStore } from "../../src/storage/native";
 import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
@@ -630,7 +629,7 @@ describe("current embedded client", () => {
       const id = await client.mutation(createPagedDocument, { title: "paged" });
       const watch = client.watch(getPagedDocument, { id });
       stop = watch.onUpdate(() => undefined);
-      await waitUntil(() => watch.localQueryResult() !== undefined);
+      await until(() => watch.localQueryResult() !== undefined);
       const row = watch.localQueryResult();
       expect(row?.body).toEqual(docField("documents", id, "body"));
       expect(Object.isFrozen(row)).toBe(true);
@@ -711,7 +710,7 @@ describe("current embedded client", () => {
       const stopRows = watch.onUpdate(() => {
         rowUpdates += 1;
       });
-      await waitUntil(() => watch.localQueryResult()?.length === 1);
+      await until(() => watch.localQueryResult()?.length === 1);
       const beforeContent = rowUpdates;
 
       const field = await client.doc({
@@ -729,8 +728,8 @@ describe("current embedded client", () => {
         return { body };
       });
       await field.flush();
+      await until(() => fieldChanges > 0);
       await settleHost();
-      expect(fieldChanges).toBeGreaterThan(0);
       expect(rowUpdates).toBe(beforeContent);
       const rows = await client.query(listPagedDocuments, {});
       expect(rows).toEqual([
@@ -1067,15 +1066,17 @@ describe("current embedded client", () => {
       path,
       native: leaseCountingNative(counts),
     });
+    vi.useFakeTimers();
     try {
       await client.open();
       await client.mutation(scheduleLater, { delayMs: 200 });
       await client.close();
       const atClose = counts.lease;
 
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      await vi.advanceTimersByTimeAsync(2_500);
       expect(counts.lease - atClose).toBe(0);
     } finally {
+      vi.useRealTimers();
       await client.close();
       rmSync(path, { force: true });
     }
@@ -1238,10 +1239,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
       control.rejectStart(new Error("handshake refused"));
-      const deadline = getTimerTime() + 2_000;
-      while (client.connection.get().replication.status !== "error" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      await until(() => client.connection.get().replication.status === "error");
       const state = client.connection.get();
       expect(state.replication.status).toBe("error");
       if (state.replication.status === "error") {
@@ -1281,8 +1279,8 @@ describe("current embedded client local-first remote start", () => {
     try {
       const created = await createRemoteClient("retry-timer-unref", control.remote);
       path = created.path;
-      await waitUntil(() => created.client.connection.get().replication.status === "error");
-      await waitUntil(() =>
+      await until(() => created.client.connection.get().replication.status === "error");
+      await until(() =>
         timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       );
       expect(
@@ -1309,7 +1307,7 @@ describe("current embedded client local-first remote start", () => {
       },
     );
     try {
-      await waitUntil(() => control.startCalls() === 1);
+      await until(() => control.startCalls() === 1);
       let closedAtEvents: number | undefined;
       const closing = client.close();
       void closing.then(() => {
@@ -1338,7 +1336,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
       control.rejectStart(new Error("handshake refused"));
-      await waitUntil(() => client.connection.get().replication.status === "error");
+      await until(() => client.connection.get().replication.status === "error");
       await expect(client.close()).resolves.toBeUndefined();
     } finally {
       rmSync(path, { force: true });
@@ -1358,8 +1356,8 @@ describe("current embedded client local-first remote start", () => {
     );
     try {
       await client.mutation(send, { channel: "general", body: "wake the loop" });
-      await waitUntil(() => control.pullCalls() >= 1, 12_000);
-      await waitUntil(() => client.connection.get().replication.status === "error");
+      await until(() => control.pullCalls() >= 1);
+      await until(() => client.connection.get().replication.status === "error");
       const ticks = events.filter((span) => span.name === "remote.tick" && span.end !== undefined);
       expect(ticks.filter((span) => span.error !== undefined)).not.toEqual([]);
       expect(ticks.filter((span) => span.attributes.next_run_at !== undefined)).toEqual([]);
@@ -1398,8 +1396,8 @@ describe("current embedded client local-first remote start", () => {
         const value = watch.localQueryResult();
         if (Array.isArray(value)) seen.push(value);
       });
-      await waitUntil(() => reopening.opens() === 2, 12_000);
-      await waitUntil(() => client.connection.get().replication.status === "online", 12_000);
+      await until(() => reopening.opens() === 2);
+      await until(() => client.connection.get().replication.status === "online");
       expect(reopening.closes()).toBe(1);
       expect(frames).toContain("error:EMBEDDED_COMMIT_INDETERMINATE");
       expect(frames.indexOf("error:EMBEDDED_COMMIT_INDETERMINATE")).toBeLessThan(
@@ -1409,9 +1407,8 @@ describe("current embedded client local-first remote start", () => {
         { body: "before" },
       ]);
       await client.mutation(send, { channel: "general", body: "after" });
-      await waitUntil(
-        () => seen.some((value) => value.map(({ body }) => body).join(",") === "before,after"),
-        12_000,
+      await until(() =>
+        seen.some((value) => value.map(({ body }) => body).join(",") === "before,after"),
       );
       release();
     } finally {
@@ -1436,8 +1433,8 @@ describe("current embedded client local-first remote start", () => {
     try {
       await client.open();
       await client.mutation(send, { channel: "general", body: "kept" });
-      await waitUntil(() => reopening.opens() === 3, 20_000);
-      await waitUntil(() => client.connection.get().replication.status === "online", 12_000);
+      await until(() => reopening.opens() === 3);
+      await until(() => client.connection.get().replication.status === "online");
       expect(reopening.closes()).toBe(2);
       await expect(client.query(list, { channel: "general" })).resolves.toMatchObject([
         { body: "kept" },
@@ -1460,7 +1457,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await client.open();
       await client.mutation(send, { channel: "general", body: "survives" });
-      await waitUntil(() => client.connection.get().replication.status === "blocked", 12_000);
+      await until(() => client.connection.get().replication.status === "blocked");
       expect(client.connection.get().replication).toMatchObject({
         status: "blocked",
         error: { message: expect.stringContaining("reopen refused") },
@@ -1501,7 +1498,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await client.open();
       await client.mutation(send, { channel: "general", body: "before" });
-      await waitUntil(() => client.connection.get().replication.status === "blocked", 12_000);
+      await until(() => client.connection.get().replication.status === "blocked");
       expect(client.connection.get().replication).toMatchObject({
         status: "blocked",
         error: { message: expect.stringContaining("close refused") },
@@ -1561,8 +1558,8 @@ describe("current embedded client local-first remote start", () => {
         if (index % 5 === 0) await settleHost();
       }
       const outcomes = await Promise.allSettled(writes);
-      await waitUntil(() => reopening.opens() === 2, 12_000);
-      await waitUntil(() => client.connection.get().replication.status === "online", 12_000);
+      await until(() => reopening.opens() === 2);
+      await until(() => client.connection.get().replication.status === "online");
       const applied = outcomes.filter((outcome) => outcome.status === "fulfilled").length;
       const rows = (await client.query(list, { channel: "general" })) as Array<{ body: string }>;
       const bodies = rows.map(({ body }) => body);
@@ -1589,7 +1586,7 @@ describe("current embedded client local-first remote start", () => {
     const { client, path } = await createRemoteClient("indeterminate-reopen", remote);
     try {
       await client.mutation(send, { channel: "general", body: "written before uncertain commit" });
-      await waitUntil(() => client.connection.get().replication.status === "error");
+      await until(() => client.connection.get().replication.status === "error");
       expect(pulls).toBe(1);
       await client.close();
 
@@ -1627,7 +1624,7 @@ describe("current embedded client local-first remote start", () => {
       const control = mismatchedRemote("start");
       const { client, path } = await createRemoteClient("mismatch-start", control.remote);
       try {
-        await waitUntil(() => client.connection.get().replication.status === "error");
+        await until(() => client.connection.get().replication.status === "error");
         expect(control.startCalls()).toBe(1);
         await new Promise((resolve) =>
           setTimeout(resolve, REMOTE_REPLICATE_ERROR_DELAY_MS + 2_000),
@@ -1649,11 +1646,11 @@ describe("current embedded client local-first remote start", () => {
       const { client, path } = await createRemoteClient("recover", control.remote);
       try {
         await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
-        await waitUntil(() => client.connection.get().replication.status === "error");
+        await until(() => client.connection.get().replication.status === "error");
         expect(control.startCalls()).toBe(1);
-        await waitUntil(() => control.startCalls() >= 2, 12_000);
-        await waitUntil(() => control.pullCalls() >= 1, 12_000);
-        await waitUntil(() => client.connection.get().replication.status !== "error", 12_000);
+        await until(() => control.startCalls() >= 2);
+        await until(() => control.pullCalls() >= 1);
+        await until(() => client.connection.get().replication.status !== "error");
       } finally {
         await client.close();
         rmSync(path, { force: true });
@@ -2017,13 +2014,4 @@ function recoverableRemote(firstError: unknown): {
     },
   });
   return { remote, startCalls: () => starts, pullCalls: () => pulls };
-}
-
-async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  await vi.waitFor(
-    () => {
-      if (!predicate()) throw new Error("waitUntil condition was not met in time");
-    },
-    { timeout: timeoutMs },
-  );
 }

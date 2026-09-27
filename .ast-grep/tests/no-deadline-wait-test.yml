@@ -1,0 +1,25 @@
+id: no-deadline-wait
+valid:
+  - await until(() => pulls > 1);
+  - await vi.advanceTimersByTimeAsync(20);
+  - while (pulls < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+  - for (const span of spans) times.push(span.end);
+  - const started = performance.now();
+invalid:
+  - await vi.waitFor(() => expect(spans).toHaveLength(4));
+  - |
+    await vi.waitFor(() => expect(pulls).toBe(2), { timeout: 1_000 });
+  - await vi.waitUntil(() => worker.requests.length > 0);
+  - |
+    while (pulls < 2 && getTimerTime() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  - |
+    while (failed() < 1) {
+      if (getTimerTime() >= deadline) throw new Error("first pull did not fail");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  - |
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    } while (performance.now() < deadline && !done());

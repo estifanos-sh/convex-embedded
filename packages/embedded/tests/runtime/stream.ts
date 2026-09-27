@@ -2,13 +2,14 @@ import { rmSync } from "node:fs";
 
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { at, fields, pluck, rows, text } from "../testkit/value";
 import { embedded } from "../testkit/schema";
+import { until } from "../testkit/runtime";
 import { Scratch } from "../testkit/scratch";
 
 const appSchema = defineSchema({
@@ -165,16 +166,16 @@ describe("streaming query engine", () => {
     const second: unknown[] = [];
     const offFirst = r.watch("items:countedList", {}, (value) => first.push(value));
     const offSecond = r.watch("items:countedList", {}, (value) => second.push(value));
-    await waitUntil(() => first.length >= 1 && second.length >= 1);
+    await until(() => first.length >= 1 && second.length >= 1);
     expect(countedListRuns).toBe(1);
 
     await r.mutation("items:seed", { rows: [{ flag: "x", n: 1 }] });
-    await waitUntil(() => first.length >= 2 && second.length >= 2);
+    await until(() => first.length >= 2 && second.length >= 2);
     expect(countedListRuns).toBe(2);
 
     offFirst();
     await r.mutation("items:seed", { rows: [{ flag: "y", n: 2 }] });
-    await waitUntil(() => second.length >= 3);
+    await until(() => second.length >= 3);
     expect(first.length).toBe(2);
     offSecond();
   });
@@ -304,13 +305,4 @@ function tmp(name: string): string {
   const p = Scratch.path(name);
   for (const f of [p, `${p}-wal`, `${p}-shm`]) rmSync(f, { force: true });
   return p;
-}
-
-async function waitUntil(done: () => boolean): Promise<void> {
-  await vi.waitFor(
-    () => {
-      if (!done()) throw new Error("timed out waiting for condition");
-    },
-    { timeout: 2_000 },
-  );
 }
