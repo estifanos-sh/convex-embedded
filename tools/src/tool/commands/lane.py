@@ -1,59 +1,82 @@
 from pathlib import Path
 import shutil
-from typing import TYPE_CHECKING, override
+from typing import Annotated
+
+import typer
 
 from tool.core.command import Command
 from tool.core.error import RefusalError
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
+from tool.core.table import Table
 
 
 class Lane(Command):
     """`tool lane`: a jj workspace for a lane, ready to build."""
 
     name = "lane"
-    summary = (
-        "A jj workspace from a base, with this checkout's .env.local files, installed, on its own "
-        "`rift: <name>` change."
+    summary = "Add a lane: a jj workspace, env files copied, installed."
+    panel = "Set up"
+    examples = (
+        ("tool lane toolux", "a lane on this checkout's change, at w-toolux"),
+        ("tool lane fix --base main", "a lane starting from the local main"),
     )
     SKIP = frozenset({"node_modules", ".jj", ".git", "target", "dist", ".venv"})
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("name")
-        parser.add_argument(
-            "--base",
-            default="@",
-            help="the revision the lane starts from (default: @)",
-        )
-        parser.add_argument(
-            "--path",
-            type=Path,
-            help=(
-                "where it goes (default: $CONVEX_EMBEDDED_LANES or "
-                "~/dev/.rifts/convex-embedded, then w-<name>)"
+    @Command.line
+    def run(
+        self,
+        name: Annotated[str, typer.Argument(help="The lane's name; its change is `rift: NAME`.")],
+        *,
+        base: Annotated[str, typer.Option(help="The revision the lane starts from.")] = "@",
+        path: Annotated[
+            Path | None,
+            typer.Option(
+                help="Where it goes.",
+                show_default="$CONVEX_EMBEDDED_LANES or ~/dev/.rifts/convex-embedded, then w-NAME",
             ),
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
+        ] = None,
+    ) -> None:
         """Add the lane's workspace: its env files, its install, its own change."""
-        path: Path = args.path or self.home / f"w-{args.name}"
+        path = (path or self.home / f"w-{name}").resolve()
         if path.exists():
-            raise RefusalError(action=f"create a lane at {path}", reason="it already exists")
-        self.shell.run("jj", "workspace", "add", "--name", args.name, path, "-r", args.base)
-        for relative in self.env_files():
+            raise RefusalError(
+                action=f"create lane {name} at {path}",
+                reason="that path already exists",
+                fix=f"work there (`cd {path}`), or name another lane or --path",
+            )
+        self.shell.run("jj", "workspace", "add", "--name", name, path, "-r", base)
+        copied = self.env_files()
+        for relative in copied:
             (path / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.workspace.root / relative, path / relative)
-            self.output.item(("⧉ ", "hit"), f"copied {relative}")
         lane = self.shell.at(path)
         lane.run("pnpm", "install", "--offline")
         # `workspace add` already gave the lane a fresh change of its own on the base; naming it is
         # what `jj new -m` would do without stacking a second empty change.
-        lane.run("jj", "describe", "-m", f"rift: {args.name}")
-        self.output.item(("✓ ", "ok"), f"lane {args.name} ready", str(path))
+        lane.run("jj", "describe", "-m", f"rift: {name}")
+        change = lane.read(
+            "jj",
+            "log",
+            "--no-graph",
+            "-r",
+            "@-",
+            "-T",
+            'change_id.short(8) ++ " " ++ description.first_line()',
+        ).strip()
+        self.output.table(self.ready(name, path, change, copied))
+
+    @staticmethod
+    def ready(name: str, path: Path, base: str, copied: list[Path]) -> Table:
+        """Say where the lane is, what it holds, and what finishes it."""
+        rows = (
+            (("lane", "label"), (name, "ok")),
+            (("path", "label"), (str(path), "")),
+            (("base", "label"), (base[:72], "dim")),
+            (("env", "label"), (", ".join(map(str, copied)) or "no .env.local files", "dim")),
+            (("next", "label"), (f"cd {path}", "hit")),
+            (("", ""), ("uv run tool validate --changed", "hit")),
+            (("", ""), (f"jj describe -m '...' && jj bookmark set rift/{name} -r @", "hit")),
+        )
+        return Table(("", ""), rows)
 
     @property
     def home(self) -> Path:

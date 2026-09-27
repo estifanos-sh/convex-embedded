@@ -37,6 +37,7 @@ class Shown(Protocol):
 class Screen:
     STYLES: ClassVar[dict[str, str]] = {
         "ok": "green",
+        "best": "bold green",
         "fail": "bold red",
         "hit": "cyan",
         "skip": "dim",
@@ -131,10 +132,10 @@ class Screen:
             if console is None:
                 print(table.plain(), file=self.out if result else self.err, flush=True)
             else:
-                console.print(self.grid(table))
+                console.print(self.grid(table, console.width))
 
     @staticmethod
-    def grid(table: Table) -> Grid:
+    def grid(table: Table, width: int = 80) -> Grid:
         grid = Grid(
             title=table.title or None,
             caption=table.caption or None,
@@ -147,8 +148,20 @@ class Screen:
             show_edge=False,
             pad_edge=False,
         )
+        widths = [
+            max([len(column), *(len(row[index][0]) for row in table.rows)])
+            for index, column in enumerate(table.columns)
+        ]
+        # The wide column takes what the others leave, each with its padding and separator.
+        rest = sum(width + 3 for index, width in enumerate(widths) if index != table.wide)
         for index, column in enumerate(table.columns):
-            grid.add_column(column, justify="right" if index in table.right else "left")
+            grid.add_column(
+                column,
+                justify="right" if index in table.right else "left",
+                no_wrap=index == table.wide,
+                overflow="ellipsis" if index == table.wide else "fold",
+                max_width=max(12, width - rest) if index == table.wide else None,
+            )
         for row in table.rows:
             grid.add_row(*(Text(text, style=style) for text, style in row))
         return grid

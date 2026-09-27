@@ -6,8 +6,12 @@ from xml.etree.ElementTree import ParseError
 
 from defusedxml import ElementTree
 
+from tool.core.table import Table
+
 if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
+
+    from tool.core.table import Cell
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +33,34 @@ class Tally:
             self.skipped + other.skipped,
             self.failures + other.failures,
             self.errors + other.errors,
+        )
+
+    @staticmethod
+    def table(tallies: list[tuple[str, Tally | None]]) -> Table:
+        """Each lane's counts, and their total: what `tool test` answers."""
+        rows = []
+        total = Tally()
+        for name, tally in tallies:
+            if tally is None:
+                rows.append(((name, "fail"), ("no report", "fail"), ("", ""), ("", "")))
+                continue
+            total += tally
+            rows.append(tally.row(name))
+        if len(rows) > 1:
+            rows.append(total.row("total"))
+        return Table(
+            ("lane", "tests", "failed", "skipped"),
+            tuple(rows),
+            right=frozenset({1, 2, 3}),
+        )
+
+    def row(self, name: str) -> tuple[Cell, ...]:
+        bad = self.failed or self.errors
+        return (
+            (name, "fail" if bad else "label"),
+            (f"{self.executed:,}", ""),
+            (str(self.failed), "fail" if self.failed else "dim"),
+            (str(self.skipped), "warn" if self.skipped else "dim"),
         )
 
     @classmethod

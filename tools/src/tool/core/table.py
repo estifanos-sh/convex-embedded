@@ -14,6 +14,9 @@ class Table:
     caption: str = ""
     # Indexes of the columns aligned right (numbers).
     right: frozenset[int] = field(default_factory=frozenset)
+    # The one column that gives way on a narrow terminal, cut with an ellipsis rather than wrapped
+    # (a command line, a function name); plain text keeps it whole.
+    wide: int | None = None
 
     def plain(self) -> str:
         lines = [self.title] if self.title else []

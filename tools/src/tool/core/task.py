@@ -1,5 +1,5 @@
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from rich.text import Text
 
@@ -8,7 +8,13 @@ from tool.core.screen import Screen
 if TYPE_CHECKING:
     from rich.console import RenderableType
 
-    from tool.core.row import Row
+
+class Place(Protocol):
+    """Where a task shows instead of a line of its own: a validate board's row, a group."""
+
+    def doing(self, task: Task, /) -> None: ...
+
+    def done(self, task: Task, /) -> None: ...
 
 
 class Task:
@@ -22,7 +28,7 @@ class Task:
         screen: Screen,
         label: str,
         *,
-        row: Row | None = None,
+        row: Place | None = None,
         waiting: bool = False,
     ) -> None:
         self.screen = screen

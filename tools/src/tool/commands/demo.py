@@ -1,6 +1,8 @@
 from enum import StrEnum
 import os
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, Annotated, ClassVar
+
+import typer
 
 from tool.commands.build import Build
 from tool.core.budget import Budget
@@ -8,7 +10,6 @@ from tool.core.command import Command
 from tool.core.error import MissingError
 
 if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
     from pathlib import Path
 
 
@@ -31,10 +32,14 @@ class App(StrEnum):
 
 class Demo(Command):
     name = "demo"
-    summary = (
-        "The demos: dev, build, preview, upload, deploy (browser); dev, ios, android, export "
-        "(expo: the iOS and Android bundles); convex runs `convex dev` for the demo app "
-        "(demos/app) after building the package."
+    summary = "Run, build, export or deploy the browser and Expo demos."
+    panel = "Ship"
+    examples = (
+        ("tool demo dev", "the browser demo's dev server"),
+        ("tool demo dev expo --optimized", "the Expo demo, optimized bundle"),
+        ("tool demo ios", "the Expo demo on iOS"),
+        ("tool demo export expo", "the iOS and Android bundles"),
+        ("tool demo convex", "convex dev for demos/app"),
     )
 
     BROWSER: ClassVar[str] = "demos/browser/vite"
@@ -42,29 +47,40 @@ class Demo(Command):
     DIST: ClassVar[str] = "demos/browser/vite/dist"
     PLATFORMS: ClassVar[tuple[str, ...]] = ("ios", "android")
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("action", choices=list(Action))
-        parser.add_argument("demo", nargs="?", choices=list(App))
-        parser.add_argument(
-            "--optimized",
-            action="store_true",
-            help="expo dev: the optimized bundle",
+    @Command.line
+    def run(
+        self,
+        action: Annotated[
+            Action,
+            typer.Argument(
+                metavar="ACTION",
+                help=(
+                    "browser: dev, build, preview, upload, deploy; expo: dev, ios, android, "
+                    "export (the iOS and Android bundles); convex: `convex dev` for demos/app."
+                ),
+            ),
+        ],
+        demo: Annotated[
+            App | None,
+            typer.Argument(
+                metavar="DEMO",
+                help="browser or expo; ios, android and export imply expo, the rest browser.",
+                show_default=False,
+            ),
+        ] = None,
+        *,
+        optimized: Annotated[bool, typer.Option(help="expo dev: the optimized bundle.")] = False,
+    ) -> None:
+        demo = demo or (
+            App.EXPO if action in {Action.IOS, Action.ANDROID, Action.EXPORT} else App.BROWSER
         )
-
-    @override
-    def run(self, args: Namespace) -> None:
-        demo = args.demo or (
-            App.EXPO if args.action in {Action.IOS, Action.ANDROID, Action.EXPORT} else App.BROWSER
-        )
-        if args.action == Action.CONVEX:
+        if action == Action.CONVEX:
             self.package()
             self.shell.run(self.workspace.vp, "exec", "convex", "dev", tty=True)
         elif demo == App.EXPO:
-            self.native(args.action, optimized=args.optimized)
+            self.native(action, optimized=optimized)
         else:
-            self.web(args.action)
+            self.web(action)
 
     def web(self, action: Action) -> None:
         match action:

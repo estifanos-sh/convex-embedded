@@ -1,16 +1,18 @@
+import hashlib
 import os
-from typing import TYPE_CHECKING, override
+import re
+from typing import TYPE_CHECKING, ClassVar
 
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import InvalidError
+from tool.core.fingerprint import Fingerprint
 from tool.core.lock import Lock
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
     from pathlib import Path
 
     from tool.core.shell import Shell
@@ -18,27 +20,35 @@ if TYPE_CHECKING:
 
 class Generate(Command):
     name = "generate"
-    summary = (
-        "Regenerate contracts and the component API, rebuild dist, and nudge a running convex dev."
-    )
+    summary = "Regenerate contracts and component API, rebuild dist."
+    panel = "Build"
+    examples = (("tool generate", "after any change to package source"),)
 
     # A local deployment's name; the CLI names one it creates for an agent `anonymous-agent`.
     LOCAL = "anonymous:"
     # What `convex dev` writes into a package that lacks it; the package keeps none of it.
     SCAFFOLD = ("convex/tsconfig.json",)
+    # The component's functions import the package's own modules, so any source can change its API.
+    SOURCES = ("packages/embedded/src/", "packages/embedded/package.json")
+    GENERATED: ClassVar[re.Pattern[str]] = re.compile(r".*/_generated/")
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None: ...
+    @Command.line
+    def run(self) -> None:
+        rewritten = self.write()
+        root = self.workspace.root
+        self.output.result(
+            "contracts unchanged"
+            if not rewritten
+            else "rewrote " + ", ".join(str(path.relative_to(root)) for path in rewritten),
+        )
 
-    @override
-    def run(self, args: Namespace) -> None:
-        self.write()
+    def write(self) -> list[Path]:
+        """Regenerate the contracts and the component API, then rebuild `dist`.
 
-    def write(self) -> None:
-        """Regenerate the contracts and the component API, then rebuild `dist`."""
+        Return the generated contract outputs that drifted from their sources.
+        """
         with Dist.open(self.workspace).write(self.shell, "generate") as shell:
-            self.rewrite(shell)
+            return self.rewrite(shell)
 
     def local(self, shell: Shell) -> None:
         """Create this checkout's local deployment the first time codegen needs it."""
@@ -81,13 +91,36 @@ class Generate(Command):
         lock.write({"lane": self.workspace.root.name, "pid": os.getpid()})
         return lock
 
-    def rewrite(self, shell: Shell) -> None:
+    def api(self, shell: Shell) -> bool:
+        """Regenerate the component API unless its inputs match the last run's; say which."""
         workspace = self.workspace
-        [generated] = Contract.open(workspace, shell)
-        generated.write(workspace, shell)
-        # Component codegen pushes a synthetic app to a deployment for analysis. It goes to this
-        # checkout's own local anonymous backend, never the shared cloud deployment; the backends
-        # of every checkout listen on one port, so they take it in turn.
+        key = self.inputs(shell)
+        record = workspace.scratch / "generate/codegen.key"
+        generated = workspace.package / "src/component/_generated"
+        if generated.is_dir() and record.is_file() and record.read_text() == key:
+            skipped = shell.output.start("convex codegen")
+            skipped.update("component unchanged")
+            skipped.done(ok=True)
+            return False
+        self.component(shell)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(key)
+        return True
+
+    def inputs(self, shell: Shell) -> str:
+        """Fingerprint what component codegen reads: the package's sources and the CLI."""
+        workspace = self.workspace
+        component = Fingerprint.open(shell, workspace.root).of(
+            *self.SOURCES,
+            without=self.GENERATED,
+        )
+        cli = workspace.package / "node_modules/convex/package.json"
+        version = cli.read_text() if cli.is_file() else ""
+        return hashlib.sha256(f"{component}\0{version}".encode()).hexdigest()
+
+    def component(self, shell: Shell) -> None:
+        """Regenerate the component API against this checkout's local deployment."""
+        workspace = self.workspace
         lock = self.codegen(shell, Budget.open(shell.env).directory / "codegen.lock")
         try:
             self.local(shell)
@@ -103,8 +136,18 @@ class Generate(Command):
             )
         finally:
             lock.close()
+
+    def rewrite(self, shell: Shell) -> list[Path]:
+        workspace = self.workspace
+        [generated] = Contract.open(workspace, shell)
+        rewritten = generated.write(workspace, shell)
+        # Component codegen pushes a synthetic app to a deployment for analysis. It goes to this
+        # checkout's own local anonymous backend, never the shared cloud deployment; the backends
+        # of every checkout listen on one port, so they take it in turn.
+        self.api(shell)
         # `build:ts` is `vp pack` as a cached Vite Task, so an unchanged package skips the rebuild.
         shell.run(workspace.vp, "run", "build:ts", cwd=workspace.package)
         # `convex dev` resolves the component through `dist/` and rebundles only when its config
         # changes, so a running one picks the rebuild up from this touch.
         (workspace.root / "demos/app/convex/convex.config.ts").touch()
+        return rewritten

@@ -22,6 +22,9 @@ class Attribution:
     def __init__(self, shell: Shell, root: Path) -> None:
         self.shell = shell
         self.root = root
+        # Each artifact's symbols, read once: twiggy takes seconds over a names build, and the
+        # report, the crate table and the size gate all read the same one.
+        self.read_symbols: dict[Path, list[Symbol]] = {}
 
     def read(self, artifact: Path, shipped: Path) -> dict[str, Any]:
         """Attribute every byte of `artifact`, a names build, and size `shipped` beside it."""
@@ -52,8 +55,12 @@ class Attribution:
         }
 
     def symbols(self, artifact: Path) -> list[Symbol]:
-        items = json.loads(self.shell.read("twiggy", "top", "--format", "json", artifact))
-        return [Symbol(item["name"], item["shallow_size"]) for item in items]
+        if artifact not in self.read_symbols:
+            items = json.loads(self.shell.read("twiggy", "top", "--format", "json", artifact))
+            self.read_symbols[artifact] = [
+                Symbol(item["name"], item["shallow_size"]) for item in items
+            ]
+        return self.read_symbols[artifact]
 
     @staticmethod
     def entry(file: Path) -> dict[str, int]:

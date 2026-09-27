@@ -114,9 +114,7 @@ class Budget:
             if said:
                 return
             said.append(True)
-            held = "; ".join(
-                f"slot {h.slot}: {h.lane} `{h.command}` (pid {h.pid})" for h in self.holders()
-            )
+            held = self.held()
             waits.enter_context(
                 shell.waiting(f"budget: {what} waits for {held or 'a step taking every slot'}"),
             )
@@ -220,6 +218,17 @@ class Budget:
             self.jobserver.drain(leased, what, patience=patience) as quiet,
         ):
             yield quiet
+
+    def held(self) -> str:
+        """Name each process holding slots once, with how many it holds."""
+        counts: dict[tuple[int, str, str], int] = {}
+        for holder in self.holders():
+            key = (holder.pid, holder.lane, holder.command)
+            counts[key] = counts.get(key, 0) + 1
+        return "; ".join(
+            f"{lane} `{command}` (pid {pid}, {count} slot{'s' if count > 1 else ''})"
+            for (pid, lane, command), count in counts.items()
+        )
 
     def holders(self) -> list[Holder]:
         """Return the slots held right now, read from the slots whose lock is taken."""

@@ -122,8 +122,8 @@ def test_a_share_waits_for_its_slots_and_says_so_once(env: dict[str, str], tmp_p
     assert seen == {"lease": Lease(CORES * SLOTS), "holders": SLOTS, "nested": True}
     said = log.read_text().splitlines()
     assert len(said) == 1
-    assert said[0].startswith("budget: mutants waits for slot")
-    assert f"(pid {holder.pid})" in said[0]
+    assert said[0].startswith("budget: mutants waits for ")
+    assert f"(pid {holder.pid}, 1 slot)" in said[0]
 
 
 def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> None:

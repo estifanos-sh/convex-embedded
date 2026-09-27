@@ -1,23 +1,26 @@
 import os
 import secrets
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import Annotated, ClassVar
+
+import typer
 
 from tool.commands.build import Build
 from tool.core.command import Command
 from tool.core.error import FailureError
+from tool.core.table import Table
 from tool.worker import Worker
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
 
 
 class Laws(Command):
     """Hegel parity between the merge engines, and the Rust laws drawn from the same histories."""
 
     name = "laws"
-    summary = (
-        "Hegel parity between the TypeScript and Rust merge engines and the Rust laws: a "
-        "fixed-seed pass, or --long with parallel workers on distinct seeds."
+    summary = "Check merge laws and engine parity on Hegel-drawn histories."
+    panel = "Check and test"
+    examples = (
+        ("tool laws", "the fixed-seed pass"),
+        ("tool laws --long", "parallel workers, random seeds"),
+        ("tool laws --long --workers 8 --cases 50000", "a longer soak"),
     )
 
     TESTS: ClassVar[tuple[str, ...]] = (
@@ -40,23 +43,6 @@ class Laws(Command):
     CASES: ClassVar[int] = 10_000
     SEEDS: ClassVar[int] = 2**31
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("--long", action="store_true", help="parallel workers, random seeds")
-        parser.add_argument(
-            "--workers",
-            type=int,
-            default=max(1, (os.cpu_count() or cls.CORES_PER_WORKER) // cls.CORES_PER_WORKER),
-            help="long: seeds",
-        )
-        parser.add_argument("--cases", type=int, default=cls.CASES, help="long: cases per worker")
-        parser.add_argument(
-            "--no-build",
-            action="store_true",
-            help="reuse the testkit native artifact",
-        )
-
     @property
     def rust(self) -> list[str]:
         return ["cargo", "nextest", "run", *self.RUST, "--no-capture"]
@@ -66,12 +52,35 @@ class Laws(Command):
         config = ("--config", "tests/vite.config.ts")
         return [self.workspace.vp, "test", "run", *config, "--project", "storage", *self.TESTS]
 
-    @override
-    def run(self, args: Namespace) -> None:
-        if not args.no_build:
+    @Command.line
+    def run(
+        self,
+        *,
+        long: Annotated[
+            bool,
+            typer.Option("--long", help="Parallel workers on random seeds instead of fixed ones."),
+        ] = False,
+        workers: Annotated[
+            int,
+            typer.Option(
+                help="Seeds, each a Rust and a TypeScript worker.",
+                rich_help_panel="--long",
+                min=1,
+            ),
+        ] = max(1, (os.cpu_count() or CORES_PER_WORKER) // CORES_PER_WORKER),
+        cases: Annotated[
+            int,
+            typer.Option(help="Cases per worker.", rich_help_panel="--long", min=1),
+        ] = CASES,
+        no_build: Annotated[
+            bool,
+            typer.Option("--no-build", help="Reuse the testkit native artifact."),
+        ] = False,
+    ) -> None:
+        if not no_build:
             Build(self.workspace, self.shell, self.output).native("testkit")
-        if args.long:
-            self.long(args.workers, args.cases)
+        if long:
+            self.long(workers, cases)
         else:
             self.lane()
 
@@ -104,8 +113,35 @@ class Laws(Command):
                 ("ts", self.typescript, self.workspace.package),
             )
         ]
-        self.shell.say(f"long: {len(running)} workers from seed {base}, {cases} cases each")
-        failed = [f"{worker.name}: {worker.log}" for worker in running if worker.process.wait()]
+        with self.output.task(f"laws --long: {len(running)} workers, {cases:,} cases each") as task:
+            codes = []
+            for index, worker in enumerate(running):
+                task.update(f"{index} of {len(running)} done")
+                codes.append(worker.process.wait())
+        self.output.table(self.workers(running, codes, base))
+        failed = [
+            f"{worker.name}: {worker.log}"
+            for worker, code in zip(running, codes, strict=True)
+            if code
+        ]
         if failed:
             raise FailureError(what="laws --long", detail="\n".join(["counterexample:", *failed]))
-        self.shell.say(f"long: {len(running)} workers passed; logs in {root}")
+
+    def workers(self, running: list[Worker], codes: list[int], base: int) -> Table:
+        """Each worker's seed and verdict; a failing one's log holds its shrunk counterexample."""
+        root = self.workspace.root
+        rows = tuple(
+            (
+                (worker.name.split()[0], "label"),
+                (str(base + index // 2), "dim"),
+                ("passed", "ok") if code == 0 else ("counterexample", "fail"),
+                (
+                    str(worker.log.relative_to(root))
+                    if worker.log.is_relative_to(root)
+                    else str(worker.log),
+                    "dim",
+                ),
+            )
+            for index, (worker, code) in enumerate(zip(running, codes, strict=True))
+        )
+        return Table(("engine", "seed", "verdict", "log"), rows, right=frozenset({1}), wide=3)

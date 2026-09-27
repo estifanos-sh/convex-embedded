@@ -1,52 +1,72 @@
 import json
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING, override
+from typing import Annotated
+
+import typer
 
 from tool.contract.contract import Contract
 from tool.contract.declaration import Declaration
 from tool.core.command import Command
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
+from tool.core.table import Table
 
 
 class Contracts(Command):
     """`tool contract`: derive the identities, and write or check every generated output."""
 
     name = "contract"
-    summary = (
-        f"Derive the contract identities from {Declaration.PATH}, the compilers' view of each "
-        "boundary and the drawn set's frames, and write every generated output."
+    summary = "Derive contract identities; rewrite outputs that drifted."
+    panel = "Build"
+    examples = (
+        ("tool contract", "rewrite what drifted"),
+        ("tool contract --check", "fail on drift instead of writing"),
+        ("tool contract --ids a.json b.json", "two declarations' identities"),
     )
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("--check", action="store_true", help="fail on drift instead of writing")
-        parser.add_argument(
-            "--ids",
-            nargs="*",
-            type=Path,
-            metavar="DECLARATION",
-            help=(
-                "print the identities each declaration, a JSON file, yields (default "
-                f"{Declaration.PATH}) as JSON and exit"
+    @Command.line
+    def run(
+        self,
+        declarations: Annotated[
+            list[Path] | None,
+            typer.Argument(
+                metavar="DECLARATION",
+                help=f"With --ids: JSON declarations to derive from (default {Declaration.PATH}).",
+                show_default=False,
             ),
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
-        if args.ids is not None:
+        ] = None,
+        *,
+        check: Annotated[bool, typer.Option(help="Fail on drift instead of writing.")] = False,
+        ids: Annotated[
+            bool,
+            typer.Option(help="Print the identities as JSON on stdout and exit."),
+        ] = False,
+    ) -> None:
+        if ids:
             contracts = Contract.open(
                 self.workspace,
                 self.shell.logged(Path("/dev/null")),
-                args.ids or None,
+                declarations or None,
             )
             sys.stdout.write(f"{json.dumps([contract.ids for contract in contracts])}\n")
             return
         [contract] = Contract.open(self.workspace, self.shell)
-        if args.check:
+        if check:
             contract.check(self.workspace)
+            rewritten: list[Path] = []
         else:
-            contract.write(self.workspace, self.shell)
+            rewritten = contract.write(self.workspace, self.shell)
+        root = self.workspace.root
+        # An identity's first 16 hex digits tell two apart; `--ids` prints them whole.
+        rows = tuple(
+            ((name, "label"), (f"{value[: len('sha256:') + 16]}…", "dim"))
+            for name, value in contract.ids.items()
+        )
+        rows += (
+            (
+                ("outputs", "label"),
+                ("unchanged", "ok")
+                if not rewritten
+                else (", ".join(str(path.relative_to(root)) for path in rewritten), "warn"),
+            ),
+        )
+        self.output.table(Table(("", ""), rows))

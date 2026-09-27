@@ -1,4 +1,3 @@
-from argparse import Namespace
 import os
 import shutil
 import subprocess
@@ -84,7 +83,7 @@ class Repo:
     def stack(self, *revisions: str, onto: str) -> None:
         shell = Shell(self.root, self.env)
         command = Stack(Workspace(self.root), shell, Output())
-        command.run(Namespace(revisions=list(revisions), onto=onto, workspace=None))
+        command.run(list(revisions), onto=onto)
 
 
 @pytest.fixture

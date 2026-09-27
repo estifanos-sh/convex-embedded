@@ -1,84 +1,98 @@
+from enum import StrEnum
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
-from typing import TYPE_CHECKING, override
+from typing import Annotated, ClassVar
 from urllib.parse import urlparse
+
+import typer
 
 from tool.core.command import Command
 from tool.core.error import MissingError
+from tool.core.table import Table
 from tool.core.workspace import Workspace
 from tool.mobile.preflight import Preflight
 
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
 
-NEXT_STEPS = """
-Convex deployment ready: {url}
-Next steps:
-  vp check                    # format, lint, and type-check
-  uv run tool test            # the unit/storage/runtime/server/surface lanes
-  uv run tool demo dev        # the browser demo
-  uv run tool demo dev expo   # the Expo demo
-
-The iOS and Android builds need a toolchain this setup does not configure; run
-`uv run tool setup --mobile` to report what is missing before a build finds out for you.
-
-With --link, the remote lane's fixture project, deployment and admin key are provisioned into
-packages/embedded/tests/fixture/.env.local when missing."""
+class Browser(StrEnum):
+    CHROMIUM = "chromium"
+    WEBKIT = "webkit"
 
 
 class Setup(Command):
     name = "setup"
-    summary = "Prepare a checkout: .env.local, Playwright browsers, the deployment URL."
+    summary = "Prepare a checkout: .env.local, browsers, deployment URL."
+    panel = "Set up"
+    greedy = ("--browsers",)
+    examples = (
+        ("tool setup", "asks for the deployment URL"),
+        ("tool setup --link", "provision a deployment and fixture"),
+        ("tool setup --mobile", "also report the mobile toolchain"),
+        ("tool setup --browsers chromium webkit", "a CI runner's browsers"),
+    )
+    NEXT: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("uv run tool test", "the default vitest lanes"),
+        ("uv run tool demo dev", "the browser demo"),
+        ("uv run tool demo dev expo", "the Expo demo"),
+        ("uv run tool setup --mobile", "what an iOS or Android build still needs"),
+    )
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument(
-            "--mobile",
-            action="store_true",
-            help="also report the mobile toolchain",
-        )
-        parser.add_argument("--link", action="store_true", help="provision a Convex dev deployment")
-        parser.add_argument("--yes", action="store_true", help="never prompt")
-        parser.add_argument(
-            "--browsers",
-            nargs="+",
-            choices=["chromium", "webkit"],
-            help=(
-                "only install these Playwright browsers with their system dependencies, as a CI "
-                "runner needs, and prepare nothing else"
+    @Command.line
+    def run(
+        self,
+        *,
+        mobile: Annotated[bool, typer.Option(help="Also report the mobile toolchain.")] = False,
+        link: Annotated[
+            bool,
+            typer.Option(help="Provision a Convex dev deployment, and the remote lane's fixture."),
+        ] = False,
+        yes: Annotated[bool, typer.Option("--yes", help="Never prompt.")] = False,
+        browsers: Annotated[
+            list[Browser] | None,
+            typer.Option(
+                metavar="BROWSER...",
+                help=(
+                    "Only install these Playwright browsers (chromium, webkit) with their system "
+                    "dependencies, as a CI runner needs, and prepare nothing else."
+                ),
+                show_default=False,
             ),
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
-        if args.browsers:
+        ] = None,
+    ) -> None:
+        if browsers:
             self.shell.run(
                 self.workspace.vp,
                 "exec",
                 "playwright",
                 "install",
                 "--with-deps",
-                *args.browsers,
+                *browsers,
                 cwd=self.workspace.package,
             )
             return
         self.env_file()
         self.browsers()
-        if args.mobile:
+        if mobile:
             Preflight(self.workspace, self.shell).report()
-        interactive = sys.stdin.isatty() and not os.environ.get("CI") and not args.yes
-        self.deployment(interactive=interactive, link=args.link)
-        if args.link:
+        interactive = sys.stdin.isatty() and not os.environ.get("CI") and not yes
+        self.deployment(interactive=interactive, link=link)
+        if link:
             self.fixture()
         url = self.workspace.deployment_url()
         if not url:
             fix = f"set VITE_CONVEX_URL in {self.workspace.env_path}"
             raise MissingError(what="Convex deployment URL", fix=fix)
-        self.output.result(NEXT_STEPS.format(url=url))
+        rows = (
+            (("deployment", "label"), (url, "ok")),
+            (("env", "label"), (str(self.workspace.env_path), "dim")),
+            *(
+                (("next" if index == 0 else "", "label"), (f"{line}  # {what}", "hit"))
+                for index, (line, what) in enumerate(self.NEXT)
+            ),
+        )
+        self.output.table(Table(("", ""), rows))
 
     def env_file(self) -> None:
         env_path = self.workspace.env_path

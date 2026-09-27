@@ -1,36 +1,169 @@
-from argparse import ArgumentParser
-from typing import TYPE_CHECKING
+import importlib
+import inspect
+from inspect import Parameter
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+from rich.markup import escape
+import typer
+
+from tool.core.session import Session
 
 if TYPE_CHECKING:
-    from argparse import Namespace
+    from collections.abc import Callable, Mapping
 
     from tool.core.command import Command
 
 
 class Commands:
-    """The subcommands `tool` dispatches, each declared by its `Command` class."""
+    """The `tool` command line: Typer over each command's typed `run`.
 
-    def __init__(self, description: str, *commands: type[Command]) -> None:
-        self.parser = ArgumentParser(prog="tool", description=description)
-        self.parsers = self.parser.add_subparsers(required=True, metavar="<command>")
-        for command in commands:
-            parser = self.parsers.add_parser(
-                command.name,
-                help=command.summary,
-                description=command.summary,
-            )
-            parser.set_defaults(command=command)
-            command.arguments(parser)
+    A command's module is imported only when it runs or a help page lists it, so `tool budget`
+    never loads the build, bench or contract machinery.
+    """
 
-    def parse(self, argv: list[str]) -> Namespace:
-        """Parse `argv`.
+    SETTINGS: Mapping[str, object] = {"help_option_names": ["-h", "--help"]}
+    PASSTHROUGH: Mapping[str, object] = {
+        **SETTINGS,
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+    }
 
-        A passthrough command's unknown arguments, and all after `--`, land in `args`.
-        """
+    DESCRIPTION = "Builds, tests, validates and integrates convex-embedded."
+    # Each command's class as `module:Class`, in the order `tool --help` lists them.
+    COMMANDS: Mapping[str, str] = MappingProxyType(
+        {
+            "setup": "tool.commands.setup:Setup",
+            "lane": "tool.commands.lane:Lane",
+            "update": "tool.commands.update:Update",
+            "generate": "tool.commands.generate:Generate",
+            "contract": "tool.commands.contract:Contracts",
+            "build": "tool.commands.build:Build",
+            "check": "tool.commands.check:Check",
+            "test": "tool.commands.test:Test",
+            "validate": "tool.commands.validate:Validate",
+            "laws": "tool.commands.laws:Laws",
+            "fuzz": "tool.commands.fuzz:Fuzz",
+            "mutants": "tool.commands.mutants:Mutants",
+            "bench": "tool.commands.bench:Bench",
+            "size": "tool.commands.size:Size",
+            "budget": "tool.commands.budget:Status",
+            "stack": "tool.commands.stack:Stack",
+            "demo": "tool.commands.demo:Demo",
+            "release": "tool.commands.release:Release",
+        },
+    )
+
+    def run(self, argv: list[str]) -> None:
+        """Parse `argv` and run the command it names; Typer exits with its status."""
         split = argv.index("--") if "--" in argv else len(argv)
-        args, extra = self.parser.parse_known_args(argv[:split])
-        extra += argv[split + 1 :]
-        if extra and not args.command.passthrough:
-            self.parser.error(f"unrecognized arguments: {' '.join(extra)}")
-        args.args = extra
-        return args
+        words, trailing = argv[:split], tuple(argv[split + 1 :])
+        chosen = [words[0]] if words and words[0] in self.COMMANDS else list(self.COMMANDS)
+        app = self.app()
+        session = Session(argv)
+        for name in chosen:
+            command = self.load(name)
+            self.register(app, command, session, trailing)
+            if len(chosen) == 1:
+                words = self.spread(words, command.greedy)
+        app(args=words, prog_name="tool")
+
+    @staticmethod
+    def spread(words: list[str], greedy: tuple[str, ...]) -> list[str]:
+        """Repeat a greedy option before each word it takes: `--only a b` is `--only a --only b`."""
+        spread: list[str] = []
+        option = None
+        for word in words:
+            if word.startswith("-"):
+                option = word if word in greedy else None
+            elif option is not None and spread[-1] != option:
+                spread.append(option)
+            spread.append(word)
+        return spread
+
+    def app(self) -> typer.Typer:
+        app = typer.Typer(
+            name="tool",
+            help=self.DESCRIPTION,
+            rich_markup_mode="rich",
+            no_args_is_help=True,
+            add_completion=False,
+            pretty_exceptions_enable=False,
+            context_settings=dict(self.SETTINGS),
+        )
+        # A callback keeps the app a group when only the invoked command is registered.
+        app.callback()(self.root)
+        return app
+
+    def root(self) -> None: ...
+
+    @classmethod
+    def load(cls, name: str) -> type[Command]:
+        module, _, attribute = cls.COMMANDS[name].partition(":")
+        command: type[Command] = getattr(importlib.import_module(module), attribute)
+        return command
+
+    @classmethod
+    def epilog(cls, command: type[Command]) -> str | None:
+        if not command.examples:
+            return None
+        width = max(len(line) for line, _ in command.examples)
+        lines = [
+            f"  [cyan]{escape(line.ljust(width))}[/]  [dim]{escape(what)}[/]"
+            for line, what in command.examples
+        ]
+        return "\n".join(["[bold]Examples[/]", "", *lines])
+
+    def register(
+        self,
+        app: typer.Typer,
+        command: type[Command],
+        session: Session,
+        trailing: tuple[str, ...],
+    ) -> None:
+        settings = dict(self.PASSTHROUGH if command.passthrough else self.SETTINGS)
+        if not command.verbs:
+            app.command(
+                command.name,
+                help=escape(command.summary),
+                epilog=self.epilog(command),
+                rich_help_panel=command.panel,
+                context_settings=settings,
+            )(self.entry(command, "run", session, trailing))
+            return
+        verbs = typer.Typer(
+            name=command.name,
+            help=escape(command.summary),
+            epilog=self.epilog(command),
+            rich_markup_mode="rich",
+            no_args_is_help=True,
+            context_settings=settings,
+        )
+        for verb in command.verbs:
+            verbs.command(
+                verb.replace("_", "-"),
+                help=escape(inspect.getdoc(getattr(command, verb)) or ""),
+                context_settings=settings,
+            )(self.entry(command, verb, session, trailing))
+        app.add_typer(verbs, rich_help_panel=command.panel)
+
+    @staticmethod
+    def entry(
+        command: type[Command],
+        verb: str,
+        session: Session,
+        trailing: tuple[str, ...],
+    ) -> Callable[..., None]:
+        """Return what Typer calls: `verb`'s signature without `self`, run in `session`."""
+        signature = inspect.signature(getattr(command, verb), eval_str=True)
+        parameters = list(signature.parameters.values())[1:]
+        context = Parameter("context", Parameter.KEYWORD_ONLY, annotation=typer.Context)
+
+        def invoke(context: typer.Context, **values: Any) -> None:  # noqa: ANN401 -- typed by the signature Typer reads
+            session.run(command, verb, values, (*context.args, *trailing))
+
+        invoke.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
+            parameters=[*parameters, context],
+            return_annotation=None,
+        )
+        return invoke

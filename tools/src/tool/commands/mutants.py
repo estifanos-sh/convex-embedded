@@ -1,28 +1,31 @@
 import json
+from pathlib import Path
 import re
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import Annotated, ClassVar
+
+import typer
 
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
 from tool.core.error import FailureError
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
-    from pathlib import Path
+from tool.core.table import Table
 
 
 class Mutants(Command):
     name = "mutants"
     CONTRACT: ClassVar[str] = "crates/storage/src/contract.rs"
     FORK: ClassVar[str] = "heads(::@ & ::default@)"
-    summary = (
-        "cargo-mutants over the working-copy change (`jj diff`, written to target/change.diff), or "
-        "whole files with --file, each mutant judged by its own crate's tests, survivors again by "
-        "merge and storage together, and what survives both by their cost and bench binaries too. "
-        "Holds --jobs budget slots (default: half). Assumes green tests (the baseline is skipped). "
-        "Trailing arguments go to cargo-mutants."
-    )
+    summary = "Score the change's tests with cargo-mutants."
+    panel = "Check and test"
     passthrough = True
+    examples = (
+        ("tool mutants", "the working-copy change"),
+        ("tool mutants --file crates/merge/src/state.rs", "one whole file"),
+        ("tool mutants --jobs 6 -- --shard 1/4", "`--` hands the rest on"),
+    )
+    # Each pass's name in the result, in `PASSES` order.
+    JUDGES: ClassVar[tuple[str, ...]] = ("own crate", "merge + storage", "cost + bench")
+    VERDICTS: ClassVar[tuple[str, ...]] = ("caught", "missed", "timeout", "unviable")
     # cargo-mutants exits 2 when a mutant survived and 3 when the only failures were timeouts.
     SURVIVED = 2
     TIMED_OUT = 3
@@ -40,23 +43,27 @@ class Mutants(Command):
         ("mutants-cost", STORAGE),
     )
 
-    @classmethod
-    @override
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("--file", action="append", help="score this file instead of the diff")
-        parser.add_argument(
-            "--jobs",
-            type=int,
-            help="budget slots to hold (default: half the budget's slots)",
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
-        if args.file:
-            files = [arg for file in args.file for arg in ("-f", file)]
-            self.score(files, args.args, args.jobs)
+    @Command.line
+    def run(
+        self,
+        *,
+        file: Annotated[
+            list[Path] | None,
+            typer.Option(
+                help="Score this whole file instead of the diff; repeatable.",
+                show_default=False,
+            ),
+        ] = None,
+        jobs: Annotated[
+            int | None,
+            typer.Option(help="Budget slots to hold.", show_default="half the slots", min=1),
+        ] = None,
+    ) -> None:
+        extra = list(self.extra)
+        if file:
+            self.score([arg for each in file for arg in ("-f", str(each))], extra, jobs)
         else:
-            self.diff(args.args, args.jobs)
+            self.diff(extra, jobs)
 
     def change(self) -> Path:
         """Write this checkout's change to `target/change.diff`.
@@ -163,14 +170,18 @@ class Mutants(Command):
 
         status = self.SURVIVED
         chosen: list[str] = []
-        for profile, packages in self.PASSES:
+        judged: list[tuple[str, dict[str, list[str]]]] = []
+        for (profile, packages), judge in zip(self.PASSES, self.JUDGES, strict=True):
             status = run(profile, *packages, *chosen)
+            judged.append((judge, self.verdicts()))
             if status != self.SURVIVED:
                 break
             # One mutant a line; its name has spaces.
-            missed = (self.workspace.root / "target/mutants.out/missed.txt").read_text()
-            missed = missed.splitlines()
+            missed = judged[-1][1]["missed"]
             chosen = [arg for name in missed for arg in ("--re", f"^{re.escape(name)}$")]
+        self.output.table(self.table(judged))
+        for name in judged[-1][1]["missed"] if status == self.SURVIVED else ():
+            self.output.result(f"  missed  {name}")
         # A mutant that runs the suite past the timeout (an unbounded loop) was detected, not
         # missed.
         if status == self.TIMED_OUT:
@@ -182,3 +193,34 @@ class Mutants(Command):
                 code=status,
                 detail="see target/mutants.out/missed.txt",
             )
+
+    def verdicts(self) -> dict[str, list[str]]:
+        """Read the last pass's mutants by verdict from cargo-mutants' `mutants.out`."""
+        out = self.workspace.root / "target/mutants.out"
+        return {
+            verdict: (out / f"{verdict}.txt").read_text().splitlines()
+            if (out / f"{verdict}.txt").exists()
+            else []
+            for verdict in self.VERDICTS
+        }
+
+    @classmethod
+    def table(cls, judged: list[tuple[str, dict[str, list[str]]]]) -> Table:
+        """Each pass's verdicts: a pass judges only what the one before it missed."""
+        styles = {"caught": "ok", "missed": "fail", "timeout": "warn", "unviable": "dim"}
+        rows = tuple(
+            (
+                (judge, "label"),
+                (str(sum(len(names) for names in verdicts.values())), ""),
+                *(
+                    (str(len(verdicts[verdict])), styles[verdict] if verdicts[verdict] else "dim")
+                    for verdict in cls.VERDICTS
+                ),
+            )
+            for judge, verdicts in judged
+        )
+        return Table(
+            ("judged by", "mutants", *cls.VERDICTS),
+            rows,
+            right=frozenset(range(1, 2 + len(cls.VERDICTS))),
+        )

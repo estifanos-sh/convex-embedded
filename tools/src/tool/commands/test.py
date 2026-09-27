@@ -1,13 +1,17 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, Annotated, ClassVar
+
+import typer
 
 from tool.commands.build import Build
 from tool.commands.demo import Demo
 from tool.core.budget import Budget
+from tool.core.choice import Choice
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
+from tool.core.tally import Tally
 from tool.suite.bun import Bun
 from tool.suite.expo import Expo
 from tool.suite.hosted import Hosted
@@ -15,8 +19,6 @@ from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
-
     from tool.core.shell import Env
 
 
@@ -42,18 +44,25 @@ class Lane(StrEnum):
     RUST = "rust"
 
 
+class Platform(StrEnum):
+    IOS = "ios"
+    ANDROID = "android"
+
+
 class Test(Command):
     name = "test"
-    summary = (
-        "Run a test lane: a vitest project (unit, demo-unit, storage, runtime, server, surface, "
-        "cost, remote, demo, soak, gauntlet, wal-fence), or browser, bun, smoke, stress, "
-        "mobile <ios|android>, expo (the Expo demo's node tests over the built addon), or rust: "
-        "the workspace under nextest, --changed for only the crates the change touches and their "
-        "dependents, --cost for the release-profile cost gates; every "
-        "rust run must leave TMPDIR empty, and arguments after `--` go to it. With no lane, the "
-        "default vitest lanes after `vp pack`."
-    )
+    summary = "Run a test lane; pass only if it runs tests and fails none."
+    panel = "Check and test"
     passthrough = True
+    examples = (
+        ("tool test", "the six default vitest lanes"),
+        ("tool test unit --file contract", "files matching `contract`"),
+        ("tool test server --name inbox", "tests named like `inbox`"),
+        ("tool test rust --changed", "the crates the change reaches"),
+        ("tool test rust -- -p merge", "`--` hands the rest to nextest"),
+        ("tool test mobile ios", "compile the Expo app for iOS"),
+        ("tool test browser --built", "test the dist a CI job downloaded"),
+    )
     DEFAULT = (Lane.UNIT, Lane.DEMO_UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SERVER, Lane.SURFACE)
     # Long-running suites that report failures but hold no evidence rule; every other vitest lane
     # fails unless it runs at least one test and fails and skips none.
@@ -67,85 +76,128 @@ class Test(Command):
     SLOTS: ClassVar[dict[str, int]] = {"server": 3}
     # The browser lanes whose hosted tests skip when no deployment is on this revision's contract.
     HOSTED = frozenset({"browser", "webkit"})
+    LANES = (
+        "A vitest project (unit, demo-unit, storage, runtime, server, surface, cost, remote, demo, "
+        "soak, gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
+        "demo's node tests), rust. None runs "
+        "unit, demo-unit, storage, runtime, server and surface after `vp pack`."
+    )
 
-    @classmethod
-    @override
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("lane", nargs="?", type=Lane, choices=list(Lane))
-        parser.add_argument("platform", nargs="?", choices=["ios", "android"])
-        parser.add_argument(
-            "--changed",
-            action="store_true",
-            help="rust: only the crates the change touches",
-        )
-        parser.add_argument("--cost", action="store_true", help="rust: the release cost gates")
-        parser.add_argument(
-            "--file",
-            action="append",
-            default=[],
-            help="a vitest or browser lane: run only test files matching this filter (repeatable)",
-        )
-        parser.add_argument(
-            "--name",
-            help="a vitest or browser lane: run only tests whose name matches",
-        )
-        parser.add_argument(
-            "--built",
-            action="store_true",
-            help=(
-                "browser: test the dist already built (a CI job's downloaded artifact) as it is, "
-                "without building the WASM or packing first"
+    @Command.line
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
+        self,
+        lane: Annotated[
+            Lane | None,
+            typer.Argument(
+                metavar="LANE",
+                click_type=Choice("lane", Lane),
+                help=LANES,
+                show_default=False,
             ),
-        )
-        parser.add_argument(
-            "--require-deployment",
-            action="store_true",
-            help=(
-                "fail before running when no Convex deployment URL is configured, so a missing "
-                "CI secret never passes as skipped hosted tests"
+        ] = None,
+        platform: Annotated[
+            Platform | None,
+            typer.Argument(metavar="PLATFORM", help="mobile: ios or android.", show_default=False),
+        ] = None,
+        *,
+        file: Annotated[
+            list[str] | None,
+            typer.Option(
+                help="Run only test files matching this filter; repeatable.",
+                rich_help_panel="Narrow a vitest or browser lane",
+                show_default=False,
             ),
-        )
-
-    @override
-    def run(self, args: Namespace) -> Outcome | None:
-        if args.args and args.lane is not Lane.RUST:
-            received = " ".join(args.args)
+        ] = None,
+        name: Annotated[
+            str | None,
+            typer.Option(
+                help="Run only tests whose name matches.",
+                rich_help_panel="Narrow a vitest or browser lane",
+                show_default=False,
+            ),
+        ] = None,
+        changed: Annotated[
+            bool,
+            typer.Option(
+                "--changed",
+                help="Only the crates the change touches, and their dependents.",
+                rich_help_panel="Rust lane",
+            ),
+        ] = False,
+        cost: Annotated[
+            bool,
+            typer.Option(
+                "--cost",
+                help="The release-profile cost gates.",
+                rich_help_panel="Rust lane",
+            ),
+        ] = False,
+        built: Annotated[
+            bool,
+            typer.Option(
+                "--built",
+                help="Test the dist already built (a CI job's artifact); build and pack nothing.",
+                rich_help_panel="Browser lane",
+            ),
+        ] = False,
+        require_deployment: Annotated[
+            bool,
+            typer.Option(
+                "--require-deployment",
+                help=(
+                    "Fail before running when no Convex deployment URL is configured, so a "
+                    "missing CI secret never passes as skipped hosted tests."
+                ),
+            ),
+        ] = False,
+    ) -> Outcome | None:
+        if self.extra and lane is not Lane.RUST:
             raise InvalidError(
                 what="extra arguments",
-                expected="for the rust lane",
-                received=received,
+                expected="for the rust lane (after `--`)",
+                received=" ".join(self.extra),
             )
-        if args.require_deployment and not self.workspace.deployment_url():
+        if require_deployment and not self.workspace.deployment_url():
             raise MissingError(
                 what="a Convex deployment URL for the hosted tests",
                 fix="set VITE_CONVEX_URL (in CI, the CONVEX_DEMO_URL secret)",
             )
-        what = f"test {args.lane or 'default'}"
-        slots = self.SLOTS.get(str(args.lane), 1)
+        what = f"test {lane or 'default'}"
+        slots = self.SLOTS.get(str(lane), 1)
         with (
             Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
-            Budget.open(leased.env).jobserver.acquire(leased) as built,
+            Budget.open(leased.env).jobserver.acquire(leased) as building,
         ):
-            test = Test(self.workspace, built, self.output)
-            filters = (*args.file, *(("-t", args.name) if args.name else ()))
-            match args.lane:
+            test = Test(self.workspace, building, self.output)
+            filters = (*(file or ()), *(("-t", name) if name else ()))
+            match lane:
                 case None:
                     return test.default()
                 case Lane.RUST:
-                    Rust(self.workspace, built).run(args.args, changed=args.changed, cost=args.cost)
-                    return None
+                    return test.rust(changed=changed, cost=cost, extra=list(self.extra))
                 case Lane.MOBILE:
-                    if args.platform is None:
+                    if platform is None:
                         raise MissingError(
                             what="`tool test mobile` platform",
-                            fix="name ios or android",
+                            fix="name one: `tool test mobile ios` or `tool test mobile android`",
                         )
-                    Expo(self.workspace, built).compile(args.platform)
+                    Expo(self.workspace, building).compile(platform)
                     return None
                 case lane if lane in self.SPECIAL:
-                    return test.special(lane, filters=filters, built=args.built)
+                    return test.special(lane, filters=filters, built=built)
                 case lane:
                     return test.lane(lane, filters=filters)
+
+    def rust(self, *, changed: bool, cost: bool, extra: list[str]) -> Outcome | None:
+        tally = Rust(self.workspace, self.shell).run(extra, changed=changed, cost=cost)
+        if tally is None:
+            return None
+        self.output.tally("rust", tally)
+        failed = tally.failed or tally.errors
+        return Outcome(
+            tally,
+            (f"nextest reported {tally.failed} failing tests.",) if failed else (),
+        )
 
     def special(
         self,
@@ -182,8 +234,12 @@ class Test(Command):
     def default(self) -> Outcome:
         self.pack()
         outcome = Outcome()
+        tallies: list[tuple[str, Tally | None]] = []
         for name in self.DEFAULT:
-            outcome += self.lane(name)
+            lane = self.lane(name)
+            tallies.append((name, lane.tally))
+            outcome += lane
+        self.output.table(Tally.table(tallies))
         return outcome
 
     def browser(self, *, build: bool = True, filters: tuple[str, ...] = ()) -> Outcome:

@@ -1,3 +1,4 @@
+from dataclasses import replace
 import re
 import shutil
 from typing import TYPE_CHECKING
@@ -8,6 +9,7 @@ from tool.core.meter import Meter
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
+    from tool.core.tally import Tally
     from tool.core.workspace import Workspace
 
 
@@ -26,23 +28,24 @@ class Rust:
         self.workspace = workspace
         self.shell = shell
 
-    def run(self, extra: list[str], *, changed: bool, cost: bool) -> None:
+    def run(self, extra: list[str], *, changed: bool, cost: bool) -> Tally | None:
+        """Run the tests; return what nextest ran, or `None` when nothing (or cargo test) ran."""
         if cost:
             gates = [arg for gate in self.COST for arg in ("--test", gate)]
             self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], extra)
-            return
+            return None
         selected: list[str] = []
         if changed:
             affected = self.affected()
             if affected is None:
                 self.shell.say("No Rust crate changed in the working-copy change.")
-                return
+                return None
             self.shell.say(f"nextest filter: {affected}")
             selected = ["-E", affected]
         extra, packages = self.packages(extra)
         if packages:
             selected = ["-E", " | ".join(f"package({name})" for name in packages)]
-        self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
+        return self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
 
     @classmethod
     def packages(cls, extra: list[str]) -> tuple[list[str], list[str]]:
@@ -80,18 +83,22 @@ class Rust:
                 return "all()"
         return " | ".join(f"rdeps({crate})" for crate in sorted(crates)) or None
 
-    def hygienic(self, command: list[str], extra: list[str]) -> None:
-        """Run `command` under a private TMPDIR; fail if it fails or leaves anything there."""
+    def hygienic(self, command: list[str], extra: list[str]) -> Tally | None:
+        """Run `command` under a private TMPDIR; fail if it leaves anything there.
+
+        Return what a nextest run executed, failures included; a failing `cargo test` raises.
+        """
         # The build runs under the usual TMPDIR first: compiler temporaries are not the tests'.
         self.shell.run(*command, "--no-run", *extra)
         root = self.workspace.private("convex-embedded-hygiene-")
+        meter = Meter("nextest") if "nextest" in command else None
         try:
             code = self.shell.run(
                 *command,
                 *extra,
                 env={"TMPDIR": str(root)},
                 check=False,
-                meter=Meter("nextest") if "nextest" in command else None,
+                meter=meter,
             )
             left = sorted(entry.name for entry in root.iterdir())
         finally:
@@ -102,6 +109,9 @@ class Rust:
                 what="tests",
                 detail=f"left {len(left)} entries in TMPDIR:\n{listed}",
             )
-        self.shell.say("tests left no entries in TMPDIR")
+        if meter is not None and meter.tests:
+            tally = meter.tally
+            return tally if code == 0 or tally.failed else replace(tally, errors=1)
         if code != 0:
             raise FailureError(what="cargo", code=code)
+        return None

@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, Annotated, ClassVar
+
+import typer
 
 from tool.commands.build import Build
 from tool.commands.check import Check
@@ -23,8 +25,6 @@ from tool.core.verdicts import Verdicts
 from tool.suite.rust import Rust
 
 if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
-
     from tool.core.report import Body
 
 
@@ -106,75 +106,101 @@ class Validate(Command):
     CHANGED = ("contract", "check", "affected", "mutants")
     # The last lines of a failed step's log its failure block shows.
     TAIL = 15
-    summary = (
-        "The full suite in this checkout, step by step, with each step's output in its own log "
-        "and one report (report.json, summary.txt) that reads nextest JUnit and vitest JSON. "
-        f"Steps: {', '.join(STEPS)}. The deploy step pushes the root and fixture deployments. "
-        "With --changed, a lane's definition of done instead: the contract check, vp check, the "
-        "Rust tests the change affects, and cargo-mutants over the change."
+    summary = "Run every step as a graph; skip steps whose inputs passed."
+    panel = "Check and test"
+    greedy = ("--only", "--skip")
+    examples = (
+        ("tool validate --no-deploy", "every step but the deploy"),
+        ("tool validate --changed", "a lane's definition of done"),
+        ("tool validate --dev", "the host-only development loop"),
+        ("tool validate --only py dead", "two steps (and nothing they need)"),
     )
+    STEPS_HELP = f"Steps: {', '.join(STEPS)}."
 
-    @classmethod
-    @override
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("name", nargs="?", help="the report's name (default: a timestamp)")
-        parser.add_argument(
-            "--out",
-            type=Path,
-            help="report directory (default: target/tool/validate/<name> in this checkout)",
-        )
-        parser.add_argument(
-            "--changed",
-            action="store_true",
-            help="only what the working-copy change touches",
-        )
-        parser.add_argument("--no-deploy", action="store_true", help="skip the deploy step")
-        parser.add_argument(
-            "--dev",
-            action="store_true",
-            help=f"the development loop, host only: {', '.join(cls.DEV)}",
-        )
-        parser.add_argument(
-            "--no-cache",
-            action="store_true",
-            help="run every step, even one whose inputs are unchanged since it last passed "
-            "(verdicts are still recorded)",
-        )
-        parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
-        parser.add_argument("--only", nargs="+", default=[], metavar="STEP")
-
-    @override
-    def run(self, args: Namespace) -> Outcome:
-        bodies = self.changed() if args.changed else self.full()
-        unknown = {*args.skip, *args.only} - bodies.keys()
+    @Command.line
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
+        self,
+        name: Annotated[
+            str | None,
+            typer.Argument(metavar="NAME", help="The report's name.", show_default="a timestamp"),
+        ] = None,
+        *,
+        changed: Annotated[
+            bool,
+            typer.Option(
+                "--changed",
+                help=(
+                    "A lane's definition of done instead: the contract check, vp check, the Rust "
+                    "tests the change affects, and cargo-mutants over the change."
+                ),
+            ),
+        ] = False,
+        dev: Annotated[
+            bool,
+            typer.Option("--dev", help=f"The development loop, host only: {', '.join(DEV)}."),
+        ] = False,
+        no_deploy: Annotated[
+            bool,
+            typer.Option(
+                "--no-deploy",
+                help="Skip the deploy step, which pushes the root and fixture deployments.",
+            ),
+        ] = False,
+        only: Annotated[
+            list[str] | None,
+            typer.Option(
+                metavar="STEP...",
+                help=f"Run only these steps. {STEPS_HELP}",
+                show_default=False,
+            ),
+        ] = None,
+        skip: Annotated[
+            list[str] | None,
+            typer.Option(metavar="STEP...", help="Skip these steps.", show_default=False),
+        ] = None,
+        no_cache: Annotated[
+            bool,
+            typer.Option(
+                "--no-cache",
+                help="Run every step, even one whose inputs passed before; verdicts still record.",
+            ),
+        ] = False,
+        out: Annotated[
+            Path | None,
+            typer.Option(help="The report directory.", show_default="target/tool/validate/NAME"),
+        ] = None,
+    ) -> Outcome:
+        only, skip = only or [], skip or []
+        bodies = self.changed() if changed else self.full()
+        unknown = {*skip, *only} - bodies.keys()
         if unknown:
             expected = f"among {', '.join(bodies)}"
             raise InvalidError(what="steps", expected=expected, received=sorted(unknown))
         skipped = {
-            *args.skip,
-            *(["deploy"] if args.no_deploy else []),
-            *(step for step in self.STEPS if args.dev and step not in self.DEV),
+            *skip,
+            *(["deploy"] if no_deploy else []),
+            *(step for step in self.STEPS if dev and step not in self.DEV),
         }
-        chosen = {step: bodies[step] for step in args.only or bodies if step not in skipped}
-        name = args.name or time.strftime("%Y%m%d-%H%M%S")
-        scope = "validate --changed" if args.changed else "validate"
-        directory = args.out or self.workspace.scratch / "validate" / name
+        chosen = {step: bodies[step] for step in only or bodies if step not in skipped}
+        name = name or time.strftime("%Y%m%d-%H%M%S")
+        scope = "validate --changed" if changed else "validate"
+        directory = out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
 
         def key(step: str) -> str | None:
             fingerprint = self.key(step)
-            scaled = args.dev and step in self.CERTIFIED
+            scaled = dev and step in self.CERTIFIED
             return fingerprint if fingerprint is None or not scaled else f"{fingerprint}:dev"
 
-        cache = None if args.changed else (Verdicts(self.workspace.scratch / "validate/cache"), key)
+        cache = None if changed else (Verdicts(self.workspace.scratch / "validate/cache"), key)
         # The development loop runs the limits certifications at a tenth of their size.
-        shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if args.dev else self.shell
+        shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
         report.run(
             chosen,
             shell,
-            {} if args.changed else self.NEEDS,
+            {} if changed else self.NEEDS,
             cache,
-            refresh=args.no_cache,
+            refresh=no_cache,
         )
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
@@ -215,7 +241,7 @@ class Validate(Command):
         workspace = self.workspace
         bodies: dict[str, Body] = {
             "install": lambda shell: Validate(workspace, shell, self.output).install(),
-            "generate": lambda shell: Generate(workspace, shell, self.output).write(),
+            "generate": lambda shell: Validate(workspace, shell, self.output).generate(),
             "contract": lambda shell: Check(workspace, shell, self.output).contract(),
             "fmt": lambda shell: Check(workspace, shell, self.output).fmt(),
             "check": lambda shell: Check(workspace, shell, self.output).vp(),
@@ -251,6 +277,9 @@ class Validate(Command):
 
     def lane(self, name: str) -> Body:
         return lambda shell: Test(self.workspace, shell, self.output).lane(name)
+
+    def generate(self) -> None:
+        Generate(self.workspace, self.shell, self.output).write()
 
     def install(self) -> None:
         self.shell.run("pnpm", "install")

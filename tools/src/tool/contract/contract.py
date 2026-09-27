@@ -41,6 +41,17 @@ class Contract:
         shell: Shell,
         declarations: list[Path] | None = None,
     ) -> list[Self]:
+        """Derive each declaration's contract; the compilers it runs show as one task."""
+        with shell.output.grouped("derive the contracts") as grouped:
+            return cls.derive(workspace, shell.showing(grouped), declarations)
+
+    @classmethod
+    def derive(
+        cls,
+        workspace: Workspace,
+        shell: Shell,
+        declarations: list[Path] | None,
+    ) -> list[Self]:
         surfaces = Surfaces.open(workspace, shell)
         if not declarations:
             declaration = Declaration.open(workspace, shell)
@@ -192,7 +203,8 @@ class Contract:
                 found=f"drifted in {names}",
             )
 
-    def write(self, workspace: Workspace, shell: Shell) -> None:
+    def write(self, workspace: Workspace, shell: Shell) -> list[Path]:
+        """Rewrite every generated output that drifted from its sources; return those paths."""
         drift = self.drift(workspace.root)
         for path, content in drift.items():
             path.write_text(content)
@@ -201,3 +213,4 @@ class Contract:
         ]
         if formatted:
             shell.run(workspace.vp, "fmt", *formatted)
+        return list(drift)

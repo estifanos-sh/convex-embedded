@@ -1,4 +1,3 @@
-from argparse import Namespace
 from dataclasses import dataclass, field
 import json
 import os
@@ -128,15 +127,11 @@ def test_validation_holds_no_slot_between_its_steps(
 
     monkeypatch.setattr(Validate, "full", lambda _: {"probe": probe})
     shell = Shell(tmp_path, env)
-    args = Namespace(
-        changed=False,
-        skip=[],
+    Validate(Workspace(tmp_path), shell, Output()).run(
+        "t",
         only=["probe"],
         no_deploy=True,
         no_cache=True,
-        dev=False,
-        name="t",
         out=tmp_path,
     )
-    Validate(Workspace(tmp_path), shell, Output()).run(args)
     assert held == [0]

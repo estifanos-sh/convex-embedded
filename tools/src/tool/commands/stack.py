@@ -2,14 +2,20 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, Annotated, ClassVar
+
+import typer
 
 from tool.conflicts import Conflicts
 from tool.core.command import Command
 from tool.core.error import FailureError, InvalidError, RefusalError, ToolError
+from tool.core.table import Table
 
 if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
+    from tool.core.output import Output
+    from tool.core.shell import Shell
+    from tool.core.table import Cell
+    from tool.core.workspace import Workspace
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,12 +31,20 @@ class Node:
 
 class Stack(Command):
     name = "stack"
-    summary = (
-        "Stack lanes or revisions linearly onto --onto (default: main), in the order given, "
-        "moving each and only its ancestors the destination lacks; a commit other work builds on "
-        "is copied, never moved. Then resolve the stack bottom-up: regenerate generated files at "
-        "each conflicted commit; stop at the first hand-written conflict and name it."
+    summary = "Stack lanes onto main; resolve generated conflicts."
+    panel = "Integrate"
+    examples = (
+        ("tool stack toolux", "one lane's commits onto the local main"),
+        ("tool stack a b --onto @", "two lanes, a then b, onto this change"),
     )
+    FATES: ClassVar[dict[str, Cell]] = {
+        "moved": ("↷ moved", "ok"),
+        "copied": ("⧉ copied", "hit"),
+        "stacked": ("= stacked", "dim"),
+        "abandoned": ("⌫ abandoned", "dim"),
+        "resolved": ("✓ resolved", "ok"),
+        "conflict": ("✗ conflict", "fail"),
+    }
     DUPLICATED: ClassVar[re.Pattern[str]] = re.compile(r"^Duplicated \S+ as (\S+) ", re.MULTILINE)
     PATCH: ClassVar[tuple[str, ...]] = (
         "diff --git",
@@ -41,34 +55,59 @@ class Stack(Command):
         "-",
     )
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument(
-            "revisions",
-            nargs="+",
-            metavar="lane-or-rev",
-            help="a jj workspace name (its working-copy change) or a revision",
-        )
-        parser.add_argument(
-            "--onto",
-            default="main",
-            help="the revision the stack starts from (default: the local main)",
-        )
-        parser.add_argument(
-            "--workspace",
-            type=Path,
-            help="the jj workspace (default: this checkout)",
-        )
+    def __init__(
+        self,
+        workspace: Workspace,
+        shell: Shell,
+        output: Output,
+        extra: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(workspace, shell, output, extra)
+        # Each commit the stack touched: its change, its fate, a note, and its title.
+        self.fates: list[tuple[str, str, str, str]] = []
 
-    @override
-    def run(self, args: Namespace) -> None:
-        self.shell = self.shell.at(args.workspace or self.workspace.root)
-        self.shell.run("jj", "workspace", "update-stale", check=False)
-        destination = self.change(args.onto)
-        for revision in args.revisions:
-            destination = self.move(self.commit(self.revset(revision)), destination)
-        self.resolve(args.onto, destination)
+    @Command.line
+    def run(
+        self,
+        revisions: Annotated[
+            list[str],
+            typer.Argument(
+                metavar="LANE-OR-REV...",
+                help=(
+                    "In stacking order: a jj workspace name (its working-copy change) or a "
+                    "revision. A commit other work builds on is copied, never moved."
+                ),
+            ),
+        ],
+        *,
+        onto: Annotated[str, typer.Option(help="The revision the stack starts from.")] = "main",
+        workspace: Annotated[
+            Path | None,
+            typer.Option(help="The jj workspace.", show_default="this checkout"),
+        ] = None,
+    ) -> None:
+        self.shell = self.shell.at(workspace or self.workspace.root)
+        try:
+            self.shell.run("jj", "workspace", "update-stale", check=False)
+            destination = self.change(onto)
+            for revision in revisions:
+                destination = self.move(self.commit(self.revset(revision)), destination)
+            self.resolve(onto, destination)
+        finally:
+            if self.fates:
+                self.output.table(self.table())
+        self.output.result(f"stack clean: {len(self.fates)} commits onto {onto}")
+
+    def table(self) -> Table:
+        """Each commit the stack touched, bottom-up, and what became of it."""
+        return Table(
+            ("change", "fate", "", "title"),
+            tuple(
+                ((change[:8], "change"), self.FATES[fate], (note, "dim"), (title, ""))
+                for change, fate, note, title in self.fates
+            ),
+            wide=3,
+        )
 
     def revset(self, revision: str) -> str:
         """Return the revset a workspace name or a revision names."""
@@ -88,8 +127,23 @@ class Stack(Command):
         return self.one(revset, "change_id")
 
     def one(self, revset: str, field: str) -> str:
-        found = self.shell.read("jj", "log", "-r", revset, "--no-graph", "-T", f'{field} ++ "\\n"')
-        ids = found.split()
+        found = self.shell.capture(
+            "jj",
+            "log",
+            "-r",
+            revset,
+            "--no-graph",
+            "-T",
+            f'{field} ++ "\\n"',
+        )
+        if found.returncode != 0:
+            workspaces = self.shell.read("jj", "workspace", "list", "-T", 'name ++ " "').split()
+            raise InvalidError(
+                what=f"`{revset.removesuffix('@')}`",
+                expected=f"a lane ({', '.join(workspaces)}) or a revision jj knows",
+                received=found.stderr.strip().removeprefix("Error: "),
+            )
+        ids = found.stdout.split()
         if len(ids) != 1:
             raise InvalidError(what=revset, expected="exactly one change", received=len(ids))
         return ids[0]
@@ -141,33 +195,38 @@ class Stack(Command):
         nodes = self.nodes(revision, destination)
         stacked = self.stacked(nodes, revision, destination)
         if len(stacked) == len(nodes):
-            self.output.item(("= ", "dim"), f"{revision[:12]} is already on {destination[:12]}")
+            self.fates += [(node.change, "stacked", "", node.title) for node in nodes]
             return self.change(stacked[revision])
         self.warn(revision, [node.commit for node in nodes if node.held])
         placed = dict(stacked)
         free = {node.commit for node in nodes if not node.held}
         for node in nodes:
             if node.commit in stacked:
+                self.fates.append((node.change, "stacked", "", node.title))
                 continue
             parents = dict.fromkeys(placed.get(parent, destination) for parent in node.parents)
             onto = [arg for parent in parents for arg in ("-o", parent)]
             if node.held:
                 placed[node.commit] = self.duplicate(node.commit, onto)
-                self.output.item(("⧉ ", "hit"), f"copied {node.change[:8]}", node.title)
+                copy = placed[node.commit][:8]
+                self.fates.append(
+                    (node.change, "copied", f"as {copy}; work builds on it", node.title),
+                )
             else:
                 if not free.issuperset(node.parents) or set(stacked).intersection(node.parents):
                     self.shell.run("jj", "rebase", "--quiet", "-s", node.change, *onto)
                 placed[node.commit] = node.change
-                self.output.item(("↷ ", "ok"), f"moved  {node.change[:8]}", node.title)
+                self.fates.append((node.change, "moved", "", node.title))
         top = self.change(placed[revision])
         # A free original an earlier stack already copied has nothing left building on it.
         spent = [node.change for node in nodes if node.commit in stacked and not node.held]
         if spent:
             self.shell.run("jj", "abandon", "--quiet", *spent)
-            self.output.item(
-                ("⌫ ", "dim"),
-                f"abandoned {len(spent)} commits the stack already holds",
-            )
+            self.fates += [
+                (node.change, "abandoned", "the stack holds a copy", node.title)
+                for node in nodes
+                if node.change in spent
+            ]
         return top
 
     def stacked(self, nodes: list[Node], revision: str, destination: str) -> dict[str, str]:
@@ -273,7 +332,6 @@ class Stack(Command):
                 "change_id.short()",
             ).strip()
             if not change:
-                self.output.item(("✓ ", "ok"), "stack clean")
                 return
             self.shell.run("jj", "new", change, "--quiet")
             listed = conflicts.read()
@@ -289,8 +347,12 @@ class Stack(Command):
                     "-T",
                     "description.first_line()",
                 )
-                action = f"regenerate past {change} ({title.strip()})"
-                raise RefusalError(action=action, reason=f"resolve by hand: {' '.join(hand)}")
+                self.fates.append((change, "conflict", " ".join(hand), title.strip()))
+                raise RefusalError(
+                    action=f"regenerate past {change} ({title.strip()})",
+                    reason=f"hand-written conflicts in {' '.join(hand)}",
+                    fix=f"resolve them in the working copy on {change} (`jj resolve`), then rerun",
+                )
             # A merge commit has several parents; the choice does not matter, since the generated
             # files are regenerated from the commit's own sources.
             parents = self.shell.read(
@@ -307,4 +369,4 @@ class Stack(Command):
             except ToolError as failure:
                 raise FailureError(what=f"generation at {change}", detail=str(failure)) from None
             self.shell.run("jj", "squash", "--quiet")
-            self.output.item(("✓ ", "ok"), f"resolved {change}", f"{len(regen)} generated files")
+            self.fates.append((change, "resolved", f"{len(regen)} generated files", ""))

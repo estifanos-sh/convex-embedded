@@ -1,15 +1,15 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING, override
+from typing import Annotated
+
+import typer
 
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
+from tool.core.choice import Choice
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import ToolError
 from tool.core.layout import Layout
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
 
 
 class Gate(StrEnum):
@@ -23,11 +23,16 @@ class Gate(StrEnum):
 
 class Check(Command):
     name = "check"
-    summary = (
-        "Static gates: generated contracts (contract), shape rules (shape: ast-grep, test layout), "
-        "TypeScript "
-        "(ts: vp check), Python (py: ruff, ty, pytest), dead code (dead: fallow), Rust (rust: "
-        "rustfmt, clippy)."
+    summary = "Run the static gates: contract, shape, ts, py, dead, rust."
+    panel = "Check and test"
+    examples = (
+        ("tool check", "every gate, in order"),
+        ("tool check dead rust", "only fallow, and rustfmt with clippy"),
+    )
+    GATES = (
+        "contract: generated files match their sources; shape: ast-grep rules and test layout; "
+        "ts: vp check; py: ruff, ty and pytest; dead: fallow; rust: rustfmt and clippy. "
+        "None runs every gate."
     )
     DEAD_CODE = (
         ("--unused-files", "--unused-exports", "--unused-types", "--boundary-violations"),
@@ -42,19 +47,20 @@ class Check(Command):
         ),
     )
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument(
-            "only",
-            nargs="*",
-            choices=list(Gate),
-            help=f"run only these gates: {', '.join(Gate)}",
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
-        for gate in args.only or Gate:
+    @Command.line
+    def run(
+        self,
+        only: Annotated[
+            list[Gate] | None,
+            typer.Argument(
+                metavar="GATE",
+                click_type=Choice("gate", Gate),
+                help=GATES,
+                show_default=False,
+            ),
+        ] = None,
+    ) -> None:
+        for gate in only or Gate:
             self.gate(Gate(gate))
 
     def gate(self, gate: Gate) -> None:

@@ -143,10 +143,13 @@ class Shell:
                 out.write(f"$ {shlex.join(command)}  ({where})\n")
                 out.flush()
                 offset = out.tell()
+                # A logged command never reads the terminal: a prompt it shows lands in its log,
+                # where nobody answers it (`convex dev` asks about AI files when stdin is a TTY).
                 process = subprocess.Popen(
                     command,
                     cwd=where,
                     env=environment,
+                    stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=subprocess.STDOUT,
                     pass_fds=self.keep,
@@ -223,6 +226,7 @@ class Shell:
             self.argv(args),
             cwd=cwd or self.cwd,
             env=self.merge(self.env, env or {}),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             pass_fds=self.keep,
@@ -240,7 +244,7 @@ class Shell:
                 self.argv(args),
                 cwd=self.cwd,
                 env=self.merge(self.env, env or {}),
-                stdin=subprocess.DEVNULL if piped else None,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE if piped else out,
                 stderr=out if piped else subprocess.STDOUT,
                 pass_fds=self.keep,

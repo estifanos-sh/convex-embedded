@@ -8,8 +8,10 @@ import platform
 import shutil
 import sys
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import Annotated, ClassVar
 import uuid
+
+import typer
 
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
@@ -20,9 +22,6 @@ from tool.core.flags import Flags
 from tool.mobile.artifacts import Artifacts
 from tool.mobile.prepare import Toolchain
 from tool.wasm import Wasm
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
 
 
 class Artifact(StrEnum):
@@ -44,7 +43,15 @@ class Target(StrEnum):
 
 class Build(Command):
     name = "build"
-    summary = "Build an artifact of the package: its TypeScript (ts), or a Rust one."
+    summary = "Build the package's TypeScript, or a Rust artifact of it."
+    panel = "Build"
+    examples = (
+        ("tool build ts", "the package's JavaScript into dist"),
+        ("tool build native", "the Node addon into dist/native"),
+        ("tool build wasm --testkit", "the memory gates' browser module"),
+        ("tool build mobile ios --prepare", "the iOS library, toolchain first"),
+        ("tool build all", "everything npm pack ships"),
+    )
 
     ARCHES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
         {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"},
@@ -60,63 +67,89 @@ class Build(Command):
     # OPFS files the engine's store keeps: its manifest, logs and about log2(bytes) segments.
     POOL: ClassVar[int] = 16
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None:
-        parser.add_argument("artifact", choices=list(Artifact))
-        parser.add_argument(
-            "platform",
-            nargs="?",
-            default=Target.VERIFY,
-            choices=list(Target),
-            help="mobile only: build one platform, or verify the built artifacts (default)",
-        )
-        parser.add_argument(
-            "--features",
-            help="native only: cargo features (default: $CONVEX_EMBEDDED_NATIVE_FEATURES)",
-        )
-        parser.add_argument(
-            "--testkit",
-            action="store_true",
-            help="wasm only: the memory gates' artifact",
-        )
-        parser.add_argument(
-            "--names",
-            action="store_true",
-            help="wasm only: keep function names for a profiler (never packed)",
-        )
-        parser.add_argument(
-            "--prepare",
-            action="store_true",
-            help=(
-                "mobile only: install the pinned rustup, targets, cargo-ndk and NDK first "
-                "(eas implies it)"
+    @Command.line
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
+        self,
+        artifact: Annotated[
+            Artifact,
+            typer.Argument(
+                metavar="ARTIFACT",
+                help=(
+                    "ts (the package's JavaScript and declarations), native (the Node addon), "
+                    "wasm (the browser module), mobile, or all (what npm pack ships)."
+                ),
             ),
-        )
-        parser.add_argument(
-            "--dry-run",
-            action="store_true",
-            help="mobile --prepare: print, do not run",
-        )
-
-    @override
-    def run(self, args: Namespace) -> None:
+        ],
+        platform: Annotated[
+            Target,
+            typer.Argument(
+                metavar="PLATFORM",
+                help=(
+                    "mobile: ios, android, eas, or verify the built artifacts (verify:ios, "
+                    "verify:android)."
+                ),
+            ),
+        ] = Target.VERIFY,
+        *,
+        features: Annotated[
+            str | None,
+            typer.Option(
+                help="Cargo features.",
+                show_default="$CONVEX_EMBEDDED_NATIVE_FEATURES",
+                rich_help_panel="native",
+            ),
+        ] = None,
+        testkit: Annotated[
+            bool,
+            typer.Option("--testkit", help="The memory gates' artifact.", rich_help_panel="wasm"),
+        ] = False,
+        names: Annotated[
+            bool,
+            typer.Option(
+                "--names",
+                help="Keep function names for a profiler; never packed.",
+                rich_help_panel="wasm",
+            ),
+        ] = False,
+        prepare: Annotated[
+            bool,
+            typer.Option(
+                "--prepare",
+                help="Install the pinned rustup, targets, cargo-ndk and NDK first; eas implies it.",
+                rich_help_panel="mobile",
+            ),
+        ] = False,
+        dry_run: Annotated[
+            bool,
+            typer.Option(
+                "--dry-run",
+                help="With --prepare: print, do not run.",
+                rich_help_panel="mobile",
+            ),
+        ] = False,
+    ) -> None:
         with Budget.open(self.shell.env).jobserver.acquire(
             self.shell,
-            f"build {args.artifact}",
+            f"build {artifact}",
         ) as built:
             build = Build(self.workspace, built, self.output)
-            match args.artifact:
+            match artifact:
                 case Artifact.TS:
                     build.ts()
                 case Artifact.NATIVE:
-                    build.native(args.features)
+                    self.built(build.native(features))
                 case Artifact.WASM:
-                    build.wasm(testkit=args.testkit, names=args.names)
+                    self.built(build.wasm(testkit=testkit, names=names))
                 case Artifact.MOBILE:
-                    build.mobile(args.platform, prepare=args.prepare, dry_run=args.dry_run)
+                    build.mobile(platform, prepare=prepare, dry_run=dry_run)
                 case Artifact.ALL:
                     build.package()
+
+    def built(self, artifact: Path) -> None:
+        """Say where the artifact landed and how big it is."""
+        root = self.workspace.root
+        where = artifact.relative_to(root) if artifact.is_relative_to(root) else artifact
+        self.output.result(f"{where}  {artifact.stat().st_size / 1_000_000:.1f} MB")
 
     @classmethod
     def target(cls) -> str:

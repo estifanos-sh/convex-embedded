@@ -2,6 +2,7 @@ import contextlib
 from typing import TYPE_CHECKING
 
 from tool.core.error import ToolError
+from tool.core.group import Group
 from tool.core.screen import Screen
 from tool.core.task import Task
 
@@ -23,13 +24,27 @@ class Output:
     """
 
     EXCERPT = 40
+    # Failing tests a lane's tally names before it counts the rest.
+    FAILURES = 12
 
-    def __init__(self, screen: Screen | None = None, row: Row | None = None) -> None:
+    def __init__(
+        self,
+        screen: Screen | None = None,
+        row: Row | None = None,
+        group: Group | None = None,
+    ) -> None:
         self.screen = screen or Screen()
         self.row = row
+        self.group = group
 
     def within(self, row: Row) -> Output:
         return Output(self.screen, row)
+
+    @contextlib.contextmanager
+    def grouped(self, label: str) -> Iterator[Output]:
+        """Show the commands run under the yielded output as one task named `label`."""
+        with self.task(label) as task:
+            yield Output(self.screen, self.row, Group(task))
 
     def result(self, text: object = "", *, end: str = "\n") -> None:
         self.screen.result(text, end)
@@ -53,7 +68,7 @@ class Output:
 
     def start(self, label: str) -> Task:
         """Show work that started; `Task.done` replaces it with a line saying how it went."""
-        return Task(self.screen, label, row=self.row)
+        return Task(self.screen, label, row=self.row or self.group)
 
     @contextlib.contextmanager
     def task(self, label: str) -> Iterator[Task]:
@@ -98,6 +113,11 @@ class Output:
             (f", {tally.failed} failed", "fail" if tally.failed else "dim"),
             (f", {tally.skipped} skipped", "warn" if tally.skipped else "dim"),
         )
+        for failure in tally.failures[: self.FAILURES]:
+            self.screen.line(("    ✗ ", "fail"), (failure, ""))
+        if len(tally.failures) > self.FAILURES:
+            more = len(tally.failures) - self.FAILURES
+            self.screen.line(("    … ", "dim"), (f"{more} more in the lane's report", "dim"))
 
     def failure(self, what: str, body: list[str], log: Path | None = None) -> None:
         """Frame what failed: its log's last lines or its problems, and where the whole log is."""

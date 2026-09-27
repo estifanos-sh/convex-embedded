@@ -1,4 +1,3 @@
-from argparse import Namespace
 import os
 import stat
 from typing import TYPE_CHECKING
@@ -6,8 +5,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tool.commands import test as lanes
-from tool.commands.demo import Demo
-from tool.commands.setup import Setup
+from tool.commands.demo import Action, App, Demo
+from tool.commands.setup import Browser, Setup
 from tool.core.error import MissingError
 from tool.core.output import Output
 from tool.core.shell import Shell
@@ -46,7 +45,8 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
 
 def demo(checkout: Checkout, action: str, app: str | None) -> None:
     Demo(checkout.workspace, checkout.shell, Output()).run(
-        Namespace(action=action, demo=app, optimized=False),
+        Action(action),
+        None if app is None else App(app),
     )
 
 
@@ -76,7 +76,8 @@ def test_setup_for_ci_installs_only_the_named_browsers_with_their_dependencies(
     checkout: Checkout,
 ) -> None:
     Setup(checkout.workspace, checkout.shell, Output()).run(
-        Namespace(browsers=["chromium", "webkit"], mobile=False, link=False, yes=True),
+        browsers=[Browser.CHROMIUM, Browser.WEBKIT],
+        yes=True,
     )
     assert checkout.recorded == ["embedded exec playwright install --with-deps chromium webkit"]
     assert not checkout.workspace.env_path.exists()
@@ -85,16 +86,9 @@ def test_setup_for_ci_installs_only_the_named_browsers_with_their_dependencies(
 def test_a_lane_that_requires_a_deployment_fails_before_running_without_one(
     checkout: Checkout,
 ) -> None:
-    args = Namespace(
-        lane=lanes.Lane.BROWSER,
-        platform=None,
-        changed=False,
-        cost=False,
-        file=[],
-        name=None,
-        require_deployment=True,
-        args=[],
-    )
     with pytest.raises(MissingError, match="deployment URL"):
-        lanes.Test(checkout.workspace, checkout.shell, Output()).run(args)
+        lanes.Test(checkout.workspace, checkout.shell, Output()).run(
+            lanes.Lane.BROWSER,
+            require_deployment=True,
+        )
     assert checkout.recorded == []

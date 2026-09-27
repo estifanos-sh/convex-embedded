@@ -58,10 +58,10 @@ class MismatchError(ToolError):
 class RefusalError(ToolError):
     """The step will not act on the state it found."""
 
-    def __init__(self, *, action: str, reason: str) -> None:
+    def __init__(self, *, action: str, reason: str, fix: str | None = None) -> None:
         super().__init__(
-            f"refusing to {action}: {reason}",
-            (("refused", action), ("because", reason)),
+            f"refusing to {action}: {reason}" + (f"; {fix}" if fix else ""),
+            (("refused", action), ("because", reason), *((("fix", fix),) if fix else ())),
         )
 
 

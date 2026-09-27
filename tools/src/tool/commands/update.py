@@ -1,11 +1,8 @@
 from datetime import UTC, datetime, timedelta
 import re
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import ClassVar
 
 from tool.core.command import Command
-
-if TYPE_CHECKING:
-    from argparse import ArgumentParser, Namespace
 
 
 class Update(Command):
@@ -16,10 +13,11 @@ class Update(Command):
     """
 
     name = "update"
-    summary = (
-        "Update every dependency to its latest release: the pnpm catalog (pnpm update --latest), "
-        "[workspace.dependencies] (cargo upgrade, then cargo update), tools/ (uv lock --upgrade) "
-        "and rust-toolchain.toml to yesterday's nightly."
+    summary = "Move every dependency to its latest release."
+    panel = "Set up"
+    examples = (
+        ("tool update", "pnpm, cargo, uv, then yesterday's nightly"),
+        ("tool generate", "then regenerate, and validate"),
     )
 
     # Versions another tool owns: Expo SDK 54 fixes these minors, and `expo install --fix` moves
@@ -36,19 +34,15 @@ class Update(Command):
         "@types/react-test-renderer",
     )
 
-    @override
-    @classmethod
-    def arguments(cls, parser: ArgumentParser) -> None: ...
-
-    @override
-    def run(self, args: Namespace) -> None:
+    @Command.line
+    def run(self) -> None:
         shell = self.shell
         shell.run("pnpm", "update", "--recursive", "--latest", *(f"!{name}" for name in self.HELD))
         shell.run("cargo", "upgrade", "--incompatible", "allow")
         shell.run("cargo", "update")
         shell.run("uv", "lock", "--upgrade")
         self.nightly()
-        self.output.result("updated; run `uv run tool generate` then `uv run tool validate`")
+        self.output.result("next: uv run tool generate, then uv run tool validate")
 
     def nightly(self) -> None:
         """Point rust-toolchain.toml at yesterday's nightly, the newest one surely published."""
