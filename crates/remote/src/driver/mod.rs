@@ -82,25 +82,18 @@ pub struct RemoteSubscription {
 }
 
 impl RemoteSubscription {
-    /// Whether held pages serve this query: an unpaginated query, or a first page of any size,
-    /// which the deployment opens in pieces. A later page, named by a hosted cursor, keeps its
-    /// live subscription.
+    /// Whether held pages serve this query: an unpaginated query, or a page of any whole number
+    /// of rows, which the deployment opens in pieces. A later page opens after the held page its
+    /// cursor continues.
     #[must_use]
     pub fn paged(&self) -> bool {
-        if self.cursor.is_some() {
-            return false;
-        }
         let Some(pagination) = self.pull_args.get("paginationOpts") else {
             return true;
         };
-        let first = pagination
-            .get("cursor")
-            .is_none_or(serde_json::Value::is_null);
-        let rows = pagination
+        pagination
             .get("numItems")
             .and_then(serde_json::Value::as_f64)
-            .filter(|rows| rows.fract() == 0.0 && *rows >= 1.0);
-        first && rows.is_some()
+            .is_some_and(|rows| rows.fract() == 0.0 && rows >= 1.0)
     }
 }
 

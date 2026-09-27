@@ -6,6 +6,8 @@ import type { Cost } from "../testkit/hosted";
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 const OTHER = "fedcba9876543210fedcba9876543210";
+/** What one page mutation may read or write, in documents: well inside Convex's per-mutation limits. */
+const OPEN_BOUND = 4_096;
 
 type Holder = { topic: ArrayBuffer; lo: ArrayBuffer; hi: ArrayBuffer; replicaId: string };
 type Held = {
@@ -345,4 +347,157 @@ describe("embedded:page", () => {
       /at most/,
     );
   });
+});
+
+/** The replica's dirty pages re-run in inbox batches until the inbox reads empty, each answer's pieces put in place of the page they split from. */
+async function drain(app: App, chain: string[], user = "u"): Promise<Cost[]> {
+  const costs: Cost[] = [];
+  for (;;) {
+    const { pageIds } = await app.inbox(user);
+    if (pageIds.length === 0) return costs;
+    for (let start = 0; start < pageIds.length; start += PAGE_BATCH) {
+      const { answered, cost } = await app.page(user, {
+        kind: "rerun",
+        pageIds: pageIds.slice(start, start + PAGE_BATCH),
+      });
+      costs.push(cost);
+      let at = -1;
+      for (const page of answered.pages) {
+        const index = chain.indexOf(page.pageId);
+        if (index >= 0) at = index;
+        else chain.splice((at += 1), 0, page.pageId);
+      }
+    }
+  }
+}
+
+/** A team's issue ids in `order`, read directly rather than through a capture's row bound. */
+async function ordered(app: App, team: string, order: "asc" | "desc" = "asc"): Promise<string[]> {
+  return await app.convex.run(async (ctx) =>
+    (
+      await ctx.db
+        .query("issues")
+        .withIndex("by_team", (q) => q.eq("team", team))
+        .order(order)
+        .collect()
+    ).map((issue) => issue._id),
+  );
+}
+
+/** The issue ids the pages of `chain` hold, in chain order. */
+async function tiled(app: App, chain: readonly string[]): Promise<string[]> {
+  const held = new Map(
+    (await app.inspect<Held[]>("pages", { replicaId: REPLICA })).map((page) => [page._id, page]),
+  );
+  return chain.flatMap((id) =>
+    (held.get(id)?.members ?? []).filter((member) => member.table === "issues").map((m) => m.id),
+  );
+}
+
+describe("embedded:page tiling", () => {
+  test("a paginated query read page by page holds its rows in order, and stays a full re-run through inserts, deletes and moves at page boundaries", async () => {
+    const app = new App();
+    await seed(app, ["a", "b"], 150);
+    const chain: string[] = [];
+    let cursor: string | null = null;
+    let after: string | undefined;
+    for (const numItems of [40, 40, 200]) {
+      const { answered } = await app.page("u", {
+        kind: "open",
+        functionName: "app:issues",
+        args: { team: "a", paginationOpts: { numItems, cursor } },
+        ...(after === undefined ? {} : { after }),
+      });
+      chain.push(...answered.pages.map((page) => page.pageId));
+      after = answered.pages.at(-1)?.pageId;
+      cursor = answered.pages.at(-1)?.continueCursor ?? null;
+    }
+    const whole = async () => await ordered(app, "a");
+    expect(await tiled(app, chain)).toEqual(await whole());
+    const ends = async () => {
+      const held = new Map(
+        (await app.inspect<Held[]>("pages", { replicaId: REPLICA })).map((page) => [
+          page._id,
+          page,
+        ]),
+      );
+      return chain.map((id) => held.get(id)?.members.at(-1)?.id ?? "");
+    };
+    const [first, second] = await ends();
+    const [moved] = await ordered(app, "b");
+    await app.write("u", { op: "remove", id: first });
+    await app.write("u", { op: "move", id: second, team: "b" });
+    await app.write("u", { op: "move", id: moved, team: "a" });
+    await app.write("u", { op: "add", count: 3 });
+    await app.fan();
+    await drain(app, chain);
+    expect(await tiled(app, chain)).toEqual(await whole());
+    const [boundary] = await ends();
+    await app.write("u", { op: "rename", id: boundary, title: "renamed" });
+    await app.write("u", { op: "move", id: boundary, team: "b" });
+    await app.write("u", { op: "add", count: 300 });
+    await app.fan();
+    await drain(app, chain);
+    expect(await tiled(app, chain)).toEqual(await whole());
+    const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+    expect(held.every((page) => !page.dirty && issues(page) <= 2 * PAGE_ROWS)).toBe(true);
+  }, 120_000);
+
+  test("open: 2,000 and 20,000 rows open across bounded mutations, reading and writing the same per row", async () => {
+    const perRow: Array<{ read: number; written: number }> = [];
+    for (const rows of [2_000, 20_000]) {
+      const app = new App();
+      await seed(app, ["a"], rows);
+      const { answered, cost } = await app.page("u", {
+        kind: "open",
+        functionName: "app:issues",
+        args: { team: "a", paginationOpts: { numItems: rows, cursor: null } },
+      });
+      const chain = answered.pages.map((page) => page.pageId);
+      const costs = [cost, ...(await drain(app, chain))];
+      expect(await tiled(app, chain)).toEqual(await ordered(app, "a"));
+      for (const each of costs) {
+        expect(each.documentsRead).toBeLessThanOrEqual(OPEN_BOUND);
+        expect(each.documentsWritten).toBeLessThanOrEqual(OPEN_BOUND);
+      }
+      const read = costs.reduce((sum, each) => sum + each.documentsRead, 0);
+      const written = costs.reduce((sum, each) => sum + each.documentsWritten, 0);
+      perRow.push({ read: read / rows, written: written / rows });
+    }
+    const [small, large] = perRow;
+    expect(Math.abs((large?.read ?? 0) - (small?.read ?? 0))).toBeLessThanOrEqual(0.1);
+    expect(Math.abs((large?.written ?? 0) - (small?.written ?? 0))).toBeLessThanOrEqual(0.1);
+  }, 600_000);
+
+  test("split: a pinned page grown by 200 and 2,000 rows re-tiles reading and writing the same per row", async () => {
+    const perRow: Array<{ read: number; written: number }> = [];
+    for (const growth of [200, 2_000]) {
+      const app = new App();
+      await seed(app, ["a"], 100);
+      const { answered } = await app.page("u", {
+        kind: "open",
+        functionName: "app:issues",
+        args: { team: "a", order: "desc", paginationOpts: { numItems: PAGE_ROWS, cursor: null } },
+      });
+      const chain = answered.pages.map((page) => page.pageId);
+      const [pinned] = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+      expect(pinned?.endCursor).not.toBeNull();
+      await app.write("u", { op: "add", count: growth });
+      await app.fan();
+      const costs = await drain(app, chain);
+      for (const each of costs) {
+        expect(each.documentsRead).toBeLessThanOrEqual(OPEN_BOUND);
+        expect(each.documentsWritten).toBeLessThanOrEqual(OPEN_BOUND);
+      }
+      expect(await tiled(app, chain)).toEqual(
+        (await ordered(app, "a", "desc")).slice(0, PAGE_ROWS + growth),
+      );
+      const read = costs.reduce((sum, each) => sum + each.documentsRead, 0);
+      const written = costs.reduce((sum, each) => sum + each.documentsWritten, 0);
+      perRow.push({ read: read / growth, written: written / growth });
+    }
+    const [small, large] = perRow;
+    expect(large?.read ?? Infinity).toBeLessThanOrEqual((small?.read ?? 0) + 0.25);
+    expect(large?.written ?? Infinity).toBeLessThanOrEqual((small?.written ?? 0) + 0.25);
+  }, 300_000);
 });

@@ -841,6 +841,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           order?: "asc" | "desc";
           query: string;
           replicaId: string;
+          rows?: number;
         } | null>,
         Name
       >;
@@ -882,6 +883,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
             query: string;
+            rows?: number;
             shapes: Array<{
               fields: Array<string>;
               index: string;

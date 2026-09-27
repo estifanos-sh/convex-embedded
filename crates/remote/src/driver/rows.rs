@@ -65,6 +65,50 @@ impl HeldPage {
     pub fn primary(&self) -> bool {
         self.position.is_empty()
     }
+
+    /// Where a later page can continue this one: its continue cursor while it is not done, and
+    /// the row its last item is.
+    fn end(&self) -> Option<(&str, Option<&str>)> {
+        let result = self.result.as_ref()?;
+        if result.skeleton.get("isDone") != Some(&JsonValue::Bool(false)) {
+            return None;
+        }
+        let cursor = result.skeleton.get("continueCursor")?.as_str()?;
+        let last = result
+            .rows
+            .iter()
+            .filter_map(|row| match RowsLane::item(&row.path)? {
+                (index, "") => Some((index, row.row_id.as_str())),
+                _ => None,
+            })
+            .max_by_key(|(index, _)| *index)
+            .map(|(_, row)| row);
+        Some((cursor, last))
+    }
+
+    /// Whether `args` asks this page's query, whatever page of it.
+    fn asks(&self, function: &str, args: &JsonValue) -> bool {
+        const PAGINATION: &str = "paginationOpts";
+        self.function == function
+            && match (self.args.as_object(), args.as_object()) {
+                (Some(held), Some(asked)) => {
+                    held.len() == asked.len()
+                        && held
+                            .iter()
+                            .all(|(key, value)| key == PAGINATION || asked.get(key) == Some(value))
+                }
+                _ => self.args == *args,
+            }
+    }
+}
+
+/// Where a scope entry's first page opens: at its query's start, after the held page its cursor
+/// continues (with the hosted cursor in its arguments), or not yet, while no held page ends where
+/// it starts.
+enum Start {
+    First,
+    After { page_id: String, args: JsonValue },
+    Orphan,
 }
 
 /// The replica's one inbox subscription.
@@ -100,6 +144,14 @@ pub struct RowsLane {
     /// Scope entries whose pages' merge history could not be prepared: reported once, and not
     /// opened again while they stay in the scope.
     failed: BTreeSet<String>,
+    /// Later pages whose cursor continues no held page: reported once, and opened as soon as one
+    /// does.
+    orphaned: BTreeSet<String>,
+    /// Each held page a later page can open after, by `function \0 continue cursor`.
+    ends: BTreeSet<(String, String)>,
+    /// The same pages by `function \0 row id` of their last item, for a later page named by the
+    /// row its local cursor stands after.
+    lasts: BTreeSet<(String, String)>,
     /// The manifest each entry's page last went stale on, and how many times it restarted.
     stale: BTreeMap<String, (usize, Vec<pull::PullMerge>)>,
     /// Whether history that went stale dropped pages the turn must open again.
@@ -137,11 +189,19 @@ impl RowsLane {
     }
 
     fn hold(&mut self, page_id: &str, page: HeldPage) {
-        if let Some(held) = self.pages.get(page_id) {
-            self.entries.remove(&Self::entry(&held.scope, &held.position));
+        if let Some(held) = self.pages.remove(page_id) {
+            self.unmark(page_id, &held);
         }
         self.entries
             .insert(Self::entry(&page.scope, &page.position), page_id.to_owned());
+        if let Some((cursor, last)) = page.end() {
+            self.ends
+                .insert((format!("{}\0{cursor}", page.function), page_id.to_owned()));
+            if let Some(last) = last {
+                self.lasts
+                    .insert((format!("{}\0{last}", page.function), page_id.to_owned()));
+            }
+        }
         self.pages.insert(page_id.to_owned(), page);
     }
 
@@ -150,9 +210,74 @@ impl RowsLane {
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
+        self.unmark(page_id, &held);
+        true
+    }
+
+    fn unmark(&mut self, page_id: &str, held: &HeldPage) {
         self.entries
             .remove(&Self::entry(&held.scope, &held.position));
-        true
+        if let Some((cursor, last)) = held.end() {
+            self.ends
+                .remove(&(format!("{}\0{cursor}", held.function), page_id.to_owned()));
+            if let Some(last) = last {
+                self.lasts
+                    .remove(&(format!("{}\0{last}", held.function), page_id.to_owned()));
+            }
+        }
+    }
+
+    /// The held pages `index` names under `key`.
+    fn marked<'a>(
+        index: &'a BTreeSet<(String, String)>,
+        key: &'a str,
+    ) -> impl Iterator<Item = &'a String> + 'a {
+        index
+            .range((key.to_owned(), String::new())..)
+            .take_while(move |(marked, _)| marked == key)
+            .map(|(_, page_id)| page_id)
+    }
+
+    /// Where `subscription`'s first page opens.
+    fn start(&self, subscription: &RemoteSubscription) -> Start {
+        let function = &subscription.pull_fn;
+        let asked = |page_id: &String| {
+            self.pages
+                .get(page_id)
+                .filter(|page| page.asks(function, &subscription.pull_args))
+                .and_then(|page| Some((page_id.clone(), page.end()?.0)))
+        };
+        if let Some(cursor) = &subscription.cursor {
+            let Some(row) = cursor.boundary.get("rowId").and_then(JsonValue::as_str) else {
+                return Start::Orphan;
+            };
+            let key = format!("{function}\0{row}");
+            let Some((page_id, hosted)) = Self::marked(&self.lasts, &key).find_map(asked) else {
+                return Start::Orphan;
+            };
+            let mut args = subscription.pull_args.clone();
+            let Some(slot) = args.pointer_mut(&cursor.path) else {
+                return Start::Orphan;
+            };
+            *slot = JsonValue::from(hosted);
+            return Start::After { page_id, args };
+        }
+        let Some(hosted) = subscription
+            .pull_args
+            .pointer("/paginationOpts/cursor")
+            .and_then(JsonValue::as_str)
+        else {
+            return Start::First;
+        };
+        let key = format!("{function}\0{hosted}");
+        let found = Self::marked(&self.ends, &key).find_map(asked);
+        match found {
+            Some((page_id, _)) => Start::After {
+                page_id,
+                args: subscription.pull_args.clone(),
+            },
+            None => Start::Orphan,
+        }
     }
 
     /// The pages of `scope`, in position order.
@@ -164,14 +289,28 @@ impl RowsLane {
     }
 
     /// The position a split's `index`th piece of the page at `position` takes: after it, and
-    /// before the next page of its entry, which may be a piece of an earlier split of it.
+    /// before the next page of its entry, which may be a piece of an earlier split of it. The
+    /// entry's last page places its pieces beside it, so a chain of pending pages, each the last
+    /// piece of the one before, keeps positions of one length.
     fn piece(&self, scope: &str, position: &str, index: usize) -> String {
         let after = Self::entry(scope, position);
-        let next = self
+        let following = self
             .entries
             .range::<str, _>((Bound::Excluded(after.as_str()), Bound::Unbounded))
             .next()
-            .and_then(|(entry, _)| entry.strip_prefix(after.as_str()));
+            .map(|(entry, _)| entry.as_str())
+            .filter(|entry| entry.starts_with(&Self::entry(scope, "")));
+        if following.is_none() && position.len() >= SEGMENT {
+            let (stem, last) = position.split_at(position.len() - SEGMENT);
+            let beside = usize::from_str_radix(last, 16)
+                .ok()
+                .map(|last| last + index)
+                .filter(|beside| *beside <= 0xffff);
+            if let Some(beside) = beside {
+                return format!("{stem}{beside:04x}");
+            }
+        }
+        let next = following.and_then(|entry| entry.strip_prefix(after.as_str()));
         let zeros = next.map_or(0, |rest| {
             rest.as_bytes()
                 .chunks(SEGMENT)
@@ -273,7 +412,8 @@ impl RowsLane {
         let mut waiting = 0;
         let mut refused = 0;
         for key in scope {
-            if self.refused.contains(key) || self.failed.contains(key) {
+            if self.refused.contains(key) || self.failed.contains(key) || self.orphaned.contains(key)
+            {
                 refused += 1;
             } else if !self
                 .entries
@@ -320,9 +460,12 @@ impl RowsLane {
         self.superseded
             .extend(pages.into_keys().map(|page_id| Self::key(&page_id)));
         self.entries.clear();
+        self.ends.clear();
+        self.lasts.clear();
         self.landed.clear();
         self.refused.clear();
         self.failed.clear();
+        self.orphaned.clear();
         self.stale.clear();
         self.closing.clear();
         self.rebased = true;
@@ -335,6 +478,7 @@ impl RowsLane {
             || pulls.scope.iter().any(|(key, subscription)| {
                 subscription.paged()
                     && !self.failed.contains(key)
+                    && !self.orphaned.contains(key)
                     && self.entry_pages(key).next().is_none()
             })
         {
@@ -420,12 +564,7 @@ impl RowsLane {
         }
         loop {
             tick.sent += self.subscribe(session).await?;
-            for key in &opening {
-                let Some(subscription) = pulls.scope.get(key).cloned() else {
-                    continue;
-                };
-                tick.merge(self.open(session, pushes, pulls, key, &subscription).await?);
-            }
+            tick.merge(self.open_all(session, pushes, pulls, opening).await?);
             let taken: Step<'_, RemoteTick> = Box::pin(self.take(session, pushes, pulls));
             tick.merge(taken.await?);
             let rebased = std::mem::take(&mut self.rebased);
@@ -448,6 +587,7 @@ impl RowsLane {
         let wanted = |key: &String| pulls.scope.get(key).is_some_and(RemoteSubscription::paged);
         self.refused.retain(|key| wanted(key));
         self.failed.retain(|key| wanted(key));
+        self.orphaned.retain(|key| wanted(key));
         self.stale.retain(|key, _| wanted(key));
         let mut leaving = self
             .pages
@@ -495,16 +635,76 @@ impl RowsLane {
         Ok(sent)
     }
 
-    /// Opens the first page of a scope entry and stages its rows.
+    /// Opens each entry of `opening`, a later page once the page it continues is held, in
+    /// rounds while a round opens one; what no held page continues stays orphaned, reported once.
+    fn open_all<'a>(
+        &'a mut self,
+        session: &'a mut Session,
+        pushes: &'a mut PushLane,
+        pulls: &'a mut PullLane,
+        mut opening: Vec<String>,
+    ) -> Step<'a, RemoteTick> {
+        Box::pin(async move {
+            let mut tick = RemoteTick::default();
+            loop {
+                let mut waiting = Vec::new();
+                let asked = opening.len();
+                for key in opening {
+                    let Some(subscription) = pulls.scope.get(&key).cloned() else {
+                        continue;
+                    };
+                    let (after, args) = match self.start(&subscription) {
+                        Start::First => (None, subscription.pull_args.clone()),
+                        Start::After { page_id, args } => (Some(page_id), args),
+                        Start::Orphan => {
+                            waiting.push(key);
+                            continue;
+                        }
+                    };
+                    let (function, scope) = (subscription.pull_fn, key);
+                    let opened = self.open(session, pushes, pulls, scope, function, args, after);
+                    tick.merge(opened.await?);
+                }
+                if waiting.is_empty() || waiting.len() == asked {
+                    let orphaned = waiting.into_iter().collect::<BTreeSet<_>>();
+                    if orphaned.difference(&self.orphaned).next().is_some() {
+                        tick.pull_diagnostics += 1;
+                        tick.pull_error = Some(
+                            RemoteError::Protocol(
+                                "a later page's cursor continues no page the replica holds"
+                                    .to_owned(),
+                            )
+                            .describe(),
+                        );
+                    }
+                    self.orphaned = orphaned;
+                    return Ok(tick);
+                }
+                opening = waiting;
+            }
+        })
+    }
+
+    /// Opens the first page of a scope entry, after the page it continues, and stages its rows.
+    #[expect(clippy::too_many_arguments, reason = "one request's parts, each owned")]
     fn open<'a>(
         &'a mut self,
         session: &'a mut Session,
         pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
-        key: &'a str,
-        subscription: &'a RemoteSubscription,
+        scope: String,
+        function: String,
+        args: JsonValue,
+        after: Option<String>,
     ) -> Step<'a, RemoteTick> {
-        Box::pin(self.opened(session, pushes, pulls, key, subscription))
+        let held = HeldPage {
+            function,
+            args,
+            scope,
+            position: String::new(),
+            result: None,
+        };
+        Box::pin(self.opened(session, pushes, pulls, held, after))
     }
 
     async fn opened(
@@ -512,20 +712,15 @@ impl RowsLane {
         session: &mut Session,
         pushes: &mut PushLane,
         pulls: &mut PullLane,
-        key: &str,
-        subscription: &RemoteSubscription,
+        held: HeldPage,
+        after: Option<String>,
     ) -> RemoteResult<RemoteTick> {
-        let held = HeldPage {
-            function: subscription.pull_fn.clone(),
-            args: subscription.pull_args.clone(),
-            scope: key.to_owned(),
-            position: String::new(),
-            result: None,
-        };
+        let key = held.scope.clone();
+        let key = key.as_str();
         let request = PageRequest::Open {
             function: held.function.clone(),
             args: held.args.clone(),
-            after: None,
+            after,
         };
         let (answers, mut tick) = self.request(session, pushes, request).await?;
         let mut owned = Vec::with_capacity(answers.len());
@@ -966,10 +1161,15 @@ impl RowsLane {
     /// A row path under `/page/<index>` moved `offset` items along; any other path has no place
     /// in a later page.
     fn shift(path: &str, offset: usize) -> Option<String> {
+        let (index, tail) = Self::item(path)?;
+        Some(format!("/page/{}{tail}", index + offset))
+    }
+
+    /// The item a row path under `/page/<index>` lies in, and the rest of the path.
+    fn item(path: &str) -> Option<(usize, &str)> {
         let rest = path.strip_prefix("/page/")?;
         let (index, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        let index = index.parse::<usize>().ok()?;
-        Some(format!("/page/{}{tail}", index + offset))
+        Some((index.parse::<usize>().ok()?, tail))
     }
 
     fn stage(

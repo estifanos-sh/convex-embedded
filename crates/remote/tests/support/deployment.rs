@@ -17,6 +17,9 @@ use super::*;
 pub(crate) const B: usize = 1;
 /// Pieces one split writes before it leaves the rest as one dirty page.
 pub(crate) const PIECES: usize = 3;
+/// Pieces one open writes before it leaves the rest as one dirty page, as the deployment's
+/// `OPEN_PIECES`.
+pub(crate) const OPEN: usize = 32;
 pub(crate) const FUNCTION: &str = "t:list";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +67,8 @@ pub(crate) struct Counters {
     pub(crate) reruns: usize,
     pub(crate) rerun_pages: usize,
     pub(crate) rows_returned: usize,
+    /// The most rows one page mutation returned.
+    pub(crate) most_rows: usize,
     pub(crate) rebases: usize,
     /// One-shot merge history reads the replica put on the wire.
     pub(crate) history_reads: usize,
@@ -79,6 +84,8 @@ pub(crate) struct Model {
     pub(crate) table: String,
     /// Rows per page: an open or re-run past twice this splits.
     pub(crate) bound: usize,
+    /// Pieces a re-run of one page writes before it leaves the rest pending.
+    pub(crate) pieces: usize,
     pub(crate) rows: BTreeMap<String, Row>,
     /// Every row id ever written, deleted ones included.
     pub(crate) ever: BTreeSet<String>,
@@ -130,6 +137,7 @@ impl Model {
         Self {
             table: table.to_owned(),
             bound: B,
+            pieces: PIECES,
             rows: BTreeMap::new(),
             ever: BTreeSet::new(),
             pages: BTreeMap::new(),
@@ -317,9 +325,19 @@ impl Model {
                 let group = whole(&args["group"]).map_or(0, |group| u8::try_from(group).unwrap());
                 let items = whole(&args["paginationOpts"]["numItems"])
                     .map_or(usize::MAX, |items| usize::try_from(items).unwrap());
+                let cursor = args["paginationOpts"]["cursor"].as_str().map(str::to_owned);
+                if cursor.is_some() {
+                    let before = request["after"]
+                        .as_str()
+                        .and_then(|after| self.pages.get(after));
+                    assert!(
+                        before.is_some_and(|before| before.through == cursor),
+                        "a page past the first opens after the page it continues"
+                    );
+                }
                 let mut page = Page {
                     group,
-                    after: None,
+                    after: cursor,
                     through: None,
                     members: Vec::new(),
                     dirty: false,
@@ -330,7 +348,7 @@ impl Model {
                 }
                 let id = self.page_id();
                 self.pages.insert(id.clone(), page);
-                self.run(&id, usize::MAX)
+                self.run(&id, OPEN)
             }
             Some("rerun") => {
                 self.counters.reruns += 1;
@@ -341,7 +359,7 @@ impl Model {
                     .flat_map(|id| {
                         let id = id.as_str().unwrap();
                         if self.pages.contains_key(id) {
-                            self.run(id, PIECES)
+                            self.run(id, self.pieces)
                         } else {
                             vec![json!({ "pageId": id, "closed": true })]
                         }
@@ -360,6 +378,11 @@ impl Model {
             }
             _ => return JsonValue::Null,
         };
+        let rows = answers
+            .iter()
+            .map(|answer| answer["members"].as_array().map_or(0, Vec::len))
+            .sum::<usize>();
+        self.counters.most_rows = self.counters.most_rows.max(rows);
         json!({ "pages": answers })
     }
 
@@ -488,7 +511,11 @@ impl Model {
             "members": rows.iter().map(|(row, _)| json!({ "table": self.table, "rowId": row })).collect::<Vec<_>>(),
             "changes": changes,
             "merge": merge,
-            "result": { "page": rows.iter().map(|_| JsonValue::Null).collect::<Vec<_>>() },
+            "result": {
+                "page": rows.iter().map(|_| JsonValue::Null).collect::<Vec<_>>(),
+                "isDone": through.is_none(),
+                "continueCursor": through.unwrap_or(""),
+            },
             "resultRows": paths,
             "removed": removed,
             "continueCursor": through,
@@ -654,6 +681,16 @@ pub(crate) fn subscription(group: u8, items: usize) -> RemoteSubscription {
         pull_fn: FUNCTION.to_owned(),
         pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
         result_cache_key: format!("result:{group}:{items}"),
+        cursor: None,
+    }
+}
+
+/// The scope entry for the page of `group` after hosted `cursor`, `items` rows long.
+pub(crate) fn later(group: u8, items: usize, cursor: &str) -> RemoteSubscription {
+    RemoteSubscription {
+        pull_fn: FUNCTION.to_owned(),
+        pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": cursor } }),
+        result_cache_key: format!("result:{group}:{items}:{cursor}"),
         cursor: None,
     }
 }
@@ -864,6 +901,21 @@ impl Device {
             group: json["group"].as_str()?.parse().ok()?,
             title: json["title"].as_str()?.to_owned(),
         })
+    }
+
+    /// The continue cursor `entry`'s retained result answers while it is not done: what the
+    /// app asks its next page with.
+    pub(crate) fn continued(&mut self, entry: &RemoteSubscription) -> Option<String> {
+        let result = self
+            .driver()
+            .db()
+            .result()
+            .read(&entry.result_cache_key)
+            .unwrap()?;
+        let skeleton: JsonValue = serde_json::from_slice(&result.skeleton).unwrap();
+        (skeleton["isDone"] == JsonValue::Bool(false))
+            .then(|| skeleton["continueCursor"].as_str().map(str::to_owned))
+            .flatten()
     }
 
     /// The page the deployment holds for `group`'s first page.

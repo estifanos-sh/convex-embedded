@@ -418,6 +418,8 @@ fn page_mutations_leave_no_response_behind() {
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Hold,
+    Next,
+    Boundary,
     Bulk,
     Drop,
     Insert,
@@ -432,10 +434,13 @@ enum Step {
     Rotate,
 }
 
-const STEPS: [Step; 16] = [
+const STEPS: [Step; 19] = [
     Step::Hold,
+    Step::Next,
+    Step::Boundary,
     Step::Bulk,
     Step::Hold,
+    Step::Next,
     Step::Insert,
     Step::Insert,
     Step::Drop,
@@ -470,6 +475,35 @@ fn step(device: &mut Device, tc: &hegel::TestCase) {
                 )
             };
             device.hold(group, items);
+        }
+        Step::Next if !offline && !device.scope.is_empty() => {
+            // The app reads a held query's next page with the continue cursor its result answers.
+            let index = tc.draw(gs::integers::<usize>().max_value(device.scope.len() - 1));
+            let entry = device.scope[index].clone();
+            if let Some(cursor) = device.continued(&entry) {
+                let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(PAGE + 4));
+                let group = u8::try_from(entry.pull_args["group"].as_u64().unwrap()).unwrap();
+                device.watch(later(group, items, &cursor));
+            }
+        }
+        Step::Boundary => {
+            // A write at a page's end: its last row leaves or moves, or a row lands just past it.
+            let ends = device
+                .model()
+                .pages
+                .values()
+                .filter_map(|page| page.through.clone())
+                .collect::<Vec<_>>();
+            if !ends.is_empty() {
+                let end = tc.draw(gs::sampled_from(ends));
+                let past = format!("r{:06}", end[1..].parse::<u32>().unwrap() + 1);
+                let mut model = device.model();
+                match tc.draw(gs::integers::<u8>().max_value(2)) {
+                    0 => model.write(&end, None),
+                    1 => model.write(&end, Some(Row::new(group, "moved"))),
+                    _ => model.write(&past, Some(Row::new(group, "past"))),
+                }
+            }
         }
         Step::Bulk => {
             let first = tc.draw(gs::integers::<u32>().max_value(499));
@@ -551,17 +585,16 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             .values()
             .map(|page| page.scope.clone())
             .collect::<BTreeSet<_>>();
-        let wanted = device
-            .scope
-            .iter()
-            .map(|entry| remote::driver::testkit::remote_subscription_key(entry).unwrap())
-            .collect::<BTreeSet<_>>();
+        let wanted = wanted(&mut device, &scopes);
         assert_eq!(
             scopes, wanted,
-            "every held query has a page, and only those"
+            "every held query has a page, and only those; a later page without one continues no held page"
         );
         for entry in device.scope.clone() {
             let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
+            if !scopes.contains(&key) {
+                continue;
+            }
             let mut windows = device
                 .driver()
                 .rows
@@ -582,6 +615,7 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
                 "the entry's result spans all of its pages"
             );
         }
+        tiles(&mut device, &scopes, &model_pages);
         let mut returned = BTreeMap::new();
         for (id, page) in &model_pages {
             assert!(!page.dirty, "page {id} is dirty behind an empty inbox");
@@ -614,6 +648,101 @@ fn an_empty_inbox_leaves_every_held_page_equal_to_a_full_re_run() {
             .database(None),
     )
     .run();
+}
+
+/// The scope entries the device should hold pages for: each first page, and each later page
+/// whose cursor continues a page of its own query the device holds.
+fn wanted(device: &mut Device, scopes: &BTreeSet<String>) -> BTreeSet<String> {
+    let ends = device
+        .driver()
+        .rows
+        .pages
+        .values()
+        .filter_map(|page| {
+            let skeleton = &page.result.as_ref()?.skeleton;
+            let cursor = skeleton["continueCursor"].as_str()?;
+            (skeleton["isDone"] == JsonValue::Bool(false))
+                .then(|| (page.args["group"].to_string(), cursor.to_owned()))
+        })
+        .collect::<BTreeSet<_>>();
+    let mut wanted = BTreeSet::new();
+    for entry in &device.scope {
+        let key = remote::driver::testkit::remote_subscription_key(entry).unwrap();
+        let cursor = entry.pull_args["paginationOpts"]["cursor"].as_str();
+        let group = entry.pull_args["group"].to_string();
+        if scopes.contains(&key)
+            || cursor.is_none_or(|cursor| ends.contains(&(group, cursor.to_owned())))
+        {
+            wanted.insert(key);
+        }
+    }
+    wanted
+}
+
+/// A query read page by page: each later page starts where the page it continues ends, so the
+/// two hold the query's rows between them in order, without a gap or a repeat.
+fn tiles(device: &mut Device, scopes: &BTreeSet<String>, model_pages: &BTreeMap<String, Page>) {
+    for entry in device.scope.clone() {
+        let Some(cursor) = entry.pull_args["paginationOpts"]["cursor"].as_str() else {
+            continue;
+        };
+        let key = remote::driver::testkit::remote_subscription_key(&entry).unwrap();
+        if !scopes.contains(&key) {
+            continue;
+        }
+        let before = device.scope.clone().into_iter().find(|earlier| {
+            earlier.pull_args["group"] == entry.pull_args["group"]
+                && scopes
+                    .contains(&remote::driver::testkit::remote_subscription_key(earlier).unwrap())
+                && device.continued(earlier).as_deref() == Some(cursor)
+        });
+        let Some(before) = before else { continue };
+        let windows = |device: &mut Device, entry: &RemoteSubscription| {
+            let key = remote::driver::testkit::remote_subscription_key(entry).unwrap();
+            device
+                .driver()
+                .rows
+                .pages
+                .iter()
+                .filter(|(_, page)| page.scope == key)
+                .map(|(id, _)| model_pages[id].clone())
+                .collect::<Vec<_>>()
+        };
+        let first = windows(device, &before);
+        let rest = windows(device, &entry);
+        if first.is_empty() || rest.is_empty() {
+            continue;
+        }
+        let group = first[0].group;
+        let from = first.iter().map(|page| page.after.clone()).min().flatten();
+        let through = rest
+            .iter()
+            .map(|page| page.through.clone())
+            .max_by(|left, right| match (left, right) {
+                (None, _) | (_, None) => left.is_none().cmp(&right.is_none()),
+                _ => left.cmp(right),
+            })
+            .flatten();
+        let span = Page {
+            group,
+            after: from,
+            through,
+            members: Vec::new(),
+            dirty: false,
+        };
+        let expected = device
+            .model()
+            .window(&span)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        let mut read = retained(device, &before);
+        read.extend(retained(device, &entry));
+        assert_eq!(
+            read, expected,
+            "a page and the page it continues tile the query"
+        );
+    }
 }
 
 /// A page that grew past `2B` rows splits: its later pieces hold the rows it held before, and
@@ -945,4 +1074,235 @@ fn a_replica_the_store_left_is_removed_once() {
     expected.sort_unstable();
     assert_eq!(removed, expected);
     assert!(store.remote().retired().list(8).unwrap().is_empty());
+}
+
+/// The rows `entries`' retained results name, one after another: the query as the app renders
+/// it, read page by page.
+fn read(device: &mut Device, entries: &[RemoteSubscription]) -> Vec<String> {
+    entries
+        .iter()
+        .flat_map(|entry| retained(device, entry))
+        .collect()
+}
+
+fn group_rows(device: &Device, group: u8) -> Vec<String> {
+    device
+        .model()
+        .rows
+        .iter()
+        .filter(|(_, row)| row.group == group)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// A paginated query read page by page opens each later page after the page it continues, with
+/// no live subscription and across a restart: its pages hold exactly the query's rows, in order,
+/// and stay a full re-run through inserts, deletes and moves at the pages' boundaries.
+#[test]
+fn a_paginated_query_read_page_by_page_holds_its_rows_in_order() {
+    let mut device = Device::new("rows-paginated.db", seeded(2, 12));
+    let mut entries = vec![subscription(0, 4)];
+    device.watch(entries[0].clone());
+    device.restart();
+    for items in [3, 100] {
+        let cursor = device
+            .continued(entries.last().unwrap())
+            .expect("a page past the first");
+        let entry = later(0, items, &cursor);
+        device.watch(entry.clone());
+        entries.push(entry);
+    }
+    assert_eq!(read(&mut device, &entries), group_rows(&device, 0));
+    let model = device.model();
+    assert_eq!(
+        (model.counters.opens, model.counters.query_adds),
+        (3, 2),
+        "each page opens once; the inbox is the one subscription, taken up again at the restart"
+    );
+    let mut afters = model
+        .pages
+        .values()
+        .filter_map(|page| page.after.clone())
+        .collect::<Vec<_>>();
+    drop(model);
+    afters.sort_unstable();
+    assert!(afters.contains(&"r003000".to_owned()) && afters.contains(&"r006000".to_owned()));
+    let mut model = device.model();
+    model.write("r003000", None);
+    model.write("r003500", Some(Row::new(0, "past")));
+    model.write("r002500", Some(Row::new(0, "inside")));
+    model.write("r006001", Some(Row::new(0, "moved in")));
+    model.write("r006000", Some(Row::new(1, "moved out")));
+    drop(model);
+    device.settle();
+    assert_eq!(read(&mut device, &entries), group_rows(&device, 0));
+    assert_eq!(device.driver().read_pending().unwrap().scope, 0);
+}
+
+/// A later page named by its local cursor's boundary row opens after the held page whose last
+/// row that is; one whose cursor continues no held page opens nothing and is reported once.
+#[test]
+fn a_later_page_opens_after_the_page_its_cursor_continues_or_waits_reported() {
+    let mut device = Device::new("rows-paginated-local.db", seeded(1, 8));
+    let first = subscription(0, 3);
+    device.watch(first.clone());
+    let local = RemoteSubscription {
+        pull_fn: FUNCTION.to_owned(),
+        pull_args: serde_json::json!({ "group": 0, "paginationOpts": { "numItems": 3, "cursor": null } }),
+        result_cache_key: "result:local".to_owned(),
+        cursor: Some(RemoteCursor {
+            path: "/paginationOpts/cursor".to_owned(),
+            boundary: serde_json::json!({ "rowId": "r002000", "values": [] }),
+        }),
+    };
+    device.watch(local.clone());
+    assert_eq!(
+        read(&mut device, &[first, local]),
+        group_rows(&device, 0)[..6].to_vec()
+    );
+    let tick = device.watch(later(0, 3, "r999000"));
+    assert_eq!(
+        (tick.pull_diagnostics, device.model().counters.opens),
+        (1, 2)
+    );
+    assert_eq!(device.settle().pull_diagnostics, 0, "reported once");
+    let pending = device.driver().read_pending().unwrap();
+    assert_eq!((pending.scope, pending.refused), (0, 1));
+}
+
+/// Counts of a first page of `rows` rows opened at the deployment's own bound and settled.
+struct Opened {
+    pieces: usize,
+    tick: RemoteTick,
+    counters: Counters,
+    /// The longest position among the entry's pages.
+    longest: usize,
+}
+
+fn settled(mut device: Device, entry: &RemoteSubscription, expected: &[String]) -> Opened {
+    let tick = device.settle();
+    assert_eq!(
+        &retained(&mut device, entry),
+        expected,
+        "the pages tile the query"
+    );
+    let pages = device.model().pages.clone();
+    assert!(pages
+        .values()
+        .all(|page| !page.dirty && page.members.len() <= 2 * PAGE));
+    let longest = device
+        .driver()
+        .rows
+        .pages
+        .values()
+        .map(|page| page.position.len())
+        .max()
+        .unwrap_or(0);
+    let counters = std::mem::take(&mut device.model().counters);
+    Opened {
+        pieces: pages.len(),
+        tick,
+        counters,
+        longest,
+    }
+}
+
+fn opened(name: &str, rows: usize) -> Opened {
+    let mut model = seeded(1, rows);
+    model.bound = PAGE;
+    model.pieces = 8;
+    let expected = model.rows.keys().cloned().collect::<Vec<_>>();
+    let mut device = Device::new(name, model);
+    let entry = subscription(0, rows);
+    let tick = device.hold(0, rows);
+    let mut outcome = settled(device, &entry, &expected);
+    outcome.tick.pull_attempted += tick.pull_attempted;
+    outcome.tick.store_writes += tick.store_writes;
+    outcome
+}
+
+/// An open larger than one mutation should hold settles in bounded mutations: one open, then the
+/// pending remainder's re-runs, every row returned once, the same store writes per piece, and
+/// positions of one length however long the chain of pending pages.
+#[test]
+fn an_open_past_one_mutation_settles_in_bounded_pieces_that_cost_what_they_return() {
+    let small = opened("rows-bounded-2000.db", 2_000);
+    let large = opened("rows-bounded-20000.db", 20_000);
+    for (rows, outcome) in [(2_000, &small), (20_000, &large)] {
+        let counters = &outcome.counters;
+        assert_eq!((counters.opens, counters.query_adds), (1, 1));
+        assert_eq!(counters.rows_returned, rows, "every row returned once");
+        assert!(
+            counters.most_rows <= (OPEN + 2) * PAGE,
+            "{} rows in one mutation",
+            counters.most_rows
+        );
+        assert!(counters.reruns <= rows / (7 * PAGE) + 1);
+        // Each piece staged once, and each pending page once more before its re-run fills it.
+        assert!(outcome.tick.pull_attempted <= outcome.pieces + counters.reruns);
+    }
+    assert_eq!(
+        small.tick.store_writes / small.pieces,
+        large.tick.store_writes / large.pieces
+    );
+    assert!(
+        large.longest <= 8,
+        "a position {} long after a chain of pending pages",
+        large.longest
+    );
+}
+
+fn grown(name: &str, growth: usize) -> Opened {
+    let mut model = seeded(1, 100);
+    model.bound = PAGE;
+    model.pieces = 8;
+    let mut device = Device::new(name, model);
+    let entry = subscription(0, PAGE);
+    device.hold(0, PAGE);
+    let through = device
+        .model()
+        .pages
+        .values()
+        .next()
+        .unwrap()
+        .through
+        .clone();
+    assert_eq!(through.as_deref(), Some("r063000"), "the page is pinned");
+    device.model().counters = Counters::default();
+    let mut model = device.model();
+    for row in 0..growth {
+        let id = format!("r{:06}", (row % 63) * 1_000 + 1 + row / 63);
+        model.write(&id, Some(Row::new(0, "grown")));
+    }
+    let expected = model
+        .rows
+        .keys()
+        .filter(|id| id.as_str() <= "r063000")
+        .cloned()
+        .collect::<Vec<_>>();
+    drop(model);
+    settled(device, &entry, &expected)
+}
+
+/// A pinned page grown by 200 and 2,000 rows re-tiles in bounded re-runs: every row returned
+/// about once, the same store writes per piece, and positions of one length.
+#[test]
+fn a_pinned_page_grown_re_tiles_in_bounded_re_runs() {
+    let small = grown("rows-grown-200.db", 200);
+    let large = grown("rows-grown-2000.db", 2_000);
+    for (growth, outcome) in [(200, &small), (2_000, &large)] {
+        let counters = &outcome.counters;
+        assert!(counters.rows_returned <= growth + 3 * PAGE);
+        assert!(counters.most_rows <= 10 * PAGE);
+        assert!(counters.reruns <= growth / (7 * PAGE) + 2);
+    }
+    assert_eq!(
+        small.tick.store_writes / small.pieces,
+        large.tick.store_writes / large.pieces
+    );
+    assert!(
+        large.longest <= 8,
+        "a position {} long after a chain of pending pages",
+        large.longest
+    );
 }

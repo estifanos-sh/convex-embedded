@@ -41,6 +41,8 @@ const pageFields = {
   lo: v.optional(v.bytes()),
   hi: v.optional(v.bytes()),
   edge: v.optional(v.union(v.bytes(), v.null())),
+  /** The rows a pending open still owes past `cursor`, which its re-run reads by count. */
+  rows: v.optional(v.number()),
   members: v.array(memberValidator),
   dirty: v.boolean(),
 };
