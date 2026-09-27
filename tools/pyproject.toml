@@ -9,7 +9,7 @@ dependencies = ["brotli>=1.2.0", "defusedxml>=0.7.1", "rich>=15.0.0", "typer>=0.
 tool = "tool.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ty"]
+dev = ["pytest", "pytest-xdist", "ruff", "ty"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -94,6 +94,9 @@ testpaths = ["tests"]
 # Test files are named for their subject, like the Rust and TypeScript suites.
 python_files = ["*.py"]
 addopts = ["--import-mode=importlib"]
+# A passing test's throwaway repositories go with it, in its own worker, instead of all at once
+# when the next session starts; a failing test's stay for a look.
+tmp_path_retention_policy = "failed"
 # `contender.py` drives the holder processes the budget and dist tests contend with.
 pythonpath = ["tests"]
 

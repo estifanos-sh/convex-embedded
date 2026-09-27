@@ -28,6 +28,7 @@ class Board:
         self.output = output
         self.rows = {name: Row(name, wanted) for name, wanted in needs.items()}
         self.started = time.monotonic()
+        self.width = max(map(len, needs), default=0)
 
     def __enter__(self) -> Self:
         self.output.screen.show(self)
@@ -41,17 +42,18 @@ class Board:
 
     def start(self, name: str) -> None:
         self.rows[name].start()
-        if not self.output.screen.animated:
+        # Off a terminal a step's line comes when it ends; TOOL_VERBOSE also marks its start.
+        if not self.output.screen.animated and self.output.screen.verbose:
             self.output.screen.line(
-                ("▶ ", "run"),
-                (name, "label"),
-                (f"  {time.strftime('%H:%M:%S')}", "dim"),
+                ("▸ ", "run"),
+                (f"{name:<{self.width}}", "label"),
+                ("  started", "dim"),
             )
 
     def finish(self, step: Step) -> None:
         self.rows[step.name].finish(step)
         if not self.output.screen.animated:
-            self.output.screen.line(*step.line_cells())
+            self.output.screen.line(*step.line_cells(self.width))
 
     def table(self) -> Table:
         rows = tuple(

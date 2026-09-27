@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar
 
 import typer
 
+from tool.commands.stack import Stack
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
 from tool.core.error import FailureError
@@ -81,9 +82,51 @@ class Mutants(Command):
         A lane keeps its work in described commits under an empty working copy, so its change is
         everything since it forked from the integration checkout; there, it is the working copy.
         """
-        fork = self.shell.read("jj", "log", "--no-graph", "-r", self.FORK, "-T", "change_id")
-        head = self.shell.read("jj", "log", "--no-graph", "-r", "@", "-T", "change_id")
-        return () if fork.strip() == head.strip() else ("--from", self.FORK)
+        fork = self.one(self.FORK)
+        return () if fork == self.one("@") else ("--from", self.landed(fork))
+
+    def landed(self, fork: str) -> str:
+        """Return the lane's last commit that the integration checkout already holds.
+
+        `tool stack` copies a commit another workspace builds on, so a lane started on work that
+        has since landed still sits on the original, and its fork with the integration checkout
+        is below that work; a diff from there would score the landed work as the lane's. A lane
+        commit holds when a commit landed since the fork has its description and patch, as
+        `tool stack` recognises its own copies.
+        """
+        stack = Stack(self.workspace, self.shell, self.output)
+        since: dict[str, list[str]] = {}
+        for line in self.shell.read(
+            "jj",
+            "log",
+            "--no-graph",
+            "-r",
+            f"({fork}::default@) ~ {fork}",
+            "-T",
+            'commit_id ++ " " ++ json(description) ++ "\\n"',
+        ).splitlines():
+            commit, text = line.split(" ", 1)
+            since.setdefault(json.loads(text), []).append(commit)
+        for commit in self.shell.read(
+            "jj",
+            "log",
+            "--no-graph",
+            "--reversed",
+            "-r",
+            f"({fork}::@) ~ {fork}",
+            "-T",
+            'commit_id ++ "\\n"',
+        ).split():
+            patch = stack.patch(commit)
+            if not any(
+                stack.patch(copy) == patch for copy in since.get(stack.description(commit), [])
+            ):
+                break
+            fork = commit
+        return fork
+
+    def one(self, revset: str) -> str:
+        return self.shell.read("jj", "log", "--no-graph", "-r", revset, "-T", "commit_id").strip()
 
     @classmethod
     def relevant(cls, patch: str) -> str:

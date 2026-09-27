@@ -17,6 +17,6 @@ class Group:
     def doing(self, task: Task) -> None:
         self.task.update(f"{self.finished} done · {task.text}")
 
-    def done(self, _: Task, /) -> None:
+    def done(self, task: Task, /) -> None:
         self.finished += 1
-        self.task.update(f"{self.finished} done")
+        self.task.update(f"{self.finished} done" if task.ok else f"{task.label} failed")

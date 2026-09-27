@@ -42,9 +42,14 @@ class Output:
 
     @contextlib.contextmanager
     def grouped(self, label: str) -> Iterator[Output]:
-        """Show the commands run under the yielded output as one task named `label`."""
+        """Show the commands run under the yielded output as one task named `label`.
+
+        While it runs its note names the command running; once they all pass, the line is the
+        label and its time alone, like any other task's.
+        """
         with self.task(label) as task:
             yield Output(self.screen, self.row, Group(task))
+            task.update("")
 
     def result(self, text: object = "", *, end: str = "\n") -> None:
         self.screen.result(text, end)

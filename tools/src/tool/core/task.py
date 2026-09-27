@@ -39,6 +39,7 @@ class Task:
         self.note = ""
         self.started = time.monotonic()
         self.finished = False
+        self.ok = False
         if row is None:
             screen.show(self)
         else:
@@ -68,6 +69,7 @@ class Task:
         if self.finished:
             return
         self.finished = True
+        self.ok = ok
         if self.row is not None:
             self.row.done(self)
             return

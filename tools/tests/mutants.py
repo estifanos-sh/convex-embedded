@@ -5,6 +5,7 @@ import re
 from typing import TYPE_CHECKING, override
 
 import pytest
+from repo import Repo
 
 from tool.commands.mutants import Mutants
 from tool.commands.validate import Validate
@@ -135,3 +136,20 @@ def test_validation_holds_no_slot_between_its_steps(
         out=tmp_path,
     )
     assert held == [0]
+
+
+def test_a_lane_on_work_that_landed_as_a_copy_scores_only_its_own_commits(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    base = repo.commit("base")
+    landed = repo.commit("landed", base)
+    lane = repo.root.parent / "lane"
+    repo.workspace("lane", landed)
+    (lane / "own").write_text("own")
+    repo.jj("commit", "--quiet", "-m", "own", cwd=lane)
+    other = repo.commit("other", base)
+    repo.jj("duplicate", "--quiet", "-r", landed, "--destination", other)
+    repo.jj("new", "--quiet", f"description(exact:'landed\n') & {other}+")
+
+    mutants = Mutants(Workspace(lane), Shell(lane, repo.env), Output())
+
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]

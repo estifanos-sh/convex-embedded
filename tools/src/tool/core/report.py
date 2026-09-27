@@ -85,16 +85,27 @@ class Step:
 
     DETAIL: ClassVar[int] = 72
 
-    def line_cells(self) -> tuple[Cell, ...]:
-        """Return the step as one status line, for a screen that redraws nothing."""
-        mark, name, state, seconds, tests, detail = self.cells()
+    def line_cells(self, width: int) -> tuple[Cell, ...]:
+        """Return the step as one status line, for a screen that redraws nothing.
+
+        It reads like any task's line: the mark, the name padded to `width`, what the step found,
+        and its time last; a passed step says nothing more than its tests.
+        """
+        mark, name, _, seconds, tests, detail = self.cells()
+        notes = [
+            cell
+            for cell in (
+                ("unchanged since it passed", "hit") if self.cached else ("", ""),
+                tests,
+                detail,
+            )
+            if cell[0]
+        ]
         return (
             (f"{mark[0]} ", mark[1]),
-            (f"{name[0]:<12} ", "label"),
-            (f"{state[0]:<6}", state[1]),
-            (f"{seconds[0]:>8}", "dim"),
-            (f"  {tests[0]}" if tests[0] else "", tests[1]),
-            (f"  {detail[0]}" if detail[0] else "", detail[1]),
+            (f"{name[0]:<{width}}", "label"),
+            *((f"  {text}", style) for text, style in notes),
+            (f"  {seconds[0]}" if seconds[0] else "", "dim"),
         )
 
 

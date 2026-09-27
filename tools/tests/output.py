@@ -1,3 +1,4 @@
+import contextlib
 import io
 import re
 from typing import TYPE_CHECKING
@@ -46,6 +47,26 @@ def test_a_step_line_says_how_the_work_went_and_how_long_it_took() -> None:
     assert re.fullmatch(r"✓ cargo rustc node  \d+\.\ds", first)
     assert re.fullmatch(r"✗ vp test run  3 files · 12 tests · 1 failed  \d+\.\ds", second)
     assert out.getvalue() == ""
+
+
+def test_a_group_that_passed_is_its_label_and_time_alone() -> None:
+    output, _, err = _plain({"TOOL_VERBOSE": "1"})
+    with output.grouped("py      ruff, ty and pytest") as grouped:
+        grouped.start("uv run ruff").done(ok=True)
+        grouped.start("uv run pytest").done(ok=True)
+
+    [line] = err.getvalue().splitlines()
+    assert re.fullmatch(r"✓ py      ruff, ty and pytest  \d+\.\ds", line)
+
+
+def test_a_group_that_failed_names_the_command_that_failed() -> None:
+    output, _, err = _plain()
+    with contextlib.suppress(MissingError), output.grouped("rust  rustfmt and clippy") as grouped:
+        grouped.start("cargo fmt").done(ok=False)
+        raise MissingError(what="a formatted tree")
+
+    [line] = err.getvalue().splitlines()
+    assert re.fullmatch(r"✗ rust  rustfmt and clippy  cargo fmt failed  \d+\.\ds", line)
 
 
 def test_a_wait_names_what_it_waits_for_when_it_starts_and_ends() -> None:
@@ -149,3 +170,21 @@ def test_a_meter_counts_what_the_runners_say() -> None:
 
     assert vitest.text == "2 files · 16 tests · 1 failed"
     assert nextest.text == "2/783 tests · 1 failed"
+
+
+def test_off_a_terminal_a_step_line_reads_like_a_task_line() -> None:
+    output, _, err = _plain()
+    for step in (
+        Step("check", ok=True, seconds=2.5, log=None, tally=None, problems=()),
+        Step("contract", ok=True, seconds=6.3, log=None, tally=None, problems=(), cached=True),
+        Step("affected", ok=True, seconds=206.0, log=None, tally=Tally(512, 0, 0), problems=()),
+        Step("smoke", ok=False, seconds=0.0, log=None, tally=None, problems=("needs unit",)),
+    ):
+        output.screen.line(*step.line_cells(8))
+
+    assert err.getvalue().splitlines() == [
+        "✓ check     2.5s",
+        "⏭ contract  unchanged since it passed  6.3s",
+        "✓ affected  512 run, 0 failed, 0 skipped  3m26s",
+        "· smoke     needs unit",
+    ]

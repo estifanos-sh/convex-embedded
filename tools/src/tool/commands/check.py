@@ -1,5 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 import typer
 
@@ -8,7 +9,7 @@ from tool.core.budget import Budget
 from tool.core.choice import Choice
 from tool.core.command import Command
 from tool.core.dist import Dist
-from tool.core.error import ToolError
+from tool.core.error import FailureError, ToolError
 from tool.core.layout import Layout
 
 
@@ -29,11 +30,17 @@ class Check(Command):
         ("tool check", "every gate, in order"),
         ("tool check dead rust", "only fallow, and rustfmt with clippy"),
     )
-    GATES = (
-        "contract: generated files match their sources; shape: ast-grep rules and test layout; "
-        "ts: vp check; py: ruff, ty and pytest; dead: fallow; rust: rustfmt and clippy. "
-        "None runs every gate."
-    )
+    WHAT: ClassVar[dict[Gate, str]] = {
+        Gate.CONTRACT: "generated files match their sources",
+        Gate.SHAPE: "ast-grep rules and test layout",
+        Gate.TS: "vp check: format, lint, types",
+        Gate.PY: "ruff, ty and pytest",
+        Gate.DEAD: "fallow: unused files, exports and types",
+        Gate.RUST: "rustfmt and clippy",
+    }
+    GATES = "; ".join(f"{gate}: {what}" for gate, what in WHAT.items()) + ". None runs every gate."
+    # The suite waits on jj's and git's disk syncs, not the CPU, so it runs wider than a slot.
+    PYTEST_WORKERS = 8
     DEAD_CODE = (
         ("--unused-files", "--unused-exports", "--unused-types", "--boundary-violations"),
         ("--unused-files", "--unused-exports", "--production"),
@@ -60,8 +67,28 @@ class Check(Command):
             ),
         ] = None,
     ) -> None:
-        for gate in only or Gate:
-            self.gate(Gate(gate))
+        """Run the gates side by side, one line each, and fail if any failed."""
+        gates = [Gate(gate) for gate in dict.fromkeys(only or Gate)]
+        width = max(map(len, gates))
+        with ThreadPoolExecutor(len(gates)) as pool:
+            running = [pool.submit(self.shown, gate, width) for gate in gates]
+        failed = []
+        for gate, run in zip(gates, running, strict=True):
+            error = run.exception()
+            if error is None:
+                continue
+            if not isinstance(error, ToolError):
+                raise error
+            # A command that failed already showed its log's end; any other refusal says why here.
+            if not isinstance(error, FailureError):
+                self.output.error(f"check {gate}", error)
+            failed.append(gate)
+        if failed:
+            raise FailureError(what=f"the {', '.join(failed)} gate{'s' * (len(failed) > 1)}")
+
+    def shown(self, gate: Gate, width: int) -> None:
+        with self.output.grouped(f"{gate:<{width}}  {self.WHAT[gate]}") as grouped:
+            Check(self.workspace, self.shell.showing(grouped), grouped).gate(gate)
 
     def gate(self, gate: Gate) -> None:
         match gate:
@@ -79,7 +106,7 @@ class Check(Command):
                 self.rust()
 
     def contract(self) -> None:
-        [generated] = Contract.open(self.workspace, self.shell)
+        [generated] = Contract.derive(self.workspace, self.shell, None)
         generated.check(self.workspace)
 
     def shape(self) -> None:
@@ -103,7 +130,7 @@ class Check(Command):
         self.shell.run("uv", "run", "ruff", "format", "--check", "tools")
         self.shell.run("uv", "run", "ruff", "check", "tools")
         self.shell.run("uv", "run", "ty", "check", "tools")
-        self.shell.run("uv", "run", "pytest", "-q", "tools/tests")
+        self.shell.run("uv", "run", "pytest", "-q", "-n", str(self.PYTEST_WORKERS), "tools/tests")
 
     def dead(self) -> None:
         for flags in self.DEAD_CODE:
