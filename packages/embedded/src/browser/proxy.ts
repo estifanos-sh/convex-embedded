@@ -39,6 +39,7 @@ import {
 } from "./protocol";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
+import { getTimerTime } from "../lib/time";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -89,9 +90,11 @@ interface PendingRequest {
   accepted: boolean;
   onAccepted: ((this: void, mutationId: string) => void) | undefined;
   reject(error: unknown): void;
+  /** When the request times out, by {@link getTimerTime}; the one watchdog timer enforces it. */
+  deadline: number | undefined;
+  link: Link;
   request: WorkerRequest;
   resolve(value: unknown): void;
-  timer: ReturnType<typeof setTimeout> | undefined;
   timeoutMs: number | undefined;
   timeoutPolicy: "fatal" | "reject" | undefined;
 }
@@ -151,6 +154,11 @@ export class WorkerRunner implements EmbeddedRunner {
   private readonly initTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly pending = new Map<number, PendingRequest>();
+  /**
+   * One timer for every pending request's deadline, armed for the earliest: a request settles
+   * without touching a timer, which a timer per request would cost on each call.
+   */
+  private watchdog: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
   private readonly settlements = new Signal(false);
   private readonly watches = new Map<number, Watch>();
   private readonly listeners = new Map<BrowserEvent, () => void>();
@@ -701,55 +709,75 @@ export class WorkerRunner implements EmbeddedRunner {
       const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: link.runnerId };
       const pending: PendingRequest = {
         accepted: false,
+        deadline: undefined,
+        link,
         onAccepted: options.onAccepted,
         reject,
         request,
         resolve,
-        timer: undefined,
         timeoutMs: options.timeoutMs,
         timeoutPolicy: options.timeoutPolicy,
       };
       this.pending.set(request.id, pending);
-      pending.timer = this.requestTimeout(link, request.id);
+      if (options.timeoutMs !== undefined) this.expireAfter(pending, options.timeoutMs);
       try {
         link.worker.postMessage(request);
       } catch (error) {
-        if (pending.timer !== undefined) clearTimeout(pending.timer);
         this.pending.delete(request.id);
         reject(error);
       }
     });
   }
 
-  private requestTimeout(link: Link, id: number): ReturnType<typeof setTimeout> | undefined {
-    const pending = this.pending.get(id);
-    if (!pending || pending.timeoutMs === undefined) return undefined;
-    return setTimeout(() => {
-      const current = this.pending.get(id);
-      if (!current) return;
-      if (mutation(current.request) && current.accepted) {
-        this.rejectAcceptedMutation(id);
-        return;
-      }
-      const { request } = current;
-      const name = request.op === "call" ? request.path : request.op;
-      const timeout = new Error(
-        `ConvexEmbeddedClient worker request "${name}" timed out after ${current.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
-      );
-      if (current.timeoutPolicy === "reject" || this.link !== link) {
-        this.pending.delete(id);
-        current.reject(timeout);
-        return;
-      }
-      this.fail(link, new Error(`${timeout.message} Worker was terminated.`));
-    }, pending.timeoutMs);
+  private expireAfter(pending: PendingRequest, delayMs: number): void {
+    const deadline = getTimerTime() + delayMs;
+    pending.deadline = deadline;
+    if (this.watchdog !== undefined && this.watchdog.at <= deadline) return;
+    if (this.watchdog !== undefined) clearTimeout(this.watchdog.timer);
+    this.watchdog = { at: deadline, timer: setTimeout(() => this.sweep(), delayMs) };
   }
 
-  private writeInitProgress(link: Link): void {
+  /** Expires every request past its deadline, then arms the watchdog for the earliest left. */
+  private sweep(): void {
+    this.watchdog = undefined;
+    const now = getTimerTime();
+    let next: PendingRequest | undefined;
     for (const [id, pending] of this.pending) {
+      if (pending.deadline === undefined) continue;
+      if (pending.deadline <= now) {
+        pending.deadline = undefined;
+        this.expire(id, pending);
+      } else if (next === undefined || pending.deadline < (next.deadline ?? Infinity)) {
+        next = pending;
+      }
+    }
+    if (next?.deadline !== undefined && this.pending.has(next.request.id)) {
+      this.expireAfter(next, next.deadline - now);
+    }
+  }
+
+  private expire(id: number, pending: PendingRequest): void {
+    if (mutation(pending.request) && pending.accepted) {
+      this.rejectAcceptedMutation(id);
+      return;
+    }
+    const { link, request } = pending;
+    const name = request.op === "call" ? request.path : request.op;
+    const timeout = new Error(
+      `ConvexEmbeddedClient worker request "${name}" timed out after ${pending.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
+    );
+    if (pending.timeoutPolicy === "reject" || this.link !== link) {
+      this.pending.delete(id);
+      pending.reject(timeout);
+      return;
+    }
+    this.fail(link, new Error(`${timeout.message} Worker was terminated.`));
+  }
+
+  private writeInitProgress(): void {
+    for (const pending of this.pending.values()) {
       if (pending.request.op !== "init" || pending.timeoutMs === undefined) continue;
-      if (pending.timer !== undefined) clearTimeout(pending.timer);
-      pending.timer = this.requestTimeout(link, id);
+      this.expireAfter(pending, pending.timeoutMs);
     }
   }
 
@@ -795,12 +823,13 @@ export class WorkerRunner implements EmbeddedRunner {
       link.worker.terminate?.();
     }
     for (const pending of this.pending.values()) {
-      if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.reject(
         mutation(pending.request) && pending.accepted ? new IndeterminateMutationError() : error,
       );
     }
     this.pending.clear();
+    if (this.watchdog !== undefined) clearTimeout(this.watchdog.timer);
+    this.watchdog = undefined;
   }
 
   private receive(link: Link, message: WorkerResponse): void {
@@ -823,7 +852,7 @@ export class WorkerRunner implements EmbeddedRunner {
       case "connection": {
         const local = message.frame.local;
         // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
-        if (local?.status === "starting") this.writeInitProgress(link);
+        if (local?.status === "starting") this.writeInitProgress();
         if (local?.status === "ready" && local.persistence === "temporary") {
           this.temporaryStorage = true;
         }
@@ -853,7 +882,6 @@ export class WorkerRunner implements EmbeddedRunner {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    if (pending.timer !== undefined) clearTimeout(pending.timer);
     if (error) pending.reject(deserializeError(error));
     else pending.resolve(result);
   }
@@ -861,10 +889,9 @@ export class WorkerRunner implements EmbeddedRunner {
   private accept(id: number, mutationId: string): void {
     const pending = this.pending.get(id);
     if (!pending || !mutation(pending.request) || pending.accepted) return;
-    if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.accepted = true;
     pending.onAccepted?.(mutationId);
-    pending.timer = setTimeout(() => this.rejectAcceptedMutation(id), ACCEPTED_RESULT_TIMEOUT_MS);
+    this.expireAfter(pending, ACCEPTED_RESULT_TIMEOUT_MS);
   }
 
   private deliver(watchId: number, value: unknown): void {
@@ -905,7 +932,6 @@ export class WorkerRunner implements EmbeddedRunner {
     const pending = this.pending.get(id);
     if (!pending || !mutation(pending.request) || !pending.accepted) return;
     this.pending.delete(id);
-    if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.reject(
       new IndeterminateMutationError(
         `Mutation was accepted but did not return a final result within ${ACCEPTED_RESULT_TIMEOUT_MS}ms.`,

@@ -110,3 +110,24 @@ test("a copy of a decoded row is checked as any other value", () => {
   expect(() => Value.check({ ...doc, title: "\ud800" })).toThrow("unpaired surrogate");
   expect(() => Value.check({ ...doc, $bad: 1 })).toThrow("reserved");
 });
+
+test("the read cache sizes a point read's row without walking it, at 10 and 100 fields", () => {
+  for (const width of [10, 100]) {
+    const [issue] = issues(1);
+    const doc = {
+      ...issue!,
+      ...Object.fromEntries(Array.from({ length: width }, (_, at) => [`f${at}`, { at }])),
+    };
+    const { shape, rows } = rowPage([doc]);
+    const read = decodeRow({ shape, row: rows });
+    const walked = vi.spyOn(Object, "entries");
+    let bytes: number;
+    try {
+      bytes = Value.freeze(read).bytes;
+      expect(walked).not.toHaveBeenCalled();
+    } finally {
+      walked.mockRestore();
+    }
+    expect(bytes).toBe(Value.freeze(Value.clone(doc)).bytes);
+  }
+});

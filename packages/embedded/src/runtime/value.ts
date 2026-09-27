@@ -31,13 +31,21 @@ export interface Frozen {
   shareable: boolean;
 }
 
+/** What a stored document's marker records: its deepest object's level below it, and its size. */
+export class StoredMark {
+  constructor(
+    readonly depth: number,
+    readonly bytes: number,
+  ) {}
+}
+
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
 export class Value {
   static readonly view = Symbol("value.view");
   /**
    * Marks a frozen, binary-free document the store's row decoder built from bytes the artifact
-   * checked when it stored them; its value is how many levels its deepest object sits below it.
-   * A check shares such a document without walking it again, bounding only its depth.
+   * checked when it stored them; its value is a {@link StoredMark}. A check shares such a
+   * document without walking it again, bounding only its depth, and a freeze answers its size.
    */
   static readonly stored = Symbol("value.stored");
 
@@ -322,8 +330,8 @@ class Walk {
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
-    if (typeof stored === "number") {
-      if (depth + stored > MAX_NESTING_DEPTH) {
+    if (stored instanceof StoredMark) {
+      if (depth + stored.depth > MAX_NESTING_DEPTH) {
         throw new Error(
           `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
         );
@@ -406,6 +414,8 @@ class Walk {
       this.binary = true;
       return 24 + value.byteLength;
     }
+    const stored: unknown = Reflect.get(value, Value.stored);
+    if (stored instanceof StoredMark) return stored.bytes;
     let bytes: number;
     if (Array.isArray(value)) {
       bytes = 32 + value.length * 8;

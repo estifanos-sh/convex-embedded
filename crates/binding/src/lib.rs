@@ -57,6 +57,9 @@ pub fn route(request: &[u8]) -> Option<Mode> {
 const OK: u8 = 0;
 const FAILED: u8 = 1;
 const PENDING: u8 = 2;
+/// What an answer starts with room for: a point read's row fits, so it is encoded without the
+/// doubling reallocations a growing buffer takes from empty.
+const REPLY_CAPACITY: usize = 1024;
 
 /// The reply to one call: its status, then the answer or the failure's message.
 pub struct Reply;
@@ -65,7 +68,7 @@ impl Reply {
     /// A reply that answers, its answer still to be written.
     #[must_use]
     pub fn ok() -> Writer {
-        let mut out = Writer::new();
+        let mut out = Writer::with_capacity(REPLY_CAPACITY);
         out.byte(OK);
         out
     }

@@ -46,6 +46,7 @@ dependencies = [
  "remote",
  "serde_json",
  "storage",
+ "testkit",
  "uuid",
  "value",
 ]

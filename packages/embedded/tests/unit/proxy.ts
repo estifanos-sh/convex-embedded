@@ -470,6 +470,38 @@ describe("worker runner death surfacing", () => {
     }
   });
 
+  test("requests in flight hold one timeout timer, at 10 and at 100", async () => {
+    vi.useFakeTimers();
+    try {
+      const armed = async (count: number): Promise<number> => {
+        const worker = fakeWorker();
+        const { opened, runner } = runnerOver(worker, {
+          initTimeoutMs: 1_000,
+          requestTimeoutMs: 50,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+        await opened;
+        const answered = worker.requests.length;
+        const before = vi.getTimerCount();
+        const reads = Array.from({ length: count }, () => runner.identity.read());
+        await vi.advanceTimersByTimeAsync(0);
+        const timers = vi.getTimerCount() - before;
+        for (const request of worker.requests.slice(answered)) {
+          worker.emit("message", { data: { id: request.id, op: "result" } });
+        }
+        await Promise.all(reads);
+        runner.terminate();
+        return timers;
+      };
+      const small = await armed(10);
+      expect(small).toBeLessThanOrEqual(1);
+      expect(await armed(100)).toBe(small);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("reports a failed local runtime when the worker errors", () => {
     const worker = fakeWorker();
     const { runner } = runnerOver(worker);

@@ -1,6 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { commitTsPlaceholder, Value } from "../runtime/value";
+import { commitTsPlaceholder, StoredMark, Value } from "../runtime/value";
 import { Reader } from "./reader";
 import type { StoredDoc } from "./types";
 
@@ -87,8 +87,9 @@ export class Rows {
         [ID]: id,
         [CREATION_TIME]: creationTime,
       });
-      if (shareable) Object.defineProperty(stored, Value.stored, { value: nested });
-      else binary = true;
+      if (shareable) {
+        Object.defineProperty(stored, Value.stored, { value: new StoredMark(nested, size) });
+      } else binary = true;
       docs.push(Object.freeze(stored));
       cost += 8 + size;
     }

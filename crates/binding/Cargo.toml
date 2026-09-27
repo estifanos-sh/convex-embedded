@@ -32,4 +32,5 @@ hegeltest = { workspace = true }
 # The resident's test drives the actor over the in-process store.
 remote = { workspace = true, features = ["testkit"] }
 storage = { workspace = true, features = ["testkit"] }
+testkit = { workspace = true }
 uuid = { workspace = true }
