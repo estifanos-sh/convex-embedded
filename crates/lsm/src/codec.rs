@@ -5,6 +5,11 @@
 //! literals only. Decoding is a copy loop with no tables, so a cold block decodes at about the
 //! speed it is read; encoding searches a bounded hash chain for the longest match, spending time
 //! once per fold for bytes every later read saves.
+//!
+//! The browser module is built for size (`opt-level = "z"`), which leaves both loops a call per
+//! hash, insert and copy. Each is compiled for speed instead, its helpers inlined into it and kept
+//! out of its size-built callers; a decoded literal run of at most sixteen bytes, and a match at
+//! least eight bytes back, is copied in fixed-size steps rather than by a copy call.
 
 /// The shortest match worth a sequence: a token and an offset cost three bytes.
 const MIN: usize = 4;
@@ -13,19 +18,31 @@ const WINDOW: usize = u16::MAX as usize;
 const HASH_BITS: u32 = 12;
 /// Earlier positions of one hash a search tries before it settles for the longest found.
 const DEPTH: usize = 16;
+/// Bytes a decoder's output holds past the block, so literals and matches copy in fixed-size
+/// steps that may overrun what they need.
+const SLACK: usize = 16;
 
 /// A compressor's scratch, kept across blocks so each one allocates nothing new. The hash heads
 /// hold positions counted across every block compressed, so a block starts with no memset of the
 /// table: a head below `base` belongs to an earlier block and is empty for this one.
 #[derive(Default)]
 pub(crate) struct Codec {
+    /// Earlier positions the searches tried, as the scaling gate counts them.
+    #[cfg(test)]
+    probes: std::cell::Cell<u64>,
     head: Vec<u32>,
     chain: Vec<u32>,
     base: u32,
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "outlined, a helper is built for size and called once per byte of the speed-built loops"
+)]
 impl Codec {
     /// Appends `input` compressed to `out`.
+    #[optimize(speed)]
+    #[inline(never)]
     pub(crate) fn compress(&mut self, input: &[u8], out: &mut Vec<u8>) {
         let size = input.len();
         let fits = u32::try_from(size)
@@ -40,15 +57,16 @@ impl Codec {
         self.chain.resize(size, 0);
         let (mut at, mut anchor) = (0, 0);
         while at + MIN <= size {
-            let (length, offset) = self.longest(input, at);
-            self.insert(input, at);
+            let hash = Self::hash(input, at);
+            let (length, offset) = self.longest(input, at, hash);
+            self.insert(hash, at);
             if length < MIN {
                 at += 1;
                 continue;
             }
             Self::sequence(out, &input[anchor..at], Some((offset, length)));
             for inside in at + 1..(at + length).min(size + 1 - MIN) {
-                self.insert(input, inside);
+                self.insert(Self::hash(input, inside), inside);
             }
             at += length;
             anchor = at;
@@ -59,21 +77,27 @@ impl Codec {
         self.base += u32::try_from(size).unwrap_or(0);
     }
 
+    #[inline(always)]
     fn hash(input: &[u8], at: usize) -> usize {
-        let word = u32::from_le_bytes([input[at], input[at + 1], input[at + 2], input[at + 3]]);
+        let word = input
+            .get(at..at + 4)
+            .and_then(|word| <[u8; 4]>::try_from(word).ok())
+            .map_or(0, u32::from_le_bytes);
         (word.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
     }
 
-    fn insert(&mut self, input: &[u8], at: usize) {
-        let hash = Self::hash(input, at);
+    #[inline(always)]
+    fn insert(&mut self, hash: usize, at: usize) {
         self.chain[at] = self.head[hash];
         self.head[hash] = self.base + u32::try_from(at).unwrap_or(0);
     }
 
-    /// The longest earlier match of the bytes at `at` within the window: its length and offset.
-    fn longest(&self, input: &[u8], at: usize) -> (usize, usize) {
+    /// The longest earlier match of the bytes at `at`, whose hash is `hash`, within the window:
+    /// its length and offset.
+    #[inline(always)]
+    fn longest(&self, input: &[u8], at: usize, hash: usize) -> (usize, usize) {
         let (mut best, mut offset) = (0, 0);
-        let mut candidate = self.head[Self::hash(input, at)];
+        let mut candidate = self.head[hash];
         for _ in 0..DEPTH {
             let Some(from) = candidate.checked_sub(self.base).map(|from| from as usize) else {
                 break;
@@ -82,6 +106,8 @@ impl Codec {
                 break;
             }
             candidate = self.chain[from];
+            #[cfg(test)]
+            self.probes.set(self.probes.get() + 1);
             // A candidate that differs where the best so far ends cannot be longer.
             if best > 0 && input.get(at + best) != input.get(from + best) {
                 continue;
@@ -99,6 +125,7 @@ impl Codec {
     }
 
     /// The length of the prefix `earlier` and `here` share, compared eight bytes at a time.
+    #[inline(always)]
     fn common(mut earlier: &[u8], mut here: &[u8]) -> usize {
         let mut length = 0;
         while let (Some((left, rest)), Some((right, tail))) = (
@@ -121,6 +148,7 @@ impl Codec {
                 .count()
     }
 
+    #[inline(always)]
     fn sequence(out: &mut Vec<u8>, literals: &[u8], matched: Option<(usize, usize)>) {
         let extra = matched.map_or(0, |(_, length)| length - MIN);
         out.push((Self::nibble(literals.len()) << 4) | Self::nibble(extra));
@@ -132,10 +160,12 @@ impl Codec {
         }
     }
 
+    #[inline(always)]
     fn nibble(length: usize) -> u8 {
         u8::try_from(length.min(15)).unwrap_or(15)
     }
 
+    #[inline(always)]
     fn continued(out: &mut Vec<u8>, length: usize) {
         if length < 15 {
             return;
@@ -149,8 +179,10 @@ impl Codec {
     }
 
     /// `input` decompressed, when it decodes to exactly `size` bytes; `None` for anything else.
+    #[optimize(speed)]
+    #[inline(never)]
     pub(crate) fn decompress(input: &[u8], size: usize) -> Option<Vec<u8>> {
-        let mut out = vec![0; size];
+        let mut out = vec![0; size + SLACK];
         let (mut at, mut written) = (0usize, 0usize);
         while at < input.len() {
             let token = input[at];
@@ -160,7 +192,11 @@ impl Codec {
             if end > input.len() || literals > size - written {
                 return None;
             }
-            out[written..written + literals].copy_from_slice(&input[at..end]);
+            if let (true, Some(chunk)) = (literals <= 16, input.get(at..at + 16)) {
+                out[written..written + 16].copy_from_slice(chunk);
+            } else {
+                out[written..written + literals].copy_from_slice(&input[at..end]);
+            }
             written += literals;
             at = end;
             if at == input.len() {
@@ -172,20 +208,33 @@ impl Codec {
             if offset == 0 || offset > written || length > size - written {
                 return None;
             }
-            // The match repeats the `offset` bytes before it: copy what is already there, which
-            // doubles each round, so a long run of one byte costs a few copies, not one per byte.
             let from = written - offset;
-            let mut copied = 0;
-            while copied < length {
-                let step = (length - copied).min(offset + copied);
-                out.copy_within(from..from + step, written + copied);
-                copied += step;
+            if offset >= 8 {
+                // Eight bytes a step, each read from output already written; the last step may
+                // write up to seven bytes past the match, into the slack or what comes next.
+                let mut copied = 0;
+                while copied < length {
+                    let chunk: [u8; 8] = out[from + copied..from + copied + 8].try_into().ok()?;
+                    out[written + copied..written + copied + 8].copy_from_slice(&chunk);
+                    copied += 8;
+                }
+            } else {
+                // The match repeats the `offset` bytes before it: copy what is already there,
+                // which doubles each round, so a long run of one byte costs a few copies.
+                let mut copied = 0;
+                while copied < length {
+                    let step = (length - copied).min(offset + copied);
+                    out.copy_within(from..from + step, written + copied);
+                    copied += step;
+                }
             }
             written += length;
         }
+        out.truncate(size);
         (written == size).then_some(out)
     }
 
+    #[inline(always)]
     fn length(input: &[u8], at: &mut usize, nibble: usize) -> Option<usize> {
         let mut length = nibble;
         if nibble == 15 {
@@ -204,7 +253,7 @@ impl Codec {
 
 #[cfg(test)]
 mod tests {
-    use super::{Codec, WINDOW};
+    use super::{Codec, DEPTH, WINDOW};
 
     /// Bytes that repeat nothing, from a xorshift seeded by `seed`.
     fn noise(seed: u64, size: usize) -> Vec<u8> {
@@ -302,5 +351,29 @@ mod tests {
                 "{input:?} into {size}"
             );
         }
+    }
+
+    /// Law: compressing costs a bounded number of probes per input byte, `DEPTH` at most, the
+    /// same for ten times the blocks.
+    #[test]
+    fn compression_probes_per_byte_are_bounded_and_flat_at_any_size() {
+        // Probes per thousand input bytes.
+        let probes = |blocks: u64| {
+            let mut codec = Codec::default();
+            let mut bytes = 0;
+            for seed in 0..blocks {
+                let input = text(seed + 1, 700);
+                bytes += input.len() as u64;
+                codec.compress(&input, &mut Vec::new());
+            }
+            codec.probes.get() * 1000 / bytes
+        };
+        let (small, large) = (probes(10), probes(100));
+        let bound = DEPTH as u64 * 1000;
+        assert!(small <= bound && large <= bound, "{small} and {large}");
+        assert!(
+            small.abs_diff(large) * 10 <= small,
+            "{small} probes per thousand bytes grew to {large}"
+        );
     }
 }

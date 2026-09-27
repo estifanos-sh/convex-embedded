@@ -6,6 +6,8 @@
 //! deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
 //! the checksum-valid prefix of its log.
 
+#![feature(optimize_attribute)]
+
 mod cache;
 mod checksum;
 mod codec;
