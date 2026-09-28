@@ -48,6 +48,10 @@ class Lane(Command):
                 fix=f"work there (`cd {path}`), or name another lane or --path",
             )
         self.shell.run("jj", "workspace", "add", "--name", name, path, "-r", base)
+        # jj moves a bookmark with every rewrite of its commit, so the lane's own change stays
+        # the commits above it however the base is amended, rebased or stacked.
+        mark = self.bookmark(name)
+        self.shell.run("jj", "bookmark", "set", "--quiet", "--allow-backwards", mark, "-r", base)
         self.cache()
         copied = self.env_files()
         for relative in copied:
@@ -87,6 +91,11 @@ class Lane(Command):
             self.shell.run("sccache", "--stop-server", check=False)
         finally:
             users.close()
+
+    @staticmethod
+    def bookmark(name: str) -> str:
+        """Return the bookmark that records the commit lane `name` was created on."""
+        return f"base/{name}"
 
     @staticmethod
     def ready(name: str, path: Path, base: str, copied: list[Path]) -> Table:

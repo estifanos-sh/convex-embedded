@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar
 
 import typer
 
+from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
@@ -95,11 +96,35 @@ class Mutants(Command):
     def lane(self) -> tuple[str, ...]:
         """Return the `jj diff` range of this checkout's change.
 
-        A lane keeps its work in described commits under an empty working copy, so its change is
-        everything since it forked from the integration checkout; there, it is the working copy.
+        A lane's change is every commit above the base `tool lane` created it on, however much
+        unlanded work that base carries. Without one it is everything since the lane forked from
+        the integration checkout; there, it is the working copy.
         """
-        fork = self.one(self.FORK)
-        return () if fork == self.one("@") else ("--from", self.landed(fork))
+        start = self.base() or self.one(self.FORK)
+        return () if start == self.one("@") else ("--from", self.landed(start))
+
+    def base(self) -> str | None:
+        """Return the commit this lane was created on, while it is still below the lane."""
+        names = self.shell.read("jj", "log", "--no-graph", "-r", "@", "-T", "working_copies")
+        lanes = [name.removesuffix("@") for name in names.split() if name != "default@"]
+        if not lanes:
+            return None
+        bookmark = Lane.bookmark(lanes[0])
+        named = f'present(bookmarks(exact:"{bookmark}"))'
+        if not self.one(named):
+            self.output.warning(
+                f"mutants: no {bookmark} records this lane's base (it was abandoned, or the lane "
+                "predates it); the change is everything since the fork with default@",
+            )
+            return None
+        below = self.one(f"({named}) & ::@")
+        if not below:
+            self.output.warning(
+                f"mutants: {bookmark} is no longer below @; the change is everything since the "
+                "fork with default@",
+            )
+            return None
+        return below
 
     def landed(self, fork: str) -> str:
         """Return the lane's last commit that the integration checkout already holds.
@@ -117,7 +142,7 @@ class Mutants(Command):
             "log",
             "--no-graph",
             "-r",
-            f"({fork}::default@) ~ {fork}",
+            f"{fork}..default@",
             "-T",
             'commit_id ++ " " ++ json(description) ++ "\\n"',
         ).splitlines():

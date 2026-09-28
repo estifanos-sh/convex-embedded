@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar
 
 import typer
 
+from tool.commands.lane import Lane
 from tool.conflicts import Conflicts
 from tool.core.command import Command
 from tool.core.error import FailureError, InvalidError, RefusalError, ToolError
@@ -94,6 +95,7 @@ class Stack(Command):
             for revision in revisions:
                 destination = self.move(self.commit(self.revset(revision)), destination)
             self.resolve(onto, destination)
+            self.release(revisions)
         finally:
             if self.fates:
                 self.output.table(self.table())
@@ -135,6 +137,17 @@ class Stack(Command):
                 fix=f"`jj bookmark set rift/{revision} -r <its work>`, or name the revision",
             )
         return f"{revision}@"
+
+    def release(self, revisions: list[str]) -> None:
+        """Delete the base bookmark each stacked lane recorded: its change has landed."""
+        bookmarks = [
+            bookmark
+            for bookmark in map(Lane.bookmark, revisions)
+            if self.listed(f'bookmarks(exact:"{bookmark}")')
+        ]
+        if bookmarks:
+            names = [f"exact:{bookmark}" for bookmark in bookmarks]
+            self.shell.run("jj", "bookmark", "delete", "--quiet", *names)
 
     def listed(self, revset: str) -> list[str]:
         """Return the commit ids `revset` names, none when it names what jj does not know."""

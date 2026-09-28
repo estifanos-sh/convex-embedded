@@ -50,3 +50,16 @@ def test_a_new_lane_has_its_package_built_after_its_install(tmp_path: Path) -> N
     lane = Workspace(path)
     install = shell.ran.index((path, ["pnpm", "install", "--offline"]))
     assert (lane.package, [lane.vp, "run", "build:ts"]) in shell.ran[install + 1 :]
+
+
+def test_a_new_lane_records_its_base_in_a_bookmark_that_follows_rewrites(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    base = repo.commit("base")
+    env = {**repo.env, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
+    shell = Setup(repo.root, env, output=Output())
+
+    Lane(Workspace(repo.root), shell, Output()).run("lane", base=base, path=tmp_path / "w-lane")
+    repo.jj("describe", "--quiet", "-r", base, "-m", "rewritten")
+
+    assert repo.field(Lane.bookmark("lane"), "change_id") == base
+    assert repo.described(Lane.bookmark("lane")) == ["rewritten"]

@@ -6,6 +6,7 @@ import pytest
 from recorder import NAME, SLOW, Recorder
 from repo import Repo
 
+from tool.commands.lane import Lane
 from tool.commands.mutants import Mutants
 from tool.commands.validate import Validate
 from tool.core.budget import Budget, Lease
@@ -215,6 +216,94 @@ def test_a_lane_on_work_that_landed_as_a_copy_scores_only_its_own_commits(tmp_pa
     mutants = Mutants(Workspace(lane), Shell(lane, repo.env), Output())
 
     assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+
+
+def _based(repo: Repo, base: str) -> tuple[Path, Mutants]:
+    """Add a lane on `base` the way `tool lane` does, with one commit of its own."""
+    lane = repo.root.parent / "lane"
+    repo.workspace("lane", base)
+    repo.jj("bookmark", "set", Lane.bookmark("lane"), "-r", base)
+    (lane / "own").write_text("own")
+    repo.jj("commit", "--quiet", "-m", "own", cwd=lane)
+    return lane, Mutants(Workspace(lane), Shell(lane, repo.env), Output())
+
+
+def test_a_lane_on_unlanded_work_scores_only_its_own_commit(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    main = repo.commit("main")
+    first = repo.commit("first", main)
+    second = repo.commit("second", first)
+    repo.jj("new", "--quiet", main)
+    lane, mutants = _based(repo, second)
+
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+
+
+def test_a_lane_on_main_scores_from_main_as_its_fork_does(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    main = repo.commit("main")
+    lane, mutants = _based(repo, main)
+    repo.commit("later", main)
+
+    assert mutants.lane() == ("--from", repo.field(main, "commit_id"))
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+
+
+def test_a_rebased_lane_still_scores_only_its_own_commits(tmp_path: Path) -> None:
+    repo = Repo(tmp_path)
+    main = repo.commit("main")
+    first = repo.commit("first", main)
+    second = repo.commit("second", first)
+    lane, mutants = _based(repo, second)
+    later = repo.commit("later", main)
+    repo.jj("rebase", "--quiet", "-s", first, "-d", later)
+    repo.jj("workspace", "update-stale", "--quiet", cwd=lane)
+
+    assert repo.parents(first) == ["later"]
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+
+
+def test_a_base_no_longer_under_the_lane_falls_back_to_the_fork_and_says_so(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = Repo(tmp_path)
+    main = repo.commit("main")
+    first = repo.commit("first", main)
+    lane, mutants = _based(repo, first)
+    repo.jj("rebase", "--quiet", "-s", "lane@-", "-d", main)
+    repo.jj("workspace", "update-stale", "--quiet", cwd=lane)
+
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+    assert "base/lane" in capsys.readouterr().err
+
+
+def test_an_abandoned_base_falls_back_to_the_fork_and_says_so(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = Repo(tmp_path)
+    main = repo.commit("main")
+    first = repo.commit("first", main)
+    repo.jj("new", "--quiet", main)
+    lane, mutants = _based(repo, first)
+    repo.jj("abandon", "--quiet", first)
+    repo.jj("workspace", "update-stale", "--quiet", cwd=lane)
+
+    assert repo.jj("diff", "--name-only", *mutants.lane(), cwd=lane).split() == ["own"]
+    assert "base/lane" in capsys.readouterr().err
+
+
+def test_the_integration_checkout_scores_its_working_copy_and_says_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = Repo(tmp_path)
+    repo.commit("main")
+    mutants = Mutants(Workspace(repo.root), Shell(repo.root, repo.env), Output())
+
+    assert mutants.lane() == ()
+    assert "base/" not in capsys.readouterr().err
 
 
 def test_missed_scores_only_the_last_runs_missed_mutants_through_every_pass(

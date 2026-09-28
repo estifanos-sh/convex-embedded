@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 import pytest
 from repo import Repo
 
+from tool.commands.lane import Lane
 from tool.commands.stack import Stack
 from tool.core.error import RefusalError
 from tool.core.output import Output
@@ -111,6 +112,20 @@ def test_a_lane_names_its_bookmark_not_the_empty_working_copy_left_on_main(repo:
     assert repo.field(work, "change_id") == work
     assert repo.field("perf@", "change_id") == parked
     assert repo.parents("perf@") == ["target"]
+
+
+def test_a_stacked_lane_drops_the_base_bookmark_its_lane_recorded(repo: Repo) -> None:
+    trunk = repo.commit("trunk")
+    first = repo.commit("first", trunk)
+    repo.lane("one", first)
+    repo.jj("bookmark", "set", Lane.bookmark("one"), "-r", first)
+    repo.jj("bookmark", "set", Lane.bookmark("other"), "-r", trunk)
+    target = repo.commit("target", trunk)
+    repo.jj("new", "--quiet", target)
+
+    repo.stack("one", onto=target)
+
+    assert repo.jj("bookmark", "list", "-T", 'name ++ "\\n"').split() == [Lane.bookmark("other")]
 
 
 def test_a_lane_with_no_bookmark_and_an_empty_working_copy_is_refused(repo: Repo) -> None:
