@@ -61,15 +61,41 @@ const digestOf = (bytes: Uint8Array): string => {
 };
 
 /**
- * A key's hash as a string of bits, a leaf's position being a prefix of every key it holds. One
- * update or read hashes each key it touches once: `paths` holds what it has hashed.
+ * Leading bits of a scoped key's position that its scope's hash decides, so every key of one scope
+ * sits under one prefix; two strides, so a scope costs one directory node more than a key.
+ */
+const SCOPE = 2 * STRIDE;
+
+const hashed = (text: string): string =>
+  Array.from(sha256Digest(encoder.encode(text)), (byte) => byte.toString(2).padStart(8, "0")).join(
+    "",
+  );
+
+/**
+ * A key's scope: its first two elements, when the key is a JSON array of at least three whose
+ * first two are strings (`["map", container, key]`); none for any other key.
+ */
+const scopeOf = (key: string): string | undefined => {
+  if (!key.startsWith("[")) return undefined;
+  const parsed: unknown = JSON.parse(key);
+  if (!Array.isArray(parsed) || parsed.length < 3) return undefined;
+  const [tag, name]: unknown[] = parsed;
+  return typeof tag === "string" && typeof name === "string"
+    ? JSON.stringify([tag, name])
+    : undefined;
+};
+
+/**
+ * A key's position bits, a leaf's position being a prefix of every key it holds: its hash, led by
+ * its scope's for a scoped key. One update or read hashes each key it touches once: `paths` holds
+ * what it has hashed.
  */
 const bits = (key: string, paths: Map<string, string>): string => {
   const held = paths.get(key);
   if (held !== undefined) return held;
-  const path = Array.from(sha256Digest(encoder.encode(key)), (byte) =>
-    byte.toString(2).padStart(8, "0"),
-  ).join("");
+  const scope = scopeOf(key);
+  const own = hashed(key);
+  const path = scope === undefined ? own : hashed(scope).slice(0, SCOPE) + own.slice(SCOPE);
   paths.set(key, path);
   return path;
 };
@@ -518,6 +544,53 @@ export class Tree {
     const kept = new Set([...spans.keys()].filter((span) => (spans.get(span)?.length ?? 0) > 0));
     for (const span of nodes.keys()) if (!kept.has(span)) removed.push(NODE + span);
     return { root: top, written, removed };
+  }
+
+  /**
+   * Every entry of `scope` (a scoped key's first two elements, `["map", container]`) the tree
+   * `root` holds, in key order. The scope's keys share its prefix, so this reads the nodes on the
+   * path to it one at a time, then every node and leaf beneath it in one range each, and never
+   * the rest of the tree; each page is checked against the node naming it.
+   */
+  static async scan(root: string, scope: string, read: TreeRead): Promise<[string, string][]> {
+    if (root === EMPTY) return [];
+    const prefix = hashed(scope).slice(0, SCOPE);
+    const near = (position: string) => position.startsWith(prefix) || prefix.startsWith(position);
+    let beneath: ReadonlyMap<string, ArrayBuffer> | undefined;
+    const leaves: Named[] = [];
+    let pending: { position: string; digest: string }[] = [{ position: "", digest: root }];
+    while (pending.length > 0) {
+      const next: Named[] = [];
+      for (const { position, digest } of pending) {
+        const page = NODE + position;
+        let bytes: ArrayBuffer | undefined;
+        if (position.startsWith(prefix)) {
+          beneath ??= await read([[NODE + prefix, `${NODE}${prefix}2`]]);
+          bytes = beneath.get(page);
+        } else bytes = (await read([[page, page]])).get(page);
+        for (const entry of Tree.node(bytes, position, digest)) {
+          if (!near(entry.position)) continue;
+          if (entry.branch) next.push(entry);
+          else leaves.push(entry);
+        }
+      }
+      pending = next;
+    }
+    const ranges: [string, string][] = leaves
+      .filter(({ position }) => !position.startsWith(prefix))
+      .map(({ position }) => [position, position]);
+    if (leaves.some(({ position }) => position.startsWith(prefix))) {
+      ranges.push([prefix, `${prefix}2`]);
+    }
+    const pages = ranges.length === 0 ? new Map<string, ArrayBuffer>() : await read(ranges);
+    const paths = new Map<string, string>();
+    const out: [string, string][] = [];
+    for (const named of leaves) {
+      for (const [key, payload] of Tree.leaf(pages.get(named.position), named, paths)) {
+        if (scopeOf(key) === scope) out.push([key, payload]);
+      }
+    }
+    return out.toSorted(byKey);
   }
 
   /**

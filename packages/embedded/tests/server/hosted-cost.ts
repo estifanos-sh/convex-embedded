@@ -8,6 +8,7 @@ import { Frame } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
+import { KINDS, Writer, encoder } from "../testkit/fold";
 import { Typist, grow, groupId } from "../testkit/typist";
 
 const configured = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
@@ -217,6 +218,102 @@ test("materializing a text costs its visible text, not ten times the history beh
   if (small === undefined || large === undefined) throw new Error("samples missing");
   expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
   expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
+});
+
+/**
+ * A doc whose root publishes one sequence under `items`, holding `visible` elements after
+ * `history` inserts, the rest retracted and every survivor moved once, folded.
+ */
+async function sequence(host: Host, at: Address, history: number, visible: number) {
+  const writer = new Writer(at, "doc");
+  let container: Uint8Array = new Uint8Array(0);
+  await writer.push(host, (id) => {
+    container = id(0);
+    return [
+      { type: "containerCreate", kind: KINDS.indexOf("sequence") },
+      {
+        type: "mapAssign",
+        address: null,
+        key: encoder.encode("items"),
+        value: { kind: "container", operationId: container },
+      },
+    ];
+  });
+  const elements: Uint8Array[] = [];
+  for (let start = 0; start < history; start += 240) {
+    await writer.push(host, (id) =>
+      Array.from({ length: Math.min(240, history - start) }, (_, index): AuthoredOperation => {
+        const after = elements.at(-1) ?? null;
+        elements.push(id(index));
+        return {
+          type: "sequenceInsert",
+          address: container,
+          after,
+          value: { kind: "string", value: `v${start + index}` },
+        };
+      }),
+    );
+  }
+  const retracted = elements.slice(0, history - visible);
+  for (let start = 0; start < retracted.length; start += 240) {
+    await writer.push(host, () =>
+      retracted.slice(start, start + 240).map((elementId): AuthoredOperation => ({
+        type: "sequenceRetract",
+        address: container,
+        elementId,
+      })),
+    );
+  }
+  const survivors = elements.slice(history - visible);
+  for (let start = 0; start < survivors.length; start += 240) {
+    await writer.push(host, () =>
+      survivors.slice(start, start + 240).map((elementId): AuthoredOperation => ({
+        type: "sequenceMove",
+        address: container,
+        elementId,
+        after: null,
+      })),
+    );
+  }
+  await host.fold(at);
+  return survivors.map((_, index) => `v${history - 1 - index}`);
+}
+
+// Read cost laws: a doc's hosted value read costs what renders, never the history behind it. A
+// sequence reads the rendered placements its checkpoint's order keeps, which carry their values.
+test("materializing a sequence costs its elements, flat at 1x and 10x history and ~10x per element", async () => {
+  const costs: Cost[] = [];
+  for (const [history, visible] of [
+    [480, 48],
+    [4_800, 48],
+    [4_800, 480],
+  ] as const) {
+    const at: Address = {
+      table: "projects",
+      rowId: `projects:${history}:${visible}`,
+      field: "board",
+    };
+    const host = new Host();
+    const expected = await sequence(host, at, history, visible);
+    const read = await host.measure((ctx) =>
+      ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+      }),
+    );
+    expect(read.result).toEqual([
+      { table: at.table, rowId: at.rowId, values: { board: { items: expected } } },
+    ]);
+    record(`materialize.sequence.${visible}`, history, read);
+    costs.push(read.cost);
+  }
+  const [small, large, wide] = costs;
+  if (small === undefined || large === undefined || wide === undefined) {
+    throw new Error("samples missing");
+  }
+  expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
+  expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
+  expect(wide.bytesRead).toBeLessThanOrEqual(12 * large.bytesRead);
+  expect(wide.documentsRead).toBeLessThanOrEqual(12 * large.documentsRead);
 });
 
 afterAll(() => {

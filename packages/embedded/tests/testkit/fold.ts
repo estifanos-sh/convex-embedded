@@ -31,7 +31,7 @@ export const KINDS = ["cell", "count", "set", "map", "sequence", "text", "tree"]
 export type Kind = (typeof KINDS)[number];
 
 /** One device writing a field: groups of operations, each standing on everything it wrote. */
-class Writer {
+export class Writer {
   readonly #actor: Uint8Array;
   readonly #clock = new Clock(0n);
   #counter = 0n;

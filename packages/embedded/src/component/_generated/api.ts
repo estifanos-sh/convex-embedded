@@ -34,6 +34,7 @@ import type * as merge_projection from "../merge/projection.js";
 import type * as merge_rows from "../merge/rows.js";
 import type * as merge_slots from "../merge/slots.js";
 import type * as merge_tree from "../merge/tree.js";
+import type * as merge_view from "../merge/view.js";
 import type * as model from "../model.js";
 import type * as pages from "../pages.js";
 import type * as protocol from "../protocol.js";
@@ -79,6 +80,7 @@ const fullApi: ApiFromModules<{
   "merge/rows": typeof merge_rows;
   "merge/slots": typeof merge_slots;
   "merge/tree": typeof merge_tree;
+  "merge/view": typeof merge_view;
   model: typeof model;
   pages: typeof pages;
   protocol: typeof protocol;

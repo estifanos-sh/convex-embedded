@@ -1,0 +1,267 @@
+import { Frame, ROOT } from "../../merge/frame";
+import { Materialized } from "../../merge/materialize";
+import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
+import { comparePriority, compareText } from "../../merge/priority";
+import { Refusal } from "../../merge/refusal";
+import { type Observation, scalarKey } from "../../merge/state";
+import type { Doc, QueryCtx } from "../server";
+import { Arena } from "./arena";
+import { Fields, type Tail } from "./field";
+import { Held } from "./held";
+import { Lookup } from "./lookup";
+import { Order, Unindexable } from "./order";
+import { Finding, Tree, type TreeRead } from "./tree";
+
+/** A tree's pages with `written` over them and `removed` gone: what a fold would leave. */
+const overlay =
+  (
+    read: TreeRead,
+    written: ReadonlyMap<string, Uint8Array>,
+    removed: ReadonlySet<string>,
+  ): TreeRead =>
+  async (ranges) => {
+    const pages = new Map([...(await read(ranges))].filter(([position]) => !removed.has(position)));
+    for (const [position, bytes] of written) {
+      if (ranges.some(([first, last]) => position >= first && position <= last)) {
+        pages.set(position, bytes.slice().buffer);
+      }
+    }
+    return pages;
+  };
+
+/** Every container `value` names. */
+const references = (value: MergeScalar): string[] => {
+  switch (value.type) {
+    case "container":
+      return [value.containerId];
+    case "array":
+      return value.items.flatMap(references);
+    case "object":
+      return value.entries.flatMap((entry) => references(entry.value));
+    default:
+      return [];
+  }
+};
+
+/** `actor:counter:ordinal` as its group and ordinal. */
+const placeOf = (id: string) => {
+  const at = id.lastIndexOf(":");
+  return { group: id.slice(0, at), ordinal: Number(id.slice(at + 1)) };
+};
+
+const priorityOf = (held: Held): Priority => {
+  const [actor = "", counter = "0", ordinal = "0"] = held.id.split(":");
+  return [held.height, actor, BigInt(counter), BigInt(ordinal)];
+};
+
+/** The operation `held` keeps, as the readable model reads it. */
+const operationOf = (held: Held): Operation => {
+  const { group, ordinal } = placeOf(held.id);
+  const [operation] = Frame.readable(group, [[ordinal, held.operation]]);
+  if (operation === undefined) throw new Finding(`arena operation ${held.id} is malformed`);
+  return operation;
+};
+
+const valueOf = (held: Held): MergeScalar => {
+  const operation = operationOf(held);
+  if (!("value" in operation)) throw new Finding(`arena operation ${held.id} holds no value`);
+  return operation.value;
+};
+
+/**
+ * A field's value without its history: every container its root reaches, read from the values
+ * index and order its newest checkpoint's arena keeps, with the unfolded tail applied in memory as
+ * the next fold would apply it. A map or set reads its own scope of the index, a cell or count its
+ * entry, and a sequence or text the rendered items of its order, so the read costs what renders
+ * and a logarithmic factor, never the history behind it.
+ *
+ * Every answer is `undefined` where the arena cannot give it — a checkpoint without a values
+ * index, a tail the index cannot keep, a page that is not what its parent names, a reference whose
+ * create the index does not hold in the referring group, or a tree — and the caller folds the field
+ * instead.
+ */
+export class View {
+  private constructor(
+    private readonly root: string,
+    private readonly values: Lookup,
+    private readonly read: TreeRead,
+    private readonly order: Order,
+    readonly tail: Tail,
+  ) {}
+
+  static async open(ctx: QueryCtx, field: Doc<"fields">): Promise<View | undefined> {
+    let tail: Tail;
+    try {
+      tail = await new Fields(ctx).tail(field);
+    } catch (error) {
+      if (error instanceof Refusal) return undefined;
+      throw error;
+    }
+    const arena = tail.checkpoint?.arena;
+    const stood = arena !== undefined && "build" in arena ? arena : undefined;
+    if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
+    const placed: { frame: Frame; height: bigint }[] = [];
+    for (const frame of tail.frames) {
+      const height = tail.heights.get(frame.group.id);
+      if (height === undefined) return undefined;
+      placed.push({ frame, height });
+    }
+    const arenas = new Arena(ctx);
+    const build = stood?.build ?? `${field.epoch}`;
+    const stored = {
+      values: arenas.read(field._id, build, "values"),
+      order: arenas.read(field._id, build, "order"),
+    };
+    const applied = await View.#answer(() =>
+      Arena.values(stood?.values ?? Tree.empty, placed, stored),
+    );
+    if (applied === undefined) return undefined;
+    const read = overlay(stored.values, applied.update.written, new Set(applied.update.removed));
+    const values = new Lookup(applied.update.root, read);
+    const order = new Order(values, overlay(stored.order, applied.order, new Set()));
+    return new View(applied.update.root, values, read, order, tail);
+  }
+
+  static async #answer<T>(read: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof Unindexable || error instanceof Finding) return undefined;
+      throw error;
+    }
+  }
+
+  /** The field's value, its root a `kind`. */
+  value(kind: ContainerKind): Promise<unknown> {
+    return View.#answer(async () => {
+      const table: Record<string, Observation> = {};
+      const pending: [string, ContainerKind][] = [[ROOT, kind]];
+      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+        const [container, of] = next;
+        if (container in table) continue;
+        const { observation, owners } = await this.#observe(container, of);
+        table[container] = observation;
+        for (const [owner, value] of owners) {
+          for (const reference of references(value)) {
+            pending.push([reference, await this.#created(owner, reference)]);
+          }
+        }
+      }
+      return new Materialized(table).project(ROOT);
+    });
+  }
+
+  /**
+   * The kind of the container `reference` that the operation `owner` publishes: its create must be
+   * in `owner`'s group, as admission holds every publication to.
+   */
+  async #created(owner: string, reference: string): Promise<ContainerKind> {
+    const payload = await this.values.get(JSON.stringify(["operation", reference]));
+    const held = payload === undefined ? undefined : Held.decode(payload)[0];
+    const create = held === undefined ? undefined : operationOf(held);
+    if (create?.type !== "containerCreate" || placeOf(owner).group !== placeOf(reference).group) {
+      throw new Unindexable(`reference ${reference} from ${owner}`);
+    }
+    return create.kind;
+  }
+
+  /** The live contributions each key of `container`'s `tag` scope holds, in key order. */
+  async #scope(tag: "map" | "set", container: string): Promise<[string, Held[]][]> {
+    return (await Tree.scan(this.root, JSON.stringify([tag, container]), this.read)).map(
+      ([key, payload]) => {
+        const slot: unknown = JSON.parse(key);
+        const name: unknown = Array.isArray(slot) ? slot[2] : undefined;
+        if (typeof name !== "string") throw new Finding(`arena slot ${key} is malformed`);
+        return [name, Held.decode(payload)];
+      },
+    );
+  }
+
+  static #best(held: readonly Held[]): Held | undefined {
+    return held.reduce<Held | undefined>(
+      (best, each) =>
+        best === undefined || comparePriority(priorityOf(best), priorityOf(each)) < 0 ? each : best,
+      undefined,
+    );
+  }
+
+  /** One container's observation, and the value each operation that renders one publishes. */
+  async #observe(
+    container: string,
+    kind: ContainerKind,
+  ): Promise<{ observation: Observation; owners: [string, MergeScalar][] }> {
+    switch (kind) {
+      case "cell": {
+        const payload = await this.values.get(JSON.stringify(["cell", container]));
+        const best = payload === undefined ? undefined : View.#best(Held.decode(payload));
+        if (best === undefined) return { observation: { kind, assigned: false }, owners: [] };
+        const value = valueOf(best);
+        return { observation: { kind, assigned: true, value }, owners: [[best.id, value]] };
+      }
+      case "count": {
+        const payload = await this.values.get(JSON.stringify(["count", container]));
+        return { observation: { kind, value: payload ?? "0" }, owners: [] };
+      }
+      case "map": {
+        const owners: [string, MergeScalar][] = [];
+        const entries: { key: string; value: MergeScalar }[] = [];
+        for (const [key, held] of await this.#scope("map", container)) {
+          const best = View.#best(held);
+          if (best === undefined) continue;
+          const value = valueOf(best);
+          owners.push([best.id, value]);
+          entries.push({ key, value });
+        }
+        entries.sort((left, right) => compareText(left.key, right.key));
+        return { observation: { kind, entries }, owners };
+      }
+      case "set": {
+        const owners: [string, MergeScalar][] = [];
+        const members = new Map<string, MergeScalar>();
+        for (const [, held] of await this.#scope("set", container)) {
+          for (const each of held) {
+            const value = valueOf(each);
+            owners.push([each.id, value]);
+            members.set(scalarKey(value), value);
+          }
+        }
+        const values = [...members]
+          .toSorted(([left], [right]) => compareText(left, right))
+          .map(([, value]) => value);
+        return { observation: { kind, values }, owners };
+      }
+      case "sequence": {
+        const length = await this.order.length(container);
+        const owners: [string, MergeScalar][] = [];
+        const elements: { id: string; value: MergeScalar }[] = [];
+        for (const { element, value } of await this.order.elements(container, 0, length)) {
+          const payload =
+            value === undefined
+              ? await this.values.get(JSON.stringify(["operation", element]))
+              : undefined;
+          const held = payload === undefined ? undefined : Held.decode(payload)[0];
+          const rendered = value ?? (held === undefined ? undefined : valueOf(held));
+          if (rendered === undefined) throw new Finding(`sequence element ${element} is missing`);
+          owners.push([element, rendered]);
+          elements.push({ id: element, value: rendered });
+        }
+        return { observation: { kind, elements }, owners };
+      }
+      case "text": {
+        const length = await this.order.length(container);
+        // A projection renders a text as its characters, so its marks are never read.
+        return {
+          observation: {
+            kind,
+            text: await this.order.text(container, 0, length),
+            scalars: await this.order.scalars(container, 0, length),
+            marks: [],
+          },
+          owners: [],
+        };
+      }
+      case "tree":
+        throw new Unindexable(`tree ${container} has no projection`);
+    }
+  }
+}

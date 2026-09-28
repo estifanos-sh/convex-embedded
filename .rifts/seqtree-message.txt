@@ -1,0 +1,44 @@
+merge/view: a doc's hosted value read renders its arena, never folds
+
+protocol.materialize folded a doc, count or set field's whole history to
+read its value: a doc whose sequence held 48 elements read 55,689 B at
+480 ops of history and 544,381 B at 4,800. Every root kind but text now
+reads the arena's View (component/merge/view.ts): the values index and
+order the next fold would publish, computed in memory over the unfolded
+tail (Arena.values), walked from the root through what renders. A map or
+set reads its own scope of the index, a cell or count its entry, a
+sequence or text the rendered items of its order, and a reference is
+followed only to the create its owner's group holds.
+
+- A slot key of one scope (["map", c, key], ["set", c, member]) takes
+  its first SCOPE (12) position bits from its scope's hash, so a
+  container's slots share one subtree that Tree.scan reads alone.
+- A sequence item carries its element's value when its JSON fits INLINE
+  (512) bytes: an insert its own, a move its element's while it renders
+  it, so a rendered item holds what it renders; a larger value is read
+  from its insert's values entry. Order.elements reads a rank range.
+- What the view cannot answer folds, with the fold's typed error: a
+  checkpoint without a values index, a tail the index cannot keep (a
+  visibility group), a finding, a reference whose create is not in its
+  owner's group, and any tree (no tree projection yet).
+
+Gates (bytes / docs read):
+- hosted-cost, red on main: a sequence of 48 at history 480 -> 4,800,
+  before 55,689 / 5 -> 544,381 / 7; after 41,614 / 15 -> 49,916 / 15;
+  480 elements at 4,800: 110,510 / 32.
+- server/view (Hegel, 100 cases): two devices publishing every kind
+  under the root's keys, editing, replacing and retracting them, with
+  drawn fold cuts; the view equals the folded value at every read
+  (311 reads, 185 answered, the rest reached a tree), and
+  protocol.materialize equals it at the end.
+- certify at 16,000 entries, widest execution, main -> this change:
+  sequence fold read 694 docs / 4,107,360 B -> 693 / 4,128,061, fold
+  write 713 / 3,939,944 B -> 712 / 3,949,754, rebuild step 1,194 /
+  6,455,558 B -> 1,192 / 6,468,648; tree fold read 510 / 3,274,584 ->
+  512 / 3,268,387, write 572 / 3,330,812 -> 566 / 3,323,511, rebuild
+  803 / 4,972,214 -> 805 / 4,963,180; map, set, cell, count and text
+  all pass under 8 MiB (widest rebuild step, cell, 6,801,780 B).
+
+server/component's invariant case drops the checkpoint's arena, since
+the view reads no chunk. Rotates the storage, browser and mobile
+contracts. validate --changed and tool check are green.

@@ -401,6 +401,17 @@ order work (the scalars its retractions and marks name, the runs its insertions 
 `FOLD_GROUP_OPERATIONS` schedules a fold and is folded even alone, so the tail a read applies
 stays bounded by the fold cadence in that work too.
 
+A key naming a slot of one scope (a JSON array of three or more whose first two are strings, as
+`["map", container, key]` and `["set", container, member]`) takes its position's first `SCOPE`
+(two strides of) bits from its scope's hash, so a container's keys and members share one subtree
+that `Tree.scan` reads alone. A sequence item carries its element's value when its JSON fits
+`INLINE` bytes: an insert its own, a move its element's while it renders it. The hosted value
+read of every other root kind is the arena's `View`: the next fold's values index and order,
+computed in memory over the unfolded tail, walked from the root through what renders — a map or
+set its scope, a cell or count its entry, a sequence or text the rendered items of its order —
+so it costs what renders and a logarithmic factor. A tree has no projection yet, and a field
+whose root reaches one, or a reference whose create is not in its owner's group, folds.
+
 A revision restore reinstates only a consistent cut of history its field admitted: every group of
 the snapshot is byte-identical to one the field holds at the snapshot's one epoch, and every group
 any of its contexts names is in the snapshot. A snapshot is carried by whoever created the

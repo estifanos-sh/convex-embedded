@@ -1,7 +1,9 @@
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields } from "./merge/field";
+import { rootKind } from "./merge/engine";
 import { Projection } from "./merge/projection";
+import { View } from "./merge/view";
 import type { Doc, QueryCtx } from "./server";
 import {
   MAX_MATERIALIZE_FIELDS,
@@ -20,15 +22,23 @@ export class Materialize {
   }
 
   /**
-   * One field's value and what reading it spent of the row budget. A text reads its projection
-   * and the unfolded tail, so it costs its rendered text; any other kind, or a text the projection
-   * cannot answer, folds.
+   * One field's value and what reading it spent of the row budget. A text reads its projection,
+   * any other kind its arena's view, each with the unfolded tail, so it costs what renders; a field
+   * neither can answer folds.
    */
   async #read(field: Doc<"fields">) {
-    const projection = field.kind === "text" ? await Projection.open(this.ctx, field) : undefined;
-    const value = await projection?.value();
-    if (projection !== undefined && value !== undefined) {
-      return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
+    if (field.kind === "text") {
+      const projection = await Projection.open(this.ctx, field);
+      const value = await projection?.value();
+      if (projection !== undefined && value !== undefined) {
+        return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
+      }
+    } else {
+      const view = await View.open(this.ctx, field);
+      const value = await view?.value(rootKind(field.kind));
+      if (view !== undefined && value !== undefined) {
+        return { value, tail: view.tail.effects, bytes: view.tail.bytes };
+      }
     }
     const folded = await this.#fields.fold(field);
     return { value: folded.engine.materialize(field.kind), tail: folded.tail, bytes: folded.bytes };

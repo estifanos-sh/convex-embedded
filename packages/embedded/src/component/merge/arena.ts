@@ -404,6 +404,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return authored.address === null ? ROOT : operationText(authored.address);
   }
 
+  /** Reads of one tree's pages in `build`. */
+  read(fieldId: Id<"fields">, build: string, tree: ArenaTree): TreeRead {
+    return this.#reader(fieldId, build, tree, new Map());
+  }
+
   /** Point reads of the values tree `root` names in `build`. */
   lookup(fieldId: Id<"fields">, build: string, root: string): Lookup {
     return new Lookup(root, this.#reader(fieldId, build, "values", new Map()));

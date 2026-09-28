@@ -33,6 +33,10 @@ describe("the component answers every failure with a typed code", () => {
       for (const chunk of await ctx.db.query("chunks").collect()) {
         await ctx.db.patch(chunk._id, { ordinal: chunk.ordinal + 1 });
       }
+      // The arena's view reads no chunk, so without its arena the read folds them.
+      for (const checkpoint of await ctx.db.query("checkpoints").collect()) {
+        await ctx.db.patch(checkpoint._id, { arena: undefined });
+      }
     });
     await expect(
       host.convex.query(api.protocol.materialize, {

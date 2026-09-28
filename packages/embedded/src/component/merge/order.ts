@@ -1,6 +1,8 @@
+import { record } from "../../lib/record";
 import { sha256Digest } from "../../lib/sha";
 import { hex } from "../../merge/identity";
-import type { Operation, Priority } from "../../merge/model";
+import type { MergeScalar, Operation, Priority } from "../../merge/model";
+import { containerKind } from "../../merge/operation";
 import { comparePriority } from "../../merge/priority";
 import type { SlotBoundary } from "../../merge/state";
 import { Held } from "./held";
@@ -24,6 +26,12 @@ const NAME = 6;
  * from its start, so a leaf holds a bounded share of the text however long one insertion is.
  */
 const CHUNK = 256;
+/**
+ * JSON bytes of an element's value past which its items do not carry it: a leaf holds about
+ * `2 ** FANOUT` items, so this bounds a leaf's bytes, and a larger value is read from its insert's
+ * values entry instead.
+ */
+const INLINE = 512;
 
 /** A priority as the order keeps it: the height its group was placed at, and its operation. */
 type Stamp = readonly [string, string];
@@ -46,6 +54,11 @@ interface Item {
   shown: number;
   /** A placement's element, when it is not the placement itself (a move's). */
   readonly element?: string;
+  /**
+   * The element's value, when it fits `INLINE`: an insert carries its own, and a move carries its
+   * element's while it renders it, so a rendered item holds what it renders.
+   */
+  value?: MergeScalar;
   readonly run?: Run;
 }
 
@@ -264,15 +277,86 @@ export class Order {
       page.level === 0
         ? page.items.map((item) =>
             item.run === undefined
-              ? item.element === undefined
-                ? [item.id, item.height, item.shown]
-                : [item.id, item.height, item.shown, item.element]
+              ? item.value !== undefined
+                ? [item.id, item.height, item.shown, item.element ?? null, item.value]
+                : item.element === undefined
+                  ? [item.id, item.height, item.shown]
+                  : [item.id, item.height, item.shown, item.element]
               : [item.id, item.height, item.run.end, item.run.hidden, item.run.text],
           )
         : page.children.map(({ key, digest, total, shown, lowest: least }) =>
             least === null ? [key, digest, total, shown] : [key, digest, total, shown, ...least],
           );
     return encoder.encode(JSON.stringify([page.up, entries]));
+  }
+
+  /** A value as an item carries it, or `undefined` for anything else. */
+  static #decodeScalar(value: unknown): MergeScalar | undefined {
+    const held = record(value);
+    if (held === undefined) return undefined;
+    const text = (name: string) => {
+      const field = held[name];
+      return typeof field === "string" ? field : undefined;
+    };
+    switch (held["type"]) {
+      case "null":
+        return { type: "null" };
+      case "boolean": {
+        const flag = held["value"];
+        return typeof flag === "boolean" ? { type: "boolean", value: flag } : undefined;
+      }
+      case "string": {
+        const at = text("value");
+        return at === undefined ? undefined : { type: "string", value: at };
+      }
+      case "integer": {
+        const at = text("value");
+        return at === undefined ? undefined : { type: "integer", value: at };
+      }
+      case "float": {
+        const bits = text("bits");
+        return bits === undefined ? undefined : { type: "float", bits };
+      }
+      case "bytes": {
+        const base64 = text("base64");
+        return base64 === undefined ? undefined : { type: "bytes", base64 };
+      }
+      case "container": {
+        const containerId = text("containerId");
+        const kind = containerKind(held["kind"]);
+        return containerId === undefined || kind === undefined
+          ? undefined
+          : { type: "container", containerId, kind };
+      }
+      case "array": {
+        const items: unknown = held["items"];
+        if (!Array.isArray(items)) return undefined;
+        const decoded = items.map((item: unknown) => Order.#decodeScalar(item));
+        const kept = decoded.flatMap((item) => (item === undefined ? [] : [item]));
+        return kept.length === decoded.length ? { type: "array", items: kept } : undefined;
+      }
+      case "object": {
+        const entries: unknown = held["entries"];
+        if (!Array.isArray(entries)) return undefined;
+        const decoded = entries.map((entry: unknown) => {
+          const pair = record(entry);
+          const key = pair?.["key"];
+          const scalar = Order.#decodeScalar(pair?.["value"]);
+          return typeof key !== "string" || scalar === undefined
+            ? undefined
+            : { key, value: scalar };
+        });
+        const kept = decoded.flatMap((entry) => (entry === undefined ? [] : [entry]));
+        return kept.length === decoded.length ? { type: "object", entries: kept } : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** `value` when an item carries it: within `INLINE` bytes. */
+  static #inline(value: MergeScalar): MergeScalar | undefined {
+    return encoder.encode(JSON.stringify(value)).length <= INLINE ? value : undefined;
   }
 
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
@@ -317,15 +401,16 @@ export class Order {
       if (rest.length > 0) throw malformed();
       const name = text(id);
       if (!name.includes("/")) {
-        if (fifth !== undefined) throw malformed();
         const shown = count(third);
-        if (shown > 1) throw malformed();
+        const value = fifth === undefined ? undefined : Order.#decodeScalar(fifth);
+        if (shown > 1 || (fifth !== undefined && value === undefined)) throw malformed();
         page.items.push({
           id: name,
           height: text(height),
           items: 1,
           shown,
-          ...(fourth === undefined ? {} : { element: text(fourth) }),
+          ...(fourth === undefined || fourth === null ? {} : { element: text(fourth) }),
+          ...(value === undefined ? {} : { value }),
         });
         continue;
       }
@@ -749,6 +834,21 @@ export class Order {
     });
   }
 
+  /**
+   * The elements the rendered placements of `container` from the `from`th on hold, `count` of
+   * them, each with its value when its item carries it.
+   */
+  async elements(
+    container: string,
+    from: number,
+    count: number,
+  ): Promise<{ readonly element: string; readonly value?: MergeScalar }[]> {
+    return (await this.#rendered(container, from, count)).map(({ item }) => ({
+      element: item.element ?? item.id,
+      ...(item.value === undefined ? {} : { value: item.value }),
+    }));
+  }
+
   /** The rendered text of `container` from its `from`th scalar on, `count` of them. */
   async text(container: string, from: number, count: number): Promise<string> {
     return (await this.#rendered(container, from, count))
@@ -815,6 +915,12 @@ export class Order {
     const shown = item.id === element.best && element.inserted && !element.retracted ? 1 : 0;
     if (item.shown === shown) return;
     item.shown = shown;
+    if (item.element !== undefined) {
+      const value =
+        shown === 1 ? (await this.#inserted(container, item.element))?.value : undefined;
+      if (value === undefined) delete item.value;
+      else item.value = value;
+    }
     await this.#refresh(placed.page);
   }
 
@@ -884,11 +990,13 @@ export class Order {
         // An insert introduces its element: no earlier placement can name it, so it wins and
         // renders, and its element stays implicit.
         if (operation.type === "sequenceInsert" && operation.elementId === operation.id) {
+          const value = Order.#inline(operation.value);
           await this.#insert(container, at, {
             id: operation.id,
             height: stamp[0],
             items: 1,
             shown: 1,
+            ...(value === undefined ? {} : { value }),
           });
           return;
         }
