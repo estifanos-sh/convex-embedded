@@ -27,6 +27,7 @@ from tool.core.tally import Tally
 from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
 from tool.suite.rust import Rust
+from tool.suite.vitest import Vitest
 
 if TYPE_CHECKING:
     from tool.core.report import Body
@@ -118,12 +119,12 @@ class Validate(Command):
     WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
-    # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
-    # The lane already generated, so the checks and tests run at once. Mutants run last: they
-    # assume green tests, and a pass small enough to score in place rewrites the sources every
-    # other step reads, where a pass in tree copies copies about 1.2 GB and builds cold each time.
+    # The definition of done for a lane: what its change touches, judged by the same gates CI runs,
+    # with the vitest lanes it can break (`Vitest.affected`) on the artifacts they load. The lane
+    # already generated, so the checks and tests run at once. Mutants run last: they assume green
+    # tests, and a pass small enough to score in place rewrites the sources every other step reads,
+    # where a pass in tree copies copies about 1.2 GB and builds cold each time.
     CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
-    AFTER: ClassVar[dict[str, tuple[str, ...]]] = {"mutants": CHANGED[:-1]}
     # The last lines of a failed step's log its failure block shows.
     TAIL = 15
     summary = "Run every step as a graph; skip steps whose inputs passed."
@@ -151,7 +152,8 @@ class Validate(Command):
                 "--changed",
                 help=(
                     "A lane's definition of done instead: the contract check, rustfmt, vp check, "
-                    "clippy, the Rust tests the change affects, and cargo-mutants over the change."
+                    "clippy, the Rust tests and vitest lanes the change affects, and "
+                    "cargo-mutants over the change."
                 ),
             ),
         ] = False,
@@ -191,7 +193,7 @@ class Validate(Command):
         ] = None,
     ) -> Outcome:
         only, skip = only or [], skip or []
-        bodies = self.changed() if changed else self.full()
+        bodies = self.changed(Vitest.affected(self.touched())) if changed else self.full()
         unknown = {*skip, *only} - bodies.keys()
         if unknown:
             expected = f"among {', '.join(bodies)}"
@@ -224,7 +226,9 @@ class Validate(Command):
         report.run(
             chosen,
             shell,
-            self.AFTER if changed else self.NEEDS,
+            {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})}
+            if changed
+            else self.NEEDS,
             cache,
             refresh=no_cache,
         )
@@ -302,14 +306,25 @@ class Validate(Command):
         }
         return {step: bodies[step] for step in self.STEPS}
 
-    def changed(self) -> dict[str, Body]:
+    def changed(self, lanes: tuple[str, ...] = ()) -> dict[str, Body]:
+        """Return the definition of done's steps, with `lanes` and the builds they need."""
         workspace = self.workspace
         bodies: dict[str, Body] = {
             **self.full(),
             "affected": lambda shell: Validate(workspace, shell, self.output).affected(),
             "mutants": lambda shell: Validate(workspace, shell, self.output).mutants(),
         }
-        return {step: bodies[step] for step in self.CHANGED}
+        builds = [
+            step for step in self.ARTIFACTS if any(step in self.NEEDS[lane] for lane in lanes)
+        ]
+        steps = (*self.CHANGED[:-1], *sorted(builds), *lanes, self.CHANGED[-1])
+        return {step: bodies[step] for step in steps}
+
+    def touched(self) -> list[str]:
+        """Return the paths this checkout's change touches, as `affected` and mutants see it."""
+        mutants = Mutants(self.workspace, self.shell, self.output)
+        patch = Mutants.relevant(self.shell.read("jj", "diff", "--git", *mutants.lane()))
+        return re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
 
     def mutants(self) -> None:
         """Score the change's mutants, or only those the last run missed if only tests changed.

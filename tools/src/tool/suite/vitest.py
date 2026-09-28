@@ -1,7 +1,7 @@
 from dataclasses import replace
 import json
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.budget import Budget, Lease
 from tool.core.dist import Dist
@@ -10,6 +10,7 @@ from tool.core.outcome import Outcome
 from tool.core.tally import Tally
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from tool.core.shell import Env, Shell
@@ -20,10 +21,50 @@ class Vitest:
     """The package's vitest projects, each run with a JSON report."""
 
     CONFIG = ("--config", "tests/vite.config.ts")
+    # The lanes a change's paths can break, first matching prefix wins. The browser projects need
+    # a browser and the remote lane a deployment, so no change selects them here; a path in the
+    # package no row names selects every other lane. The node and binding crates are the addon the
+    # lanes load.
+    NODE = ("unit", "storage", "runtime", "server", "surface")
+    AFFECTS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
+        ("packages/embedded/tests/unit/", ("unit",)),
+        ("packages/embedded/tests/storage/", ("storage",)),
+        ("packages/embedded/tests/runtime/", ("runtime",)),
+        ("packages/embedded/tests/server/", ("server",)),
+        ("packages/embedded/tests/surface/", ("surface",)),
+        ("packages/embedded/tests/browser/", ()),
+        ("packages/embedded/tests/remote/", ()),
+        ("packages/embedded/tests/bench/", ()),
+        ("packages/embedded/tests/bun/", ()),
+        ("packages/embedded/src/runtime/", ("runtime", "unit")),
+        ("packages/embedded/src/storage/", ("storage", "unit", "runtime")),
+        ("packages/embedded/src/server/", ("server", "runtime")),
+        ("packages/embedded/src/component/", ("server",)),
+        ("packages/embedded/src/browser/", ("unit",)),
+        ("packages/embedded/src/merge/", ("unit", "server", "storage")),
+        ("packages/embedded/src/bundler/", ("unit", "surface")),
+        ("packages/embedded/", NODE),
+        ("demos/browser/", ("demo-unit",)),
+        ("crates/node/", ("storage", "runtime", "unit")),
+        ("crates/binding/", ("storage", "runtime", "unit")),
+        ("package.json", NODE),
+        ("pnpm-lock.yaml", NODE),
+        ("pnpm-workspace.yaml", NODE),
+    )
 
     def __init__(self, workspace: Workspace, shell: Shell) -> None:
         self.workspace = workspace
         self.shell = shell
+
+    @classmethod
+    def affected(cls, paths: Iterable[str]) -> tuple[str, ...]:
+        """Return the lanes a change to `paths` can break, in `NODE` order, demo-unit last."""
+        lanes = {lane for path in paths for lane in cls.lanes(path)}
+        return tuple(lane for lane in (*cls.NODE, "demo-unit") if lane in lanes)
+
+    @classmethod
+    def lanes(cls, path: str) -> tuple[str, ...]:
+        return next((lanes for prefix, lanes in cls.AFFECTS if path.startswith(prefix)), ())
 
     def run(
         self,

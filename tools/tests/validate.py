@@ -49,27 +49,90 @@ def test_a_rust_test_change_rekeys_the_shape_step(tmp_path: Path) -> None:
     assert validate.key("shape") != before
 
 
-def test_mutants_in_a_lanes_definition_of_done_starts_after_every_other_step(
+def _planned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    needs: dict[str, tuple[str, ...]] = {}
+    *changed: str,
+) -> dict[str, tuple[str, ...]]:
+    """Return the steps `validate --changed` plans for a change writing `changed`, with needs."""
+    repo = Repo(tmp_path)
+    for path in changed:
+        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / path).write_text("export {};\n")
+    planned: dict[str, tuple[str, ...]] = {}
 
     def run(
         _report: Report,
-        _bodies: object,
+        bodies: dict[str, object],
         _shell: Shell,
         graph: dict[str, tuple[str, ...]] | None = None,
         *_: object,
         **__: object,
     ) -> None:
-        needs.update(graph or {})
+        planned.update({step: tuple((graph or {}).get(step, ())) for step in bodies})
 
     monkeypatch.setattr(Report, "run", run)
-    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
-    validate.run("t", changed=True, no_cache=True, out=tmp_path)
+    shell = Shell(repo.root, repo.env, output=Output())
+    Validate(Workspace(repo.root), shell, Output()).run(
+        "t",
+        changed=True,
+        no_cache=True,
+        out=tmp_path / "report",
+    )
+    return planned
 
-    assert set(needs.get("mutants", ())) == set(Validate.CHANGED) - {"mutants"}
+
+def test_mutants_in_a_lanes_definition_of_done_starts_after_every_other_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/runtime/client.ts")
+
+    assert set(planned["mutants"]) == set(planned) - {"mutants"}
+
+
+def test_a_runtime_change_runs_the_runtime_lane_on_the_native_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/runtime/client.ts")
+
+    assert {"runtime", "unit"} <= planned.keys()
+    assert planned["runtime"] == ("native",)
+    assert "native" in planned
+
+
+def test_a_rust_only_change_runs_no_typescript_lane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "crates/merge/src/a.rs", "crates/merge/tests/a.rs")
+
+    assert not planned.keys() & {*Validate.LANES, "native", "wasm"}
+
+
+def test_a_test_file_change_runs_its_own_lane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "packages/embedded/tests/server/push.ts")
+
+    assert planned.keys() & set(Validate.LANES) == {"server"}
+
+
+def test_a_hosted_lane_never_runs_in_a_lanes_definition_of_done(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(
+        tmp_path,
+        monkeypatch,
+        "packages/embedded/tests/remote/sync.ts",
+        "packages/embedded/tests/browser/store.ts",
+        "packages/embedded/src/lib/time.ts",
+    )
+
+    assert not planned.keys() & {"remote", "deploy", *Validate.BROWSER}
 
 
 def test_a_step_waits_while_a_mutants_pass_rewrites_the_tree(
