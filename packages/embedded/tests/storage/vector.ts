@@ -42,8 +42,8 @@ const schema: StoreSchema = {
       columns: [],
       indexes: [],
       mergeFields: [
-        { field: "canvas", kind: "doc", projection: { type: "any" } },
-        { field: "style", kind: "doc", projection: { type: "any" } },
+        { field: "canvas", kind: "doc", projection: { type: "any" }, paged: true },
+        { field: "style", kind: "doc", projection: { type: "any" }, paged: true },
       ],
     },
   ],
@@ -704,11 +704,9 @@ describe("vector-editor workload", () => {
     await b.close();
   });
 
-  test("counted host cost per shape operation does not follow the shape count (100 vs 1k)", async () => {
+  test("counted host cost per shape operation does not follow the shape count (100, 1k, 10k)", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
-    // Finding: a doc field's whole value projects into its row, and a Convex document holds at
-    // most 1 MiB, so one canvas field stops near 9k shapes of this shape; 10k fails at commit.
-    for (const size of [100, 1_000]) {
+    for (const size of [100, 1_000, 10_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, SHARDS);
@@ -734,13 +732,13 @@ describe("vector-editor workload", () => {
       ),
     );
     const small = costs[100] ?? fail();
-    const large = costs[1_000] ?? fail();
-    for (const operation of ["nudge", "front", "regroup", "selection", "align"]) {
-      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
-      expect(l.documentsWritten, operation).toBe(s.documentsWritten);
-      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
-      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
-    }
+    for (const large of [costs[1_000] ?? fail(), costs[10_000] ?? fail()])
+      for (const operation of ["nudge", "front", "regroup", "selection", "align"]) {
+        const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
+        expect(l.documentsWritten, operation).toBe(s.documentsWritten);
+        expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
+        expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
+      }
   }, 1_800_000);
 });
 
@@ -759,7 +757,7 @@ async function effect(field: FieldName, update: ArrayBuffer, id: string): Promis
     rowId: hosted,
     field,
     kind: "doc",
-    paged: false,
+    paged: true,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

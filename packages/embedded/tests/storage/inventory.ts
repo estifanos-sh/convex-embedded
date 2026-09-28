@@ -480,6 +480,39 @@ describe("reservation/inventory workload", () => {
     await b.close();
   });
 
+  test("undo hides exactly the reservation it undoes; one standing on it is refused, then resolves", async () => {
+    const world = new World();
+    const a = await Device.open("undo_a", world);
+    const b = await Device.open("undo_b", world);
+    await seed(a, 2, 3n);
+    await b.sync();
+    const start = await a.value();
+
+    const reserved = await a.stock.author((await reservation(a, "s0", 2n, "r1")) ?? fail());
+    await b.sync();
+    const standing = await staged(b, (await reservation(b, "s0", 1n, "r2")) ?? fail());
+    await a.stock.group.visibility.assign({ targetGroupId: reserved.id, visible: false });
+    await a.sync();
+    expect(await a.value()).toEqual(start);
+
+    const groups = await world.groups();
+    await expect(standing()).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    await b.sync();
+    expect(await b.value()).toEqual(start);
+    await b.stock.author((await reservation(b, "s0", 1n, "r2")) ?? fail());
+
+    for (const device of [a, b]) await device.sync();
+    const value = await a.value();
+    expect(await b.value()).toEqual(value);
+    expect(value).toEqual(world.component());
+    expect(unitsOf(value, "s0")).toBe(2);
+    expect(unitsOf(value, "s1")).toBe(3);
+    expect(reservationsOf(value)).toEqual({ r2: "held:s0:1" });
+    await a.close();
+    await b.close();
+  });
+
   test("the role rule refuses a viewer's reservation, and it lands nothing", async () => {
     const world = new World();
     const viewer = await Device.open("viewer", world);

@@ -152,32 +152,42 @@ class Device {
   #delivered = 0;
 
   private constructor(
+    readonly path: string,
     readonly store: Store<NativeStore>,
     readonly world: World,
     readonly doc: Field<unknown, "map">,
     readonly tables: Field<unknown, "map">,
   ) {}
 
-  static async open(name: string, world: World): Promise<Device> {
-    const store = await openNativeStore(nativeModule().Store, tmp(`structured_${name}.db`));
+  /** Open device `name`, or reopen the store `closed` left, delivered as far as it was. */
+  static async open(name: string, world: World, closed?: Device): Promise<Device> {
+    const path = closed?.path ?? tmp(`structured_${name}.db`);
+    const store = await openNativeStore(nativeModule().Store, path);
     await store.setup(schema);
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        { table: "documents", id: rowId, data: { doc: {}, tables: {} }, cols: {}, creationTime: 1 },
-      ],
-      freshIds: [{ table: "documents", id: rowId }],
-      idMappings: [
-        {
-          table: "documents",
-          localId: rowId,
-          convexId: hosted,
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    if (closed === undefined)
+      await store.commit({
+        deletes: [],
+        docWrites: [
+          {
+            table: "documents",
+            id: rowId,
+            data: { doc: {}, tables: {} },
+            cols: {},
+            creationTime: 1,
+          },
+        ],
+        freshIds: [{ table: "documents", id: rowId }],
+        idMappings: [
+          {
+            table: "documents",
+            localId: rowId,
+            convexId: hosted,
+            mapping: "mapped",
+            createdTime: 1,
+            updatedTime: 1,
+          },
+        ],
+      });
     const holder: { device?: Device } = {};
     const open = (field: FieldName) =>
       Field.open<unknown, "map">(
@@ -189,7 +199,8 @@ class Device {
           await device.land({ [field]: update });
         },
       );
-    const device = new Device(store, world, await open("doc"), await open("tables"));
+    const device = new Device(path, store, world, await open("doc"), await open("tables"));
+    if (closed !== undefined) device.#delivered = closed.#delivered;
     holder.device = device;
     return device;
   }
@@ -449,6 +460,21 @@ async function titles(device: Device, id: string) {
   });
 }
 
+/**
+ * Comment `cid` on block `id`: an entry beside the block's own in its shard, naming the block by its
+ * stable label and standing on the block's data entry, so a comment on a block retired unseen is
+ * refused rather than landing on nothing.
+ */
+async function comment(device: Device, id: string, cid: string, text: string) {
+  const data = (await device.data(id)) ?? fail();
+  const seen = await device.doc.observation.get({ map: data.shard, key: id });
+  return (group: Group) => {
+    group.require(seen, "operation");
+    group.map.assign({ target: data.shard.id, key: `c:${cid}`, value: { on: id, text } });
+    return null;
+  };
+}
+
 async function undo(device: Device, targetGroupId: GroupId<unknown>) {
   await device.doc.group.visibility.assign({ targetGroupId, visible: false });
 }
@@ -596,6 +622,89 @@ describe("structured-editor workload", () => {
     await expect(b.doc.author(await retitle(b, "b0", "stale", read))).rejects.toThrow(/basis/);
     expect(await a.value()).toEqual(await b.value());
     await a.close();
+    await b.close();
+  });
+
+  test("a comment names its block by identity: it follows a concurrent move, is refused against a concurrent retirement, and outlives a later one as a listed dangling reference", async () => {
+    const world = new World();
+    const a = await Device.open("comment_a", world);
+    const b = await Device.open("comment_b", world);
+    await seed(a, 12);
+    await b.sync();
+
+    await b.doc.author(await move(b, "b5", "b2"));
+    await a.doc.author(await comment(a, "b5", "c1", "tighten this"));
+    const retire = await retirement(b, "b7");
+    const stale = await comment(a, "b7", "c2", "and this");
+    await b.doc.author((group: Group) => {
+      retire.plan(group);
+      return null;
+    });
+    const groups = await world.groups();
+    const before = await a.value();
+    await expect(a.doc.author(stale)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await a.value()).toEqual(before);
+
+    for (const device of [a, b]) await device.sync();
+    await a.doc.author(await comment(a, "b9", "c3", "later"));
+    await b.sync();
+    const later = await retirement(b, "b9");
+    await b.doc.author((group: Group) => {
+      later.plan(group);
+      return null;
+    });
+
+    for (const device of [a, b]) await device.sync();
+    const value = await a.value();
+    expect(await b.value()).toEqual(value);
+    expect(value).toEqual(world.component());
+    const blocks = blocksOf(value);
+    const comments = Object.fromEntries(
+      Object.entries(blocks).filter(([key]) => key.startsWith("c:")),
+    );
+    expect(comments).toEqual({
+      "c:c1": { on: "b5", text: "tighten this" },
+      "c:c3": { on: "b9", text: "later" },
+    });
+    const live = new Set(flat(outlineOf(value)));
+    expect(Object.keys(comments).filter((key) => !live.has(String(comments[key]?.on)))).toEqual([
+      "c:c3",
+    ]);
+    const list = outlineOf(value).find((node) => node.value === "b2") ?? fail();
+    expect(list.children.map((node) => node.value)).toEqual(["b5"]);
+    await a.close();
+    await b.close();
+  });
+
+  test("a reopened device reads the document it closed with, keeps every identity, and syncs on", async () => {
+    const world = new World();
+    const a = await Device.open("reopen_a", world);
+    const b = await Device.open("reopen_b", world);
+    await seed(a, 40);
+    await a.doc.author(await move(a, "b8", "b3"));
+    await a.doc.author(await type(a, "b8", " kept"));
+    await b.sync();
+    const value = await a.value();
+    const node = await a.node("b8");
+    const text = await a.text("b8");
+    await a.close();
+
+    await b.doc.author(await type(b, "b8", " while closed"));
+    await b.doc.author(await move(b, "b20", "b3"));
+    const reopened = await Device.open("reopen_a", world, a);
+    expect(await reopened.value()).toEqual(value);
+    expect(await reopened.node("b8")).toEqual(node);
+    expect((await reopened.text("b8")).runs).toEqual(text.runs);
+
+    await reopened.sync();
+    await reopened.doc.author(await type(reopened, "b8", " after"));
+    await b.sync();
+    const synced = await b.value();
+    expect(await reopened.value()).toEqual(synced);
+    expect(synced).toEqual(world.component());
+    expect(blocksOf(synced).b8?.t).toBe("b8 text kept while closed after");
+    await reopened.close();
     await b.close();
   });
 

@@ -40,7 +40,7 @@ const schema: StoreSchema = {
       columns: [],
       indexes: [],
       mergeFields: [
-        { field: "sheet", kind: "doc", projection: { type: "any" } },
+        { field: "sheet", kind: "doc", projection: { type: "any" }, paged: true },
         { field: "summary", kind: "doc", projection: { type: "any" } },
       ],
     },
@@ -189,6 +189,21 @@ class World {
         ).length;
       }
       return total;
+    });
+  }
+
+  /** The bytes of the sheet's newest checkpoint: what folding it reads whole. */
+  async checkpoint(): Promise<number> {
+    const fieldId = await this.host.fieldId({ table: "sheets", rowId: hosted, field: "sheet" });
+    return await this.host.convex.run(async (ctx) => {
+      const [checkpoint] = await ctx.db
+        .query("checkpoints")
+        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+          q.eq("fieldId", fieldId).eq("epoch", 0),
+        )
+        .order("desc")
+        .take(1);
+      return checkpoint?.bytes ?? 0;
     });
   }
 }
@@ -609,6 +624,44 @@ describe("spreadsheet workload", () => {
     await b.close();
   });
 
+  test("undo of a cell edit restores what it replaced; a formula over the undone value is refused, and recalculation lands", async () => {
+    const world = new World();
+    const a = await Device.open("undo_a", world);
+    const b = await Device.open("undo_b", world);
+    await seed(a, 8, 2);
+    await b.sync();
+    const original = await formula(a, 1, 4, "k0", "r7");
+    await a.sheet.author(original.plan);
+    await b.sync();
+    const start = await b.value();
+
+    const edited = await b.sheet.author(await edit(b, "r2", "k0", 50));
+    await a.sync();
+    const recalculated = await formula(a, 1, 4, "k0", "r7");
+    expect(recalculated.sum).toBe(original.sum - 2 + 50);
+    await a.sheet.author(recalculated.plan);
+    const stale = await formula(a, 1, 4, "k0", "r7");
+    await b.sync();
+    await b.sheet.group.visibility.assign({ targetGroupId: edited.id, visible: false });
+    expect(cells(await b.value())[cellKey("r2", "k0")]).toBe(2);
+
+    const groups = await world.groups();
+    await expect(a.sheet.author(stale.plan)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    await a.sync();
+    const restored = await formula(a, 1, 4, "k0", "r7");
+    expect(restored.sum).toBe(original.sum);
+    await a.sheet.author(restored.plan);
+
+    for (const device of [a, b]) await device.sync();
+    const value = await a.value();
+    expect(await b.value()).toEqual(value);
+    expect(value).toEqual(world.component());
+    expect(value).toEqual(start);
+    await a.close();
+    await b.close();
+  });
+
   test("the role rule refuses a viewer's cell edit and lands nothing; an editor's lands", async () => {
     const world = new World();
     const device = await Device.open("authorize", world);
@@ -669,12 +722,12 @@ describe("spreadsheet workload", () => {
     await b.close();
   });
 
-  test("counted cost of a cell edit, row insert and move, formula, and range read at 100 vs 1k rows", async () => {
+  test("counted cost of a cell edit, row insert and move, formula, and range read at 100, 1k and 10k rows", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
+    const checkpoints: Record<number, number> = {};
     const reads: Record<number, { calls: number; bytes: number }> = {};
-    // Finding: a doc field projects into its row as a Convex value, and a Convex array holds at most
-    // 8192 items, so one sequence of rows stops there; 8k is the largest single ordered sheet.
-    for (const size of [100, 1_000]) {
+    // The sheet is paged, so its rows are never one projected array and 10k rows is one sequence.
+    for (const size of [100, 1_000, 10_000]) {
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, 2);
@@ -685,6 +738,7 @@ describe("spreadsheet workload", () => {
       for (let filler = 0; filler < 4; filler += 1)
         await device.sheet.author(await edit(device, "r0", "k0", filler));
       await world.host.fold({ table: "sheets", rowId: hosted, field: "sheet" });
+      checkpoints[size] = await world.checkpoint();
       const measure = async (operation: () => Promise<unknown>) => {
         await operation();
         return world.cost ?? fail();
@@ -700,9 +754,24 @@ describe("spreadsheet workload", () => {
             await moveRow(device, (await device.page("rows", 3, 1))[0] ?? fail(), middle),
           ),
         ),
-        formula: await measure(async () =>
-          device.sheet.author((await formula(device, middle, middle + 3, "k0", "r2")).plan),
-        ),
+      };
+      // Row identities are random, so which pages a range's ends fall in is too: the widest of
+      // ranges spread through the sheet is the cost compared, at every size alike.
+      const formulas: Cost[] = [];
+      for (const eighth of [1, 3, 4, 5, 7]) {
+        const from = Math.floor((size * eighth) / 8);
+        formulas.push(
+          await measure(async () =>
+            device.sheet.author((await formula(device, from, from + 3, "k0", "r2")).plan),
+          ),
+        );
+      }
+      costs[size].formula = {
+        queries: Math.max(...formulas.map((cost) => cost.queries)),
+        documentsRead: Math.max(...formulas.map((cost) => cost.documentsRead)),
+        bytesRead: Math.max(...formulas.map((cost) => cost.bytesRead)),
+        documentsWritten: Math.max(...formulas.map((cost) => cost.documentsWritten)),
+        bytesWritten: Math.max(...formulas.map((cost) => cost.bytesWritten)),
       };
       // A range read: sixty-four rows by rank from the middle, and each of their cells.
       const from = Math.max(0, middle - 32);
@@ -720,27 +789,40 @@ describe("spreadsheet workload", () => {
       ),
     );
     console.table(reads);
+    console.table(checkpoints);
     const small = costs[100] ?? fail();
     const large = costs[1_000] ?? fail();
-    for (const operation of ["edit", "insert", "move", "formula"]) {
-      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
-      expect(l.documentsWritten, operation).toBe(s.documentsWritten);
-    }
-    for (const operation of ["edit", "insert", "move"]) {
-      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
-      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
-      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
+    const largest = costs[10_000] ?? fail();
+    for (const sized of [large, largest]) {
+      for (const operation of ["edit", "insert", "move", "formula"]) {
+        const [s, l] = [small[operation] ?? fail(), sized[operation] ?? fail()];
+        expect(l.documentsWritten, operation).toBe(s.documentsWritten);
+      }
+      for (const operation of ["edit", "insert", "move"]) {
+        const [s, l] = [small[operation] ?? fail(), sized[operation] ?? fail()];
+        expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
+        expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
+      }
     }
     // A formula's range requirement is judged by folding a sheet whose checkpoint is small, and
     // otherwise from the rows' order in the arena, whose reads follow the order's depth and the
-    // identities it locates, never the sheet (tests/server/ranges): at 100 rows it folds, at 1k it
-    // walks the order, reading about half what folding 1k rows does.
-    const [s, l] = [small.formula ?? fail(), large.formula ?? fail()];
-    expect(l.documentsRead, "formula").toBeLessThanOrEqual(s.documentsRead * 2 + 4);
-    expect(l.bytesRead, "formula").toBeLessThanOrEqual(s.bytesRead * 3);
-    const [readSmall, readLarge] = [reads[100] ?? fail(), reads[1_000] ?? fail()];
-    expect(readLarge.calls).toBe(readSmall.calls);
-    expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);
+    // identities it locates, never the sheet (tests/server/ranges): at 100 rows it folds, and at
+    // 1k it walks the order, reading less than the checkpoint a fold would read whole.
+    const l = large.formula ?? fail();
+    expect(l.bytesRead, "formula").toBeLessThan(checkpoints[1_000] ?? fail());
+    // Past 1k both walk the order, whose pages read grow with its depth: a cost of the form
+    // a + b log n with a >= 0 grows from 1k to 10k rows by at most log(10k) / log(1k). Bytes follow
+    // the same pages, each bounded, though filling directory nodes widen them.
+    const walked = largest.formula ?? fail();
+    expect(walked.documentsRead, "formula").toBeLessThanOrEqual(
+      (l.documentsRead * Math.log(10_000)) / Math.log(1_000),
+    );
+    expect(walked.bytesRead, "formula").toBeLessThanOrEqual(l.bytesRead * 2);
+    const readSmall = reads[100] ?? fail();
+    for (const readLarge of [reads[1_000] ?? fail(), reads[10_000] ?? fail()]) {
+      expect(readLarge.calls).toBe(readSmall.calls);
+      expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);
+    }
   }, 1_200_000);
 });
 
@@ -759,7 +841,7 @@ async function effect(field: FieldName, update: ArrayBuffer, id: string): Promis
     rowId: hosted,
     field,
     kind: "doc",
-    paged: false,
+    paged: field === "sheet",
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

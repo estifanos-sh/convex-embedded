@@ -1,9 +1,10 @@
 import { performance } from "node:perf_hooks";
-import type { GenericMutationCtx } from "convex/server";
+import type { FunctionReturnType, GenericMutationCtx } from "convex/server";
 import type { Infer } from "convex/values";
 import { convexTest, type TestConvex } from "convex-test";
 
 import { api, internal } from "../../src/component/_generated/api";
+import type { Id } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
 import { Arena } from "../../src/component/merge/arena";
 import { Tree, type TreeRead } from "../../src/component/merge/tree";
@@ -142,39 +143,91 @@ export class Host {
    * Every fold execution due on the field, run as `protocol.fold` runs them until none is due,
    * each measured under this host's limits.
    */
-  async fold(at: Address, epoch = 0): Promise<{ read: Cost; write: Cost }[]> {
+  async fold(
+    at: Address,
+    epoch = 0,
+    limit = Number.POSITIVE_INFINITY,
+  ): Promise<{ read: Cost; write: Cost }[]> {
     const fieldId = await this.fieldId(at);
     const executions: { read: Cost; write: Cost }[] = [];
-    for (;;) {
+    while (executions.length < limit) {
       const read = await this.measure((ctx) =>
         ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch }),
       );
       const folded = read.result;
       if (folded === null) return executions;
-      if ("finding" in folded.arena) throw new Error(folded.arena.finding);
+      const args = await this.#folded(fieldId, epoch, folded);
       const write = await this.measure(async (ctx) =>
-        ctx.runMutation(internal.protocol.foldWrite, {
-          fieldId,
-          epoch,
-          throughCursor: folded.through,
-          supersedes: folded.supersedes,
-          from: folded.base?.from ?? 0,
-          ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
-          clock: folded.clock,
-          arena: folded.arena,
-          stood: folded.stood,
-        }),
+        ctx.runMutation(internal.protocol.foldWrite, args),
       );
       if (!write.result) throw new Error("a fold was overtaken");
       executions.push({ read: read.cost, write: write.cost });
     }
+    return executions;
+  }
+
+  async #folded(
+    fieldId: Id<"fields">,
+    epoch: number,
+    folded: NonNullable<FunctionReturnType<typeof internal.protocol.foldRead>>,
+  ) {
+    if ("finding" in folded.arena) throw new Error(folded.arena.finding);
+    return {
+      fieldId,
+      epoch,
+      throughCursor: folded.through,
+      supersedes: folded.supersedes,
+      from: folded.base?.from ?? 0,
+      ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
+      clock: folded.clock,
+      arena: folded.arena,
+      stood: folded.stood,
+    };
+  }
+
+  /**
+   * Run the field's next fold execution, or its arena rebuild's next step, and kill it inside its
+   * transaction once it has written everything, as a process dying before the commit would; false
+   * when none is due. Nothing a killed execution wrote commits.
+   */
+  async kill(at: Address, execution: "fold" | "build"): Promise<boolean> {
+    const fieldId = await this.fieldId(at);
+    let run: ((ctx: GenericMutationCtx<DataModel>) => Promise<unknown>) | undefined;
+    if (execution === "fold") {
+      const folded = await this.convex.run((ctx) =>
+        ctx.runQuery(internal.protocol.foldRead, { fieldId, epoch: 0 }),
+      );
+      if (folded !== null) {
+        const args = await this.#folded(fieldId, 0, folded);
+        run = (ctx) => ctx.runMutation(internal.protocol.foldWrite, args);
+      }
+    } else {
+      const running = await this.convex.run(async (ctx) =>
+        ctx.db
+          .query("builds")
+          .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
+          .first(),
+      );
+      if (running !== null)
+        run = (ctx) => ctx.runMutation(internal.protocol.arenaBuild, { fieldId });
+    }
+    if (run === undefined) return false;
+    const killed = "killed before its commit";
+    const outcome = await this.convex
+      .run(async (ctx) => {
+        await run(ctx);
+        throw new Error(killed);
+      })
+      .catch((error: unknown) => error);
+    if (!(outcome instanceof Error) || !outcome.message.includes(killed)) throw outcome;
+    return true;
   }
 
   /** Every step of the field's arena rebuild, each measured under this host's limits. */
-  async rebuild(at: Address): Promise<Cost[]> {
+  async rebuild(at: Address, limit = Number.POSITIVE_INFINITY): Promise<Cost[]> {
     const fieldId = await this.fieldId(at);
     const steps: Cost[] = [];
-    for (;;) {
+    while (steps.length < limit) {
       const running = await this.convex.run(async (ctx) =>
         ctx.db
           .query("builds")
@@ -187,6 +240,7 @@ export class Host {
       );
       steps.push(step.cost);
     }
+    return steps;
   }
 
   /** The scheduled functions that failed, by name. */

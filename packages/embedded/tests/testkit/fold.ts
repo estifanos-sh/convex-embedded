@@ -390,8 +390,8 @@ const widest = (executions: readonly Cost[]) =>
     {},
   );
 
-/** Drop the arena the field's newest checkpoint names and run its rebuild to the end. */
-async function rebuild(host: Host, at: Address): Promise<Cost[]> {
+/** Drop the arena the field's newest checkpoint names and schedule its rebuild. */
+export async function drop(host: Host, at: Address): Promise<void> {
   const fieldId = await host.fieldId(at);
   await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
@@ -406,6 +406,11 @@ async function rebuild(host: Host, at: Address): Promise<Cost[]> {
     await ctx.db.patch("checkpoints", checkpoint._id, { arena: undefined });
     await new Arena(ctx).schedule(field);
   });
+}
+
+/** Drop the arena the field's newest checkpoint names and run its rebuild to the end. */
+async function rebuild(host: Host, at: Address): Promise<Cost[]> {
+  await drop(host, at);
   return await host.rebuild(at);
 }
 

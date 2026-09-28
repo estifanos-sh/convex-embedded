@@ -3,7 +3,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { FOLD_OPERATIONS } from "../../src/component/merge/field";
-import { BUCKETS, encoder, equivalent, unfolded, Workload } from "../testkit/fold";
+import { BUCKETS, drop, encoder, equivalent, KINDS, unfolded, Workload } from "../testkit/fold";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
@@ -34,3 +34,69 @@ test("a push schedules a fold before one writer's tail reaches the fold budget",
     await equivalent(host, at);
   }, settings(6));
 });
+
+/** A host whose every push reaches `reference` too, so the two hold one log. */
+class Twin extends Host {
+  constructor(readonly reference: Host) {
+    super();
+  }
+
+  override async push(...args: Parameters<Host["push"]>) {
+    await this.reference.push(...args);
+    return await super.push(...args);
+  }
+}
+
+/** The arena's published root, without the build that wrote it, and what it reads. */
+function whole(arena: Awaited<ReturnType<Host["arena"]>>) {
+  const root = arena.root;
+  if (root === undefined || !("build" in root)) throw new Error("arena missing");
+  const { groups, values, causal, count } = root;
+  return { groups, values, causal, count, observations: arena.values };
+}
+
+test.each(KINDS)(
+  "a %s fold or rebuild killed before its commit leaves the whole root it stood on, and resuming reaches the uninterrupted one",
+  async (kind) => {
+    vi.useFakeTimers();
+    await hegel.testAsync(async (tc) => {
+      const at: Address = { table: "projects", rowId: `projects:killed-${kind}`, field: "board" };
+      const reference = new Host();
+      const host = new Twin(reference);
+      const workload = new Workload(at, kind);
+      // A tree places half its entries, and every bucket must hold one for the tail to edit.
+      await workload.seed(host, tc.draw(gs.integers({ minValue: 2 * BUCKETS, maxValue: 1_600 })));
+      const tail = tc.draw(
+        gs.integers({ minValue: 2 * FOLD_OPERATIONS, maxValue: 4 * FOLD_OPERATIONS }),
+      );
+      // A group carries at most 256 operations.
+      const groups = tc.draw(gs.integers({ minValue: Math.ceil(tail / 256), maxValue: 32 }));
+      await workload.tail(host, tc, tail, groups);
+      await reference.fold(at);
+      const uninterrupted = whole(await reference.arena(at));
+
+      const cuts = { fold: 0, build: 0 };
+      const survives = async (execution: "fold" | "build") => {
+        const before = await host.arena(at);
+        const due = await host.kill(at, execution);
+        expect(await host.arena(at)).toEqual(before);
+        if (due) cuts[execution] += 1;
+        return due;
+      };
+      while (await survives("fold")) {
+        await equivalent(host, at, workload.writer.kind);
+        await host.fold(at, 0, 1);
+      }
+      expect(whole(await host.arena(at))).toEqual(uninterrupted);
+      await equivalent(host, at, workload.writer.kind);
+
+      await drop(host, at);
+      while (await survives("build")) await host.rebuild(at, 1);
+      expect(whole(await host.arena(at))).toEqual(uninterrupted);
+      expect(cuts.fold).toBeGreaterThan(0);
+      expect(cuts.build).toBeGreaterThan(0);
+      console.log(JSON.stringify({ kind, cuts }));
+    }, settings(3));
+    vi.useRealTimers();
+  },
+);

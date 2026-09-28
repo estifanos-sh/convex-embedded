@@ -365,10 +365,65 @@ async function moveDone(device: Device, id: string, role: Role = "member") {
   return {
     transaction,
     updates: { todo: todo.update, done: done.update, board: board.update },
+    ids: { todo: todo.id, done: done.id, board: board.id },
     commit: () =>
       transaction.commit(move, { todo: todo.update, done: done.update, board: board.update }),
   };
 }
+
+const depends = (id: string) => `depends:${id}`;
+const dependenciesOf = (board: unknown, id: string): string[] => {
+  const held = entryOf(board, id, depends(id));
+  return typeof held === "string" && held !== "" ? held.split(",") : [];
+};
+
+/**
+ * Edit task `id`'s dependency list, standing on the list this device sees: of two concurrent
+ * edits of one list, admission keeps the first and the second re-reads.
+ */
+async function dependencies(device: Device, id: string, edit: (held: string[]) => string[]) {
+  const map = await device.bucket(bucket(id));
+  const seen = await device.fields.board.observation.get({ map, key: depends(id) });
+  const held = dependenciesOf((await device.values()).board, id);
+  return (group: MapGroup) => {
+    group.require(seen, "operation");
+    group.map.assign({ target: map.id, key: depends(id), value: edit(held).join(",") });
+    return null;
+  };
+}
+
+/**
+ * Complete task `id`, standing on its status, its dependency list, and each dependency's `done`
+ * status as this device sees them; `undefined` while a dependency is not done.
+ */
+async function completion(device: Device, id: string) {
+  const board = (await device.values()).board;
+  const held = dependenciesOf(board, id);
+  if (held.some((dependency) => entryOf(board, dependency, status(dependency)) !== "done"))
+    return undefined;
+  const map = await device.bucket(bucket(id));
+  const seen = [
+    await device.fields.board.observation.get({ map, key: status(id) }),
+    await device.fields.board.observation.get({ map, key: depends(id) }),
+  ];
+  for (const dependency of held)
+    seen.push(
+      await device.fields.board.observation.get({
+        map: await device.bucket(bucket(dependency)),
+        key: status(dependency),
+      }),
+    );
+  return (group: MapGroup) => {
+    for (const observed of seen) group.require(observed, "operation");
+    group.map.assign({ target: map.id, key: status(id), value: "done" });
+    return null;
+  };
+}
+
+const refused = (error: unknown) =>
+  error instanceof ConvexError &&
+  error.data.code === "EMBEDDED_INADMISSIBLE" &&
+  error.data.refusal === "requirementNotHeld";
 
 const tasksOf = (value: unknown): unknown[] =>
   Object.values((value ?? {}) as Record<string, unknown>).flatMap((tasks) =>
@@ -487,6 +542,86 @@ describe("workflow/project workload", () => {
     expect(entryOf((await a.values()).board, "t5", status("t5"))).toBe("reopened");
     expect(await a.values()).toEqual(await b.values());
     expect(world.component()).toEqual(await a.values());
+    await a.close();
+    await b.close();
+  });
+
+  test("a dependency edit and a completion standing on the list: the first wins, the second lands nothing and re-reads", async () => {
+    const world = new World();
+    const a = await Device.open("depends_a", world);
+    const b = await Device.open("depends_b", world);
+    await seed(a, 8);
+    await a.fields.board.author(await dependencies(a, "t1", () => ["t2"]));
+    await a.fields.board.author(await transition(a, "t2", "done"));
+    await b.sync();
+
+    const complete = (await completion(a, "t1")) ?? fail();
+    const add = await dependencies(b, "t1", (held) => [...held, "t3"]);
+    const drop = await dependencies(a, "t1", (held) => held.filter((each) => each !== "t2"));
+    await b.fields.board.author(add);
+    const groups = await world.groups();
+    const before = await a.values();
+    await expect(a.fields.board.author(complete)).rejects.toSatisfy(refused);
+    await expect(a.fields.board.author(drop)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toEqual(groups);
+    expect(await a.values()).toEqual(before);
+
+    await a.sync();
+    expect(dependenciesOf((await a.values()).board, "t1")).toEqual(["t2", "t3"]);
+    expect(await completion(a, "t1")).toBeUndefined();
+    await b.fields.board.author(await transition(b, "t3", "done"));
+    const stale = (await completion(b, "t1")) ?? fail();
+    await a.sync();
+    await a.fields.board.author(await transition(a, "t3", "reopened"));
+    await expect(b.fields.board.author(stale)).rejects.toSatisfy(refused);
+    await b.sync();
+    expect(await completion(b, "t1")).toBeUndefined();
+    await b.fields.board.author(await transition(b, "t3", "done"));
+    await b.fields.board.author((await completion(b, "t1")) ?? fail());
+
+    for (const device of [a, b]) await device.sync();
+    const value = await a.values();
+    expect(await b.values()).toEqual(value);
+    expect(world.component()).toEqual(value);
+    expect(entryOf(value.board, "t1", status("t1"))).toBe("done");
+    await a.close();
+    await b.close();
+  });
+
+  test("undo hides exactly the group it undoes: a transition, and a three-field move", async () => {
+    const world = new World();
+    const a = await Device.open("undo_a", world);
+    const b = await Device.open("undo_b", world);
+    await seed(a, 8);
+    await b.sync();
+    const start = await a.values();
+
+    const started = await a.fields.board.author(await transition(a, "t1", "doing"));
+    await b.sync();
+    const standing = await transition(b, "t1", "done");
+    await a.fields.board.author(await assign(a, "t2", "ana"));
+    await a.fields.board.group.visibility.assign({ targetGroupId: started.id, visible: false });
+    const groups = await world.groups();
+    await expect(b.fields.board.author(standing)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toEqual(groups);
+    await b.sync();
+    expect(entryOf((await b.values()).board, "t1", status("t1"))).toBe("todo");
+
+    const moved = await moveDone(b, "t4");
+    await moved.commit();
+    for (const field of ["todo", "done", "board"] as const)
+      await b.fields[field].group.visibility.assign({
+        targetGroupId: moved.ids[field],
+        visible: false,
+      });
+
+    for (const device of [a, b]) await device.sync();
+    const value = await a.values();
+    expect(await b.values()).toEqual(value);
+    expect(world.component()).toEqual(value);
+    const board = structuredClone(start.board) as Record<string, Record<string, unknown>>;
+    (board[bucket("t2")] ?? fail())[assignee("t2")] = "ana";
+    expect(value).toEqual({ ...start, board });
     await a.close();
     await b.close();
   });

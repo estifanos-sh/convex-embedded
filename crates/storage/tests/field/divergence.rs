@@ -581,10 +581,19 @@ fn diverge(devices: usize, commits: usize) -> Report {
                 assert_eq!(body.epoch, 2, "device 1's restore moved its body on");
                 assert_eq!(body.count(MergeEffectStatus::Pending), commits - middle - 1);
             }
-            _ => assert_eq!(
-                body.state, reference_body.state,
-                "device {device} body state"
-            ),
+            // A checkpoint holds frames in the order this replica admitted them, so replicas
+            // agree on its groups and value, not its bytes.
+            _ => {
+                assert_eq!(
+                    body.history(),
+                    reference_body.history(),
+                    "device {device} body history"
+                );
+                assert_eq!(
+                    body.value, reference_body.value,
+                    "device {device} body value"
+                );
+            }
         }
         let applied: std::collections::HashSet<&str> = doc
             .canonical()
@@ -618,10 +627,11 @@ fn diverge(devices: usize, commits: usize) -> Report {
 
 #[test]
 fn devices_offline_for_long_divergent_histories_converge_without_losing_an_acknowledged_group() {
-    let report = diverge(3, 150);
-    assert_eq!(report.groups, 150 / 2 + 150 + 3 * 150);
+    // Four devices, so two of them hold the whole acknowledged history and are compared.
+    let report = diverge(4, 150);
+    assert_eq!(report.groups, 150 / 2 + 2 * 150 + 4 * 150);
     println!(
-        "divergence 3x150: {} groups, {} bytes exchanged, {} bytes held, {} allocations per \
+        "divergence 4x150: {} groups, {} bytes exchanged, {} bytes held, {} allocations per \
          group per device",
         report.groups, report.exchanged, report.held, report.allocations_per_group
     );
@@ -634,7 +644,10 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
 fn the_divergence_sweep_reports_counted_cost_per_group() {
     // `DIVERGENCE_SWEEP=3x1000,16x150,...` runs other points.
     let points = std::env::var("DIVERGENCE_SWEEP").map_or_else(
-        |_| vec![(3, 150), (8, 500), (16, 1_000)],
+        // Two commits in three insert into the document's one list, so a point of more than
+        // 12,288 commits in all holds a list past the 8,192 items a projection may, and its read is
+        // `limitExceeded` by the bounds law.
+        |_| vec![(3, 150), (8, 500), (16, 750)],
         |points| {
             points
                 .split(',')
