@@ -578,13 +578,10 @@ export class Commit {
     });
   }
 
-  /** Retain the rows a failed mutation displaced, one revision group per commit. */
+  /** Retain the versions a failed mutation would have written, one revision group per commit. */
   async #revisions(
     settlement: { outcome: Settlement["outcome"] },
-    revisions: readonly (
-      | { content: "value"; table: string; rowId: string; value: unknown }
-      | { content: "deleted"; table: string; rowId: string }
-    )[],
+    revisions: Extract<Request, { kind: "failure" }>["revisions"],
   ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
     if (revisions.length === 0) return [];
     if (settlement.outcome !== "conflict" && settlement.outcome !== "rejected") {
@@ -605,7 +602,7 @@ export class Commit {
         origin: settlement.outcome,
         idempotent: true,
         groupId,
-        snapshots: [],
+        snapshots: revision.content === "deleted" ? [] : revision.snapshots,
       });
       retained.push({ table: revision.table, rowId: revision.rowId, revId });
     }

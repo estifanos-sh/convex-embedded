@@ -21,8 +21,9 @@ vi.setConfig({ testTimeout: 600_000 });
  * No write is lost, and a replay commits only over what its device saw: two devices write rows
  * offline through the device runtime while the deployment's jobs lock rows and set fields, and the
  * devices replay in a drawn interleaving. A replay the application refuses on the deployment is
- * rejected; one whose read or written fields moved since its device ran is a conflict that keeps
- * the device's version as a revision; any other applies. The rows end as the applied writes and
+ * rejected and keeps the device's version as a `rejected` revision; one whose read or written fields
+ * moved since its device ran is a conflict that keeps the device's version as a `conflict` revision;
+ * any other applies. The rows end as the applied writes and
  * jobs left them in commit order, and every replica lists the same revisions.
  */
 
@@ -172,23 +173,31 @@ test("every replay commits only over what its device saw, and no write is lost",
         device.user,
       );
       expect(settled.outcome, `${queued.mutationId} set ${queued.field}`).toBe(expected);
-      if (expected === "applied") server[queued.field] = queued.value;
-      if (expected !== "conflict") return;
+      if (expected === "applied") {
+        server[queued.field] = queued.value;
+        expect(settled.revisions).toEqual([]);
+        return;
+      }
+      // A conflict keeps the device's version when it differs from the row the deployment kept; a
+      // rejection keeps it whatever the row holds.
       if (
+        expected === "conflict" &&
         server.a === queued.after.a &&
         server.b === queued.after.b &&
         server.locked === queued.after.locked
       ) {
         return;
       }
+      const [revision] = settled.revisions;
+      expect(settled.revisions).toHaveLength(1);
       // The device's version is kept on the deployment, readable by every replica.
-      const listed = await notes.query<{ page: Revision[] }>(
+      const listed = await notes.query<{ page: Array<Revision & { revId: string }> }>(
         "notes:list",
         { where: { id: hosted[queued.row] }, paginationOpts: { numItems: 64, cursor: null } },
         device.user,
       );
       expect(listed.page).toContainEqual(
-        expect.objectContaining({ origin: "conflict", value: queued.after }),
+        expect.objectContaining({ revId: revision?.revId, origin: expected, value: queued.after }),
       );
     };
 

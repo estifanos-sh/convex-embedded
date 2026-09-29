@@ -302,6 +302,10 @@ export const commitRequestValidator = v.union(
     ...commitFields,
     kind: v.literal("failure"),
     settlement: failureSettlementInputValidator,
+    /**
+     * The device's version of each row the refused replay wrote or whose field it edited: its
+     * after-image, or none where it only edited fields, with the bytes of each group it authored.
+     */
     revisions: v.array(
       v.union(
         v.object({
@@ -309,6 +313,13 @@ export const commitRequestValidator = v.union(
           table: v.string(),
           rowId: v.string(),
           value: v.any(),
+          snapshots: v.array(snapshotValidator),
+        }),
+        v.object({
+          content: v.literal("fields"),
+          table: v.string(),
+          rowId: v.string(),
+          snapshots: v.array(snapshotValidator),
         }),
         v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
       ),

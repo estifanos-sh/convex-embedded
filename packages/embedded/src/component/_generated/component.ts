@@ -212,8 +212,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | {
                       content: "value";
                       rowId: string;
+                      snapshots: Array<{
+                        bytes: ArrayBuffer;
+                        field: string;
+                        hash: string;
+                        kind: "text" | "count" | "doc" | "set";
+                      }>;
                       table: string;
                       value: any;
+                    }
+                  | {
+                      content: "fields";
+                      rowId: string;
+                      snapshots: Array<{
+                        bytes: ArrayBuffer;
+                        field: string;
+                        hash: string;
+                        kind: "text" | "count" | "doc" | "set";
+                      }>;
+                      table: string;
                     }
                   | { content: "deleted"; rowId: string; table: string }
                 >;
@@ -776,6 +793,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
           value?: any;
         },
+        Name
+      >;
+      restoreRead: FunctionReference<
+        "query",
+        "internal",
+        { revId: string; rowId: string; table: string },
+        Array<{
+          bytes: ArrayBuffer;
+          field: string;
+          hash: string;
+          kind: "text" | "count" | "doc" | "set";
+        }>,
         Name
       >;
       retain: FunctionReference<

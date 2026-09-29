@@ -9,10 +9,11 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { settlementValidator } from "../component/model";
+import { commitRequestValidator, settlementValidator, snapshotValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
-import { hashDocument } from "../lib/hash";
+import { bytesHash, hashDocument } from "../lib/hash";
 import type { AdmissionCode } from "../merge/refusal";
+import type { EmbeddedSchemaPlacements } from "../schema/define";
 import type { Embedded } from "./define";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
@@ -30,6 +31,7 @@ import {
   withCarriedEffectRows,
   type FailureSettlementInput,
   type ReplayFailureCode,
+  type ReplayRequest,
   type RevisionCandidate,
   type Settlement,
 } from "./replay";
@@ -51,6 +53,11 @@ const pushRequestValidator = v.union(
 );
 
 type Change = Awaited<ReturnType<typeof wireChange>>;
+type Snapshot = Infer<typeof snapshotValidator>;
+type RetainedCandidate = Extract<
+  Infer<typeof commitRequestValidator>,
+  { kind: "failure" }
+>["revisions"][number];
 
 /** The hosted endpoint a client pushes through: replayed mutations and reclamation progress. */
 export class Push {
@@ -142,15 +149,15 @@ export class Push {
         );
       }
       const changes = await this.changes(ctx, targets);
-      const targetKeys = new Set(targets.map(({ table, rowId }) => `${table}\u0000${rowId}`));
-      const revisions: RevisionCandidate[] =
-        outcome === "rebase"
+      const revisions =
+        outcome === "rebase" || !offered(replay.afterImages, placements)
           ? []
-          : await divergentRevisionCandidates(
-              args.afterImages.filter((candidate) =>
-                targetKeys.has(`${candidate.table}\u0000${candidate.rowId}`),
-              ),
-              changes,
+          : await retainedCandidates(
+              args.afterImages,
+              replay.merge,
+              outcome === "conflict"
+                ? await this.changes(ctx, uniqueTargets(args.afterImages))
+                : undefined,
               this.installation.mergeFields,
             );
       const settlement = failureSettlement(
@@ -284,28 +291,77 @@ function duplicateSettlement(error: unknown): Settlement | null {
   return replayedSettlement(data.settlement) ?? null;
 }
 
-async function divergentRevisionCandidates(
-  candidates: RevisionCandidate[],
-  authoritative: Change[],
-  mergeFields: Embedded["mergeFields"],
-): Promise<RevisionCandidate[]> {
-  const current = new Map(
-    authoritative.map((change) => [`${change.table}\u0000${change.rowId}`, change]),
-  );
-  const divergent: RevisionCandidate[] = [];
-  for (const candidate of candidates) {
-    const change = current.get(`${candidate.table}\u0000${candidate.rowId}`);
-    if (candidate.content === "deleted") {
-      if (change?.op !== "del") divergent.push(candidate);
-      continue;
-    }
-    if (
-      change?.op !== "put" ||
-      (await hashDocument(candidate.value, mergeFields.get(candidate.table)?.keys())) !==
-        change.plainHash
-    ) {
-      divergent.push(candidate);
-    }
+/** Whether a replay's after-images address only what it may write: nothing else is kept. */
+function offered(afterImages: RevisionCandidate[], placements: EmbeddedSchemaPlacements): boolean {
+  try {
+    assertWireAfterImages(afterImages, placements);
+    return true;
+  } catch {
+    return false;
   }
-  return divergent;
+}
+
+/**
+ * The versions a refused replay keeps, one per row it wrote or whose field it edited: the row's
+ * after-image, beside the bytes of every group it authored there. A conflict keeps an after-image
+ * only where it differs from the row the deployment holds, since the rest was not lost; any other
+ * refusal keeps every one. A row whose fields alone were edited carries no value.
+ */
+async function retainedCandidates(
+  afterImages: RevisionCandidate[],
+  effects: ReplayRequest["merge"],
+  current: Change[] | undefined,
+  mergeFields: Embedded["mergeFields"],
+): Promise<RetainedCandidate[]> {
+  const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
+  const held = new Map(current?.map((change) => [key(change.table, change.rowId), change]));
+  const snapshots = new Map<string, Snapshot[]>();
+  for (const effect of effects) {
+    const bytes = effect.payload;
+    const row = key(effect.table, effect.rowId);
+    snapshots.set(row, [
+      ...(snapshots.get(row) ?? []),
+      { field: effect.field, kind: effect.kind, bytes, hash: await bytesHash(bytes) },
+    ]);
+  }
+  const retained: RetainedCandidate[] = [];
+  const kept = new Set<string>();
+  for (const candidate of afterImages) {
+    const row = key(candidate.table, candidate.rowId);
+    const groups = snapshots.get(row) ?? [];
+    kept.add(row);
+    if (current !== undefined && groups.length === 0) {
+      const change = held.get(row);
+      const same =
+        candidate.content === "deleted"
+          ? change?.op === "del"
+          : change?.op === "put" &&
+            (await hashDocument(candidate.value, mergeFields.get(candidate.table)?.keys())) ===
+              change.plainHash;
+      if (same) continue;
+    }
+    retained.push(
+      candidate.content === "deleted"
+        ? { content: "deleted", table: candidate.table, rowId: candidate.rowId }
+        : {
+            content: "value",
+            table: candidate.table,
+            rowId: candidate.rowId,
+            value: candidate.value,
+            snapshots: groups,
+          },
+    );
+  }
+  for (const effect of effects) {
+    const row = key(effect.table, effect.rowId);
+    if (kept.has(row)) continue;
+    kept.add(row);
+    retained.push({
+      content: "fields",
+      table: effect.table,
+      rowId: effect.rowId,
+      snapshots: snapshots.get(row) ?? [],
+    });
+  }
+  return retained;
 }

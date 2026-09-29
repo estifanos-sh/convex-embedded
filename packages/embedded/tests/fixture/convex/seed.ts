@@ -86,7 +86,9 @@ export const commit = remote.mutation({
         kind: "failure",
         settlement,
         changes: [],
-        revisions: args.revisions,
+        revisions: args.revisions.map((revision) =>
+          revision.content === "value" ? { ...revision, snapshots: [] } : revision,
+        ),
       }),
     });
   },

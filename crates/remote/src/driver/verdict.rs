@@ -486,18 +486,21 @@ fn authoritative_insert_local_id(
         })
 }
 
-/// The local id of the offered after-image that maps to a hosted row, if one does.
+/// The local row a push wrote, or edited a field of, by its hosted id.
 fn after_image_local_id(
     store: &EmbeddedStore,
     envelope: &PushEnvelope,
     table: &str,
     server_id: &str,
 ) -> RemoteResult<Option<String>> {
-    for candidate in &envelope.after_images {
-        if candidate.table == table
-            && hosted_id_of(store, &candidate.row_id)?.as_deref() == Some(server_id)
-        {
-            return Ok(Some(candidate.row_id.clone()));
+    let written = envelope
+        .after_images
+        .iter()
+        .map(|candidate| (&candidate.table, &candidate.row_id))
+        .chain(envelope.merge.iter().map(|effect| (&effect.table, &effect.row_id)));
+    for (candidate_table, row_id) in written {
+        if candidate_table == table && hosted_id_of(store, row_id)?.as_deref() == Some(server_id) {
+            return Ok(Some(row_id.clone()));
         }
     }
     Ok(None)
@@ -643,7 +646,7 @@ fn validate_revision_settlement(
 
         let local_id = after_image_local_id(store, envelope, &receipt.table, &receipt.row_id)?
             .ok_or_else(|| {
-                RemoteError::protocol("retained revision receipt does not address an offered after-image")
+                RemoteError::protocol("retained revision receipt does not address a row the push wrote")
             })?;
         if settled
             .insert((receipt.table.clone(), local_id), receipt.rev_id.clone())
