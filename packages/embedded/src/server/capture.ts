@@ -23,7 +23,7 @@ import { inadmissible } from "../merge/inadmissible";
 import { IndexKey } from "./key";
 import { Reads } from "./reads";
 import type { Embedded } from "./define";
-import type { Boundary, QueryMergeDisclosure, QueryRow, Start } from "./query";
+import type { Boundary, Measured, QueryMergeDisclosure, QueryRow, Start } from "./query";
 import type { RevisionExpectation } from "./revision";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -70,6 +70,10 @@ export class Capture implements HostedWriter {
   seek: Boundary | undefined;
   /** The hosted cursor that boundary resolved to. */
   start: Start | undefined;
+  /** The boundary a page's end is pinned past, whose rows the run's paginated read counts. */
+  measure: Boundary | undefined;
+  /** What the paginated read counted up to that boundary. */
+  measured: Measured | undefined;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,

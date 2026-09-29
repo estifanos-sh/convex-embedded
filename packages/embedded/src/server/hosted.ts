@@ -16,7 +16,7 @@ import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
 import { IndexKey } from "./key";
-import type { Boundary } from "./query";
+import type { Boundary, Measured } from "./query";
 import { Range } from "./range";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
@@ -106,6 +106,11 @@ export class ProjectedQuery implements HostedQuery {
       return await this.seek(boundary);
     }
     const page = await this.inner.paginate(options);
+    const measure = this.capture.measure;
+    if (measure !== undefined) {
+      this.capture.measure = undefined;
+      this.capture.measured = await this.measured(page, measure);
+    }
     const { index, range, order, filtered } = this.source;
     this.capture.reads?.range(this.table, index, range, {
       order,
@@ -176,19 +181,10 @@ export class ProjectedQuery implements HostedQuery {
    * row the page before it returned, and never skips one.
    */
   private async seek(boundary: Boundary): Promise<PaginationResult<GenericDocument>> {
-    const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
-    if (fields === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary seeks only a page's read.");
-    const asc = this.source.order === "asc";
-    const { key, exact } = await this.bound(fields, boundary);
-    const near = asc ? key : exact ? IndexKey.below(key) : IndexKey.above(key);
+    const { fields, near } = await this.position(boundary);
     let before = 0;
     for await (const row of this.make()) {
-      const order = IndexKey.compare(
-        IndexKey.encode(fields.map((field) => fieldValue(row, field))),
-        near,
-      );
-      if (asc ? order > 0 : order <= 0) break;
+      if (this.past(row, fields, near)) break;
       before += 1;
       if (before > SEEK_BOUND) {
         throw hostedError(
@@ -200,6 +196,41 @@ export class ProjectedQuery implements HostedQuery {
     const cut = before === 0 ? null : await this.inner.paginate({ cursor: null, numItems: before });
     this.capture.start = { cursor: cut?.continueCursor ?? null, near: near.slice().buffer };
     return { page: [], isDone: cut?.isDone ?? false, continueCursor: cut?.continueCursor ?? "" };
+  }
+
+  /**
+   * The rows of `page` up to `boundary`, and whether the page reads past it: the rows a page
+   * pinned past the boundary holds, when this read starts where the page does.
+   */
+  private async measured(
+    page: PaginationResult<GenericDocument>,
+    boundary: Boundary,
+  ): Promise<Measured> {
+    const { fields, near } = await this.position(boundary);
+    const rows = page.page.findIndex((row) => this.past(row, fields, near));
+    return rows === -1 ? { rows: page.page.length, reached: page.isDone } : { rows, reached: true };
+  }
+
+  /**
+   * The index fields this read walks, and the key a boundary stands at in its order: a row sorts
+   * after the boundary when `past` holds for it.
+   */
+  private async position(boundary: Boundary): Promise<{ fields: string[]; near: Uint8Array }> {
+    const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
+    if (fields === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary positions only a page's read.");
+    const { key, exact } = await this.bound(fields, boundary);
+    const near =
+      this.source.order === "asc" ? key : exact ? IndexKey.below(key) : IndexKey.above(key);
+    return { fields: [...fields], near };
+  }
+
+  private past(row: GenericDocument, fields: readonly string[], near: Uint8Array): boolean {
+    const order = IndexKey.compare(
+      IndexKey.encode(fields.map((field) => fieldValue(row, field))),
+      near,
+    );
+    return this.source.order === "asc" ? order > 0 : order <= 0;
   }
 
   /** The key `boundary` names past the range's equality prefix, and whether it is a row's own. */

@@ -381,14 +381,7 @@ describe("embedded:page", () => {
     }
   }, 60_000);
 
-  test("open: a 300-row first page tiles as a page grown to 300 rows re-runs into", async () => {
-    const opened = new App();
-    await seed(opened, ["a"], 300);
-    const { answered } = await opened.page("u", {
-      kind: "open",
-      functionName: "app:issues",
-      args: { team: "a", paginationOpts: { numItems: 300, cursor: null } },
-    });
+  test("open: a done page grown to 300 rows re-runs into pieces no run of which asks more rows than the device did", async () => {
     const grown = new App();
     await seed(grown, ["a"], 10);
     const { page } = await open(grown, "a");
@@ -398,7 +391,7 @@ describe("embedded:page", () => {
       }
     });
     const rerun = await grown.page("u", { kind: "rerun", pageIds: [page.pageId] });
-    expect(answered.pages.map(issues)).toEqual(rerun.answered.pages.map(issues));
+    expect(rerun.answered.pages.map(issues)).toEqual([64, 64, 64, 64, 44]);
   });
 
   test("open: a first page of 200 and 2,000 rows reads and writes the same per row, under every limit", async () => {

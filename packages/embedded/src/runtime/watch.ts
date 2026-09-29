@@ -31,11 +31,27 @@ interface Subscriber {
   onError: OnUpdateErrorCallback | undefined;
 }
 
+/**
+ * What a run answers: its value, whether the deployment's copy answered it, and whether the answer
+ * is complete: the deployment's copy of the page has reached the device, or no hosted copy exists.
+ */
+interface Served {
+  value: unknown;
+  cache: boolean;
+  complete: boolean;
+}
+
 interface Described {
   identity: string;
   descriptor: RemoteSubscription | undefined;
   canonical: string;
   mapped: boolean;
+  /**
+   * Whether it names everything the watch pins. One whose pinned end's row has no hosted twin yet
+   * is held without the end and formed again on every publish, since a push acknowledgement maps
+   * that row without any change reaching the watchers.
+   */
+  whole: boolean;
 }
 
 class Watcher {
@@ -245,7 +261,7 @@ export class Watch {
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
             const served = await this.serve(watcher, value, reads);
-            Watch.pin(watcher, reads, served);
+            this.pin(watcher, reads, served);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
             change = undefined;
@@ -335,7 +351,8 @@ export class Watch {
       this.pending.add(watcher);
       return;
     }
-    this.pending.delete(watcher);
+    if (described.whole) this.pending.delete(watcher);
+    else this.pending.add(watcher);
     if (described.descriptor !== undefined)
       this.scope.hold(watcher, described.canonical, described.descriptor);
   }
@@ -371,7 +388,8 @@ export class Watch {
     watcher: Watcher,
     identity: string,
   ): Promise<RemoteSubscription | undefined> {
-    if (watcher.described?.identity === identity) return watcher.described.descriptor;
+    if (watcher.described?.identity === identity && watcher.described.whole)
+      return watcher.described.descriptor;
     const { core } = this;
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
@@ -380,7 +398,7 @@ export class Watch {
       const subscription =
         watched.placement === "local"
           ? undefined
-          : await hostedPullArgs(core.store, idPaths, watcher.args);
+          : await hostedPullArgs(core.store, idPaths, watcher.args, watcher.ends);
       const fn = functionName(watcher.ref);
       const descriptor =
         subscription === undefined
@@ -401,7 +419,12 @@ export class Watch {
           identity,
           descriptor,
           canonical: descriptor === undefined ? "" : canonicalJson(descriptor),
-          mapped: idPaths.length > 0 || subscription?.cursor !== undefined,
+          whole:
+            descriptor === undefined || watcher.ends.size === 0 || descriptor.end !== undefined,
+          mapped:
+            idPaths.length > 0 ||
+            subscription?.cursor !== undefined ||
+            (subscription?.end?.boundary ?? null) !== null,
         });
       }
       return descriptor;
@@ -443,26 +466,25 @@ export class Watch {
     }
   }
 
-  private async serve(
-    watcher: Watcher,
-    value: unknown,
-    reads: Reads,
-  ): Promise<{ value: unknown; cache: boolean }> {
+  private async serve(watcher: Watcher, value: unknown, reads: Reads): Promise<Served> {
     const { core } = this;
     const { store } = core;
     const { authority } = reads;
-    if (authority === undefined) return { value, cache: false };
+    if (authority === undefined) return { value, cache: false, complete: true };
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
-      return { value, cache: false };
+      return { value, cache: false, complete: true };
     }
     const identity = await this.identityKey();
     const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
-    if (!entry) return { value, cache: false };
+    if (!entry) {
+      const local = key === undefined && watcher.described !== undefined;
+      return { value, cache: false, complete: local };
+    }
     const retained = new Retained(entry, store);
     const standing = await retained.stands(authority, visibleDocIds(value), core.mergeFields);
     watcher.coveredMemo = standing.covered ? entry.skeletonHash : undefined;
-    if (!standing.retained) return { value, cache: false };
+    if (!standing.retained) return { value, cache: false, complete: true };
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
@@ -472,15 +494,17 @@ export class Watch {
       });
       watcher.unresolved = undefined;
       const ended = await this.end(reads, reconstructed);
-      return ended === undefined ? { value, cache: false } : { value: ended, cache: true };
+      return ended === undefined
+        ? { value, cache: false, complete: true }
+        : { value: ended, cache: true, complete: true };
     } catch (error) {
-      if (error instanceof UnattributableIdError) return { value, cache: false };
-      if (!watcher.report(entry)) return { value, cache: false };
+      if (error instanceof UnattributableIdError) return { value, cache: false, complete: true };
+      if (!watcher.report(entry)) return { value, cache: false, complete: true };
       core.trace.close(
         core.trace.open("cache.serve", {}),
         `EMBEDDED_DESYNC: ${errorMessage(error)}`,
       );
-      return { value, cache: false };
+      return { value, cache: false, complete: true };
     }
   }
 
@@ -515,13 +539,13 @@ export class Watch {
 
   /**
    * Keeps the ends of the paginated reads the answered run made, as Convex's journal holds only
-   * the latest run's, and pins each one that answered not done at the end it answered.
+   * the latest run's, and pins each unpinned one at the end it answered: a page not done at its
+   * cursor, and a done page at the end of the range once the answer is complete, as Convex pins
+   * one. A done answer given before the deployment's copy of the page reached the device only
+   * says what the device holds so far, so it pins nothing. A moved pin forms the watch's hosted
+   * subscription again, so the deployment's page ends where the device's does.
    */
-  private static pin(
-    watcher: Watcher,
-    reads: Reads,
-    served: { value: unknown; cache: boolean },
-  ): void {
+  private pin(watcher: Watcher, reads: Reads, served: Served): void {
     const answered = served.cache ? record(served.value) : undefined;
     const ends = new Map<string, string>();
     for (const read of reads.pages) {
@@ -532,9 +556,13 @@ export class Watch {
         answered !== undefined && typeof answered.continueCursor === "string"
           ? { isDone: answered.isDone !== false, continueCursor: answered.continueCursor }
           : read;
-      if (!isDone) ends.set(read.key, continueCursor);
+      if (!isDone || served.complete) ends.set(read.key, continueCursor);
     }
+    const moved =
+      ends.size !== watcher.ends.size ||
+      [...ends].some(([key, end]) => watcher.ends.get(key) !== end);
     watcher.ends = ends;
+    if (moved && watcher.described !== undefined) this.keep(watcher, undefined);
   }
 
   /**

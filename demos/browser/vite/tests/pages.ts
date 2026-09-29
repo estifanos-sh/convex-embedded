@@ -14,9 +14,9 @@ const settings = {
 const END = "end";
 
 /**
- * A list read newest first, a page at a time, as the device runs a paginated query: a page asked
- * for `numItems` rows answers that many at every re-run unless `endCursor` pins where it ends,
- * and every watch re-runs on every write.
+ * A list read newest first, a page at a time, as the device runs a paginated query: a watch's
+ * first answer pins where its page ends (its `continueCursor`, the end of the range once done),
+ * every later answer reads from the page's start to there, and every watch re-runs on every write.
  */
 class List {
   readonly keys = new Set<number>();
@@ -32,12 +32,17 @@ class List {
   }
 
   watch(options: PaginationOptions): PageWatch<number> {
+    let pinned: string | undefined;
     return {
       onUpdate: (callback) => {
         this.#listeners.add(callback);
         return () => this.#listeners.delete(callback);
       },
-      localQueryResult: () => this.page(options),
+      localQueryResult: () => {
+        const result = this.page({ ...options, endCursor: options.endCursor ?? pinned });
+        pinned ??= result.continueCursor;
+        return result;
+      },
     };
   }
 

@@ -61,6 +61,7 @@ export type FunctionManifest = Record<
 type QueryTransport = Infer<typeof transportValidator>;
 export type Boundary = Infer<typeof boundaryValidator>;
 export type Start = Infer<typeof startValidator>;
+export type Measured = Infer<typeof measuredValidator>;
 
 type QueryTransportResult = Infer<typeof transportResultValidator>;
 export type QueryRow = Infer<typeof trackedRowValidator>;
@@ -90,10 +91,15 @@ const transportValidator = v.object({
   page: v.optional(v.boolean()),
   /** Where the run's first paginated read starts, when no hosted cursor names it. */
   boundary: v.optional(boundaryValidator),
+  /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
+  measure: v.optional(boundaryValidator),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
 const startValidator = v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
+
+/** The rows a paginated read returned up to a measured boundary, and whether it read past it. */
+const measuredValidator = v.object({ rows: v.number(), reached: v.boolean() });
 
 const trackedRowValidator = v.object({
   table: v.string(),
@@ -124,6 +130,7 @@ const transportResultValidator = v.union(
     rows: v.array(trackedRowValidator),
     reads: v.array(readValidator),
     start: v.optional(startValidator),
+    measured: v.optional(measuredValidator),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -195,6 +202,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           transport !== undefined,
         );
         capture.seek = transport?.boundary;
+        capture.measure = transport?.measure;
         const appCtx = {
           ...ctx,
           db: Object.assign(capture, {
@@ -258,6 +266,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           rows,
           reads: capture.reads?.list() ?? [],
           ...(capture.start === undefined ? {} : { start: capture.start }),
+          ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         };
       },
     });
@@ -296,7 +305,15 @@ export async function invokeQueryCapture(
   limits: TransactionLimits = NESTED_TRANSACTION_LIMITS,
   page = false,
   boundary?: Boundary,
-): Promise<{ result: unknown; rows: QueryRow[]; reads: Read[]; refused?: string; start?: Start }> {
+  measure?: Boundary,
+): Promise<{
+  result: unknown;
+  rows: QueryRow[];
+  reads: Read[];
+  refused?: string;
+  start?: Start;
+  measured?: Measured;
+}> {
   const installation = componentIdentity(component);
   const result = transportResult(
     await runQuery(
@@ -307,6 +324,7 @@ export async function invokeQueryCapture(
         stack: [],
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
+        ...(measure === undefined ? {} : { measure }),
       }),
       limits,
     ),
@@ -328,6 +346,7 @@ export async function invokeQueryCapture(
     rows: result.rows,
     reads: result.reads,
     ...(result.start === undefined ? {} : { start: result.start }),
+    ...(result.measured === undefined ? {} : { measured: result.measured }),
   };
 }
 

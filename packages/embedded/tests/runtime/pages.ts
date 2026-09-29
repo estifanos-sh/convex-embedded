@@ -28,18 +28,22 @@ import { nextUpdate, settled, temporaryPath, until } from "../testkit/runtime";
 import { embedded } from "../testkit/schema";
 
 /**
- * A page watch reads the way Convex's server reads a paginated query it holds: the first answer
- * that is not done fixes the page's end (its `continueCursor`), and every later run of the watch
- * reads from the page's start to that end, however many rows a write put before it. Pages chained
- * by `continueCursor`, as `usePaginatedQuery` chains them, therefore always tile a prefix of the
- * range: no row falls between two pages and none shows on both, whatever is written into them.
- * A page that answered done is the range's last and reads its `numItems` from its start, so a
- * device that answers before its rows land does not pin a page to the end of the range.
+ * A page watch reads the way Convex's server reads a paginated query it holds: its first complete
+ * answer fixes the page's end, and every later run of the watch reads from the page's start to
+ * that end, however many rows a write put before it. A page not done ends at its
+ * `continueCursor`; a done page ends at the end of the range and grows with every row written
+ * past its start, as Convex's last page does. Pages chained by `continueCursor`, as
+ * `usePaginatedQuery` chains them, therefore always tile a prefix of the range: no row falls
+ * between two pages and none shows on both, whatever is written into them.
+ *
+ * An answer is complete unless it is a done answer given before the deployment's copy of the page
+ * reached the device: that one says only what the device holds so far, and pins nothing.
  *
  * Every cursor the application sees is the device's. A page answered from the deployment's copy
- * carries the device cursor of its end (the end its read pinned, the range's end once done, or
- * the cursor just past its last row), never the deployment's own, so the next page chained from
- * it runs on the device and is sent to the deployment as the boundary row it names.
+ * carries the device cursor of its end (the range's end once done, or the cursor just past its
+ * last row), never the deployment's own, so the next page chained from it runs on the device and
+ * is sent to the deployment as the boundary row it names; the device's pin is sent with the page,
+ * and the deployment's page ends there too.
  */
 
 const schema = defineEmbeddedSchema({
@@ -93,13 +97,13 @@ type Key = readonly [rank: number, seq: number];
 /** One page watch of the chain, and what the model says it holds. */
 class Watched {
   result: PaginationResult<Row> | undefined;
-  /** The cursor the page's first answer that was not done ended at. */
+  /** The cursor the page's first answer ended at. */
   cursor: string | undefined;
-  /** Where the model pinned the page's end, once it answered not done. */
-  end: Key | undefined;
+  /** Where the model pinned the page's end: the end of the range once it answered done. */
+  end: Key | "end" | undefined;
   stop: () => void = () => undefined;
 
-  constructor(readonly start: Key | undefined) {}
+  constructor(readonly start: Key | "end" | undefined) {}
 }
 
 /**
@@ -186,7 +190,7 @@ class Chain {
       { channel: "c", desc: this.desc, paginationOpts: { cursor, numItems: this.numItems } },
       (value) => {
         page.result = value as PaginationResult<Row>;
-        if (!page.result.isDone) page.cursor ??= page.result.continueCursor;
+        page.cursor ??= page.result.continueCursor;
       },
     );
     this.pages.push(page);
@@ -208,11 +212,13 @@ class Chain {
   private expected(): Array<{ ids: string[]; isDone: boolean }> {
     const ordered = [...this.rows].sort(([, a], [, b]) => this.compare(a, b));
     return this.pages.map((page) => {
-      const after = ordered.filter(
-        ([, key]) => page.start === undefined || this.compare(key, page.start) > 0,
-      );
-      if (page.end !== undefined) {
-        const end = page.end;
+      const { start, end } = page;
+      const after =
+        start === "end"
+          ? []
+          : ordered.filter(([, key]) => start === undefined || this.compare(key, start) > 0);
+      if (end === "end") return { ids: after.map(([id]) => id), isDone: true };
+      if (end !== undefined) {
         return {
           ids: after.filter(([, key]) => this.compare(key, end) <= 0).map(([id]) => id),
           isDone: false,
@@ -220,7 +226,7 @@ class Chain {
       }
       const held = after.slice(0, this.numItems);
       const isDone = after.length < this.numItems;
-      if (!isDone) page.end = held.at(-1)?.[1];
+      page.end = isDone ? "end" : held.at(-1)?.[1];
       return { ids: held.map(([id]) => id), isDone };
     });
   }
@@ -443,7 +449,7 @@ class Served {
 }
 
 describe("a served page carries the device's cursor", () => {
-  test("whether the deployment's copy or the device's run answers, a page ends at a device cursor that stays where it was pinned, holds every row up to it, and chains the next page on either side", async () => {
+  test("whether the deployment's copy or the device's run answers, a page ends at a device cursor that stays where it was pinned, holds every row up to it, sends that end to the deployment, and chains the next page on either side", async () => {
     await hegel.testAsync(async (tc) => {
       const size = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
       const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
@@ -458,12 +464,22 @@ describe("a served page carries the device's cursor", () => {
         const pinned = first.isDone ? undefined : first.continueCursor;
         const page = await device.serve(length, isDone);
         if (pinned !== undefined) expect(page.continueCursor).toBe(pinned);
-        if (page.continueCursor === PageCursor.END) {
+        const end = PageCursor.decode(page.continueCursor)?.boundary?.rowId;
+        const through = end === undefined ? size : device.ids.indexOf(end) + 1;
+        const hostedEnd = end === undefined ? null : Served.hosted(through);
+        await until(() =>
+          device.store.scope?.subscriptions.some(
+            ({ cursor, end: sent }) =>
+              cursor === undefined &&
+              sent !== undefined &&
+              (sent.boundary === null ? null : sent.boundary.rowId) === hostedEnd,
+          ),
+        );
+        if (end === undefined) {
+          expect(page.continueCursor).toBe(PageCursor.END);
           expect(page.page.map((row) => row._id)).toEqual(device.ids);
           return;
         }
-        const end = PageCursor.decode(page.continueCursor)?.boundary?.rowId ?? "";
-        const through = device.ids.indexOf(end) + 1;
         expect(through).toBeGreaterThan(0);
         expect(page.page.map((row) => row._id)).toEqual(device.ids.slice(0, through));
         const paginationOpts = { cursor: page.continueCursor, numItems };

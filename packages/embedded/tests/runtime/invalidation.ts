@@ -134,7 +134,7 @@ type Read =
 interface Watched {
   read: Read;
   value: unknown;
-  /** The end each page's first answer that was not done fixed, by page. */
+  /** The end each page's first answer fixed, by page. */
   ends: (string | null)[];
   stop: () => void;
 }
@@ -350,7 +350,7 @@ describe("a write invalidates exactly what it can change", () => {
               watch.value = value;
               if (read.fn !== "page" || !Array.isArray(value)) return;
               for (const [index, page] of value.entries()) {
-                if (page.isDone === false) watch.ends[index] ??= page.continueCursor;
+                watch.ends[index] ??= page.continueCursor;
               }
             });
             watches.push(watch);
@@ -368,7 +368,7 @@ describe("a write invalidates exactly what it can change", () => {
             ran.clear();
             for (const watch of watches) {
               const key = JSON.stringify(watch.read.args);
-              // A page watch reads each page to the end its first answer that was not done fixed.
+              // A page watch reads each page to the end its first answer fixed.
               const fresh = await history.query(
                 watch.read.fn === "page"
                   ? {

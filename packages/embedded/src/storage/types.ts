@@ -504,6 +504,16 @@ export interface RemoteSubscription {
       values: Array<{ field: string; value?: JSONValue; missing?: true }>;
     };
   };
+  /**
+   * Where the device pinned the page's end: past the boundary row, or at the end of the range
+   * (`null`). The deployment's page ends there too.
+   */
+  end?: {
+    boundary: {
+      rowId: string;
+      values: Array<{ field: string; value?: JSONValue; missing?: true }>;
+    } | null;
+  };
 }
 
 export interface RemoteScope {
