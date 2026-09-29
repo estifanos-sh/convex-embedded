@@ -19,15 +19,19 @@ export function fixtureAdminKey(): string {
 /**
  * The HTTPS deployment the hosted browser tests replicate through, or `undefined` when there is
  * none — or when `CONVEX_EMBEDDED_HOSTED=off` holds the configured one back, which the browser
- * lane sets after finding the deployment on another contract.
+ * lane sets after finding the deployment on another contract. `CONVEX_EMBEDDED_HOSTED=local`
+ * admits a private local backend (`convex dev --local-cloud-port`), so a lane can run the hosted
+ * tests against its own code without deploying to a shared deployment.
  */
 export function hostedRemoteUrl(): string | undefined {
-  if (environmentValue("CONVEX_EMBEDDED_HOSTED") === "off") return undefined;
+  const hosted = environmentValue("CONVEX_EMBEDDED_HOSTED");
+  if (hosted === "off") return undefined;
   const explicit = environmentValue("VITE_CONVEX_URL") ?? environmentValue("CONVEX_URL");
   if (!explicit) return undefined;
   try {
     const url = new URL(explicit);
-    if (url.protocol !== "https:" || url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    if (hosted === "local" ? !local : url.protocol !== "https:" || local) {
       return undefined;
     }
     return url.toString().replace(/\/$/, "");

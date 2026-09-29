@@ -3172,7 +3172,11 @@ describe("server surface", () => {
       },
     };
     const restore = (revId: string) =>
-      fn.invoke(revisionRestore, { db }, { table: "documents", rowId: "documents:1", revId });
+      fn.invoke(
+        revisionRestore,
+        { db, scheduler: { runAfter: async () => null } },
+        { table: "documents", rowId: "documents:1", revId },
+      );
 
     await restore("r1");
     expect(revisions[0].status).toBe("active");

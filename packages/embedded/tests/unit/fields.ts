@@ -262,7 +262,7 @@ describe("merge maintenance", () => {
     await expect(
       fn.invoke(
         revisionRemove,
-        { db: store.db },
+        { db: store.db, scheduler },
         {
           table: "documents",
           rowId: "documents:1",
@@ -313,7 +313,7 @@ describe("merge maintenance", () => {
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
 
     await expect(
-      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 2 }),
+      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 2 }),
     ).resolves.toEqual({ deleted: 3, isDone: false });
     expect(store.table("blobs")).toEqual([]);
     expect(store.table("chunks")).toHaveLength(1);
@@ -324,14 +324,14 @@ describe("merge maintenance", () => {
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
     await expect(
-      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 10 }),
+      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 2, isDone: true });
     expect(store.table("chunks")).toEqual([]);
     expect(store.table("snapshots")).toEqual([]);
     expect(store.table("revisions")).toEqual([]);
 
     await expect(
-      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 10 }),
+      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 0, isDone: true });
   });
 
@@ -366,7 +366,11 @@ describe("merge maintenance", () => {
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
     const calls: unknown[] = [];
     for (let call = 0; call < 8; call += 1) {
-      const result = await fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 1 });
+      const result = await fn.invoke(
+        revisionRemove,
+        { db: store.db, scheduler },
+        { ...target, numItems: 1 },
+      );
       calls.push(result);
       if (at(result, "isDone") === true) break;
     }

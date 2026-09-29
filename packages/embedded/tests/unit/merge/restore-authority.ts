@@ -114,7 +114,7 @@ class Host {
   async savepoint(): Promise<string> {
     const revision = await fn.invoke(
       revisionCreate,
-      { db: this.store.db },
+      { db: this.store.db, scheduler: { runAfter: async () => undefined } },
       { table: "documents", rowId: "documents:1", deleted: false },
     );
     return text(at(revision, "revId"));
@@ -125,7 +125,7 @@ class Host {
     const snapshot = checkpoint(frames);
     const revision = await fn.invoke(
       revisionCreate,
-      { db: this.store.db },
+      { db: this.store.db, scheduler: { runAfter: async () => undefined } },
       {
         table: "documents",
         rowId: "documents:1",

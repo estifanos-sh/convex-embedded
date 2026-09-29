@@ -6,7 +6,7 @@ import {
   revisionValidator,
 } from "../contract/revision";
 import { paginationOptsValidator, snapshotValidator } from "./model";
-import { Revisions } from "./revision";
+import { Revisions, type Holder } from "./revision";
 import type { MutationCtx, QueryCtx } from "./server";
 
 // The `rev` module's functions as plain definitions: the deployment registers them with Convex's
@@ -29,6 +29,13 @@ const listed = {
   paginationOpts: paginationOptsValidator,
 };
 const removed = { ...at, numItems: v.number() };
+/** A page's run asks for each revision's row too, which it discloses to the replica. */
+const disclose = { disclose: v.optional(v.boolean()) };
+const disclosed = v.object({
+  ...revisionValidator.fields,
+  row: v.optional(v.object({ id: v.string(), fields: v.any() })),
+});
+const disclosedPage = v.object({ ...revisionPageValidator.fields, page: v.array(disclosed) });
 
 export const revisionFunctions = {
   /**
@@ -38,8 +45,8 @@ export const revisionFunctions = {
   create: {
     args: created,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof created>) =>
-      new Revisions(ctx).create({
+    handler: (ctx: MutationCtx, args: ObjectType<typeof created>, holder?: Holder) =>
+      new Revisions(ctx, holder).create({
         ...args,
         origin: "savepoint",
         idempotent: args.replay === undefined && args.snapshots === undefined,
@@ -53,8 +60,8 @@ export const revisionFunctions = {
   retain: {
     args: retained,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof retained>) =>
-      new Revisions(ctx).create({ ...args, idempotent: args.origin === "displaced" }),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof retained>, holder?: Holder) =>
+      new Revisions(ctx, holder).create({ ...args, idempotent: args.origin === "displaced" }),
   },
 
   restoreRead: {
@@ -65,30 +72,30 @@ export const revisionFunctions = {
   },
 
   get: {
-    args: at,
-    returns: v.union(revisionValidator, v.null()),
-    handler: (ctx: QueryCtx, args: ObjectType<typeof at>) =>
-      new Revisions(ctx).get(args.table, args.rowId, args.revId),
+    args: { ...at, ...disclose },
+    returns: v.union(disclosed, v.null()),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof at> & ObjectType<typeof disclose>) =>
+      new Revisions(ctx).get(args.table, args.rowId, args.revId, args.disclose),
   },
 
   list: {
-    args: listed,
-    returns: revisionPageValidator,
-    handler: (ctx: QueryCtx, args: ObjectType<typeof listed>) =>
-      new Revisions(ctx).list(args.where, args.paginationOpts),
+    args: { ...listed, ...disclose },
+    returns: disclosedPage,
+    handler: (ctx: QueryCtx, args: ObjectType<typeof listed> & ObjectType<typeof disclose>) =>
+      new Revisions(ctx).list(args.where, args.paginationOpts, args.disclose),
   },
 
   restore: {
     args: at,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
-      new Revisions(ctx).restore(args.table, args.rowId, args.revId),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof at>, holder?: Holder) =>
+      new Revisions(ctx, holder).restore(args.table, args.rowId, args.revId),
   },
 
   remove: {
     args: removed,
     returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
-    handler: (ctx: MutationCtx, args: ObjectType<typeof removed>) =>
-      new Revisions(ctx).remove(args.table, args.rowId, args.revId, args.numItems),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof removed>, holder?: Holder) =>
+      new Revisions(ctx, holder).remove(args.table, args.rowId, args.revId, args.numItems),
   },
 };

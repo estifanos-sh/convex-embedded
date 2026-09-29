@@ -1342,6 +1342,13 @@ impl Txn<'_> {
         let mut reroots = Vec::new();
         let mut archived_current_local_ids = FxHashSet::default();
         for record in records {
+            let revision;
+            let record = if record.table == super::revision::REVISIONS {
+                revision = self.rev_pulled(record)?;
+                &revision
+            } else {
+                record
+            };
             let mapping = self.projection_map_remote_id(
                 &record.table,
                 &record.server_document_id,
@@ -2185,7 +2192,7 @@ impl Txn<'_> {
     }
 }
 
-fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
+pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"embedded:projection-local-id");
     hash.update([0]);

@@ -1,4 +1,5 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { inadmissible } from "./inadmissible";
 import type { ContainerRef, FieldValue, Identity, ScalarRun } from "./binding";
 import type { Editor, EditorRoot } from "./editor";
 import { Update, type Frame } from "./frame";
@@ -27,12 +28,18 @@ type Made = Map<number, unknown>;
 export class Recovery {
   constructor(private readonly editor: Editor) {}
 
-  /** Authors every operation of every group `bytes` holds, in the order they were authored. */
+  /**
+   * Authors every operation of every group `bytes` holds, in the order they were authored. A
+   * group of an epoch the field has since left is refused `foreignEpoch`: a restore replaced what
+   * it was written against. The mutation then throws, so nothing it staged is authored.
+   */
   async author(bytes: ArrayBuffer): Promise<void> {
     for (const frame of Update.decode(new Uint8Array(bytes)).frames) {
       const made: Made = new Map();
       for (const [ordinal, operation] of frame.operations.entries()) {
         made.set(ordinal, await this.#operation(frame, made, operation));
+        const epoch = this.editor.scope?.scope.epoch;
+        if (epoch !== undefined && epoch !== frame.epoch) throw inadmissible("foreignEpoch");
       }
     }
   }

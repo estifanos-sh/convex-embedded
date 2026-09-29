@@ -4,7 +4,9 @@ import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
 import { bytesHash } from "../../src/lib/hash";
+import { Recovery } from "../../src/merge/recovery";
 import { Host, type Address } from "../testkit/hosted";
+import { ACTOR, frame } from "../testkit/merge/requirement";
 import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -37,7 +39,7 @@ describe("revisions", () => {
     expect(large.queries).toBe(small.queries);
   });
 
-  test("a page of a row's refused writes reads the same at 1x and 10x of other rows' revisions", async () => {
+  test("a page of a row's refused writes, disclosed, reads the same at 1x and 10x of other rows' revisions", async () => {
     await hegel.testAsync(async (tc) => {
       const drawn = Array.from({ length: 3 }, () => ({
         origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
@@ -66,10 +68,23 @@ describe("revisions", () => {
         for (let index = 0; index < drawn.length; index += 1) await kept(row.rowId, index);
         for (let other = 0; other < others; other += 1)
           await kept(`documents:other${other}`, other);
+        // A page's run discloses each revision it answers as the row a replica holds it as,
+        // with its groups' bytes, and reads nothing more for it.
         const page = await host.measure((ctx) =>
-          ctx.runQuery(api.rev.list, { where: row, paginationOpts: { numItems, cursor: null } }),
+          ctx.runQuery(api.rev.list, {
+            where: row,
+            paginationOpts: { numItems, cursor: null },
+            disclose: true,
+          }),
         );
         expect(page.result.page).toHaveLength(numItems);
+        for (const revision of page.result.page) {
+          expect(revision.row?.fields).toMatchObject({
+            revId: revision.revId,
+            rowId: row.rowId,
+            groups: [{ field: "views", kind: "count" }],
+          });
+        }
         return page.cost;
       };
       const small = await listed(4);
@@ -77,6 +92,81 @@ describe("revisions", () => {
       expect(large.queries).toBe(small.queries);
       expect(large.documentsRead).toBe(small.documentsRead);
     }, settings(5));
+  });
+
+  test("a savepoint of an empty or absent field restores the fields it names, and they fold and edit after it", async () => {
+    await hegel.testAsync(async (tc) => {
+      const before = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const after = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const later = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
+      // A device's savepoint names every declared field, an empty one with empty bytes.
+      const device = tc.draw(gs.booleans());
+      const host = new Host();
+      await added(host, before);
+      const empty = new ArrayBuffer(0);
+      const saved =
+        device && before === 0
+          ? await host.convex.mutation(api.rev.retain, {
+              ...row,
+              value: {},
+              deleted: false,
+              origin: "savepoint",
+              snapshots: [
+                { field: "views", kind: "count", bytes: empty, hash: await bytesHash(empty) },
+              ],
+            })
+          : await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+      await added(host, after);
+      const restored = await host.convex.mutation(api.rev.restore, { ...row, revId: saved.revId });
+      expect(restored.status).toBe("active");
+      await added(host, later);
+      const [read] = await host.convex.query(api.protocol.materialize, {
+        rows: [{ ...row, fields: ["views"] }],
+      });
+      // A restore writes the fields its savepoint names; one taken before the field existed on
+      // the deployment names none, and a device's names it empty.
+      const named = device || before > 0;
+      expect(Number(read?.values.views ?? 0)).toBe((named ? before : after) + later);
+      expect(await host.failed()).toEqual([]);
+    }, settings(20));
+  });
+
+  test("a refused write's groups are authored again on the epoch they were written at, and refused foreignEpoch once a restore moved it", async () => {
+    await hegel.testAsync(async (tc) => {
+      const moved = tc.draw(gs.booleans());
+      const deltas = tc.draw(
+        gs.arrays(gs.integers({ minValue: 1, maxValue: 5 }), { minSize: 1, maxSize: 3 }),
+      );
+      const host = new Host();
+      await added(host, 1);
+      if (moved) {
+        const saved = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+        await host.convex.mutation(api.rev.restore, { ...row, revId: saved.revId });
+      }
+      const kept = frame(
+        ACTOR,
+        0n,
+        [],
+        deltas.map((delta) => ({ type: "countAdd" as const, address: null, delta: BigInt(delta) })),
+      ).bytes.slice().buffer;
+      const [before] = await host.convex.query(api.protocol.materialize, {
+        rows: [{ ...row, fields: ["views"] }],
+      });
+      const authored = host.edit(views, "count", (editor) => new Recovery(editor).author(kept));
+      if (moved) {
+        await expect(authored).rejects.toMatchObject({
+          data: { code: "EMBEDDED_INADMISSIBLE", refusal: "foreignEpoch" },
+        });
+      } else await authored;
+      await host.folds();
+      const [read] = await host.convex.query(api.protocol.materialize, {
+        rows: [{ ...row, fields: ["views"] }],
+      });
+      const sum = deltas.reduce((total, delta) => total + delta, 0);
+      expect(Number(read?.values.views ?? 0)).toBe(
+        moved ? Number(before?.values.views ?? 0) : 1 + sum,
+      );
+    }, settings(10));
   });
 
   test("a page of revisions asks for 1 to 64 of them", async () => {

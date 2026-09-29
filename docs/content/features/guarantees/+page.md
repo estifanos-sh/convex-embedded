@@ -36,12 +36,12 @@ then fails with `ConvexEmbeddedMutationRejectedError` carrying that code. If an 
 Plain fields commit server-first by compare-and-swap; collaborative fields merge and never
 conflict. A replay re-runs on what the deployment holds and is judged in this order:
 
-| The deployment finds                                                            | Settlement              | The device's write is kept                                                                                                                                |
-| ------------------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the application's handler refuses it                                            | `EMBEDDED_REJECTED`     | as a `rejected` revision on the deployment and on its device, under one `revId`                                                                           |
-| a field refuses a group it authored                                             | `EMBEDDED_INADMISSIBLE` | as a `rejected` revision on the deployment and on its device, under one `revId`                                                                           |
-| a plain field it read or wrote holds another value than its device read         | `EMBEDDED_CONFLICT`     | as a `conflict` revision on the deployment and on its device, under one `revId`, where its version differs from the row; the first committed value stands |
-| every field it read or wrote as its device read it; other fields may have moved | applied                 | applied                                                                                                                                                   |
+| The deployment finds                                                            | Settlement              | The device's write is kept                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| the application's handler refuses it                                            | `EMBEDDED_REJECTED`     | as a `rejected` revision on its device alone; the deployment stores nothing it denied                                                                                                                              |
+| a field refuses a group it authored                                             | `EMBEDDED_INADMISSIBLE` | as a `rejected` revision on its device alone; the deployment stores nothing it denied                                                                                                                              |
+| a plain field it read or wrote holds another value than its device read         | `EMBEDDED_CONFLICT`     | as a `conflict` revision on the deployment, on its device, and on every replica whose query reads the row's revisions, under one `revId`, where its version differs from the row; the first committed value stands |
+| every field it read or wrote as its device read it; other fields may have moved | applied                 | applied                                                                                                                                                                                                            |
 
 A point read witnesses the top-level fields the handler touched, a patch the fields it writes, and
 a replace, a delete, or an enumeration of the row the whole row, so a concurrent change to a field
@@ -58,13 +58,23 @@ point witness conflicts only when a plain field it read or wrote moved".
 Each such revision holds the row's after-image (none for a row whose fields alone the write
 edited) and the bytes of every group the write authored there. The device lists its copy in the
 transaction that settles the write, so `revisions(table).list` and `get`, which are replicated,
-read it offline and reactively. `restore` of a `conflict` or `rejected` revision is an ordinary
+read it offline and reactively. A revision the deployment holds replicates like any row: a page of
+the application's query that reads a row's revisions discloses each one it returns, with its
+groups' bytes, and any revision of the row written, restored or removed re-runs that page, so every
+replica that reads the row's history pulls it and holds one row per `revId` (Hegel
+`crates/storage/tests/replication/mutation.rs::a_disclosed_revision_is_one_row_with_the_replicas_own_copy`;
+`tests/remote/remote.ts` "watches a server-only query through the hosted Convex subscription";
+`tests/browser/protocol.ts` "reconnects an offline mutation, pulls authority, and retains the
+conflict revision", where a second browser pulls the conflict). `restore` of a `conflict` or `rejected` revision is an ordinary
 replicated mutation: it writes the revision's value over the row through the ordinary write path
 and authors each kept group's operations through `ctx.db.field` as the field's one fresh group,
-judged on the field as it stands; the refused bytes are never offered again. Proof:
-`tests/server/recover.ts` (every refusal keeps the after-image and every group, row by row; a
-conflict keeps no version the deployment already holds), `tests/server/loss.ts` (a rejection is
-listed as `rejected` under the `revId` its settlement names),
+judged on the field as it stands; the refused bytes are never offered again, and a kept group
+whose epoch a restore has since replaced is refused `foreignEpoch` (Hegel `tests/server/revision.ts`
+"a refused write's groups are authored again on the epoch they were written at"). A savepoint
+restores exactly the fields it names, an empty one as empty, and an empty field has no checkpoint
+(Hegel `tests/server/revision.ts` "a savepoint of an empty or absent field restores the fields it
+names"). Proof: `tests/server/recover.ts` (a conflict keeps the after-image and every group, row by
+row, but no version the deployment already holds; any other refusal keeps nothing there),
 `crates/storage/tests/replication/mutation.rs::a_refused_write_is_listed_among_its_rows_revisions_as_it_settles`,
 and `tests/runtime/recover.ts` (the device lists each refusal reactively and offline; a restore
 writes the value and authors the groups' edits as one new group).
@@ -387,8 +397,12 @@ message is diagnostic text. The package constructs no untyped `Error` outside `l
   deployment binds an actor to the first field its effects land in. A group pushed first into the
   wrong field would bind there, and the right field then refuses it. Only a client that sends one
   field's bytes to another can do this, and no product path does.
-- **Revisions across replicas.** A device lists the revisions it created or kept itself; a
-  revision another replica kept is listed by the deployment, not pulled to this device.
+- **Savepoint snapshots across replicas.** A savepoint another replica took is pulled and listed
+  without its fields' snapshots, which stay on the deployment; restoring it on this device writes
+  its plain value, and the deployment's replay of that restore republishes the fields.
+- **Restoring a device-only rejection.** The deployment never holds a `rejected` revision, so the
+  deployment's replay of its restore cannot read it yet; the replay's request does not carry the
+  kept revision.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

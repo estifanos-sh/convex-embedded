@@ -140,7 +140,15 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (bytes > MAX_SOURCE_BYTES)
       throw hostedError("EMBEDDED_INVARIANT", "merge field bytes exceed its bounded source.");
     const engine = new FieldEngine(BigInt(field.epoch), unhex(await this.canonical(field)));
-    if (checkpoint !== undefined) engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
+    if (checkpoint !== undefined) {
+      try {
+        engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
+      } catch (error) {
+        // The deployment wrote this checkpoint itself, so bytes that do not decode are its bug.
+        if (!(error instanceof Refusal)) throw error;
+        throw hostedError("EMBEDDED_INVARIANT", `merge checkpoint does not decode: ${error.code}.`);
+      }
+    }
     for (const effect of tail) engine.replay(effect.bytes);
     return { engine, checkpoint, tail: tail.length, bytes };
   }

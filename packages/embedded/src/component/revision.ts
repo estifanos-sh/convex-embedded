@@ -1,6 +1,8 @@
 import type { PaginationOptions } from "convex/server";
 
+import type { internal } from "./_generated/api";
 import { errorMessage, hostedError } from "../lib/error";
+import { Reference } from "../lib/reference";
 import { bytesHash, hashValue } from "../lib/hash";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
@@ -34,6 +36,16 @@ export type Holder = "component" | "replica";
 const MAX_DELETE = 1024;
 const MAX_LINEAGE = 256;
 
+// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
+// a replica runs this module in the browser.
+const FAN = Reference.make<typeof internal.rows.fan>("rows:fan");
+
+/**
+ * The revisions table as a replica's store names it: a page that reads a row's revisions
+ * discloses them as rows of this table, so a replica holds them as it holds the application's.
+ */
+export const REPLICA_TABLE = "__e_revisions";
+
 /**
  * The retained revisions of the application's rows: each a plain value or a deletion, with a
  * snapshot of every collaborative field the row held when it was taken.
@@ -44,12 +56,20 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     private readonly holder: Holder = "component",
   ) {}
 
-  async get(table: string, rowId: string, revId: string) {
-    const row = await this.#read(table, rowId, revId);
-    return row ? await this.#value(row) : null;
+  /**
+   * The topic every revision of one row is held under: a page that reads any of them is dirtied
+   * by any revision of the row written, restored or removed.
+   */
+  static subject(table: string, rowId: string): string {
+    return JSON.stringify([table, rowId]);
   }
 
-  async list(where: Where, paginationOpts: PaginationOptions) {
+  async get(table: string, rowId: string, revId: string, disclose = false) {
+    const row = await this.#read(table, rowId, revId);
+    return row ? await this.#value(row, disclose) : null;
+  }
+
+  async list(where: Where, paginationOpts: PaginationOptions, disclose = false) {
     try {
       pagination(paginationOpts);
     } catch (error) {
@@ -58,7 +78,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     }
     const page = await this.#page(where, paginationOpts);
     return {
-      page: await Promise.all(page.page.map((row) => this.#value(row))),
+      page: await Promise.all(page.page.map((row) => this.#value(row, disclose))),
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
@@ -127,6 +147,9 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         : (
             await hashValue({ mutationId: args.replay.mutationId, ordinal: args.replay.ordinal })
           ).slice(0, 32);
+    // A refused write's groups are its own bytes, held inline so the row that lists it carries
+    // them to every replica that pulls it; a savepoint's snapshots are its fields' checkpoints.
+    const inline = args.origin === "conflict" || args.origin === "rejected";
     await this.ctx.db.insert("revisions", {
       revId,
       groupId: args.groupId ?? args.replay?.mutationId ?? crypto.randomUUID(),
@@ -138,10 +161,14 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       deleted: args.deleted,
       fingerprint,
       createdAt: args.replay?.createdAt ?? readTime(),
+      ...(inline
+        ? { groups: snapshots.map(({ field, kind, bytes }) => ({ field, kind, bytes })) }
+        : {}),
     });
+    await this.#changed(args.table, args.rowId);
     const blobs = new Blobs(this.ctx);
     const fields = new Fields(this.ctx);
-    for (const item of snapshots) {
+    for (const item of inline ? [] : snapshots) {
       const blobId = await blobs.write(await Blobs.split(item.bytes), item.hash);
       if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
       const field =
@@ -188,6 +215,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         ? prior.revId
         : target.parentRevId;
     await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
+    await this.#changed(table, rowId);
     return await this.#value({ ...target, status: "active", parentRevId });
   }
 
@@ -203,6 +231,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const kept = await blobs.read(link.blobId);
       const address = { table, rowId, field: link.field };
       let field = await fields.read(address);
+      // An empty snapshot of a field the deployment never held restores nothing.
+      if (kept.byteLength === 0 && field === null) continue;
       const prior = await fields.epoch(address);
       const epoch = field ? field.epoch + 1 : prior === undefined ? 0 : prior + 1;
       await fields.lineage(address, epoch);
@@ -240,14 +270,18 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         await retention.schedule(field._id);
         field = { ...field, epoch, detached: false };
       } else field = await fields.create(address, link.kind, epoch);
-      const blobId = await blobs.write(await Blobs.split(bytes), hash);
-      if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
-      await fields.checkpointWrite(field, {
-        blobId,
-        bytes: bytes.byteLength,
-        hash,
-        clock: engine.exportClock(),
-      });
+      // An empty field has no checkpoint: its new epoch opens with nothing folded.
+      if (bytes.byteLength > 0) {
+        const blobId = await blobs.write(await Blobs.split(bytes), hash);
+        if (blobId === null)
+          throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
+        await fields.checkpointWrite(field, {
+          blobId,
+          bytes: bytes.byteLength,
+          hash,
+          clock: engine.exportClock(),
+        });
+      }
       await new Effects(this.ctx).append(field, `restore:${revId}`, engine.groupHeights());
     }
   }
@@ -313,6 +347,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     let deleted = 0;
     if (row) {
       await this.ctx.db.delete("revisions", row._id);
+      await this.#changed(table, rowId);
       deleted = 1;
     }
     const limit = Math.min(MAX_DELETE, Math.max(1, numItems)) + deleted;
@@ -355,8 +390,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return links;
   }
 
-  async #value(row: Revision) {
+  /** Dirties the pages holding the row's revisions; a replica's own pages are its runtime's. */
+  async #changed(this: Revisions<MutationCtx>, table: string, rowId: string): Promise<void> {
+    if (this.holder !== "component") return;
+    await this.ctx.scheduler.runAfter(0, FAN, {
+      rows: [{ table: REPLICA_TABLE, id: Revisions.subject(table, rowId), keys: [] }],
+    });
+  }
+
+  /** The revision as `rev` answers it; `disclose` adds the row a replica stores it as. */
+  async #value(row: Revision, disclose = false) {
+    const { _id, _creationTime, ...fields } = row;
     return {
+      ...(disclose ? { row: { id: _id, fields } } : {}),
       revId: row.revId,
       groupId: row.groupId,
       table: row.table,

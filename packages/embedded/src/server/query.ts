@@ -33,6 +33,7 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Embedded } from "./define";
 import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
+import { REPLICA_TABLE, Revisions } from "../component/revision";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;
@@ -202,7 +203,9 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           }),
           runQuery: replicatedRunQuery(
             installation,
-            (reference, args) => runQuery(ctx, reference, args),
+            transport === undefined
+              ? (reference, args) => runQuery(ctx, reference, args)
+              : (reference, args) => disclosedRevisions(ctx, capture, reference, args),
             transport === undefined
               ? undefined
               : async (reference, args) => {
@@ -451,6 +454,45 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
     assertReplicated(manifest, reference, "query");
     return await nested(reference, args);
   });
+}
+
+/**
+ * A page's run of a component query: a read of a row's revisions discloses each one it answers
+ * as a row of the replica's revisions table, held under the row's revision topic, so every replica
+ * whose query reads them holds them as it holds the rows it reads.
+ */
+async function disclosedRevisions(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  capture: Capture,
+  reference: Reference<"query">,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const path = componentPath(reference) ?? "";
+  const listed = path.endsWith("/rev/list");
+  if (!listed && !path.endsWith("/rev/get")) return await runQuery(ctx, reference, args);
+  const where = record(listed ? args.where : args);
+  const answered = await runQuery(ctx, reference, { ...args, disclose: true });
+  capture.reads?.row(REPLICA_TABLE, Revisions.subject(String(where?.table), String(where?.rowId)));
+  const held = record(answered);
+  const revisions = listed ? (Array.isArray(held?.page) ? held.page : []) : held ? [held] : [];
+  const bare = revisions.map((revision: unknown) => {
+    const { row, ...rest } = record(revision) ?? {};
+    const disclosed = record(row);
+    if (disclosed !== undefined) {
+      capture.add([
+        {
+          table: REPLICA_TABLE,
+          rowId: String(disclosed.id),
+          fields: disclosed.fields,
+          mergeFields: [],
+          mergeKinds: [],
+        },
+      ]);
+    }
+    return rest;
+  });
+  if (!listed) return held === undefined ? answered : bare[0];
+  return { ...held, page: bare };
 }
 
 export function projectComponentQueryResult(

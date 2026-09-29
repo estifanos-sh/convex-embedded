@@ -399,3 +399,104 @@ fn a_field_s_pending_groups_cost_what_is_pending_not_its_history() {
         large.1
     );
 }
+
+/// A page disclosing one revision of a row, `revision` numbering it among the ones held.
+fn disclosed(revision: usize) -> RemotePageWrite {
+    let server_id = format!("k57revision{revision:021}");
+    let row = serde_json::json!({
+        "_id": server_id,
+        "_creationTime": 1,
+        "revId": format!("rev:{revision}"),
+        "groupId": format!("group:{revision}"),
+        "table": "issues",
+        "rowId": SERVER_ID,
+        "origin": "conflict",
+        "status": "retained",
+        "deleted": false,
+        "value": { "title": "kept" },
+        "fingerprint": "f",
+        "createdAt": revision,
+        "groups": [],
+    });
+    let at = i64::try_from(revision).unwrap_or(i64::MAX);
+    RemotePageWrite {
+        subscription: format!("rev:list:{revision}"),
+        members: vec![RemoteMember {
+            table: "__e_revisions".into(),
+            server_document_id: server_id.clone(),
+        }],
+        projections: vec![AuthoritativeRow {
+            table: "__e_revisions".into(),
+            local_document_id: None,
+            server_document_id: server_id,
+            plain_hash: format!("plain:{revision}"),
+            projection_hash: format!("projection:{revision}"),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(row.to_string()),
+            logical_clock: Some(1.0),
+            received_time: at,
+        }],
+        merge: Vec::new(),
+        blobs: Vec::new(),
+        received_time: at,
+        result: None,
+    }
+}
+
+/// Allocations of landing one disclosed revision on a replica already holding `held` of them.
+fn disclose(held: usize) -> u64 {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path(&format!("pull-revision-{held}.db"))
+            .to_str()
+            .expect("utf-8 path"),
+        "",
+        "",
+    )
+    .expect("open");
+    let mut revisions = schema();
+    revisions.tables.push(TableDef {
+        name: "__e_revisions".into(),
+        placement: TablePlacement::Replicated,
+        local_fields: vec![],
+        columns: vec![ColumnDef {
+            name: "revId".into(),
+            field: None,
+        }],
+        merge_fields: vec![],
+        document: None,
+        indexes: vec![IndexDef {
+            name: "by_revid".into(),
+            fields: vec!["revId".into()],
+            columns: None,
+        }],
+    });
+    store.setup(&revisions).expect("setup");
+    for revision in 0..held {
+        store
+            .remote()
+            .page()
+            .write(&disclosed(revision))
+            .expect("held revision");
+    }
+    let started = allocations();
+    store
+        .remote()
+        .page()
+        .write(&disclosed(held))
+        .expect("disclosed revision");
+    allocations() - started
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release-only cost gate")]
+fn a_disclosed_revision_lands_at_a_cost_independent_of_the_revisions_held() {
+    let small = disclose(20);
+    let large = disclose(200);
+    // Landing a revision seeks its own copy by id and maps its row by id: a point read each,
+    // whatever the replica holds.
+    assert!(
+        large <= small.max(1) * 3 / 2,
+        "landing a revision grows with those held: 20={small} 200={large} allocations"
+    );
+}

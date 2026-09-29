@@ -3,11 +3,12 @@ use super::{
     Digest, DocWrite, FieldAt, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
     Sha256, StorageError, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use crate::types::{Bound, ColValue};
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
-const REVISIONS: &str = "__e_revisions";
+pub(super) const REVISIONS: &str = "__e_revisions";
 
 impl Txn<'_> {
     /// Lists every revision a refused push retained in the component's revisions table, in the
@@ -49,10 +50,7 @@ impl Txn<'_> {
                 .as_deref()
                 .unwrap_or(&revision.archived_rev_id);
             let row = self.rev_listing(&envelope, revision, rev_id, mutation_id, origin, now_ms)?;
-            let id = format!(
-                "{REVISIONS}|{}",
-                &hex(&Sha256::digest(rev_id.as_bytes()))[..32]
-            );
+            let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::decode(&def, &id, &row.to_string(), now_ms)?);
         }
         self.commit(
@@ -66,6 +64,63 @@ impl Txn<'_> {
             },
         )
         .map(Some)
+    }
+
+    /// The id this replica holds a revision under: its own copy's, whichever way that arrived
+    /// first, else the one derived from the revision's id, so one revision is one row here.
+    fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
+        let runtime = self.store().runtime(REVISIONS)?;
+        let (scan, filter) = super::documents::doc_scan(
+            &runtime,
+            Some("by_revid"),
+            &[Bound::Eq {
+                value: ColValue::Text(rev_id.to_owned()),
+            }],
+            false,
+        )?;
+        let hits = super::documents::doc_scan_run(self, &runtime, scan, filter.as_deref(), 1, 0)?;
+        Ok(hits.first().map_or_else(
+            || {
+                format!(
+                    "{REVISIONS}|{}",
+                    &hex(&Sha256::digest(rev_id.as_bytes()))[..32]
+                )
+            },
+            |(hit, _)| hit.id().to_owned(),
+        ))
+    }
+
+    /// A revision a page disclosed, as this replica holds it: under the id its own copy of the
+    /// revision has, naming its row by the id this replica gives that row. A revision is never an
+    /// edit awaiting its verdict here, so a pulled copy settles any local one.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rev_pulled(
+        &self,
+        record: &AuthoritativeRow,
+    ) -> Result<AuthoritativeRow, StorageError> {
+        let Some(row) = record.row.as_deref() else {
+            return Ok(record.clone());
+        };
+        let mut value = serde_json::from_str::<Value>(row)
+            .map_err(|error| super::json_decode(&error.to_string()))?;
+        let rev_id = super::json_str(&value, "revId")?.to_owned();
+        let table = super::json_str(&value, "table")?.to_owned();
+        let hosted = super::json_str(&value, "rowId")?.to_owned();
+        let row_id = match self.local_id_for_server(&table, &hosted)? {
+            Some(local) => local,
+            None => super::remote::remote_doc_id_encode(&table, &hosted),
+        };
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("rowId".to_owned(), row_id.into());
+        }
+        let id = self.rev_local_id(&rev_id)?;
+        self.clear_pending_row(REVISIONS, &id)?;
+        Ok(AuthoritativeRow {
+            local_document_id: Some(id),
+            row: Some(value.to_string()),
+            ..record.clone()
+        })
     }
 
     #[inline(never)]

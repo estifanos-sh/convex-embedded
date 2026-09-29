@@ -476,12 +476,207 @@ fn listed_schema() -> StoreSchema {
         name: "__e_revisions".into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],
-        columns: vec![],
+        columns: vec![ColumnDef {
+            name: "revId".into(),
+            field: None,
+        }],
         merge_fields: vec![],
         document: None,
-        indexes: vec![],
+        indexes: vec![IndexDef {
+            name: "by_revid".into(),
+            fields: vec!["revId".into()],
+            columns: None,
+        }],
     });
     listed
+}
+
+/// A page answering one hosted row as `table`, its document `row` under `server_id`.
+fn answered(table: &str, server_id: &str, row: &serde_json::Value, at: i64) -> RemotePageWrite {
+    RemotePageWrite {
+        subscription: format!("{table}:list:{server_id}"),
+        members: vec![RemoteMember {
+            table: table.into(),
+            server_document_id: server_id.into(),
+        }],
+        projections: vec![AuthoritativeRow {
+            table: table.into(),
+            local_document_id: None,
+            server_document_id: server_id.into(),
+            plain_hash: format!("plain:{at}"),
+            projection_hash: format!("projection:{at}"),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(row.to_string()),
+            logical_clock: Some(f64::from(u32::try_from(at).unwrap_or(0))),
+            received_time: at,
+        }],
+        merge: Vec::new(),
+        blobs: Vec::new(),
+        received_time: at,
+        result: None,
+    }
+}
+
+/// Settles `row`'s write of `title` as a conflict the deployment kept as `rev_id`.
+fn conflicted(store: &EmbeddedStore, title: &str, rev_id: &str) {
+    let seq = queued_title(store, "first", "row", title);
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "first".into(),
+            expected_commit_seq: seq,
+            now_ms: 1,
+            outcome: RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Conflict,
+                schedules: Vec::new(),
+                targets: vec![RemoteRowTarget {
+                    table: "issues".into(),
+                    local_document_id: "row".into(),
+                    server_rev_id: Some(rev_id.into()),
+                    retain: true,
+                }],
+                projections: Vec::new(),
+            },
+        })
+        .unwrap();
+}
+
+/// The id this replica holds the issue titled `title` under.
+fn held_id(store: &EmbeddedStore, title: &str) -> String {
+    let issues = parse_docs(
+        &store
+            .doc()
+            .page()
+            .read(&ReadSpec {
+                table: "issues".into(),
+                ..ReadSpec::default()
+            })
+            .unwrap(),
+    );
+    issues
+        .iter()
+        .find(|doc| doc["title"] == title)
+        .and_then(|doc| doc["_id"].as_str())
+        .expect("the hosted row is held")
+        .to_owned()
+}
+
+/// Discloses `count` other revisions of `hosted_row`, each a row of its own.
+fn disclose_others(store: &EmbeddedStore, hosted_row: &str, count: usize) {
+    for other in 0..count {
+        let server_id = format!("k57otherrevision{other:016}");
+        let revision = serde_json::json!({
+            "_id": server_id, "_creationTime": 1, "revId": format!("rev:other:{other}"),
+            "groupId": "other", "table": "issues", "rowId": hosted_row, "origin": "conflict",
+            "status": "retained", "deleted": false, "value": { "title": "other" },
+            "fingerprint": "f", "createdAt": 6, "groups": [],
+        });
+        let at = 30 + i64::try_from(other).unwrap_or(0);
+        store
+            .remote()
+            .page()
+            .write(&answered("__e_revisions", &server_id, &revision, at))
+            .unwrap();
+    }
+}
+
+/// A revision a page discloses lands on the replica's own copy of it, whichever arrived first,
+/// and every later disclosure of it lands there too: one row per revision id, naming its row by
+/// the id this replica gives that row, holding what the deployment last disclosed.
+#[test]
+fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let own = tc.draw(hegel::generators::booleans());
+        let row_first = tc.draw(hegel::generators::booleans());
+        let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
+        let others = tc.draw(hegel::generators::integers::<usize>().max_value(2));
+        let statuses = tc.draw(
+            hegel::generators::vecs(hegel::generators::sampled_from(vec!["retained", "active"]))
+                .min_size(1)
+                .max_size(3),
+        );
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_disclosed_revision.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        store.setup(&listed_schema()).unwrap();
+        let rev_id = "rev:disclosed";
+        let hosted_row = "k17hostedrow0000000000000000000";
+        let own_id = own.then(|| {
+            conflicted(&store, &title, rev_id);
+            let [listed] = listed(&store)
+                .try_into()
+                .expect("the device lists its conflict");
+            listed["_id"].clone()
+        });
+        let issue = serde_json::json!({ "_id": hosted_row, "_creationTime": 1, "title": "hosted" });
+        if row_first {
+            store
+                .remote()
+                .page()
+                .write(&answered("issues", hosted_row, &issue, 2))
+                .unwrap();
+        }
+        for (at, status) in (10..).zip(&statuses) {
+            let revision = serde_json::json!({
+                "_id": "k57hostedrevision000000000000000",
+                "_creationTime": 1,
+                "revId": rev_id,
+                "groupId": "first",
+                "table": "issues",
+                "rowId": hosted_row,
+                "origin": "conflict",
+                "status": status,
+                "deleted": false,
+                "value": { "title": title },
+                "fingerprint": "f",
+                "createdAt": 5,
+                "groups": [],
+            });
+            store
+                .remote()
+                .page()
+                .write(&answered(
+                    "__e_revisions",
+                    "k57hostedrevision000000000000000",
+                    &revision,
+                    at,
+                ))
+                .unwrap();
+        }
+        disclose_others(&store, hosted_row, others);
+        if !row_first {
+            store
+                .remote()
+                .page()
+                .write(&answered("issues", hosted_row, &issue, 20))
+                .unwrap();
+        }
+        let local_row = held_id(&store, "hosted");
+        let rows = listed(&store);
+        assert_eq!(rows.len(), 1 + others, "one row per revision: {rows:?}");
+        let revision = rows
+            .iter()
+            .find(|row| row["revId"] == rev_id)
+            .expect("the disclosed revision is held");
+        if let Some(own_id) = own_id {
+            assert_eq!(
+                revision["_id"], own_id,
+                "a pulled copy lands on the device's own"
+            );
+        }
+        assert_eq!(revision["rowId"], local_row.as_str());
+        assert_eq!(revision["status"], *statuses.last().unwrap());
+        assert_eq!(revision["value"], serde_json::json!({ "title": title }));
+    })
+    .settings(settings(50))
+    .run();
 }
 
 fn listed(store: &EmbeddedStore) -> Vec<serde_json::Value> {

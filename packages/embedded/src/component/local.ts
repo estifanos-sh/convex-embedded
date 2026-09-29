@@ -1,5 +1,3 @@
-import type { ObjectType } from "convex/values";
-
 import type { ModuleMap } from "../runtime/registry";
 import type { MutationCtx } from "./server";
 
@@ -10,26 +8,42 @@ import type { MutationCtx } from "./server";
  */
 export const embeddedComponentModules: ModuleMap = {
   rev: async () => {
-    const [{ at, revisionFunctions: functions }, { Revisions }] = await Promise.all([
-      import("./definitions"),
-      import("./revision"),
-    ]);
+    const { at, revisionFunctions: functions } = await import("./definitions");
     const placement = "replicated";
+    const { create, retain, restore, remove } = functions;
     return {
       at,
-      create: { kind: "mutation", placement, ...functions.create },
-      retain: { kind: "mutation", placement, ...functions.retain },
+      create: {
+        kind: "mutation",
+        placement,
+        ...create,
+        handler: (ctx: MutationCtx, args: Parameters<typeof create.handler>[1]) =>
+          create.handler(ctx, args, "replica"),
+      },
+      retain: {
+        kind: "mutation",
+        placement,
+        ...retain,
+        handler: (ctx: MutationCtx, args: Parameters<typeof retain.handler>[1]) =>
+          retain.handler(ctx, args, "replica"),
+      },
       restoreRead: { kind: "query", placement, visibility: "internal", ...functions.restoreRead },
       get: { kind: "query", placement, ...functions.get },
       list: { kind: "query", placement, ...functions.list },
       restore: {
         kind: "mutation",
         placement,
-        ...functions.restore,
-        handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
-          new Revisions(ctx, "replica").restore(args.table, args.rowId, args.revId),
+        ...restore,
+        handler: (ctx: MutationCtx, args: Parameters<typeof restore.handler>[1]) =>
+          restore.handler(ctx, args, "replica"),
       },
-      remove: { kind: "mutation", placement, ...functions.remove },
+      remove: {
+        kind: "mutation",
+        placement,
+        ...remove,
+        handler: (ctx: MutationCtx, args: Parameters<typeof remove.handler>[1]) =>
+          remove.handler(ctx, args, "replica"),
+      },
     };
   },
 };

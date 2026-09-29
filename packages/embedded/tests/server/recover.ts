@@ -15,11 +15,11 @@ import * as fn from "../testkit/registered";
 import { at, fields } from "../testkit/value";
 
 /**
- * A refused replay keeps the device's version on the deployment: for every row the deployment's own
- * run of the handler wrote or whose field it edited, one revision holding the row's after-image and
- * the bytes of each group it authored there, whether it was a conflict, an admission refusal or a
- * divergence. A conflict keeps no version the deployment's row already holds, and a write the
- * application's handler refused keeps nothing there: the handler may be denying access.
+ * A conflict keeps the device's version on the deployment: for every row the deployment's own run
+ * of the handler wrote or whose field it edited, one revision holding the row's after-image and the
+ * bytes of each group it authored there, except a version the deployment's row already holds. A
+ * write the application's handler, admission or a divergence refused keeps nothing there: it stays
+ * on its device, since the deployment denied it.
  */
 
 const schema = defineEmbeddedSchema({
@@ -86,15 +86,11 @@ function failure(tc: hegel.TestCase, written: readonly string[]) {
           targets: written.map((rowId) => ({ table: "docs", rowId })),
           ...(kind === "inadmissible" ? { refusal: tc.draw(gs.sampledFrom(REFUSALS)) } : {}),
         });
-  return {
-    conflict: kind === "conflict",
-    error,
-    wrote: new Set(kind === "rejected" ? [] : written),
-  };
+  return { error, wrote: new Set(kind === "conflict" ? written : []) };
 }
 
-describe("a refused replay keeps the device's version on the deployment", () => {
-  test("every row the deployment's run wrote keeps its after-image and every group; a denial keeps nothing, a conflict no version the deployment holds", async () => {
+describe("a conflict keeps the device's version on the deployment", () => {
+  test("every row a conflict's run wrote keeps its after-image and every group but a version the deployment holds; any other refusal keeps nothing", async () => {
     await hegel.testAsync(async (tc) => {
       const rows: Row[] = [];
       const count = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
@@ -112,7 +108,7 @@ describe("a refused replay keeps the device's version on the deployment", () => 
         const held = tc.draw(gs.sampledFrom(["missing", "same", "other"] as const));
         rows.push({ rowId: `docs:r${index}`, image, fields, held });
       }
-      const { conflict, error, wrote } = failure(
+      const { error, wrote } = failure(
         tc,
         rows.filter(() => tc.draw(gs.booleans())).map((row) => row.rowId),
       );
@@ -183,8 +179,7 @@ describe("a refused replay keeps the device's version on the deployment", () => 
       expect(request.kind).toBe("failure");
       const kept = (row: Row) =>
         wrote.has(row.rowId) &&
-        (!conflict ||
-          row.fields.length > 0 ||
+        (row.fields.length > 0 ||
           (row.image === "deleted" ? row.held !== "missing" : row.held !== "same"));
       expect(request.revisions).toEqual([
         ...rows

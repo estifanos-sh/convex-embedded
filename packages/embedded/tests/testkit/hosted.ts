@@ -38,6 +38,7 @@ const modules = {
   "./crons.ts": () => import("../../src/component/crons"),
   "./protocol.ts": () => import("../../src/component/protocol"),
   "./rev.ts": () => import("../../src/component/rev"),
+  "./rows.ts": () => import("../../src/component/rows"),
 };
 const runtime = {
   schemaHash: "schema",

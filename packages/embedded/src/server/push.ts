@@ -149,17 +149,20 @@ export class Push {
         );
       }
       const changes = await this.changes(ctx, targets);
-      // Only rows the deployment's own run of the handler wrote are kept: a refusal the handler
-      // raised names none, so a write the application denied leaves nothing on the deployment.
+      // The deployment keeps a conflict alone: an authorized write that lost the race, which
+      // replicates like any row. A write the application or admission refused stays on its
+      // device, since keeping it here would store what the deployment denied.
       const written = uniqueTargets(failure.targets);
       const revisions =
-        outcome === "rebase" || written.length === 0 || !offered(replay.afterImages, placements)
+        failure.code !== "EMBEDDED_CONFLICT" ||
+        written.length === 0 ||
+        !offered(replay.afterImages, placements)
           ? []
           : await retainedCandidates(
               written,
               args.afterImages,
               replay.merge,
-              failure.code === "EMBEDDED_CONFLICT" ? await this.changes(ctx, written) : undefined,
+              await this.changes(ctx, written),
               this.installation.mergeFields,
             );
       const settlement = failureSettlement(
@@ -305,23 +308,23 @@ function offered(afterImages: RevisionCandidate[], placements: EmbeddedSchemaPla
 }
 
 /**
- * The versions a refused replay keeps, one per row the deployment's run of it wrote or whose field
- * it edited: the row's after-image, beside the bytes of every group it authored there. A conflict keeps an after-image
- * only where it differs from the row the deployment holds, since the rest was not lost; any other
- * refusal keeps every one. A row whose fields alone were edited carries no value.
+ * The versions a conflict keeps, one per row the deployment's run of it wrote or whose field it
+ * edited: the row's after-image, beside the bytes of every group it authored there. An after-image
+ * the deployment's row already holds, with no group beside it, was not lost and is not kept. A row
+ * whose fields alone were edited carries no value.
  */
 async function retainedCandidates(
   written: Array<{ table: string; rowId: string }>,
   offeredImages: RevisionCandidate[],
   offeredEffects: ReplayRequest["merge"],
-  current: Change[] | undefined,
+  current: Change[],
   mergeFields: Embedded["mergeFields"],
 ): Promise<RetainedCandidate[]> {
   const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
   const wrote = new Set(written.map(({ table, rowId }) => key(table, rowId)));
   const afterImages = offeredImages.filter((image) => wrote.has(key(image.table, image.rowId)));
   const effects = offeredEffects.filter((effect) => wrote.has(key(effect.table, effect.rowId)));
-  const held = new Map(current?.map((change) => [key(change.table, change.rowId), change]));
+  const held = new Map(current.map((change) => [key(change.table, change.rowId), change]));
   const snapshots = new Map<string, Snapshot[]>();
   for (const effect of effects) {
     const bytes = effect.payload;
@@ -337,7 +340,7 @@ async function retainedCandidates(
     const row = key(candidate.table, candidate.rowId);
     const groups = snapshots.get(row) ?? [];
     kept.add(row);
-    if (current !== undefined && groups.length === 0) {
+    if (groups.length === 0) {
       const change = held.get(row);
       const same =
         candidate.content === "deleted"

@@ -585,11 +585,8 @@ export class Commit {
     mutationTime: number | undefined,
   ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
     if (revisions.length === 0) return [];
-    if (settlement.outcome !== "conflict" && settlement.outcome !== "rejected") {
-      throw hostedError(
-        "EMBEDDED_INVARIANT",
-        "Only conflict or rejection settlements may retain revisions.",
-      );
+    if (settlement.outcome !== "conflict") {
+      throw hostedError("EMBEDDED_INVARIANT", "Only a conflict settlement retains revisions.");
     }
     const retained: Array<{ table: string; rowId: string; revId: string }> = [];
     const store = new Revisions(this.ctx);
@@ -600,7 +597,7 @@ export class Commit {
         rowId: revision.rowId,
         ...(revision.content === "value" ? { value: revision.value } : {}),
         deleted: revision.content === "deleted",
-        origin: settlement.outcome,
+        origin: "conflict",
         idempotent: true,
         groupId: settlement.mutationId,
         ...(mutationTime === undefined

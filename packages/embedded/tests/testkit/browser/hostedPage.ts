@@ -258,6 +258,7 @@ export async function installHostedDevicePage(
       const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const formatError = (error: unknown) =>
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      const history = new Map<string, () => void>();
       const startWatch = () => {
         stopWatch?.();
         stopWatch = undefined;
@@ -483,6 +484,8 @@ export async function installHostedDevicePage(
         stopConnection = undefined;
         await Promise.all([...bodyFields.values()].map((field) => field.close()));
         bodyFields.clear();
+        for (const stop of history.values()) stop();
+        history.clear();
         const closing = client;
         client = undefined;
         await closing?.close();
@@ -626,6 +629,18 @@ export async function installHostedDevicePage(
           );
         },
         revs: async (id) => {
+          // A device holds a row's history once its app watches it: the page that reads the
+          // revisions is what pulls them.
+          if (client && !history.has(id)) {
+            const watch = client.watch("rev:list", {
+              where: { id },
+              paginationOpts: { cursor: null, numItems: 64 },
+            });
+            history.set(
+              id,
+              watch.onUpdate(() => undefined),
+            );
+          }
           const revisions: HostedRevEntry["rev"][] = [];
           let cursor: string | null = null;
           do {

@@ -129,7 +129,7 @@ async function hosted(
   const bytes = container(carriedSnapshot);
   const revision = await fn.invoke(
     revisionCreate,
-    { db: store.db },
+    { db: store.db, scheduler: { runAfter: async () => undefined } },
     {
       table: "documents",
       rowId: "documents:1",

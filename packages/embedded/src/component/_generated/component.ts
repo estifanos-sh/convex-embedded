@@ -706,7 +706,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       get: FunctionReference<
         "query",
         "internal",
-        { revId: string; rowId: string; table: string },
+        { disclose?: boolean; revId: string; rowId: string; table: string },
         {
           createdAt: number;
           deleted: boolean;
@@ -720,6 +720,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
+          row?: { fields: any; id: string };
           rowId: string;
           status: "active" | "retained";
           table: string;
@@ -731,6 +732,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          disclose?: boolean;
           paginationOpts: {
             cursor: string | null;
             endCursor?: string | null;
@@ -757,6 +759,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
+            row?: { fields: any; id: string };
             rowId: string;
             status: "active" | "retained";
             table: string;

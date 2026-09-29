@@ -261,7 +261,7 @@ export const hostedPaths: readonly Path[] = [
         const snapshot = snapshots === undefined ? undefined : container(snapshots);
         const revision = await fn.invoke(
           revisionCreate,
-          { db: store.db },
+          { db: store.db, scheduler: { runAfter: async () => undefined } },
           {
             table: "documents",
             rowId: "documents:1",
