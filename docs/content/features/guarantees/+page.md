@@ -36,11 +36,12 @@ then fails with `ConvexEmbeddedMutationRejectedError` carrying that code. If an 
 Plain fields commit server-first by compare-and-swap; collaborative fields merge and never
 conflict. A replay re-runs on what the deployment holds and is judged in this order:
 
-| The deployment finds                                                            | Settlement          | The device's write is kept                                                                                                                                   |
-| ------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| the application's handler refuses it                                            | `EMBEDDED_REJECTED` | archived on its device                                                                                                                                       |
-| a plain field it read or wrote holds another value than its device read         | `EMBEDDED_CONFLICT` | as a `conflict` revision on the deployment, listed through `revisions(table)` by every replica, and archived on its device; the first committed value stands |
-| every field it read or wrote as its device read it; other fields may have moved | applied             | applied                                                                                                                                                      |
+| The deployment finds                                                            | Settlement              | The device's write is kept                                                                                                                                |
+| ------------------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the application's handler refuses it                                            | `EMBEDDED_REJECTED`     | as a `rejected` revision on the deployment and on its device, under one `revId`                                                                           |
+| a field refuses a group it authored                                             | `EMBEDDED_INADMISSIBLE` | as a `rejected` revision on the deployment and on its device, under one `revId`                                                                           |
+| a plain field it read or wrote holds another value than its device read         | `EMBEDDED_CONFLICT`     | as a `conflict` revision on the deployment and on its device, under one `revId`, where its version differs from the row; the first committed value stands |
+| every field it read or wrote as its device read it; other fields may have moved | applied                 | applied                                                                                                                                                   |
 
 A point read witnesses the top-level fields the handler touched, a patch the fields it writes, and
 a replace, a delete, or an enumeration of the row the whole row, so a concurrent change to a field
@@ -54,8 +55,19 @@ bytes. Proof: Hegel `crates/remote/tests/driver/loss.rs::every_device_write_is_a
 the same revisions); per-field witnesses: `tests/runtime/witness.ts`, `tests/server/surface.ts` "a
 point witness conflicts only when a plain field it read or wrote moved".
 
-A device's archived revision and a rejected collaborative group are held but not yet readable
-through a public API; see the explicit non-guarantees.
+Each such revision holds the row's after-image (none for a row whose fields alone the write
+edited) and the bytes of every group the write authored there. The device lists its copy in the
+transaction that settles the write, so `revisions(table).list` and `get`, which are replicated,
+read it offline and reactively. `restore` of a `conflict` or `rejected` revision is an ordinary
+replicated mutation: it writes the revision's value over the row through the ordinary write path
+and authors each kept group's operations through `ctx.db.field` as the field's one fresh group,
+judged on the field as it stands; the refused bytes are never offered again. Proof:
+`tests/server/recover.ts` (every refusal keeps the after-image and every group, row by row; a
+conflict keeps no version the deployment already holds), `tests/server/loss.ts` (a rejection is
+listed as `rejected` under the `revId` its settlement names),
+`crates/storage/tests/replication/mutation.rs::a_refused_write_is_listed_among_its_rows_revisions_as_it_settles`,
+and `tests/runtime/recover.ts` (the device lists each refusal reactively and offline; a restore
+writes the value and authors the groups' edits as one new group).
 
 ## Per-call contract
 
@@ -344,12 +356,14 @@ a `ConvexError` whose `data.code` names it on the deployment. A caller branches 
 message is diagnostic text. The package constructs no untyped `Error` outside `lib/error.ts`
 (`tool check shape`), except where it rebuilds an application's own error as it was thrown.
 
-| Code                                                                               | Meaning                                                                                                                 | Tests                                                                                                                                                                                                                                               |
-| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EMBEDDED_INVALID_ARGUMENT`                                                        | input the caller passed is not accepted; the message keeps Convex's text where Convex documents an error for that input | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/runtime/placement.ts`, `tests/runtime/parity/write.ts`, `tests/server/error.ts`, `tests/server/component.ts` "an argument the component does not accept is EMBEDDED_INVALID_ARGUMENT"     |
-| `EMBEDDED_INVARIANT`                                                               | an engine or binding assumption broke; unreachable by callers, a bug to report                                          | `tests/unit/misuse.ts` "a stored clock that breaks the engine's shape is an invariant", `tests/unit/encoding.ts`, `tests/server/error.ts`, `tests/server/component.ts` "stored state that breaks the component's assumptions is EMBEDDED_INVARIANT" |
-| `EMBEDDED_DEFINITION`                                                              | a schema or function definition is invalid, or the application cannot be bundled                                        | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/unit/workspace.ts`, `tests/server/error.ts` "a function definition the wrapper cannot register is EMBEDDED_DEFINITION", `tests/surface/bundler.ts`                                        |
-| `EMBEDDED_RUNTIME`, `EMBEDDED_REPLICATION`, `EMBEDDED_STORAGE`, `EMBEDDED_OFFLINE` | the host, the remote channel, local storage, or the missing deployment failed                                           | `tests/unit/coordinator.ts`, `tests/unit/remote.ts`, `tests/unit/socket.ts`, `tests/unit/opfs.ts`, `tests/unit/expo.ts`, `tests/unit/artifact.ts`                                                                                                   |
+| Code                                                                               | Meaning                                                                                                                                                                          | Tests                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EMBEDDED_INVALID_ARGUMENT`                                                        | input the caller passed is not accepted; the message keeps Convex's text where Convex documents an error for that input                                                          | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/runtime/placement.ts`, `tests/runtime/parity/write.ts`, `tests/server/error.ts`, `tests/server/component.ts` "an argument the component does not accept is EMBEDDED_INVALID_ARGUMENT"     |
+| `EMBEDDED_INVARIANT`                                                               | an engine or binding assumption broke; unreachable by callers, a bug to report                                                                                                   | `tests/unit/misuse.ts` "a stored clock that breaks the engine's shape is an invariant", `tests/unit/encoding.ts`, `tests/server/error.ts`, `tests/server/component.ts` "stored state that breaks the component's assumptions is EMBEDDED_INVARIANT" |
+| `EMBEDDED_DEFINITION`                                                              | a schema or function definition is invalid, or the application cannot be bundled                                                                                                 | `tests/unit/arguments.ts`, `tests/unit/misuse.ts`, `tests/unit/workspace.ts`, `tests/server/error.ts` "a function definition the wrapper cannot register is EMBEDDED_DEFINITION", `tests/surface/bundler.ts`                                        |
+| `EMBEDDED_RUNTIME`, `EMBEDDED_REPLICATION`, `EMBEDDED_STORAGE`, `EMBEDDED_OFFLINE` | the host, the remote channel, local storage, or the missing deployment failed                                                                                                    | `tests/unit/coordinator.ts`, `tests/unit/remote.ts`, `tests/unit/socket.ts`, `tests/unit/opfs.ts`, `tests/unit/expo.ts`, `tests/unit/artifact.ts`                                                                                                   |
+| `EMBEDDED_STORE_INCOMPATIBLE`                                                      | the path holds a store another layout wrote, or bytes no engine store holds; open refuses it, leaves every byte, and opens only after a reset                                    | `crates/storage/tests/store/reset.rs` `an_engine_store_refuses_a_path_holding_a_sql_database`, `tests/unit/storageerror.ts`, `tests/browser/runtime.ts` "devtools resets an incompatible local OPFS store and reopens it"                           |
+| `EMBEDDED_HOSTED_INDETERMINATE`                                                    | a hosted mutation or action returned no definitive result before the hosted timeout; the deployment may have committed it. A hosted query in the same case is `EMBEDDED_OFFLINE` | `tests/runtime/client.ts` "a hosted write is EMBEDDED_HOSTED_INDETERMINATE and a hosted read EMBEDDED_OFFLINE", `tests/unit/error.ts`                                                                                                               |
 
 ## Explicit non-guarantees
 
@@ -373,9 +387,8 @@ message is diagnostic text. The package constructs no untyped `Error` outside `l
   deployment binds an actor to the first field its effects land in. A group pushed first into the
   wrong field would bind there, and the right field then refuses it. Only a client that sends one
   field's bytes to another can do this, and no product path does.
-- **Reading what a device archived.** A device's archived revision of a refused write, and a
-  collaborative group the deployment refused, are durable on the device but no public API lists
-  or restores them yet; `revisions(table)` lists what the deployment retained.
+- **Revisions across replicas.** A device lists the revisions it created or kept itself; a
+  revision another replica kept is listed by the deployment, not pulled to this device.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

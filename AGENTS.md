@@ -330,9 +330,7 @@ device, and a `ConvexError` whose data carries the code on the deployment, which
 where it redacts any other error. A caller branches on the code, never on a message. A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_DIVERGENCE`, `EMBEDDED_INADMISSIBLE`,
-`EMBEDDED_REPLAY_RECLAIMED`); a hosted write that returned no definitive result is
-`EMBEDDED_HOSTED_INDETERMINATE`; a store another layout wrote is `EMBEDDED_STORE_INCOMPATIBLE`.
-`lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
+`EMBEDDED_REPLAY_RECLAIMED`). `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
 anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:
 
@@ -344,6 +342,20 @@ storage, replication and settlement codes, three name who is at fault:
   message names what broke. It is a bug to report, never a condition to handle.
 - `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an
   application the bundler cannot build.
+
+Two codes name an outcome the caller cannot learn from the call itself:
+
+- `EMBEDDED_STORE_INCOMPATIBLE`: the path holds a store another physical layout wrote, or bytes
+  no engine store holds. Open refuses it and leaves every byte as it was, and it opens only after
+  the application resets it (`crates/storage/tests/store/reset.rs`
+  `an_engine_store_refuses_a_path_holding_a_sql_database`, `tests/unit/storageerror.ts`, the
+  browser lane's `tests/browser/runtime.ts` "devtools resets an incompatible local OPFS store and
+  reopens it").
+- `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
+  before the hosted timeout; the deployment may have committed it, so it is not retried blindly.
+  A hosted query in the same case is `EMBEDDED_OFFLINE`, since a read changes nothing
+  (`tests/runtime/client.ts` "a hosted write is EMBEDDED_HOSTED_INDETERMINATE and a hosted read
+  EMBEDDED_OFFLINE").
 
 ### Settlement and durability
 
@@ -360,12 +372,21 @@ and applies only while every plain field it read or wrote still holds what its d
 point read witnesses the top-level fields the handler touched, a patch the fields it writes, and a
 replace, a delete, or an enumeration of the row the whole row. A replay the application's handler
 refuses there is `EMBEDDED_REJECTED`; otherwise one whose witnessed fields moved is
-`EMBEDDED_CONFLICT`, and the first committed value stands. A refused write is never lost: the
-deployment keeps the device's version of each row it would have changed as a `conflict` revision
-every replica lists through `revisions(table)`; the device archives its version of every row the
-refused mutation wrote, taken from that mutation's own after-image when a later local write still
-stands on the row; and every collaborative group it authored stays held as `Rejected`, bytes and
-all. Collaborative fields merge and never conflict.
+`EMBEDDED_CONFLICT`, and the first committed value stands. Collaborative fields merge and never
+conflict. Mutations resolve locally; nothing waits on a verdict.
+
+A refused write is never lost, and it is recovered through revisions alone:
+
+| Law     | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive | A replay settled `EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_DIVERGENCE` keeps one revision per row it wrote or whose field it edited: the row's after-image (none for a row whose fields alone it edited) and the bytes of every group it authored there. A conflict keeps an after-image only where the deployment's row differs from it; any other refusal keeps every one. |
+| Origin  | The revision's origin is `conflict` for a conflict and `rejected` for every other refusal.                                                                                                                                                                                                                                                                                                                        |
+| One id  | The deployment writes its revision in the settlement's transaction and names it to the device, which lists its own copy under that `revId` in the transaction that settles the write; a refusal the deployment never kept (a reclaimed replay) is listed under the device's archive id.                                                                                                                           |
+| Listing | `revisions(table)` is replicated: `list` and `get` read the device's revisions on the device, offline and reactively, and the deployment's on the deployment.                                                                                                                                                                                                                                                     |
+| Restore | `restore` of a `conflict` or `rejected` revision is an ordinary replicated mutation: it writes the revision's value over the row (or deletes it) through the ordinary write path, and authors each kept group's operations through `ctx.db.field` as the field's one fresh group, judged on the field as it stands. The refused bytes are never offered again.                                                    |
+
+Every collaborative group a refused write authored also stays held on its device as `Rejected`,
+bytes and all.
 
 `flush` fences local durability only. `close` is idempotent and terminal; a store's close fences
 every deferred commit and runs its shutdown checkpoint, and rejects rather than drops a failure. A

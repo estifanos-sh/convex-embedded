@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { emptyRemoteTick } from "../testkit/fake/remote";
 import { prebuiltClient, until } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
@@ -41,6 +43,7 @@ import { scheduler } from "../testkit/context";
 import { at, fields, forged, method } from "../testkit/value";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { Scratch } from "../testkit/scratch";
+import { settings } from "../testkit/merge/history";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -81,6 +84,7 @@ const send = makeFunctionReference<"mutation", { channel: string; body: string }
   "messages:send",
 );
 const edit = makeFunctionReference<"mutation", { id: string; body: string }, null>("messages:edit");
+const hostedAction = makeFunctionReference<"action", Record<string, never>, null>("hosted:act");
 const list = makeFunctionReference<"query", { channel: string }, Array<{ body: string }>>(
   "messages:list",
 );
@@ -1711,6 +1715,62 @@ describe("current embedded client hosted transport", () => {
         vi.unstubAllGlobals();
       }
     });
+  });
+});
+
+describe("a hosted call with no definitive answer", () => {
+  test("a hosted write is EMBEDDED_HOSTED_INDETERMINATE and a hosted read EMBEDDED_OFFLINE", async () => {
+    await hegel.testAsync(async (tc) => {
+      const calls = tc.draw(
+        gs.arrays(gs.sampledFrom(["mutation", "action", "query"] as const), {
+          minSize: 1,
+          maxSize: 4,
+        }),
+      );
+      await withScriptedSocketServer(async (server) => {
+        const runner: Runner = {
+          ...prebuiltRunner(true),
+          route: async () => ({ execution: "hosted", args: {} }),
+        };
+        const client = new EmbeddedClient({
+          hosted: { url: server.url.replace("ws://", "http://") },
+          runner,
+        });
+        await client.open();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const settled = calls.map((call) =>
+            (call === "mutation"
+              ? client.mutation(send, { channel: "c", body: "b" })
+              : call === "action"
+                ? client.action(hostedAction, {})
+                : client.query(list, { channel: "c" })
+            ).then(
+              () => undefined,
+              (error: unknown) => error,
+            ),
+          );
+          const connection = await server.connection(0);
+          // The deployment took every call and answers none: a write may or may not have landed.
+          const names = { mutation: "messages:send", action: "hosted:act", query: "messages:list" };
+          await until(() =>
+            calls.every((call) => connection.received.some((frame) => frame.includes(names[call]))),
+          );
+          await vi.advanceTimersByTimeAsync(30_000);
+          const errors = await Promise.all(settled);
+          expect(errors).toEqual(
+            calls.map((call) =>
+              expect.objectContaining({
+                code: call === "query" ? "EMBEDDED_OFFLINE" : "EMBEDDED_HOSTED_INDETERMINATE",
+              }),
+            ),
+          );
+        } finally {
+          vi.useRealTimers();
+          await client.close();
+        }
+      });
+    }, settings(5));
   });
 });
 
