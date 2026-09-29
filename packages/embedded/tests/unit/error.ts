@@ -2,8 +2,11 @@ import { ConvexError } from "convex/values";
 import { expect, test } from "vitest";
 
 import {
+  EMBEDDED_ERROR_CODES,
   EmbeddedError,
+  EmbeddedHostedWriteIndeterminateError,
   IndeterminateMutationError,
+  MutationRejectedError,
   StoreEndedError,
   storeReopen,
   storageError,
@@ -59,7 +62,8 @@ test("a store's admission refusal surfaces as the deployment's typed refusal", (
     data: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
   });
   const unknown = new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused ???");
-  expect(storageError(unknown)).toBe(unknown);
+  // A marker naming no law is still the typed code, never an untyped error.
+  expect(storageError(unknown)).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", cause: unknown });
 });
 
 test("recognizes only the typed remote commit uncertainty category", () => {
@@ -122,4 +126,21 @@ test("every failure a binding call answers crosses as a typed error", () => {
     reply("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused targetNotLive"),
   ).toThrow(ConvexError);
   expect(reply("[convex-embedded:EMBEDDED_STORE_ENDED] ended")).toThrow(StoreEndedError);
+});
+
+test("a settled rejection and an indeterminate hosted write carry their typed codes", () => {
+  const rejected = new MutationRejectedError("m1", "EMBEDDED_CONFLICT");
+  expect(rejected).toBeInstanceOf(EmbeddedError);
+  expect(rejected).toMatchObject({
+    code: "EMBEDDED_CONFLICT",
+    name: "ConvexEmbeddedMutationRejectedError",
+  });
+  expect(new MutationRejectedError("m2", "application text")).toMatchObject({
+    code: "EMBEDDED_REJECTED",
+  });
+  const hosted = new EmbeddedHostedWriteIndeterminateError("no answer");
+  expect(hosted).toBeInstanceOf(EmbeddedError);
+  expect(hosted).toMatchObject({ code: "EMBEDDED_HOSTED_INDETERMINATE", message: "no answer" });
+  for (const code of [rejected.code, hosted.code])
+    expect(EMBEDDED_ERROR_CODES).toHaveProperty(code);
 });

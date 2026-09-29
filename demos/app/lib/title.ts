@@ -8,7 +8,7 @@ type Scalar = PlanScalar & { readonly value: string };
  * scalars it kept, so concurrent edits to the same title merge rather than overwrite.
  */
 export class Title {
-  #desired: string | undefined;
+  #desired: { next: string; base: string | undefined } | undefined;
   #writing: Promise<void> | undefined;
 
   constructor(private readonly field: TextHandle) {}
@@ -47,9 +47,13 @@ export class Title {
     }
   }
 
-  /** Writes `next`, superseding any write not yet authored; resolves once it is authored. */
-  write(next: string): Promise<void> {
-    this.#desired = next;
+  /**
+   * Writes `next`, superseding any write not yet authored; resolves once it is authored. `base` is
+   * the text the draft showed before this edit: the edit is what changed from it, applied where
+   * that text still stands, so an edit another writer made meanwhile is kept, not typed over.
+   */
+  write(next: string, base?: string): Promise<void> {
+    this.#desired = { next, base: this.#desired === undefined ? base : this.#desired.base };
     this.#writing ??= this.#drain().finally(() => {
       this.#writing = undefined;
     });
@@ -58,31 +62,22 @@ export class Title {
 
   async #drain(): Promise<void> {
     while (this.#desired !== undefined) {
-      const next = Array.from(this.#desired);
+      const next = Array.from(this.#desired.next);
+      const base = this.#desired.base === undefined ? undefined : Array.from(this.#desired.base);
       this.#desired = undefined;
       const current = await this.read();
-      let prefix = 0;
-      while (
-        prefix < current.length &&
-        prefix < next.length &&
-        current[prefix]!.value === next[prefix]
-      )
-        prefix++;
-      let suffix = 0;
-      while (
-        suffix + prefix < current.length &&
-        suffix + prefix < next.length &&
-        current[current.length - suffix - 1]!.value === next[next.length - suffix - 1]
-      )
-        suffix++;
-      const removed = current.slice(prefix, current.length - suffix);
-      const inserted = next.slice(prefix, next.length - suffix).join("");
+      const { from, to, inserted } = edit(
+        current.map(({ value }) => value),
+        base,
+        next,
+      );
+      const removed = current.slice(from, to);
       if (removed.length === 0 && inserted.length === 0) continue;
       await this.field.author((group) => {
         if (removed.length > 0) group.text.retract({ target: group.root, scalars: runs(removed) });
         if (inserted.length > 0) {
-          const before = current[prefix - 1];
-          const after = current[current.length - suffix];
+          const before = current[from - 1];
+          const after = current[to];
           group.text.insert({
             target: group.root,
             at: before
@@ -97,6 +92,48 @@ export class Title {
       });
     }
   }
+}
+
+/** How many leading and trailing values `left` and `right` share, never overlapping. */
+function shared(left: readonly string[], right: readonly string[]) {
+  let prefix = 0;
+  while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix + prefix < left.length &&
+    suffix + prefix < right.length &&
+    left[left.length - suffix - 1] === right[right.length - suffix - 1]
+  )
+    suffix++;
+  return { prefix, suffix };
+}
+
+/**
+ * The span of `current` to replace and the text to put there. With a `base`, the edit is what
+ * changed from `base` to `next`, placed where `base` still agrees with `current`; where another
+ * writer changed the text it touches, and with no base, `current` is replaced by `next`.
+ */
+function edit(current: readonly string[], base: readonly string[] | undefined, next: string[]) {
+  const whole = () => {
+    const { prefix, suffix } = shared(current, next);
+    return {
+      from: prefix,
+      to: current.length - suffix,
+      inserted: next.slice(prefix, next.length - suffix).join(""),
+    };
+  };
+  if (base === undefined) return whole();
+  const changed = shared(base, next);
+  const start = changed.prefix;
+  const end = base.length - changed.suffix;
+  const inserted = next.slice(start, next.length - changed.suffix).join("");
+  const kept = shared(base, current);
+  if (end <= kept.prefix) return { from: start, to: end, inserted };
+  if (start >= base.length - kept.suffix) {
+    const shift = current.length - base.length;
+    return { from: start + shift, to: end + shift, inserted };
+  }
+  return whole();
 }
 
 function runs(scalars: readonly PlanScalar[]): PlanScalarRun[] {

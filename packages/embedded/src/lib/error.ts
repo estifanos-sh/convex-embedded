@@ -48,6 +48,17 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
+  EMBEDDED_CONFLICT:
+    "a plain field the write read or wrote changed on the deployment first; the write is archived",
+  EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
+  EMBEDDED_DIVERGENCE:
+    "the deployment's run of the write returned another result than the device's",
+  EMBEDDED_INADMISSIBLE: "the field refused an append, with the admission law it broke",
+  EMBEDDED_REBASE: "the write stands on history the deployment has not applied yet",
+  EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
+  EMBEDDED_MUTATION_ID_REUSE: "a mutation id or action key was reused for another write",
+  EMBEDDED_HOSTED_INDETERMINATE:
+    "a hosted write returned no definitive result; the deployment may have committed it",
 } as const;
 
 /**
@@ -261,8 +272,8 @@ export type MutationRejection =
   | "EMBEDDED_REJECTED";
 
 /** @internal */
-export class MutationRejectedError extends Error {
-  readonly code: MutationRejection;
+export class MutationRejectedError extends EmbeddedError {
+  declare readonly code: MutationRejection;
 
   constructor(mutationId: string, code: string | undefined) {
     const rejection: MutationRejection =
@@ -272,16 +283,15 @@ export class MutationRejectedError extends Error {
       code === "EMBEDDED_INADMISSIBLE"
         ? code
         : "EMBEDDED_REJECTED";
-    super(`mutation ${mutationId} was settled without being applied: ${rejection}`);
+    super(rejection, `mutation ${mutationId} was settled without being applied: ${rejection}`);
     this.name = "ConvexEmbeddedMutationRejectedError";
-    this.code = rejection;
   }
 }
 
 /** @internal */
-export class EmbeddedHostedWriteIndeterminateError extends Error {
+export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
+    super("EMBEDDED_HOSTED_INDETERMINATE", message, options);
     this.name = "ConvexEmbeddedHostedWriteIndeterminateError";
   }
 }

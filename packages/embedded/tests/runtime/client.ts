@@ -9,6 +9,7 @@ import { ConvexError, v, type Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
+import { EmbeddedError } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
@@ -409,6 +410,20 @@ describe("current embedded client", () => {
     } finally {
       await client.close();
     }
+  });
+  test("close rejects with the failure that kept the runtime from closing", async () => {
+    const failure = new EmbeddedError("EMBEDDED_STORAGE", "the shutdown checkpoint failed");
+    const client = new EmbeddedClient({
+      runner: {
+        ...prebuiltRunner(false),
+        close: () => {
+          throw failure;
+        },
+      },
+    });
+    await client.open();
+    await expect(client.close()).rejects.toBe(failure);
+    await expect(client.close()).rejects.toBe(failure);
   });
   test("a devtools read issued before client.open() answers once the runtime is ready", async () => {
     const runner = prebuiltRunner(false);

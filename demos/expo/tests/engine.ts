@@ -105,6 +105,20 @@ void describe("collaborative title against the embedded engine", () => {
     assert.equal((await engine.read(created._id))?.title, "Draft two");
   });
 
+  void it("keeps an edit another writer made while the draft was stale", async (context) => {
+    const engine = required();
+
+    const created = await engine.createDocument();
+    const ours = await engine.title(created._id);
+    const theirs = await engine.title(created._id);
+    context.after(ours.close);
+    context.after(theirs.close);
+    await ours.title.write("Hello");
+    await theirs.title.write("Hello!", "Hello");
+    await ours.title.write("Hey", "Hello");
+    assert.equal((await engine.read(created._id))?.title, "Hey!");
+  });
+
   void it("surfaces a failed write instead of reporting the title as saved", async () => {
     const engine = required();
 

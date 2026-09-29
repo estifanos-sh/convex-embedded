@@ -290,7 +290,11 @@ plan of every mark.
 
 Every error a caller can see is typed: an `EmbeddedError` with its `EmbeddedErrorCode` on the
 device, and a `ConvexError` whose data carries the code on the deployment, which Convex forwards
-where it redacts any other error. A caller branches on the code, never on a message.
+where it redacts any other error. A caller branches on the code, never on a message. A write the
+deployment settled without applying rejects a same-id retry with its settlement code
+(`EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_DIVERGENCE`, `EMBEDDED_INADMISSIBLE`,
+`EMBEDDED_REPLAY_RECLAIMED`); a hosted write that returned no definitive result is
+`EMBEDDED_HOSTED_INDETERMINATE`; a store another layout wrote is `EMBEDDED_STORE_INCOMPATIBLE`.
 `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
 anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:

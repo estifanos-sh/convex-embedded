@@ -204,7 +204,6 @@ export const updateTitle = replicated.mutation({
   handler: async (ctx, args) => {
     requireCanEdit(await ctx.db.get(args.id));
     await ctx.db.field.merge("documents", args.id, "title", { update: args.update });
-    await ctx.db.patch(args.id, { updatedAt: readTime() });
     return null;
   },
 });

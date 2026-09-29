@@ -634,7 +634,9 @@ export class EmbeddedClient {
   /**
    * Closes the local runtime, replication transport, field handles, and active watchers.
    *
-   * @returns Resolves after owned runtime resources have stopped. Repeated calls share this result.
+   * @returns Resolves after owned runtime resources have stopped, or rejects with the failure that
+   * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share
+   * this result.
    */
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
@@ -656,8 +658,10 @@ export class EmbeddedClient {
               },
               () => runner?.close?.(),
             )
-        : Promise.resolve(runner?.close?.()).then(() => this.hostedClient?.close())
-    ).catch(() => undefined);
+        : Promise.resolve()
+            .then(() => runner?.close?.())
+            .then(() => this.hostedClient?.close())
+    ).then(() => undefined);
     return this.closePromise;
   }
 

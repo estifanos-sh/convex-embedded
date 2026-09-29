@@ -645,7 +645,7 @@ export function App(): ReactElement {
                       const next = event.currentTarget.value;
                       setTitleDraft(next);
                       void titleRef.current?.title
-                        .write(next)
+                        .write(next, titleDraft)
                         .catch((error: unknown) => setAppError(errorMessage(error)));
                     }}
                     onKeyDown={(event) => {
