@@ -278,8 +278,9 @@ impl Session {
         let (request_id, mut result) = self
             .base
             .mutation_with_request_id(path.into_udf_path(), args);
+        let sent = connected + self.flush_outbound().await?;
         let mut tick = RemoteTick {
-            sent: connected + self.flush_outbound().await?,
+            sent,
             ..RemoteTick::default()
         };
         let deadline = self.operation_deadline();
