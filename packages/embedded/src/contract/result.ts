@@ -70,10 +70,12 @@ function canonical(
       return { kind: "upload", mutationId, ordinal: uploadOrdinal };
     }
     const table = idReferences.get(path);
-    if (table === undefined) {
-      return hostedIds[path] ?? value;
-    }
     const insert = byId.get(value);
+    if (table === undefined) {
+      // An untyped id of a row this mutation inserted is its provisional id on the device and
+      // the committed one on the deployment; both name the same insert.
+      return insert === undefined ? (hostedIds[path] ?? value) : insertMarker(mutationId, insert);
+    }
     const scheduleOrdinal = scheduleOrdinals.get(value);
     if (table === "_scheduled_functions" && scheduleOrdinal !== undefined) {
       return { kind: "schedule", mutationId, ordinal: scheduleOrdinal };
@@ -108,10 +110,12 @@ function canonical(
 
   const table = idReferences.get(`${path}/_id`);
   const currentDocument = table === undefined ? document : { table, path };
-  const documentInsert =
-    typeof object._id === "string" && idReferences.has(`${path}/_id`)
-      ? byId.get(object._id)
-      : undefined;
+  const documentInsert = typeof object._id === "string" ? byId.get(object._id) : undefined;
+  // A document the result carries untyped still has a creation time each side mints its own way.
+  const untypedDocument =
+    table === undefined &&
+    typeof object._id === "string" &&
+    typeof object._creationTime === "number";
   const documentArgument =
     typeof object._id === "string" && table !== undefined ? argumentIds.get(object._id) : undefined;
   return Object.fromEntries(
@@ -119,27 +123,29 @@ function canonical(
       key,
       key === "_creationTime" && documentInsert !== undefined
         ? { kind: "insertCreationTime", mutationId, ordinal: documentInsert.ordinal }
-        : key === "_creationTime" && table !== undefined && typeof object._id === "string"
-          ? documentArgument?.table === table
-            ? { kind: "argumentCreationTime", table, path: documentArgument.path }
-            : {
-                kind: "documentCreationTime",
-                table,
-                id: hostedIds[`${path}/_id`] ?? object._id,
-              }
-          : canonical(
-              child,
-              mutationId,
-              byId,
-              scheduleOrdinals,
-              uploadOrdinals,
-              idReferences,
-              hostedIds,
-              mergeFields,
-              argumentIds,
-              `${path}/${pointerPart(key)}`,
-              currentDocument,
-            ),
+        : key === "_creationTime" && untypedDocument
+          ? { kind: "documentCreationTime", id: hostedIds[`${path}/_id`] ?? object._id }
+          : key === "_creationTime" && table !== undefined && typeof object._id === "string"
+            ? documentArgument?.table === table
+              ? { kind: "argumentCreationTime", table, path: documentArgument.path }
+              : {
+                  kind: "documentCreationTime",
+                  table,
+                  id: hostedIds[`${path}/_id`] ?? object._id,
+                }
+            : canonical(
+                child,
+                mutationId,
+                byId,
+                scheduleOrdinals,
+                uploadOrdinals,
+                idReferences,
+                hostedIds,
+                mergeFields,
+                argumentIds,
+                `${path}/${pointerPart(key)}`,
+                currentDocument,
+              ),
     ]),
   );
 }

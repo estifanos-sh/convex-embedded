@@ -10,7 +10,8 @@ import { describe, expect, test } from "vitest";
 
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { branded } from "../testkit/id";
+import { branded, localIdForIndex } from "../testkit/id";
+import { canonicalResult } from "../../src/contract/result";
 import { at, bytes, fields, forged, rows as listed, text } from "../testkit/value";
 import { shape } from "../testkit/wire";
 import { queryCtx, routedQueryCtx } from "../testkit/context";
@@ -1321,6 +1322,7 @@ describe("server surface", () => {
       readonly mutation: Parameters<typeof fn.invoke>[0];
       readonly args: Record<string, unknown>;
     },
+    resultHash?: string,
   ) => {
     const commit = protocol("commit");
     const replayComponent = componentApi({
@@ -1359,7 +1361,7 @@ describe("server surface", () => {
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "schema",
       },
-      resultHash: await hashValue(null),
+      resultHash: resultHash ?? (await hashValue(null)),
       mutationTime: 1,
       randomSeed: "seed",
       reads,
@@ -1985,6 +1987,60 @@ describe("server surface", () => {
     expect(await witnessed()).toEqual(["value", "members"]);
     expect(await witnessed({ counters: ["value"] })).toEqual(["value"]);
     expect(await witnessed({ counters: [] })).toEqual([]);
+  });
+
+  test("an untyped result naming a row the mutation inserted replays as the device ran it", async () => {
+    const plainSchema = defineEmbeddedSchema({ notes: replicatedTable({ title: v.string() }) });
+    const local = localIdForIndex("notes", 7);
+    const inserts = [{ mutationId: "mutation-1", ordinal: 0, table: "notes" }];
+    const device = async (value: unknown) =>
+      await hashValue(
+        canonicalResult(
+          value,
+          "mutation-1",
+          [{ ordinal: 0, table: "notes", id: local }],
+          [],
+          [],
+          [],
+        ),
+      );
+    const insert = async (ctx: ReplayCtx) => await ctx.db.insert("notes", { title: "T" });
+    const cases: Array<[unknown, (ctx: ReplayCtx) => Promise<unknown>]> = [
+      [local, insert],
+      [
+        { id: local, ids: [local] },
+        async (ctx) => {
+          const id = await insert(ctx);
+          return { id, ids: [id] };
+        },
+      ],
+      [
+        { _id: local, _creationTime: 99, title: "T" },
+        async (ctx) => {
+          const created = await ctx.db.get("notes", String(await insert(ctx)));
+          return {
+            _id: created?._id,
+            _creationTime: created?._creationTime,
+            title: "T",
+          };
+        },
+      ],
+    ];
+    for (const [ran, handler] of cases) {
+      const { commits } = await replayHarness(
+        [],
+        handler,
+        null,
+        [],
+        [],
+        inserts,
+        plainSchema,
+        undefined,
+        undefined,
+        await device(ran),
+      );
+      expect(commits).toHaveLength(1);
+    }
   });
 
   test("a point witness conflicts only when a plain field it read or wrote moved", async () => {

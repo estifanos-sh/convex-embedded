@@ -2,14 +2,21 @@ import { Value } from "./value";
 import { Pointer } from "../lib/pointer";
 import { hashFields, hashValue, omitFields } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
-import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
+import {
+  pointerPart,
+  validatorIdReferences,
+  validatorIdValues,
+  type ValidatorIdReference,
+} from "../schema/id";
+import { record } from "../lib/record";
+import { owner } from "./doc";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
 import type { BaseVersion, ReadRange, ReadTracker } from "./query";
 import type { Runnable } from "./registry";
 
 export async function resultHash(
   store: RuntimeStorageWriter,
-  fn: Runnable,
+  fn: Pick<Runnable, "argsJson" | "returnsJson">,
   args: unknown,
   value: unknown,
   mutationId: string,
@@ -28,6 +35,12 @@ export async function resultHash(
     const mapping = await store.id.read(reference.table, id);
     if (mapping?.mapping === "mapped") hostedIds[reference.path] = mapping.convexId;
   }
+  const typed = new Set(references.map((reference) => reference.path));
+  for (const { path, id, table } of untypedIds(value, "")) {
+    if (typed.has(path) || inserted.has(id)) continue;
+    const mapping = await store.id.read(table, id);
+    if (mapping?.mapping === "mapped") hostedIds[path] = mapping.convexId;
+  }
   return await hashValue(
     canonicalResult(
       value,
@@ -41,6 +54,30 @@ export async function resultHash(
       validatorIdValues(fn.argsJson, args),
     ),
   );
+}
+
+/**
+ * Every local id a result names by pointer path, whether or not its validator types it: the
+ * deployment answers each with the hosted id it maps to.
+ */
+function* untypedIds(
+  value: unknown,
+  path: string,
+): Generator<{ path: string; id: string; table: string }> {
+  if (typeof value === "string") {
+    const table = owner(value);
+    if (table !== undefined) yield { path, id: value, table };
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) yield* untypedIds(item, `${path}/${index}`);
+    return;
+  }
+  const fields = record(value);
+  if (fields === undefined || value instanceof ArrayBuffer) return;
+  for (const [key, child] of Object.entries(fields)) {
+    yield* untypedIds(child, `${path}/${pointerPart(key)}`);
+  }
 }
 
 function pointerRead(value: unknown, reference: ValidatorIdReference): string | undefined {
