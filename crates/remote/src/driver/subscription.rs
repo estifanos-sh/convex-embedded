@@ -25,7 +25,9 @@ pub enum RemoteWrite {
     /// A retained result written with no page behind it: rows it no longer names leave the store
     /// unless a page or another retained result still names them.
     Result(Box<storage::RemotePageWrite>),
-    SubscriptionDelete { now_ms: i64 },
+    SubscriptionDelete {
+        now_ms: i64,
+    },
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -56,9 +58,7 @@ pub struct WriteQueue {
 }
 
 impl WriteQueue {
-    pub fn receipt(
-        page: &storage::RemotePageWrite,
-    ) -> RemoteResult<storage::RemotePageReceipt> {
+    pub fn receipt(page: &storage::RemotePageWrite) -> RemoteResult<storage::RemotePageReceipt> {
         let page_id = codec::sha256_serializable(page, b"convex-embedded-remote-page\0")?;
         Ok(storage::RemotePageReceipt { page_id })
     }
@@ -82,7 +82,10 @@ impl WriteQueue {
             .is_some_and(|active| active.subscription.starts_with(prefix))
             || self
                 .pending
-                .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+                .range::<str, _>((
+                    std::ops::Bound::Included(prefix),
+                    std::ops::Bound::Unbounded,
+                ))
                 .next()
                 .is_some_and(|(key, _)| key.starts_with(prefix))
     }
@@ -170,9 +173,8 @@ impl PullLane {
             .result
             .as_ref()
             .map(|payload| {
-                let descriptor = descriptor.ok_or_else(|| {
-                    RemoteError::protocol("retained result has no scope entry")
-                })?;
+                let descriptor = descriptor
+                    .ok_or_else(|| RemoteError::protocol("retained result has no scope entry"))?;
                 Self::result_entry(session, descriptor, payload, &projections, pulled_at)
             })
             .transpose()?;
@@ -276,9 +278,9 @@ impl PullLane {
                     .write(&page.subscription, &receipt.page_id)?;
                 store.remote().held().write(&page, &receipt, &record)
             }),
-            RemoteWrite::Result(page) => {
-                session.store.queue_write(move |store| store.remote().page().write(&page))
-            }
+            RemoteWrite::Result(page) => session
+                .store
+                .queue_write(move |store| store.remote().page().write(&page)),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),
@@ -297,9 +299,10 @@ impl PullLane {
         pushes: &mut PushLane,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
-        let active = self.writes.active.take().ok_or_else(|| {
-            RemoteError::protocol("remote write completed without active work")
-        })?;
+        let active =
+            self.writes.active.take().ok_or_else(|| {
+                RemoteError::protocol("remote write completed without active work")
+            })?;
         let apply = match apply {
             Ok(apply) => apply,
             Err(error @ storage::StorageError::CommitIndeterminate(_)) => {

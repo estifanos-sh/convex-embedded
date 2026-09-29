@@ -8,8 +8,9 @@ use super::{
     UPLOAD_DRAIN_LIMIT,
 };
 use crate::{
-    codec, protocol, upload,
+    codec, protocol,
     sync::FunctionResult,
+    upload,
     upload::{RemoteUploadRequest, RemoteUploader},
     RemoteError, RemoteResult, RemoteTick,
 };
@@ -184,7 +185,9 @@ impl Uploads {
             })
             .await?;
         if receipt.storage_id.is_empty() {
-            return Err(RemoteError::protocol("upload response returned empty storageId"));
+            return Err(RemoteError::protocol(
+                "upload response returned empty storageId",
+            ));
         }
         Self::renew_lease(session, upload, owner)?;
         Ok((receipt.storage_id, result_tick))

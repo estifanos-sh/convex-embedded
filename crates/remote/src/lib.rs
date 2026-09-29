@@ -5,6 +5,10 @@
 
 /// An item whose visibility, and a struct's fields', widen to `pub` under the testkit feature so
 /// `tests/` can drive the actor's lanes; without it the item keeps the visibility it declares.
+/// A module's `pub` declaration under the testkit feature is written out beside the macro, which
+/// emits only the other: cargo-mutants finds a module's file only from a `mod` item it can parse,
+/// so a module the macro alone declared would never be scored, and one declared twice where it
+/// can see both would be scored twice.
 macro_rules! seam {
     (
         $(#[$meta:meta])*
@@ -21,9 +25,6 @@ macro_rules! seam {
     };
     ($($(#[$meta:meta])* $vis:vis mod $name:ident;)+) => {
         $(
-            #[cfg(feature = "testkit")]
-            $(#[$meta])*
-            pub mod $name;
             #[cfg(not(feature = "testkit"))]
             #[expect(unreachable_pub, reason = "public to tests/ through the testkit feature")]
             $(#[$meta])*
@@ -42,6 +43,10 @@ macro_rules! seam {
 
 pub mod channel;
 mod chunk;
+#[cfg(feature = "testkit")]
+pub mod codec;
+#[cfg(feature = "testkit")]
+pub mod config;
 seam! {
 mod codec;
 mod config;
@@ -49,6 +54,8 @@ mod config;
 pub mod driver;
 mod error;
 pub mod executor;
+#[cfg(feature = "testkit")]
+pub mod protocol;
 seam! {
 mod protocol;
 }

@@ -109,8 +109,14 @@ impl HeldPage {
 /// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
 enum Start {
     First,
-    After { page_id: String, args: JsonValue },
-    Lone { args: JsonValue, boundary: Option<JsonValue> },
+    After {
+        page_id: String,
+        args: JsonValue,
+    },
+    Lone {
+        args: JsonValue,
+        boundary: Option<JsonValue>,
+    },
     Orphan,
 }
 
@@ -945,7 +951,10 @@ impl RowsLane {
         self.visit();
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
-            && self.standings.get(key).is_some_and(|standing| standing.opens()))
+            && self
+                .standings
+                .get(key)
+                .is_some_and(|standing| standing.opens()))
         .then(|| subscription.clone())
     }
 
@@ -973,13 +982,21 @@ impl RowsLane {
             position: String::new(),
             result: None,
         };
-        tick.merge(self.open(session, pushes, pulls, held, after, boundary).await?);
+        tick.merge(
+            self.open(session, pushes, pulls, held, after, boundary)
+                .await?,
+        );
         Ok(())
     }
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
     /// its own query the first time, and releases the rows its retained result alone named.
-    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &str) -> RemoteResult<()> {
+    fn abandoned(
+        &mut self,
+        session: &Session,
+        pulls: &mut PullLane,
+        key: &str,
+    ) -> RemoteResult<()> {
         if self.mark(key, Mark::Orphaned, true) {
             if let Err(error) = Self::orphan(session, pulls, key) {
                 self.mark(key, Mark::Orphaned, false);
@@ -1147,10 +1164,7 @@ impl RowsLane {
                 return Ok(tick);
             };
             let FunctionResult::Value(value) = &latest else {
-                return Err(function_result_error(
-                    storage::WIRE_ENDPOINT_PULL,
-                    &latest,
-                ));
+                return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &latest));
             };
             let inbox = Inbox::decode(value.clone())?;
             *observed = Some(latest);
@@ -1209,7 +1223,9 @@ impl RowsLane {
         for answer in answers {
             if batch.iter().any(|id| id == answer.page_id()) {
                 held = self.pages.get(answer.page_id()).cloned();
-                parent = held.as_ref().map_or_else(String::new, |page| page.position.clone());
+                parent = held
+                    .as_ref()
+                    .map_or_else(String::new, |page| page.position.clone());
                 pieces = 0;
             } else if let Some(page) = &mut held {
                 pieces += 1;
@@ -1323,7 +1339,10 @@ impl RowsLane {
         let restarts = self.stale.get(&scope).map_or(0, |(restarts, _)| *restarts);
         let restart = matches!(error, RemoteError::StaleCheckpoint)
             && restarts < STALE_RESTARTS
-            && self.stale.get(&scope).is_none_or(|(_, last)| *last != merge);
+            && self
+                .stale
+                .get(&scope)
+                .is_none_or(|(_, last)| *last != merge);
         for (answer, _) in answers {
             if !self.pages.contains_key(answer.page_id()) {
                 self.closing.insert(answer.page_id().to_owned());
@@ -1350,7 +1369,11 @@ impl RowsLane {
         }
         if restart {
             for entry in scopes {
-                if self.standings.get(&entry).is_some_and(|standing| standing.opens()) {
+                if self
+                    .standings
+                    .get(&entry)
+                    .is_some_and(|standing| standing.opens())
+                {
                     self.opening.insert(entry);
                 }
             }
@@ -1459,7 +1482,10 @@ impl RowsLane {
             .filter_map(|(_, page_id)| self.pages.get(page_id));
         let first = pages.next()?.result.clone()?;
         let mut skeleton = first.skeleton.clone();
-        let Some(mut items) = skeleton.get_mut("page").and_then(|page| page.as_array_mut().map(std::mem::take)) else {
+        let Some(mut items) = skeleton
+            .get_mut("page")
+            .and_then(|page| page.as_array_mut().map(std::mem::take))
+        else {
             return Some(first);
         };
         let mut rows = first.rows;
@@ -1537,8 +1563,7 @@ impl RowsLane {
             result: held.result.as_ref().map(Self::encode),
             epoch: self.epoch,
         };
-        let (write, pull_changes) =
-            PullLane::prepare_page(session, page, merge, &key, descriptor)?;
+        let (write, pull_changes) = PullLane::prepare_page(session, page, merge, &key, descriptor)?;
         let receipt = WriteQueue::receipt(&write)?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,

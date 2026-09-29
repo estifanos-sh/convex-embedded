@@ -19,6 +19,22 @@ use crate::{
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
+#[cfg(feature = "testkit")]
+pub mod dispatch;
+#[cfg(feature = "testkit")]
+pub mod exit;
+#[cfg(feature = "testkit")]
+pub mod history;
+#[cfg(feature = "testkit")]
+pub mod rows;
+#[cfg(feature = "testkit")]
+pub mod session;
+#[cfg(feature = "testkit")]
+pub mod subscription;
+#[cfg(feature = "testkit")]
+pub mod uploads;
+#[cfg(feature = "testkit")]
+pub mod verdict;
 seam! {
 mod dispatch;
 mod exit;

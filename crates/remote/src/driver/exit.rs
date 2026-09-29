@@ -1,9 +1,9 @@
-#[cfg(any(target_arch = "wasm32", feature = "testkit"))]
-use std::{panic::PanicHookInfo, sync::Weak};
 use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
-use std::pin::pin;
+#[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+use std::{panic::PanicHookInfo, sync::Weak};
 
 use futures_util::future::select;
 

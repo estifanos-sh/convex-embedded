@@ -3,9 +3,9 @@
 
 use std::collections::VecDeque;
 
+use futures_channel::oneshot;
 use serde::{de::value::StrDeserializer, Deserialize};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
-use futures_channel::oneshot;
 use uuid::Uuid;
 
 use super::{
@@ -241,7 +241,9 @@ impl PushLane {
                 Ok(None)
             }
             Err(oneshot::Canceled) if self.replay.is_discarding() => Ok(None),
-            Err(oneshot::Canceled) => Err(RemoteError::protocol("remote push response channel closed")),
+            Err(oneshot::Canceled) => {
+                Err(RemoteError::protocol("remote push response channel closed"))
+            }
         }
     }
 
@@ -550,7 +552,9 @@ fn prepare_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> Remote
                     }
                 }
                 if range.members.len() != range.member_hashes.len() {
-                    return Err(RemoteError::protocol("range witness member hashes are incomplete"));
+                    return Err(RemoteError::protocol(
+                        "range witness member hashes are incomplete",
+                    ));
                 }
                 let digest = range
                     .members
@@ -568,7 +572,9 @@ fn prepare_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> Remote
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
         if codec::sha256_hex(&effect.payload) != effect.hash {
-            return Err(RemoteError::protocol("queued merge effect payload hash does not match its reference"));
+            return Err(RemoteError::protocol(
+                "queued merge effect payload hash does not match its reference",
+            ));
         }
         if let Some(hosted) = hosted_id_of(store, &local_id)? {
             effect.row_id = hosted;

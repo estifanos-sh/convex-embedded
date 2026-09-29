@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::{collections::HashMap, time::Duration};
 
-use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use futures_channel::oneshot;
+use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{dispatch::PushLane, server_ts_ms};
@@ -51,9 +51,9 @@ pub fn parse_identity_response(
             || EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY.to_owned(),
             str::to_owned,
         );
-    let identity = json.get("identity").ok_or_else(|| {
-        RemoteError::protocol("embedded:identity result missing identity")
-    })?;
+    let identity = json
+        .get("identity")
+        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing identity"))?;
     let identity_json = if identity.is_null() {
         None
     } else {
@@ -276,7 +276,9 @@ impl Session {
         let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
-        let (request_id, mut result) = self.base.mutation_with_request_id(path.into_udf_path(), args);
+        let (request_id, mut result) = self
+            .base
+            .mutation_with_request_id(path.into_udf_path(), args);
         tick.sent += self.flush_outbound().await?;
         let deadline = self.operation_deadline();
         loop {

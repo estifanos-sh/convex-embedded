@@ -68,7 +68,9 @@ impl Bytes {
             bytes: String,
         }
         let Marker { bytes } = Marker::deserialize(deserializer)?;
-        base64::engine::general_purpose::STANDARD.decode(bytes).map_err(D::Error::custom)
+        base64::engine::general_purpose::STANDARD
+            .decode(bytes)
+            .map_err(D::Error::custom)
     }
 
     pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
