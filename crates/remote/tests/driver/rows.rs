@@ -1563,3 +1563,116 @@ fn a_pinned_page_grown_re_tiles_in_bounded_re_runs() {
         large.longest
     );
 }
+
+/// Writes the app's scope and runs a few turns with the socket down, each refused at connect.
+fn offline_turns(device: &mut Device) {
+    let subscriptions = device.scope.clone();
+    device
+        .driver()
+        .scope(RemoteScope { subscriptions })
+        .unwrap();
+    for _ in 0..3 {
+        let turn = crate::task::block_on(device.driver().pull(|| false));
+        assert!(
+            turn.as_ref().err().is_none_or(RemoteError::is_transient),
+            "an offline turn ended the actor: {:?}",
+            turn.err()
+        );
+    }
+}
+
+/// While the device is offline, no row it holds leaves the store, whatever queries the app drops
+/// or opens: a dropped query's page stays held until the deployment has released it. Once the
+/// device reconnects, every row is stored exactly while a held page returns it.
+#[test]
+fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let mut device = Device::new("rows-dropped-offline.db", seeded(2, 12));
+        for group in 0..2 {
+            if tc.draw(gs::booleans()) {
+                device.hold(
+                    group,
+                    tc.draw(gs::integers::<usize>().min_value(1).max_value(8)),
+                );
+            }
+        }
+        for entry in device.scope.clone() {
+            if tc.draw(gs::booleans()) {
+                if let Some(cursor) = device.continued(&entry) {
+                    let group = u8::try_from(entry.pull_args["group"].as_u64().unwrap()).unwrap();
+                    let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+                    device.watch(later(group, items, &cursor));
+                }
+            }
+        }
+        let store = device.driver().db();
+        let ever = device.model().ever.clone();
+        let stored = ever
+            .iter()
+            .filter(|id| Device::row(&store, id).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        device.driver().session.connected = false;
+        {
+            let mut model = device.model();
+            model.offline = true;
+            model.connect_failures = usize::MAX;
+        }
+        let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+        for _ in 0..steps {
+            let group = tc.draw(gs::integers::<u8>().max_value(1));
+            match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 if !device.scope.is_empty() => {
+                    let index = tc.draw(gs::integers::<usize>().max_value(device.scope.len() - 1));
+                    let entry = device.scope.remove(index);
+                    store.result().delete(&entry.result_cache_key).unwrap();
+                }
+                1 => {
+                    let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+                    let entry = subscription(group, items);
+                    if !device.scope.contains(&entry) {
+                        device.scope.push(entry);
+                    }
+                }
+                _ => {
+                    let slot = tc.draw(gs::integers::<u32>().max_value(499));
+                    device
+                        .model()
+                        .write(&format!("r{slot:06}"), Some(Row::new(group, "offline")));
+                }
+            }
+            offline_turns(&mut device);
+            for id in &stored {
+                assert!(
+                    Device::row(&store, id).is_some(),
+                    "row {id} left the store while the device was offline"
+                );
+            }
+        }
+        {
+            let mut model = device.model();
+            model.connect_failures = 0;
+            model.online();
+        }
+        device.settle();
+        let model_pages = device.model().pages.clone();
+        let mut returned = BTreeMap::new();
+        for page in model_pages.values() {
+            returned.extend(device.model().window(page));
+        }
+        for id in &device.model().ever.clone() {
+            assert_eq!(
+                Device::row(&store, id),
+                returned.get(id).cloned(),
+                "row {id} is stored only while a held page returns it"
+            );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
