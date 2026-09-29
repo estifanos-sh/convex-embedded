@@ -158,7 +158,11 @@ async function scroll(count: number, held: number, place: number): Promise<void>
     await write(list.rows);
     const expected = list.expected;
 
-    const before = await list.until((listed) => listed.length >= held, 180_000);
+    // The list opened before the documents were written, so it waits for the newest to reach it.
+    const before = await list.until(
+      (listed) => listed.length >= held && listed[0] === expected[0],
+      180_000,
+    );
     expect(before).toEqual(expected.slice(0, before.length));
     await list.offline(true);
     const kept = await list.until(

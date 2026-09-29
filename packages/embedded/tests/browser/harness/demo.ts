@@ -50,6 +50,8 @@ export interface DemoSettlement {
   hostedMs?: number;
   mutationId?: string;
   outcome: "applied" | "conflict" | "rejected";
+  /** The admission law a field refused an `EMBEDDED_INADMISSIBLE` group under. */
+  refusal?: string;
 }
 
 /** Everything one page load observed through public client channels. */
@@ -294,6 +296,7 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
             hostedMs: attributes.hosted_ms,
             mutationId: attributes.mutation,
             outcome: attributes.outcome,
+            refusal: attributes.refusal,
           });
         }
       });

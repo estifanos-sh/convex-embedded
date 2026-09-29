@@ -660,7 +660,7 @@ describe("browser demo pressure", () => {
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
     for (const settlement of displaced) {
       expect(settlement.functionName).toBe("documents:editBody");
-      expect(String(settlement.cause)).toContain("foreignEpoch");
+      expect(settlement).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "foreignEpoch" });
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
