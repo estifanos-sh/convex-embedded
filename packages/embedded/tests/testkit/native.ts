@@ -29,6 +29,19 @@ export function nativeModule(): ArtifactModule {
   return cached;
 }
 
+/**
+ * Draw every later merge actor the packaged addon mints from `seed`, in order, or at random again
+ * without one. A counted gate seeds its actors, since which pages an identity lands in follows
+ * its hash, so its costs read alike on every run of the same code.
+ */
+export function seedActors(seed?: bigint): void {
+  const { testkitActors } = nativeModule() as unknown as {
+    testkitActors?: (seed?: string) => void;
+  };
+  if (testkitActors === undefined) throw new Error("the addon was built without testkit");
+  testkitActors(seed?.toString());
+}
+
 export function host(explicit?: string): ArtifactHost {
   return {
     platform: process.platform,

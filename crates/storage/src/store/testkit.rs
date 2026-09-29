@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sha2::{Digest, Sha256};
+
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
 pub use crate::field::testkit as field;
 pub use crate::types::{LAYOUT_DIGESTS, MANIFEST_PARSES};
@@ -16,6 +18,36 @@ use crate::{
     MergeRepositoryIntent, MergeRepositoryIntentKind, Page, StorageError, StoreSchema, TableDef,
     TablePlacement,
 };
+
+/// The seeded stream merge actors are drawn from while one is set: the seed and the draws taken.
+/// Process-wide, because a native store authors on its own lane thread, not the caller's.
+static ACTORS: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+
+/// Draw every later merge actor in this process from `seed`, in order, instead of at random, so a
+/// counted gate whose cost follows its identities' hashes reads alike on every run; `None` draws
+/// at random again. Restarting a seed restarts its stream.
+pub fn actors(seed: Option<u64>) {
+    let mut held = ACTORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *held = seed.map(|seed| (seed, 0));
+}
+
+/// The next actor of the seeded stream, if one is set.
+pub(crate) fn actor() -> Option<[u8; 16]> {
+    let mut held = ACTORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (seed, drawn) = held.as_mut()?;
+    let digest = Sha256::new()
+        .chain_update(seed.to_be_bytes())
+        .chain_update(drawn.to_be_bytes())
+        .finalize();
+    *drawn += 1;
+    let mut actor = [0; 16];
+    actor.copy_from_slice(&digest[..16]);
+    Some(actor)
+}
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
 #[must_use]

@@ -1,6 +1,6 @@
 import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 
 import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
@@ -19,7 +19,7 @@ import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { forged } from "../testkit/value";
 
@@ -816,7 +816,10 @@ describe("structured-editor workload", () => {
 
   test("counted host cost per block operation does not follow the block count", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
+    // Identities decide which pages an operation reads, so each size draws the same actors.
+    onTestFinished(() => seedActors());
     for (const size of [100, 1_000]) {
+      seedActors(1n);
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size);

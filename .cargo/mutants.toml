@@ -18,6 +18,7 @@ exclude_globs = [
   # interpreter and the envelope and napi hooks the Hegel properties read through. They are judged
   # by those properties, not by mutating them.
   "crates/*/src/testkit.rs",
+  "crates/node/src/testkit/**",
   "crates/storage/src/store/testkit.rs",
   "crates/storage/src/field/corpus.rs",
   # The drawn text builder the read-cost gates write their documents with, behind `testkit`.

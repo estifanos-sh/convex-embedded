@@ -1,6 +1,6 @@
 import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 
 import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
@@ -19,7 +19,7 @@ import type { MergeFieldPort, StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { forged } from "../testkit/value";
 
@@ -727,7 +727,10 @@ describe("spreadsheet workload", () => {
     const checkpoints: Record<number, number> = {};
     const reads: Record<number, { calls: number; bytes: number }> = {};
     // The sheet is paged, so its rows are never one projected array and 10k rows is one sequence.
+    // Identities decide which pages an operation reads, so each size draws the same actors.
+    onTestFinished(() => seedActors());
     for (const size of [100, 1_000, 10_000]) {
+      seedActors(1n);
       const world = new World();
       const device = await Device.open(`cost_${size}`, world);
       await seed(device, size, 2);
