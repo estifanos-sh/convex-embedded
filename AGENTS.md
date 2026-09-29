@@ -164,6 +164,18 @@ it again, so its identities and counters are the device's. A replay whose handle
 carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan names outside the
 field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`.
 
+A mutation no device ran (an internal or scheduled mutation, a cron, or an action through
+`ctx.runMutation`) edits with the same `ctx.db.field`. When its handler returns, the component
+(`protocol.edit`) authors each edited field's plan as one group under the field epoch's hosted
+writer at its next counter, standing on the field's stored clock, in the mutation's own
+transaction, and places it through the same admission as a device's group; the group id is its
+effect id. The hosted laws below hold for it (Idempotency as the mutation's own: it authors once
+per committed run). A hosted plan names only what a job can: the root and what the plan itself
+creates or writes, at a container's start, after an item the plan wrote, or at the end of a
+container the plan created or of the root text (after its last rendered scalar, read from the
+projection). An identity from a read, a requirement, a basis, a text retraction, a mark, a move,
+or an insertion before an item is `EMBEDDED_UNSUPPORTED` there.
+
 `field.author` builds one synchronous typed plan and resolves `{ id, result }` once the group is
 authored; plan symbols, identities, and updates never escape as raw inputs. A `Transaction` spans
 fields and rows: `transaction.stage(field, plan)` authors one group per field without applying it,

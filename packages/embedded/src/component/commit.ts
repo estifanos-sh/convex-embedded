@@ -12,7 +12,8 @@ import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
 import { fits } from "../merge/limits";
-import { FieldEngine, Update, rootKind } from "./merge/engine";
+import { Edit } from "./merge/edit";
+import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields, type Tail } from "./merge/field";
 import { Arena } from "./merge/arena";
@@ -22,6 +23,8 @@ import type {
   authorRequestValidator,
   authoredValidator,
   commitRequestValidator,
+  editRequestValidator,
+  editedValidator,
   mergeEffectValidator,
   settlementValidator,
 } from "./model";
@@ -35,6 +38,8 @@ type Settlement = Infer<typeof settlementValidator>;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 type AuthorRequest = Infer<typeof authorRequestValidator>;
 type Authored = Infer<typeof authoredValidator>;
+type EditRequest = Infer<typeof editRequestValidator>;
+type Edited = Infer<typeof editedValidator>;
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<
   Extract<Request, { kind: "apply" }>["verification"],
@@ -276,6 +281,106 @@ export class Commit {
     }
     const { group } = authored.frame;
     return { groupId: group.id, actorId, counter: group.counter, applied: true };
+  }
+
+  /**
+   * Author the edits a mutation no device ran made to one field, as the field epoch's hosted
+   * writer, standing on everything the field holds, and place the group through the same admission
+   * as a device's, all in the mutation's transaction. The group's id is its effect's, so nothing
+   * but the mutation committing it once makes it land.
+   */
+  async edit(request: EditRequest): Promise<Edited> {
+    const at = { table: request.table, rowId: request.rowId, field: request.field };
+    const found = await this.#fields.read(at);
+    if (found && found.kind !== request.kind) {
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "merge field kind does not match the active field.",
+      );
+    }
+    if (found?.detached) throw inadmissible("targetNotLive");
+    const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
+    const actorId = await hostedWriter(at, epoch);
+    const frame = await this.#edited(found, at, epoch, unhex(actorId), request);
+    const payload = frame.bytes.slice().buffer;
+    const hash = await bytesHash(payload);
+    const written = await this.#write(
+      {
+        effectId: `hosted:${frame.group.id}`,
+        actorId,
+        ...at,
+        kind: request.kind,
+        paged: found?.paged === true,
+        payload,
+        hash,
+        intent: { op: "merge", updateHash: hash },
+      },
+      0,
+      undefined,
+      [],
+      found,
+      new Set(),
+    );
+    if (written.fold) {
+      await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
+        fieldId: written.field._id,
+        epoch: written.field.epoch,
+      });
+    }
+    return {
+      groupId: frame.group.id,
+      actorId,
+      counter: frame.counter.toString(),
+      update: payload,
+    };
+  }
+
+  /**
+   * The group an edit authors. It stands on the field's stored clock and reads the text's last
+   * rendered scalar from its projection when it inserts at the root's end; the field is folded
+   * only where neither answers.
+   */
+  async #edited(
+    found: Field | null,
+    at: { table: string; rowId: string; field: string },
+    epoch: number,
+    actor: Uint8Array,
+    request: EditRequest,
+  ): Promise<Frame> {
+    const root = rootKind(request.kind);
+    if (found !== null) {
+      const tail = await this.#fields.tail(found);
+      const clock = await this.#fields.clock(found, tail);
+      if (clock !== undefined) {
+        const held = clock.context.leaves.find((leaf) => sameActor(leaf.actor, actor));
+        const counter = held === undefined ? 0n : held.counter + 1n;
+        const operations = await Edit.compile(
+          request.plan,
+          groupId(actor, counter),
+          root,
+          async () =>
+            (await (await Projection.open(this.ctx, found, tail))?.last()) ??
+            (await this.#fields.fold(found)).engine.last(),
+        );
+        return FieldEngine.frame(
+          clock,
+          unhex(await this.#fields.canonical(found)),
+          actor,
+          counter,
+          operations,
+        );
+      }
+    }
+    const engine = found
+      ? (await this.#fields.fold(found)).engine
+      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
+    const operations = await Edit.compile(
+      request.plan,
+      groupId(actor, engine.counter(actor)),
+      root,
+      async () => engine.last(),
+    );
+    return engine.authored(actor, operations);
   }
 
   /**
@@ -769,4 +874,8 @@ export class Commit {
     }
     return retained;
   }
+}
+
+function sameActor(left: Uint8Array, right: Uint8Array): boolean {
+  return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }

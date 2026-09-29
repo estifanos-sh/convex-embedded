@@ -1,4 +1,4 @@
-import { ROOT } from "../../merge/frame";
+import { ROOT, decodeScalarText } from "../../merge/frame";
 import type { AuthoredOperation } from "../../merge/operation";
 import { Refusal } from "../../merge/refusal";
 import type { Doc, QueryCtx } from "../server";
@@ -79,6 +79,16 @@ export class Projection {
   /** The rendered text. */
   value(): Promise<string | undefined> {
     return Projection.#read(async () => this.order.text(ROOT, 0, await this.order.length(ROOT)));
+  }
+
+  /** The last scalar the text renders, `null` for an empty text. */
+  last(): Promise<Uint8Array | null | undefined> {
+    return Projection.#read(async () => {
+      const length = await this.order.length(ROOT);
+      if (length === 0) return null;
+      const [last] = await this.order.scalars(ROOT, length - 1, 1);
+      return last === undefined ? null : (decodeScalarText(last) ?? null);
+    });
   }
 
   /** The operations a splice intent authors against the rendered text; `null` for none. */

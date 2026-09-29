@@ -773,6 +773,27 @@ export class FieldEngine implements History {
     return working.#author(actor, operations);
   }
 
+  /** The next counter `actor` authors at on this field. */
+  counter(actor: Uint8Array): bigint {
+    return this.#nextCounter(hex(actor));
+  }
+
+  /**
+   * The group `operations` author under `actor` at its next counter, standing on everything this
+   * field holds. This engine is left as it was, as {@link author} leaves it.
+   */
+  authored(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
+    return this.#fork().#author(actor, operations);
+  }
+
+  /** The last scalar the text root renders, or `null` for an empty text. */
+  last(): Uint8Array | null {
+    const scalars =
+      this.#held.size === 0 ? [] : (this.materialized("text").text(ROOT)?.scalars ?? []);
+    const last = scalars.at(-1);
+    return last === undefined ? null : (decodeScalarText(last) ?? null);
+  }
+
   /** Whether the frame is the group these operations, authored by this actor, would have been. */
   #authored(actor: Uint8Array, operations: readonly AuthoredOperation[], frame: Frame): boolean {
     const authored =
@@ -916,7 +937,7 @@ export class FieldEngine implements History {
   }
 }
 
-const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
+export const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);
   out.set(actor);
   new DataView(out.buffer).setBigUint64(ACTOR_BYTES, counter, false);

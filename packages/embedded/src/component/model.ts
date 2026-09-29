@@ -134,6 +134,26 @@ export const authorRequestValidator = v.object({
   ),
 });
 
+/**
+ * The edits a mutation no device ran made to one field: the plan its `ctx.db.field` verbs built.
+ * It names no actor, counter, or context; the component authors it as the field's hosted writer.
+ */
+export const editRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  plan: v.string(),
+});
+
+/** The group a hosted edit authored, with its bytes for the schema only the application holds. */
+export const editedValidator = v.object({
+  groupId: v.string(),
+  actorId: v.string(),
+  counter: v.string(),
+  update: v.bytes(),
+});
+
 export const authoredValidator = v.object({
   groupId: v.string(),
   actorId: v.string(),

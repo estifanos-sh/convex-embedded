@@ -324,7 +324,7 @@ export class EffectCursor {
 
 // Bytes that do not decode are left for the component to refuse by its own law; only the member
 // schema, which the component does not hold, is judged here.
-function memberCheck(
+export function memberCheck(
   member: ValidatorJSON,
   update: ArrayBuffer,
   table: string,

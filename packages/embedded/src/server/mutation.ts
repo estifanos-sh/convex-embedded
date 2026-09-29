@@ -20,6 +20,7 @@ import { validatorJson } from "../schema/meta";
 import type { HostedAuthored, HostedIntent } from "../schema/field";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
+import { Edits } from "./edits";
 import type { Embedded } from "./define";
 import { assertReplicated, replicatedRunQuery, type QueryMergeDisclosure } from "./query";
 import {
@@ -104,7 +105,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         requestMetadata === undefined
       ) {
         capture.rejectHostedMerge();
-        const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
+        const edits = new Edits(ctx, capture, installation);
+        const result = await handler(
+          hostedIntentCtx(ctx, capture, installation, edits),
+          authoredArgs,
+        );
+        await edits.author();
         // A direct call has no commit to detach through; the rows it deleted are reported
         // so their fields do not outlive them attached.
         const deleted = await capture.deletedMergeRows();
@@ -290,6 +296,7 @@ function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   capture: Capture,
   installation: Embedded,
+  edits: Edits,
 ): MutationCtx {
   const reject = (): never => {
     throw new ConvexError({
@@ -329,7 +336,13 @@ function hostedIntentCtx(
     ...ctx,
     db: Object.assign(capture, {
       count: { add: reject },
-      field: Object.assign(reject, { merge: reject, author }),
+      field: Object.assign(
+        (table: string, id: string, field: string) => edits.editor(table, id, field),
+        {
+          merge: reject,
+          author,
+        },
+      ),
       set: { add: reject, delete: reject },
       text: { splice: reject },
     }),

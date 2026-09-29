@@ -10,6 +10,8 @@ import { Fields } from "./merge/field";
 import {
   arenaValidator,
   authorRequestValidator,
+  editRequestValidator,
+  editedValidator,
   authoredValidator,
   changeValidator,
   collectedValidator,
@@ -80,6 +82,12 @@ export const author = mutation({
   args: authorRequestValidator.fields,
   returns: authoredValidator,
   handler: (ctx, args) => new Commit(ctx).author(args),
+});
+
+export const edit = mutation({
+  args: editRequestValidator.fields,
+  returns: editedValidator,
+  handler: (ctx, args) => new Commit(ctx).edit(args),
 });
 
 export const hold = mutation({

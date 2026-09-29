@@ -22,6 +22,7 @@ import type * as materialize from "../materialize.js";
 import type * as merge_admission from "../merge/admission.js";
 import type * as merge_arena from "../merge/arena.js";
 import type * as merge_depth from "../merge/depth.js";
+import type * as merge_edit from "../merge/edit.js";
 import type * as merge_effect from "../merge/effect.js";
 import type * as merge_engine from "../merge/engine.js";
 import type * as merge_field from "../merge/field.js";
@@ -68,6 +69,7 @@ const fullApi: ApiFromModules<{
   "merge/admission": typeof merge_admission;
   "merge/arena": typeof merge_arena;
   "merge/depth": typeof merge_depth;
+  "merge/edit": typeof merge_edit;
   "merge/effect": typeof merge_effect;
   "merge/engine": typeof merge_engine;
   "merge/field": typeof merge_field;

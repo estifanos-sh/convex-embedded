@@ -508,6 +508,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      edit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          plan: string;
+          rowId: string;
+          table: string;
+        },
+        {
+          actorId: string;
+          counter: string;
+          groupId: string;
+          update: ArrayBuffer;
+        },
+        Name
+      >;
       hold: FunctionReference<
         "mutation",
         "internal",
