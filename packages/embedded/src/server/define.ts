@@ -16,7 +16,8 @@ import type {
   ReplicatedDataModel,
   ServerDataModel,
 } from "../schema/define";
-import { changedRow } from "./capture";
+import { Editor } from "../merge/editor";
+import { Recovery } from "../merge/recovery";
 import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
@@ -133,18 +134,20 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /**
    * The revision functions of one replicated table, ready to export from a module: `create`
    * retains the row as it stands, `get` and `list` read what is retained, `restore` writes a
-   * retained revision back over the row, and `remove` deletes one.
+   * retained revision back over the row, and `remove` deletes one. Each is replicated: a device
+   * reads and restores its own revisions offline, among them the version of every write the
+   * deployment refused, and the deployment replays each restore as an ordinary mutation.
    *
    * @example
    * ```ts
    * export const { create, get, list, restore, remove } = embedded.revisions("documents");
    * ```
    */
-  revisions<Table extends TableNamesInDataModel<ServerDataModel<Schema>>>(table: Table) {
-    const { remote } = this;
+  revisions<Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>>(table: Table) {
+    const { query, mutation } = this.replicated;
     const { rev } = this.component;
     return {
-      create: remote.mutation({
+      create: mutation({
         args: { id: v.id(table) },
         returns: revisionValidator,
         handler: async (ctx, args) => {
@@ -159,13 +162,13 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
         },
       }),
-      get: remote.query({
+      get: query({
         args: { id: v.id(table), revId: v.string() },
         returns: v.union(revisionValidator, v.null()),
         handler: async (ctx, args) =>
           await ctx.runQuery(rev.get, { table, rowId: args.id, revId: args.revId }),
       }),
-      list: remote.query({
+      list: query({
         args: { where: v.object({ id: v.id(table) }), paginationOpts: paginationOptsValidator },
         returns: revisionPageValidator,
         handler: async (ctx, args) =>
@@ -174,34 +177,56 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
             paginationOpts: args.paginationOpts,
           }),
       }),
-      // A remote handler's row is its plain columns; the collaborative fields are restored by the
-      // component, and read back through a replicated query once the restore has settled.
-      restore: remote.mutation({
+      restore: mutation({
         args: { id: v.id(table), revId: v.string() },
         returns: revisionValidator,
         handler: async (ctx, args) => {
-          if (!(await ctx.db.get(args.id)))
-            throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          const revision = await ctx.runMutation(rev.restore, {
-            table,
-            rowId: args.id,
-            revId: args.revId,
-          });
+          const current = await ctx.db.get(args.id);
+          if (!current) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
+          const at = { table, rowId: args.id, revId: args.revId };
+          const kept = await ctx.runQuery(rev.get, at);
+          if (kept === null) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
+          if (kept.origin === "conflict" || kept.origin === "rejected") {
+            // A refused write is written again as a new one: its plain value through the row, its
+            // groups' edits through each field's editor, judged on the field as it stands now.
+            // A row with collaborative fields is written by patch: the fields the value leaves
+            // out are cleared, and the collaborative ones are the groups' to write.
+            const merged = this.mergeFields.get(table);
+            if (kept.deleted) {
+              await ctx.db.delete(args.id);
+              return kept;
+            }
+            if (kept.value !== undefined)
+              await ctx.db.patch(args.id, {
+                ...Object.fromEntries(
+                  Object.keys(current)
+                    .filter((key) => !key.startsWith("_") && !merged?.has(key))
+                    .map((key) => [key, undefined]),
+                ),
+                ...kept.value,
+              });
+            for (const group of await ctx.runQuery(rev.restoreRead, at)) {
+              const editor = ctx.db.field(table, args.id, group.field);
+              if (!(editor instanceof Editor))
+                throw hostedError(
+                  "EMBEDDED_INVARIANT",
+                  "A field's editor is not the merge editor.",
+                );
+              await new Recovery(editor).author(group.bytes);
+            }
+            return kept;
+          }
+          const revision = await ctx.runMutation(rev.restore, at);
           if (revision.deleted)
             throw hostedError(
               "EMBEDDED_INVALID_ARGUMENT",
               "A deleted revision is not restorable here.",
             );
           await ctx.db.replace(args.id, revision.value);
-          // A remote mutation's writes reach no fan of their own; the restore moved the row and
-          // its fields, so the pages that hold it are dirtied here.
-          await ctx.runMutation(this.component.rows.changed, {
-            rows: [changedRow(this, table, args.id, { ...revision.value, _id: args.id })],
-          });
           return revision;
         },
       }),
-      remove: remote.mutation({
+      remove: mutation({
         args: { id: v.id(table), revId: v.string(), numItems: v.number() },
         returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
         handler: async (ctx, args) =>

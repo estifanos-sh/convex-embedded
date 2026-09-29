@@ -1,7 +1,11 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
+import { bytesHash } from "../../src/lib/hash";
 import { Host, type Address } from "../testkit/hosted";
+import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -31,6 +35,48 @@ describe("revisions", () => {
     const small = await restore(40);
     const large = await restore(400);
     expect(large.queries).toBe(small.queries);
+  });
+
+  test("a page of a row's refused writes reads the same at 1x and 10x of other rows' revisions", async () => {
+    await hegel.testAsync(async (tc) => {
+      const drawn = Array.from({ length: 3 }, () => ({
+        origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
+        owner: tc.draw(gs.text({ maxSize: 16 })),
+        group: new TextEncoder().encode(tc.draw(gs.text({ minSize: 1, maxSize: 64 }))).slice()
+          .buffer,
+      }));
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+      const listed = async (others: number) => {
+        const host = new Host();
+        const kept = async (rowId: string, index: number) => {
+          const entry = drawn[index % drawn.length];
+          if (entry === undefined) throw new Error("three drawn revisions");
+          const { origin, owner, group } = entry;
+          await host.convex.mutation(api.rev.retain, {
+            table: row.table,
+            rowId,
+            value: { owner },
+            deleted: false,
+            origin,
+            snapshots: [
+              { field: "views", kind: "count", bytes: group, hash: await bytesHash(group) },
+            ],
+          });
+        };
+        for (let index = 0; index < drawn.length; index += 1) await kept(row.rowId, index);
+        for (let other = 0; other < others; other += 1)
+          await kept(`documents:other${other}`, other);
+        const page = await host.measure((ctx) =>
+          ctx.runQuery(api.rev.list, { where: row, paginationOpts: { numItems, cursor: null } }),
+        );
+        expect(page.result.page).toHaveLength(numItems);
+        return page.cost;
+      };
+      const small = await listed(4);
+      const large = await listed(40);
+      expect(large.queries).toBe(small.queries);
+      expect(large.documentsRead).toBe(small.documentsRead);
+    }, settings(5));
   });
 
   test("a page of revisions asks for 1 to 64 of them", async () => {

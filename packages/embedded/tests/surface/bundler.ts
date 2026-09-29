@@ -987,11 +987,11 @@ export const { create, get, list, restore, remove } = revisions("documents");
         },
       });
       expect(bundle.manifest.rev).toEqual({
-        create: { kind: "mutation", placement: "remote", visibility: "public" },
-        get: { kind: "query", placement: "remote", visibility: "public" },
-        list: { kind: "query", placement: "remote", visibility: "public" },
-        restore: { kind: "mutation", placement: "remote", visibility: "public" },
-        remove: { kind: "mutation", placement: "remote", visibility: "public" },
+        create: { kind: "mutation", placement: "replicated", visibility: "public" },
+        get: { kind: "query", placement: "replicated", visibility: "public" },
+        list: { kind: "query", placement: "replicated", visibility: "public" },
+        restore: { kind: "mutation", placement: "replicated", visibility: "public" },
+        remove: { kind: "mutation", placement: "replicated", visibility: "public" },
       });
     });
   });

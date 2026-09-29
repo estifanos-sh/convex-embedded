@@ -7,7 +7,6 @@ import { Token } from "../../src/merge/token";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { path } from "../testkit/component";
 import { Host } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
@@ -84,31 +83,5 @@ describe("ctx.db.field from application server code", () => {
     await expect(run(tally, { id: row._id, field: "owner" })).rejects.toMatchObject({
       data: { code: "EMBEDDED_INVALID_ARGUMENT" },
     });
-  });
-});
-
-describe("revisions from application server code", () => {
-  test("a restore dirties the pages that hold its row, as a replicated write would", async () => {
-    const embedded = defineEmbedded({ component: jobComponent, schema });
-    const { restore } = embedded.revisions("counters");
-    const changed: unknown[] = [];
-    const ctx = {
-      auth: { getUserIdentity: async () => null },
-      db: {
-        get: async (_table: string, id?: string) => ((id ?? _table) === row._id ? row : null),
-        replace: async () => undefined,
-        normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
-      },
-      runQuery: async () => null,
-      runMutation: async (reference: unknown, args: never) => {
-        if (path(reference)?.endsWith("rows:changed")) {
-          changed.push(args);
-          return null;
-        }
-        return { deleted: false, value: { owner: "o", value: 0, members: [] } };
-      },
-    };
-    await fn.invoke(restore, ctx, { id: row._id, revId: "rev" });
-    expect(changed).toMatchObject([{ rows: [{ table: "counters", id: row._id }] }]);
   });
 });
