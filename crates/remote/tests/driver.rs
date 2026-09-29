@@ -728,11 +728,10 @@ fn minted_initial(name: &str) -> Vec<u8> {
         &mint,
         &storage::FieldAt::new("documents", &local_id, "body"),
         storage::MergeFieldKind::Text,
-        &storage::MergeOperation::TextSplice {
-            index: 0,
-            delete: 0,
-            insert: "hi".to_owned(),
-        },
+        &storage::MergeOperation::Plan {
+ plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"hi"}],"result":{"type":"null"}}"#.to_owned(),
+ group: None,
+ },
         1,
     )
     .unwrap()
@@ -753,7 +752,7 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
             projection_hash: format!("wire:{server_id}"),
             logical_clock: Some(1.0),
             received_time: 5,
-            row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+            row: Some(r#"{"_id":"{server_id}","_creationTime":1}"#.to_owned()),
             server_document_id: server_id.to_owned(),
             table: "documents".to_owned(),
         }],

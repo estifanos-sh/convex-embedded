@@ -503,35 +503,11 @@ fn merge_intent_json(
     seed: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, StorageError> {
     let mut intent = match operation {
-        MergeOperation::TextSplice {
-            index,
-            delete,
-            insert,
-        } => {
-            serde_json::json!({ "op": "splice", "index": index, "delete": delete, "insert": insert })
-        }
-        MergeOperation::CountAdd { delta } => serde_json::json!({ "op": "add", "delta": delta }),
-        MergeOperation::SetAdd { value_json } => serde_json::json!({
-            "op": "add",
-            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
-                expected: "set intent JSON",
-                index: 0,
-                got: error.to_string(),
-            })?,
-        }),
-        MergeOperation::SetDelete { value_json } => serde_json::json!({
-            "op": "delete",
-            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
-                expected: "set intent JSON",
-                index: 0,
-                got: error.to_string(),
-            })?,
-        }),
         MergeOperation::FieldMerge { update } => serde_json::json!({
             "op": "merge",
             "updateHash": hex(&Sha256::digest(update)),
         }),
-        MergeOperation::Plan { plan } => serde_json::json!({ "op": "plan", "plan": plan }),
+        MergeOperation::Plan { plan, .. } => serde_json::json!({ "op": "plan", "plan": plan }),
     };
     if let Some(seed) = seed {
         intent

@@ -584,3 +584,79 @@ pub(crate) fn payloads(store: &EmbeddedStore) -> usize {
         .filter(|(label, _, _)| label == "OriginPayload")
         .count()
 }
+
+/// A text splice as a mutation edits the text: the scalars it removes and the one it inserts after
+/// located by index in the field as it stands, then retracted and anchored by identity.
+pub(crate) fn splice(
+    store: &EmbeddedStore,
+    at: &storage::FieldAt<'_>,
+    index: impl TryInto<usize>,
+    delete: impl TryInto<usize>,
+    insert: &str,
+) -> storage::MergeOperation {
+    let index = index.try_into().ok().expect("a splice index");
+    let delete = delete.try_into().ok().expect("a splice length");
+    let locate = |index: usize| -> Value {
+        let read = store
+            .merge()
+            .materialized()
+            .read(
+                at,
+                storage::MergeMaterializedReadRequest::from_json(
+                    &json!({
+                        "address": {"kind": "text", "ref": null},
+                        "method": "locate",
+                        "args": {"index": index.to_string()},
+                    })
+                    .to_string(),
+                )
+                .expect("a locate request"),
+            )
+            .expect("locate a scalar");
+        let scalar: Value = serde_json::from_str(&read.into_json()).expect("json");
+        let id = &scalar["id"];
+        json!({"operationId": id["operationId"], "scalarOffset": id["scalarOffset"]})
+    };
+    let mut commands = Vec::new();
+    if delete > 0 {
+        let scalars: Vec<Value> = (index..index + delete)
+            .map(
+                |at| json!({"ref": {"type": "externalScalar", "selector": locate(at)}, "count": 1}),
+            )
+            .collect();
+        commands.push(json!({
+            "type": "textRetract", "slot": commands.len(), "target": {"type": "root"},
+            "scalars": scalars,
+        }));
+    }
+    if !insert.is_empty() {
+        let anchor = if index == 0 {
+            json!({"type": "start"})
+        } else {
+            json!({"type": "after", "ref": {"type": "externalScalar", "selector": locate(index - 1)}})
+        };
+        commands.push(json!({
+            "type": "textInsert", "slot": commands.len(), "target": {"type": "root"},
+            "anchor": anchor, "text": insert,
+        }));
+    }
+    storage::MergeOperation::Plan {
+        plan: json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+        group: None,
+    }
+}
+
+/// Text inserted at one end of a text root: `start` or `end`.
+pub(crate) fn insert_text(at: &str, text: &str) -> storage::MergeOperation {
+    storage::MergeOperation::Plan {
+        plan: json!({
+            "commands": [{
+                "type": "textInsert", "slot": 0, "target": {"type": "root"},
+                "anchor": {"type": at}, "text": text,
+            }],
+            "result": {"type": "null"},
+        })
+        .to_string(),
+        group: None,
+    }
+}

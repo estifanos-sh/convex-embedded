@@ -26,6 +26,7 @@ import { currentRuntime } from "../contract/wire";
 import { decodeCapability, type MergeFieldCapability } from "../schema/document";
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
+import { HostedField } from "./edits";
 import { Capture, memberKey } from "./capture";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
@@ -193,9 +194,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           transport !== undefined,
         );
         capture.seek = transport?.boundary;
-        const appCtx: GenericQueryCtx<GenericDataModel> = {
+        const appCtx = {
           ...ctx,
-          db: capture,
+          db: Object.assign(capture, {
+            field: (table: string, id: string, field: string) =>
+              HostedField.reader(ctx, installation, table, id, field),
+          }),
           runQuery: replicatedRunQuery(
             installation,
             (reference, args) => runQuery(ctx, reference, args),

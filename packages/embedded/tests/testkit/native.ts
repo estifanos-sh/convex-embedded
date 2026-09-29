@@ -11,6 +11,7 @@ import {
   type NativeWal,
 } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
+import { unhex } from "../../src/merge/identity";
 import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
 import { type Drawn, FakeBinding } from "./fake/binding";
 
@@ -98,9 +99,104 @@ export async function openNativeStore(
 ): Promise<Store<NativeStore>> {
   const selectorKey = options.selectorKey ?? options.identityKey;
   const defaultIdentityKey = options.defaultIdentityKey ?? options.identityKey;
-  return new Store(
-    new NativeStore(await openBinding(artifact, path, selectorKey, defaultIdentityKey)),
-  );
+  const raw = await artifact.open(path, selectorKey, defaultIdentityKey);
+  let binding: NativeBinding;
+  try {
+    binding = AddonTransport.open(raw, new Host());
+  } catch (error) {
+    throw storageError(error);
+  }
+  const store = new Store(new NativeStore(binding));
+  raws.set(store, raw);
+  return store;
+}
+
+const raws = new WeakMap<object, object>();
+
+/** What the testkit artifact adds to a store it opens, read off the raw addon store. */
+interface Testkit {
+  testkitLand(table: string, rowId: string, field: string, kind: string, update: Uint8Array): void;
+  testkitDraft(table: string, rowId: string, field: string, kind: string, plan: string): string;
+  testkitDraftVisibility(
+    table: string,
+    rowId: string,
+    field: string,
+    kind: string,
+    target: string,
+    visible: boolean,
+  ): string;
+}
+
+function testkit(store: Store<NativeStore>): Testkit {
+  const raw = raws.get(store);
+  if (raw === undefined || !("testkitLand" in raw) || !("testkitDraft" in raw))
+    throw new Error("build the native artifact with testkit");
+  // The testkit artifact exports every `Testkit` method beside the one probed.
+  return raw as unknown as Testkit;
+}
+
+type Kind = "count" | "doc" | "set" | "text";
+
+/**
+ * Lands an update another replica authored in one field of `store`, as the group a pull delivers:
+ * the storage tests' stand-in for the deployment carrying it here. Needs the testkit artifact.
+ */
+export function land(
+  store: Store<NativeStore>,
+  at: FieldRef,
+  kind: Kind,
+  update: ArrayBuffer | Uint8Array,
+): void {
+  try {
+    testkit(store).testkitLand(at.table, at.rowId, at.field, kind, new Uint8Array(update));
+  } catch (error) {
+    throw storageError(error);
+  }
+}
+
+/** One group a store's field writer would author next, drafted and not committed. */
+export interface Draft {
+  readonly group: Uint8Array;
+  readonly update: ArrayBuffer;
+}
+
+const draft = (json: string): Draft => {
+  const parsed: { groupId: { bytes: number[] }; update: string } = JSON.parse(json);
+  // A group token ends with the 24 bytes of the group it names.
+  return {
+    group: new Uint8Array(parsed.groupId.bytes).slice(-24),
+    update: unhex(parsed.update).slice().buffer,
+  };
+};
+
+/**
+ * Drafts the group `plan` authors in one field of `store` without committing it: the update a
+ * device hands another replica before its own store holds it. Needs the testkit artifact.
+ */
+export function drafted(store: Store<NativeStore>, at: FieldRef, kind: Kind, plan: string): Draft {
+  try {
+    return draft(testkit(store).testkitDraft(at.table, at.rowId, at.field, kind, plan));
+  } catch (error) {
+    throw storageError(error);
+  }
+}
+
+/** Drafts a visibility group as `drafted` drafts a plan's. */
+export function draftedVisibility(
+  store: Store<NativeStore>,
+  at: FieldRef,
+  kind: Kind,
+  target: { readonly bytes: ArrayBuffer; readonly key: string },
+  visible: boolean,
+): Draft {
+  const token = JSON.stringify({ bytes: [...new Uint8Array(target.bytes)], key: target.key });
+  try {
+    return draft(
+      testkit(store).testkitDraftVisibility(at.table, at.rowId, at.field, kind, token, visible),
+    );
+  } catch (error) {
+    throw storageError(error);
+  }
 }
 
 /**

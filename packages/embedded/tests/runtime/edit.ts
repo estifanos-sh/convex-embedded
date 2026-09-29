@@ -7,9 +7,12 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash, hashValue } from "../../src/lib/hash";
 import { unbase64 } from "../../src/lib/base64";
 import { Frame } from "../../src/merge/frame";
+import { Token } from "../../src/merge/token";
 import type { TextEditor } from "../../src/merge/editor";
 import { hex } from "../../src/merge/identity";
 import { Field } from "../../src/runtime/field";
+import { resultHash } from "../../src/runtime/push-envelope";
+import type { Runnable } from "../../src/runtime/registry";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
@@ -67,25 +70,92 @@ const docs = {
   write: mutation({
     args: { id: v.id("docs"), text: v.string() },
     handler: async (ctx, { id, text }) => {
-      ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text });
+      await ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text });
       return null;
+    },
+  }),
+  mint: mutation({
+    args: { id: v.id("docs"), text: v.string() },
+    handler: async (ctx, { id, text }) => {
+      const body = ctx.db.field("docs", id, "body");
+      const first = await body.insert({ at: { type: "start" }, text });
+      const next = await body.insert({
+        at: { type: "after", anchor: { operationId: first.id, scalarOffset: 0 } },
+        text: "!",
+      });
+      const outline = ctx.db.field("docs", id, "outline");
+      const items = await outline.sequence();
+      const key = await outline.assign({ key: "items", value: items });
+      return { first: first.id, next: next.id, items: items.id, key };
+    },
+  }),
+  splice: mutation({
+    args: { id: v.id("docs"), index: v.number(), remove: v.number(), text: v.string() },
+    handler: async (ctx, { id, index, remove, text }) => {
+      const body = ctx.db.field("docs", id, "body");
+      const scalars = [];
+      for (let offset = 0; offset < remove; offset += 1) {
+        const located = await body.locate({ index: index + offset });
+        if (located === null) throw new Error("past the end");
+        scalars.push({ ...located.id, count: 1 });
+      }
+      if (scalars.length > 0) await body.retract({ scalars });
+      const before = index === 0 ? null : await body.locate({ index: index - 1 });
+      if (text !== "")
+        await body.insert({
+          at: before === null ? { type: "start" } : { type: "after", anchor: before.id },
+          text,
+        });
+      return null;
+    },
+  }),
+  hide: mutation({
+    args: { id: v.id("docs"), group: v.any(), visible: v.boolean() },
+    handler: async (ctx, { id, group, visible }) => {
+      await ctx.db
+        .field("docs", id, "outline")
+        .group.visibility.assign({ targetGroupId: group, visible });
+      return null;
+    },
+  }),
+  hideAndEdit: mutation({
+    args: { id: v.id("docs"), group: v.any() },
+    handler: async (ctx, { id, group }) => {
+      const outline = ctx.db.field("docs", id, "outline");
+      await outline.group.visibility.assign({ targetGroupId: group, visible: false });
+      await outline.assign({ key: "b", value: "never" });
+      return null;
+    },
+  }),
+  fresh: mutation({
+    args: {},
+    handler: async (ctx) => {
+      const id = await ctx.db.insert("docs", {
+        owner: "o",
+        body: "",
+        outline: {},
+        votes: 0,
+        tags: [],
+      });
+      await ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text: "x" });
+      return id;
     },
   }),
   mixed: mutation({
     args: { id: v.id("docs") },
     handler: async (ctx, { id }) => {
       const body = ctx.db.field("docs", id, "body");
-      const hello = body.insert({ at: { type: "start" }, text: "hello" });
-      body.insert({
+      const hello = await body.insert({ at: { type: "start" }, text: "hello" });
+      await body.insert({
         at: { type: "after", anchor: { operationId: hello.id, scalarOffset: 4 } },
         text: " world",
       });
       const outline = ctx.db.field("docs", id, "outline");
-      const items = outline.sequence();
-      outline.sequence.insert({ target: items, at: { type: "start" }, value: "first" });
-      outline.assign({ key: "items", value: items });
-      ctx.db.field("docs", id, "votes").add({ delta: 3n });
-      ctx.db.field("docs", id, "tags").add({ value: "urgent" });
+      const items = await outline.sequence();
+      await outline.sequence.insert({ target: items, at: { type: "start" }, value: "first" });
+      await outline.assign({ key: "items", value: items });
+      await ctx.db.field("docs", id, "votes").add({ delta: 3n });
+      await ctx.db.field("docs", id, "tags").add({ value: "urgent" });
       await ctx.db.patch(id, { owner: "p" });
       return null;
     },
@@ -93,8 +163,8 @@ const docs = {
   refuse: mutation({
     args: { id: v.id("docs") },
     handler: async (ctx, { id }) => {
-      ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text: "never" });
-      ctx.db.field("docs", id, "votes").add({ delta: 1n });
+      await ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text: "never" });
+      await ctx.db.field("docs", id, "votes").add({ delta: 1n });
       await ctx.db.patch(id, { owner: "never" });
       throw new Error("refused by the application");
     },
@@ -105,7 +175,7 @@ const docs = {
       // A field named at runtime has no editor type; the kind the schema declares is checked.
       const edit: (table: "docs", id: GenericId<"docs">, field: string) => TextEditor =
         ctx.db.field;
-      edit("docs", id, field).insert({ at: { type: "start" }, text: "x" });
+      await edit("docs", id, field).insert({ at: { type: "start" }, text: "x" });
       return null;
     },
   }),
@@ -114,15 +184,16 @@ const docs = {
     handler: async (ctx, { id, edits, fail }) => {
       for (const edit of edits) {
         if (edit.field === "body")
-          ctx.db.field("docs", id, "body").insert({ at: { type: edit.at }, text: edit.text });
-        if (edit.field === "votes") ctx.db.field("docs", id, "votes").add({ delta: edit.delta });
+          await ctx.db.field("docs", id, "body").insert({ at: { type: edit.at }, text: edit.text });
+        if (edit.field === "votes")
+          await ctx.db.field("docs", id, "votes").add({ delta: edit.delta });
         if (edit.field === "tags") {
           const tags = ctx.db.field("docs", id, "tags");
-          if (edit.add) tags.add({ value: edit.tag });
-          else tags.retract({ value: edit.tag });
+          if (edit.add) await tags.add({ value: edit.tag });
+          else await tags.retract({ value: edit.tag });
         }
         if (edit.field === "outline")
-          ctx.db.field("docs", id, "outline").assign({ key: edit.key, value: edit.value });
+          await ctx.db.field("docs", id, "outline").assign({ key: edit.key, value: edit.value });
       }
       if (fail) throw new Error("refused by the application");
       return null;
@@ -132,8 +203,8 @@ const docs = {
     args: { id: v.id("docs"), key: v.string(), value: v.string(), seen: v.optional(v.any()) },
     handler: async (ctx, { id, key, value, seen }) => {
       const outline = ctx.db.field("docs", id, "outline");
-      if (seen !== undefined) outline.require(seen, "operation");
-      outline.assign({ key, value });
+      if (seen !== undefined) await outline.require(seen, "operation");
+      await outline.assign({ key, value });
       await ctx.db.patch(id, { owner: value });
       return null;
     },
@@ -141,13 +212,17 @@ const docs = {
   after: mutation({
     args: { id: v.id("docs"), anchor: v.any(), text: v.string() },
     handler: async (ctx, { id, anchor, text }) => {
-      ctx.db.field("docs", id, "body").insert({ at: { type: "after", anchor }, text });
+      await ctx.db.field("docs", id, "body").insert({ at: { type: "after", anchor }, text });
       return null;
     },
   }),
   get: embedded.replicated.query({
     args: { id: v.id("docs") },
     handler: async (ctx, { id }) => await ctx.db.get(id),
+  }),
+  locate: embedded.replicated.query({
+    args: { id: v.id("docs"), index: v.number() },
+    handler: async (ctx, { id, index }) => await ctx.db.field("docs", id, "body").locate({ index }),
   }),
 };
 
@@ -239,11 +314,12 @@ describe("a mutation's edits are authored on the device", () => {
 describe("an edit's refusal is typed and lands nothing", () => {
   test("a requirement the field no longer holds refuses the whole mutation", async () => {
     const { runner, store, commits, id } = await device("edit_require.db");
-    const outline = await Field.open<unknown, "map">(
-      store.merge,
-      { table: "docs", rowId: id, field: "outline", kind: "doc" },
-      async () => undefined,
-    );
+    const outline = await Field.open<unknown, "map">(store.merge, {
+      table: "docs",
+      rowId: id,
+      field: "outline",
+      kind: "doc",
+    });
     const seen = await outline.observation.get({ map: null, key: "a" });
     await runner.mutation("docs:assign", { id, key: "a", value: "x" });
     const before = commits.length;
@@ -269,11 +345,12 @@ describe("an edit's refusal is typed and lands nothing", () => {
     const { runner, store, id } = await device("edit_scope.db");
     const other = text(await runner.mutation("docs:create", {}));
     await runner.mutation("docs:write", { id: other, text: "elsewhere" });
-    const body = await Field.open<unknown, "text">(
-      store.merge,
-      { table: "docs", rowId: other, field: "body", kind: "text" },
-      async () => undefined,
-    );
+    const body = await Field.open<unknown, "text">(store.merge, {
+      table: "docs",
+      rowId: other,
+      field: "body",
+      kind: "text",
+    });
     const page = await body.root.list({ paginationOpts: { numItems: 1, cursor: null } });
     const run = page.page[0]?.scalars[0];
     await expect(
@@ -380,6 +457,137 @@ describe("the deployment's replay reuses the device's group", () => {
         tags: [],
       }),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_MERGE_EFFECT" } });
+  });
+});
+
+describe("a verb returns the identity it authors, as ctx.db.insert returns an id", () => {
+  test("the mutation returns it at once offline, it names the committed group, and the replay returns the same", async () => {
+    const { runner, store, commits, id } = await device("edit_mint.db");
+    const minted = forged<Record<string, { bytes: ArrayBuffer; key: string }>>(
+      await runner.mutation("docs:mint", { id, text: "hi" }),
+    );
+    expect(commits).toHaveLength(1);
+    const [body, outline] = groups(commits[0]?.mergeOps ?? []);
+    const decoded = (token: { bytes: ArrayBuffer; key: string } | undefined) =>
+      token === undefined ? undefined : Token.decode(token);
+    const first = decoded(minted.first);
+    expect(first?.kind).toBe("operation");
+    expect(first?.raw.subarray(0, 24)).toEqual(body?.frame.groupId);
+    expect(first?.scope.lineage).toEqual(body?.frame.lineage);
+    expect(first?.scope.epoch).toBe(body?.frame.epoch);
+    expect(decoded(minted.next)?.raw.subarray(0, 24)).toEqual(body?.frame.groupId);
+    expect(decoded(minted.items)?.kind).toBe("container");
+    expect(decoded(minted.items)?.raw.subarray(0, 24)).toEqual(outline?.frame.groupId);
+    expect(await runner.query("docs:get", { id })).toMatchObject({ body: "h!i" });
+
+    // The hash a device pushing this mutation carries, naming the row by its hosted id.
+    const args = { id: "docs:1", text: "hi" };
+    const deviceHash = await resultHash(
+      store,
+      forged<Runnable>({
+        argsJson: JSON.parse(forged<{ exportArgs(): string }>(docs.mint).exportArgs()),
+        returnsJson: null,
+      }),
+      args,
+      minted,
+      "mutation-1",
+      [],
+      [],
+      [],
+      new Map([["docs", new Set(["body", "outline", "votes", "tags"])]]),
+    );
+    const effects = (commits[0]?.mergeOps ?? []).map((op) => ({
+      effectId: op.effectId,
+      actorId: op.actorId,
+      table: op.table,
+      rowId: "docs:1",
+      field: op.field,
+      kind: op.kind,
+      payload: unbase64(op.payload).buffer,
+      hash: op.hash,
+      intent: JSON.parse(op.intentJson),
+    }));
+    let hostedResult: unknown;
+    await replay(
+      docs.mint,
+      args,
+      effects,
+      { _id: "docs:1", _creationTime: 1, owner: "o", body: "", outline: {}, votes: 0, tags: [] },
+      deviceHash,
+      (result) => {
+        hostedResult = result;
+      },
+    );
+    expect(hostedResult).toEqual(minted);
+  });
+});
+
+describe("locate turns an index into a position, in a mutation and a query", () => {
+  test("a query locates the scalar the text renders at an index", async () => {
+    const { runner, id } = await device("edit_locate_query.db");
+    await runner.mutation("docs:write", { id, text: "abc" });
+    const located = forged<{ id: { key: string; scalarOffset: number }; value: string } | null>(
+      await runner.query("docs:locate", { id, index: 1 }),
+    );
+    expect(located?.value).toBe("b");
+    expect(located?.id.scalarOffset).toBe(1);
+    expect(located?.id.key.startsWith("cs_")).toBe(true);
+    expect(await runner.query("docs:locate", { id, index: 3 })).toBeNull();
+  });
+
+  test("a mutation splices by locating what it removes and where it inserts", async () => {
+    await hegel.testAsync(async (tc) => {
+      const { runner, id } = await device("edit_splice.db");
+      let model = "";
+      const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
+      for (let step = 0; step < steps; step += 1) {
+        const scalars = Array.from(model);
+        const index = tc.draw(gs.integers({ minValue: 0, maxValue: scalars.length }));
+        const remove = tc.draw(gs.integers({ minValue: 0, maxValue: scalars.length - index }));
+        const inserted = tc.draw(gs.text({ maxSize: 3, alphabet: "xyé" }));
+        await runner.mutation("docs:splice", { id, index, remove, text: inserted });
+        model = [...scalars.slice(0, index), inserted, ...scalars.slice(index + remove)].join("");
+        expect(forged<{ body: string }>(await runner.query("docs:get", { id })).body).toBe(model);
+      }
+    }, settings(20));
+  }, 300_000);
+});
+
+describe("group visibility is an editor verb", () => {
+  test("a mutation hides and shows its writer's earlier group, and shares that group with no other edit", async () => {
+    const { runner, store, id } = await device("edit_visibility.db");
+    await runner.mutation("docs:assign", { id, key: "a", value: "x" });
+    const outline = await Field.open<unknown, "map">(store.merge, {
+      table: "docs",
+      rowId: id,
+      field: "outline",
+      kind: "doc",
+    });
+    const page = await outline.root.operation.list({
+      key: "a",
+      paginationOpts: { numItems: 1, cursor: null },
+    });
+    const group = page.page[0]?.groupId;
+    expect(group).toBeDefined();
+    await runner.mutation("docs:hide", { id, group, visible: false });
+    expect(await runner.query("docs:get", { id })).toMatchObject({ outline: {} });
+    await runner.mutation("docs:hide", { id, group, visible: true });
+    expect(await runner.query("docs:get", { id })).toMatchObject({ outline: { a: "x" } });
+    await expect(runner.mutation("docs:hideAndEdit", { id, group })).rejects.toMatchObject({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+    });
+    expect(await runner.query("docs:get", { id })).toMatchObject({ outline: { a: "x" } });
+    await outline.close();
+  });
+});
+
+describe("an edit needs a committed row", () => {
+  test("an edit on a row inserted by the same mutation is refused typed and lands nothing", async () => {
+    const { runner, commits } = await device("edit_fresh.db");
+    await expect(runner.mutation("docs:fresh", {})).rejects.toMatchObject({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+    });
+    expect(commits).toHaveLength(0);
   });
 });
 
@@ -493,6 +701,8 @@ async function replay(
   args: Record<string, unknown>,
   effects: readonly Effect[],
   row: Record<string, unknown>,
+  resultHash?: string,
+  settled?: (result: unknown) => void,
 ): Promise<Effect[]> {
   const committed: Effect[] = [];
   const ctx = {
@@ -514,9 +724,13 @@ async function replay(
     scheduler: {},
     storage: {},
     runQuery: async () => [],
-    runMutation: async (reference: unknown, request: { request?: { merge: Effect[] } }) => {
+    runMutation: async (
+      reference: unknown,
+      request: { request?: { merge: Effect[]; settlement?: { result: unknown } } },
+    ) => {
       if (reference !== commit) return null;
       committed.push(...(request.request?.merge ?? []));
+      settled?.(request.request?.settlement?.result);
       return {
         mutationId: "mutation-1",
         outcome: "applied",
@@ -544,7 +758,7 @@ async function replay(
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "s",
       },
-      resultHash: await hashValue(null),
+      resultHash: resultHash ?? (await hashValue(null)),
       mutationTime: 1,
       randomSeed: "seed",
       reads: [],

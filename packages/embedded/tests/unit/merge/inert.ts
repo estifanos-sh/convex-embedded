@@ -84,7 +84,7 @@ describe("a hosted field keeps working after a poison group lands", () => {
     [{ type: "textInsert", address: null, after: scalar(text, 0), text: encoder.encode("x") }],
   );
 
-  test("a mark over a scalar its author retracted is inert and later splices still verify", async () => {
+  test("a mark over a scalar its author retracted is inert and later edits still place", async () => {
     const engine = engineOf(inserted, retracted, marked, concurrent);
     expect(engine.materialize("text")).toBe("AxC");
     const splice = frame(
@@ -96,15 +96,6 @@ describe("a hosted field keeps working after a poison group lands", () => {
       ],
       [{ type: "textInsert", address: null, after: null, text: encoder.encode("x") }],
     );
-    expect(
-      await engine.verify(
-        {
-          kind: "text",
-          actorId: "99887766554433221100ffeeddccbbaa",
-          intent: { op: "splice", index: 0, delete: 0, insert: "x" },
-        },
-        splice.bytes.slice().buffer,
-      ),
-    ).toBe("admitted");
+    expect(engine.admit("text", [splice])).toHaveProperty("placed");
   });
 });

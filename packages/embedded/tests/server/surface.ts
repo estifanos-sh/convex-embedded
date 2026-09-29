@@ -29,13 +29,10 @@ import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/
 import { WIRE_SURFACE } from "../../src/contract/generated";
 import { MAX_MATERIALIZE_ROWS } from "../../src/component/bounds";
 import { seedEntropy } from "../../src/lib/entropy";
-import {
-  type HostedIntent,
-  assertIntentField,
-  validateCountAdd,
-  validateSetField,
-  validateTextSplice,
-} from "../../src/schema/field";
+import type { Editor } from "../../src/merge/editor";
+import type { AuthoredOperation } from "../../src/merge/operation";
+import { Frame } from "../../src/merge/frame";
+import { Token } from "../../src/merge/token";
 import { e } from "../../src/schema/values";
 import {
   defineEmbeddedSchema,
@@ -186,33 +183,7 @@ interface ReplayCtx {
     get(table: string, id: string): Promise<Record<string, unknown> | null>;
     insert(table: string, value: Record<string, unknown>): Promise<string>;
     patch(table: string, id: string, value: Record<string, unknown>): Promise<void>;
-    count: { add(table: string, id: string, field: string, value: number): Promise<void> };
-    set: {
-      add(table: string, id: string, field: string, value: unknown): Promise<void>;
-      delete(table: string, id: string, field: string, value: unknown): Promise<void>;
-    };
-    field: {
-      merge(
-        table: string,
-        id: string,
-        field: string,
-        change: { update: ArrayBuffer },
-      ): Promise<void>;
-      author(
-        table: string,
-        id: string,
-        field: string,
-        change: { action: string; intent: HostedIntent },
-      ): Promise<unknown>;
-    };
-    text: {
-      splice(
-        table: string,
-        id: string,
-        field: string,
-        change: { index: number; delete: number; insert: string; base?: string },
-      ): Promise<void>;
-    };
+    field(table: string, id: string, field: string): Editor;
   };
   runMutation(reference: unknown, args: Record<string, unknown>): Promise<unknown>;
 }
@@ -1458,23 +1429,22 @@ describe("server surface", () => {
   };
 
   let effectOrdinal = 0;
-  const countEffect = async (rowId: string, delta: number) => {
-    effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`count:${effectOrdinal}`).buffer;
-    return {
-      effectId: `effect:${effectOrdinal}`,
-      actorId: "00000000000000000000000000000007",
-      table: "counters",
-      rowId,
-      field: "value",
-      kind: "count" as const,
-      payload,
-      hash: await bytesHash(payload),
-      intent: { op: "add" as const, delta },
-    };
-  };
+  /** The group a device authored for one field's edits, carried as the effect a replay consumes. */
+  const groupEffect = async (
+    table: string,
+    rowId: string,
+    field: string,
+    kind: "doc" | "text" | "count" | "set",
+    operations: AuthoredOperation[],
+  ) => await applyEffect(table, rowId, field, kind, groupBytes(operations));
+  const groupBytes = (operations: AuthoredOperation[]) =>
+    frame(ACTOR, BigInt(effectOrdinal), [], operations).bytes;
+  const countEffect = async (rowId: string, delta: number) =>
+    await groupEffect("counters", rowId, "value", "count", [
+      { type: "countAdd", address: null, delta: BigInt(delta) },
+    ]);
 
-  const opaqueApplyEffect = async (
+  const applyEffect = async (
     table: string,
     rowId: string,
     field: string,
@@ -1545,22 +1515,35 @@ describe("server surface", () => {
     );
   });
 
-  test("replays opaque updates for every declared root through ctx.db.field.merge", async () => {
+  test("replays each declared root's carried group at its editor's first edit, as the bytes the device authored", async () => {
     const rowId = "roots:1";
-    const effects = await Promise.all([
-      opaqueApplyEffect("roots", rowId, "doc", "doc", Uint8Array.of(1, 2, 3)),
-      opaqueApplyEffect("roots", rowId, "text", "text", Uint8Array.of(4, 5, 6)),
-      opaqueApplyEffect("roots", rowId, "count", "count", Uint8Array.of(7, 8, 9)),
-      opaqueApplyEffect("roots", rowId, "set", "set", Uint8Array.of(10, 11, 12)),
-    ]);
+    const encoder = new TextEncoder();
+    const effects = [
+      await groupEffect("roots", rowId, "doc", "doc", [
+        {
+          type: "mapAssign",
+          address: null,
+          key: encoder.encode("k"),
+          value: { kind: "string", value: "v" },
+        },
+      ]),
+      await groupEffect("roots", rowId, "text", "text", [
+        { type: "textInsert", address: null, after: null, text: encoder.encode("t") },
+      ]),
+      await groupEffect("roots", rowId, "count", "count", [
+        { type: "countAdd", address: null, delta: 1n },
+      ]),
+      await groupEffect("roots", rowId, "set", "set", [
+        { type: "setAdd", address: null, value: { kind: "string", value: "m" } },
+      ]),
+    ];
     const { commits } = await replayHarness(
       effects,
       async (ctx) => {
-        for (const effect of effects) {
-          await ctx.db.field.merge(effect.table, effect.rowId, effect.field, {
-            update: effect.payload.slice(0),
-          });
-        }
+        await ctx.db.field("roots", rowId, "doc").assign({ key: "k", value: "v" });
+        await ctx.db.field("roots", rowId, "text").insert({ at: { type: "start" }, text: "t" });
+        await ctx.db.field("roots", rowId, "count").add({ delta: 1n });
+        await ctx.db.field("roots", rowId, "set").add({ value: "m" });
         return null;
       },
       null,
@@ -1603,11 +1586,11 @@ describe("server surface", () => {
     ];
     const member = async (value: MergeValue) => {
       const update = frame(ACTOR, 0n, [], [{ type: "setAdd", address: null, value }]).bytes;
-      const effect = await opaqueApplyEffect("roots", rowId, "set", "set", update);
+      const effect = await applyEffect("roots", rowId, "set", "set", update);
       return await replayHarness(
         [effect],
         async (ctx) => {
-          await ctx.db.field.merge("roots", rowId, "set", { update: effect.payload.slice(0) });
+          await ctx.db.field("roots", rowId, "set").add({ value: "ok" });
           return null;
         },
         null,
@@ -1629,23 +1612,47 @@ describe("server surface", () => {
     expect(commits).toHaveLength(1);
   });
 
-  test("a mutation replayed from a device cannot author as the hosted writer", async () => {
+  test("a mutation replayed from a device cannot author as the hosted writer: an edit it carried no group for is refused", async () => {
     const rowId = "counters:1";
-    const { run } = await replayHarness([], async (ctx) => {
-      await ctx.db.field.author("counters", rowId, "value", {
-        action: "a",
-        intent: { op: "add", delta: 1 },
-      });
-      return null;
-    }).then(
-      () => ({ run: Promise.resolve() }),
-      (error: unknown) => ({ run: Promise.reject(error) }),
+    let caught: unknown;
+    await expect(
+      replayHarness([], async (ctx) => {
+        try {
+          await ctx.db.field("counters", rowId, "value").add({ delta: 1n });
+        } catch (error) {
+          caught = error;
+        }
+        return null;
+      }),
+    ).rejects.toThrow(/Missing, reordered, or mismatched merge effect/);
+    expect(errorMessage(caught)).toMatch(/Missing, reordered, or mismatched merge effect/);
+  });
+
+  test("a replayed edit's verbs return the identities the carried group names, as the device's did", async () => {
+    const rowId = "documents:1";
+    const encoder = new TextEncoder();
+    const effect = await groupEffect("documents", rowId, "body", "text", [
+      { type: "textInsert", address: null, after: null, text: encoder.encode("ab") },
+      { type: "textInsert", address: null, after: null, text: encoder.encode("c") },
+    ]);
+    const returned: unknown[] = [];
+    await replayHarness(
+      [effect],
+      async (ctx) => {
+        const body = ctx.db.field("documents", rowId, "body");
+        returned.push((await body.insert({ at: { type: "start" }, text: "ab" })).id);
+        returned.push((await body.insert({ at: { type: "start" }, text: "c" })).id);
+        return null;
+      },
+      null,
+      [documentRow("")],
     );
-    await expect(run).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof ConvexError &&
-        at(error.data, "code") === "EMBEDDED_REJECTED" &&
-        text(at(error.data, "reason")).includes("EMBEDDED_UNSUPPORTED"),
+    const carried = Frame.decode(new Uint8Array(effect.payload));
+    const scope = { lineage: carried.lineage, epoch: carried.epoch };
+    expect(returned).toEqual(
+      [0, 1].map((ordinal) =>
+        Token.identity("operation", scope, Uint8Array.of(...carried.groupId, ordinal)),
+      ),
     );
   });
 
@@ -1653,7 +1660,7 @@ describe("server surface", () => {
     const rowId = "counters:1";
     const { materializes } = await replayHarness([await countEffect(rowId, 1)], async (ctx) => {
       await ctx.db.get("counters", rowId);
-      await ctx.db.count.add("counters", rowId, "value", 1);
+      await ctx.db.field("counters", rowId, "value").add({ delta: 1n });
       await ctx.db.get("counters", rowId);
       return null;
     });
@@ -1679,7 +1686,7 @@ describe("server surface", () => {
     const { commits } = await replayHarness(
       [await countEffect(mergeRow, 1)],
       async (ctx) => {
-        await ctx.db.count.add("counters", mergeRow, "value", 1);
+        await ctx.db.field("counters", mergeRow, "value").add({ delta: 1n });
         await ctx.db.patch("counters", plainRow, { owner: "z" });
         return null;
       },
@@ -1824,90 +1831,27 @@ describe("server surface", () => {
     ).rejects.toThrow(/does not match its logical insert value/);
   });
 
-  test("authorizes an astral splice in the causal engine's Unicode-scalar units", async () => {
-    effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
-    const rowId = "documents:1";
-    const { commits } = await replayHarness(
+  test("refuses an edit of a field the same mutation just inserted, as the device does", async () => {
+    let caught: unknown;
+    await replayHarness(
       [
-        {
-          effectId: `effect:${effectOrdinal}`,
-          actorId: "00000000000000000000000000000007",
-          table: "documents",
-          rowId,
-          field: "body",
-          kind: "text" as const,
-          payload,
-          hash: await bytesHash(payload),
-          intent: { op: "splice" as const, index: 2, delete: 1, insert: "c", seed: "a\u{1f642}b" },
-        },
+        await seedEffect(
+          "documents",
+          "documents|cccc0000000000000000000000000000",
+          "body",
+          "text",
+          "seed",
+        ),
       ],
       async (ctx) => {
-        await ctx.db.text.splice("documents", rowId, "body", { index: 3, delete: 1, insert: "c" });
-        return null;
-      },
-      null,
-      [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "a\u{1f642}b" }],
-    );
-    const request = fields(at(commits, 0, "request"));
-    expect(request.merge).toHaveLength(1);
-  });
-
-  test("rejects a first splice whose seed is not the value the handler validated", async () => {
-    effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
-    const rowId = "documents:1";
-    await expect(
-      replayHarness(
-        [
-          {
-            effectId: `effect:${effectOrdinal}`,
-            actorId: "00000000000000000000000000000007",
-            table: "documents",
-            rowId,
-            field: "body",
-            kind: "text" as const,
-            payload,
-            hash: await bytesHash(payload),
-            intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "forged" },
-          },
-        ],
-        async (ctx) => {
-          await ctx.db.text.splice("documents", rowId, "body", {
-            index: 4,
-            delete: 0,
-            insert: "!",
-          });
-          return null;
-        },
-        null,
-        [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
-      ),
-    ).rejects.toThrow(/does not match the application-authorized operation/);
-  });
-
-  test("splices a field the same mutation just inserted", async () => {
-    const local = "documents|cccc0000000000000000000000000000";
-    effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
-    let hosted = "";
-    const { commits } = await replayHarness(
-      [
-        {
-          effectId: `effect:${effectOrdinal}`,
-          actorId: "00000000000000000000000000000007",
-          table: "documents",
-          rowId: local,
-          field: "body",
-          kind: "text" as const,
-          payload,
-          hash: await bytesHash(payload),
-          intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "seed" },
-        },
-      ],
-      async (ctx) => {
-        hosted = await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
-        await ctx.db.text.splice("documents", hosted, "body", { index: 4, delete: 0, insert: "!" });
+        const hosted = await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
+        try {
+          await ctx.db
+            .field("documents", hosted, "body")
+            .insert({ at: { type: "end" }, text: "!" });
+        } catch (error) {
+          caught = error;
+        }
         return null;
       },
       null,
@@ -1915,8 +1859,9 @@ describe("server surface", () => {
       [],
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
-    const request = fields(at(commits, 0, "request"));
-    expect(at(request, "merge", 0, "rowId")).toBe(hosted);
+    expect(errorMessage(caught)).toMatch(
+      /field: documents\.body is edited in a mutation after the one that inserts its row/,
+    );
   });
 
   test("refuses a hosted insert that carries a collaborative field", async () => {
@@ -2133,51 +2078,14 @@ describe("server surface", () => {
     body,
   });
 
-  test("refuses a text.splice change carrying anything but index, delete and insert", async () => {
-    const docId = "documents:1";
-    let caught: unknown;
-    const { patches, commits } = await replayHarness(
-      [],
-      async (ctx) => {
-        try {
-          await ctx.db.text.splice(
-            "documents",
-            docId,
-            "body",
-            forged<{ index: number; delete: number; insert: string }>({
-              delete: 0,
-              index: 2,
-              insert: "x",
-              base: "0".repeat(64),
-            }),
-          );
-        } catch (error) {
-          caught = error;
-        }
-        return null;
-      },
-      null,
-      [documentRow("hi")],
-    );
-    expect(errorMessage(caught)).toBe(
-      "text.splice: a change carries only index, delete and insert",
-    );
-    expect(patches).toEqual([]);
-    expect(fields(at(commits, 0, "request")).merge).toHaveLength(0);
-  });
-
-  test("mirrors a caught text.splice range error and consumes no effect", async () => {
+  test("a caught refusal of an edit's arguments consumes no carried effect, and the mutation settles", async () => {
     const docId = "documents:1";
     let caught: unknown;
     const { result, patches, commits } = await replayHarness(
       [],
       async (ctx) => {
         try {
-          await ctx.db.text.splice("documents", docId, "body", {
-            delete: 0,
-            index: 99,
-            insert: "x",
-          });
+          await ctx.db.field("documents", docId, "body").insert({ at: { type: "end" }, text: "" });
         } catch (error) {
           caught = error;
         }
@@ -2186,7 +2094,7 @@ describe("server surface", () => {
       null,
       [documentRow("hi")],
     );
-    expect(errorMessage(caught)).toBe("text.splice: change range is outside the current value");
+    expect(errorMessage(caught)).toBe("Text insertion is empty");
     expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     expect(patches).toEqual([]);
     const request = fields(at(commits, 0, "request"));
@@ -2194,33 +2102,11 @@ describe("server surface", () => {
     expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
-  test("mirrors a caught count non-finite result and consumes no effect", async () => {
-    const rowId = "counters:1";
-    let caught: unknown;
-    const { patches, commits } = await replayHarness(
-      [],
-      async (ctx) => {
-        try {
-          await ctx.db.count.add("counters", rowId, "value", Number.MAX_VALUE);
-        } catch (error) {
-          caught = error;
-        }
-        return null;
-      },
-      null,
-      [{ _id: rowId, _creationTime: 1, owner: "o", value: Number.MAX_VALUE }],
-    );
-    expect(errorMessage(caught)).toBe("count.add: counters.value result must be a finite number");
-    expect(patches).toEqual([]);
-    const request = fields(at(commits, 0, "request"));
-    expect(request.merge).toHaveLength(0);
-  });
-
-  test("throws the client's exact message for every pre-effect intent validation", async () => {
+  test("throws the device's exact message for every refusal before an edit takes its effect", async () => {
     const rowId = "counters:1";
     const docId = "documents:1";
     const captured = async (
-      seedRow: Record<string, unknown>,
+      seedRows: Array<Record<string, unknown>>,
       call: (ctx: ReplayCtx) => Promise<unknown>,
     ): Promise<string> => {
       let message = "no throw";
@@ -2230,130 +2116,62 @@ describe("server surface", () => {
           try {
             await call(ctx);
           } catch (error) {
-            message = errorMessage(error);
+            message =
+              error instanceof ConvexError ? text(at(error.data, "message")) : errorMessage(error);
           }
           return null;
         },
         null,
-        [seedRow],
+        seedRows,
       );
       return message;
     };
-    const clientMessage = (run: () => void): string => {
-      try {
-        run();
-      } catch (error) {
-        return errorMessage(error);
-      }
-      return "no throw";
-    };
-
     const counterRow = { _id: rowId, _creationTime: 1, owner: "o", value: 3 };
     expect(
-      await captured(counterRow, (ctx) => ctx.db.count.add("counters", rowId, "title", 1)),
-    ).toBe(clientMessage(() => assertIntentField("counters", "title", "count", undefined)));
+      await captured([counterRow], async (ctx) =>
+        ctx.db.field("counters", rowId, "owner").add({ delta: 1n }),
+      ),
+    ).toBe("counters.owner is not an embedded merge field");
     expect(
-      await captured(counterRow, (ctx) =>
-        ctx.db.text.splice("counters", rowId, "value", {
-          delete: 0,
-          index: 0,
-          insert: "x",
-        }),
+      await captured([counterRow], async (ctx) =>
+        ctx.db.field("counters", "counters:404", "value").add({ delta: 1n }),
       ),
-    ).toBe(clientMessage(() => assertIntentField("counters", "value", "text", "count")));
+    ).toBe("field: document not found: counters:404");
     expect(
-      await captured({ _id: rowId, _creationTime: 1, owner: "o", value: "not-a-number" }, (ctx) =>
-        ctx.db.count.add("counters", rowId, "value", 1),
+      await captured([documentRow("hi")], async (ctx) =>
+        ctx.db.field("documents", docId, "body").insert({ at: { type: "start" }, text: "" }),
       ),
-    ).toBe(
-      clientMessage(() =>
-        validateCountAdd("counters", rowId, "value", { value: "not-a-number" }, 1),
-      ),
-    );
+    ).toBe("Text insertion is empty");
     expect(
-      await captured({ _id: rowId, _creationTime: 1, owner: "o", members: "nope" }, (ctx) =>
-        ctx.db.set.add("counters", rowId, "members", "a"),
+      await captured([counterRow], async (ctx) =>
+        // A number where the verb takes a bigint, as an untyped caller passes it.
+        ctx.db.field("counters", rowId, "value").add(forged<{ delta: bigint }>({ delta: 1 })),
       ),
-    ).toBe(
-      clientMessage(() =>
-        validateSetField("set.add", "counters", rowId, "members", { members: "nope" }),
-      ),
-    );
-    expect(
-      await captured(documentRow(42), (ctx) =>
-        ctx.db.text.splice("documents", docId, "body", { delete: 0, index: 0, insert: "x" }),
-      ),
-    ).toBe(
-      clientMessage(() =>
-        validateTextSplice(
-          "documents",
-          docId,
-          "body",
-          { body: 42 },
-          {
-            delete: 0,
-            index: 0,
-            insert: "x",
-          },
-        ),
-      ),
-    );
-    expect(
-      await captured(documentRow("hi"), (ctx) =>
-        ctx.db.text.splice("documents", docId, "body", {
-          delete: 0,
-          index: 0,
-          insert: "\ud800",
-        }),
-      ),
-    ).toBe(
-      clientMessage(() =>
-        validateTextSplice(
-          "documents",
-          docId,
-          "body",
-          { body: "hi" },
-          {
-            delete: 0,
-            index: 0,
-            insert: "\ud800",
-          },
-        ),
-      ),
-    );
+    ).toBe("Count delta must be a bigint");
   });
 
-  test("keeps effect ordinals aligned across caught and succeeding intents", async () => {
+  test("keeps effect ordinals aligned across caught and succeeding edits", async () => {
     const rowId = "counters:1";
     const docId = "documents:1";
     const { patches, commits } = await replayHarness(
-      [await countEffect(rowId, 5), await countEffect(rowId, 7)],
+      [
+        await countEffect(rowId, 5),
+        await groupEffect("counters", rowId, "members", "set", [
+          { type: "setAdd", address: null, value: { kind: "string", value: "a" } },
+        ]),
+      ],
       async (ctx) => {
-        await ctx.db.count.add("counters", rowId, "value", 5);
+        await ctx.db.field("counters", rowId, "value").add({ delta: 5n });
         try {
-          await ctx.db.text.splice("documents", docId, "body", {
-            delete: 0,
-            index: 99,
-            insert: "x",
-          });
+          await ctx.db.field("documents", docId, "body").insert({ at: { type: "end" }, text: "" });
         } catch {
           void 0;
         }
-        try {
-          await ctx.db.count.add("counters", rowId, "value", 0);
-        } catch {
-          void 0;
-        }
-        try {
-          await ctx.db.count.add("counters", rowId, "value", Number.NaN);
-        } catch {
-          void 0;
-        }
-        await ctx.db.count.add("counters", rowId, "value", 7);
+        await ctx.db.field("counters", rowId, "members").add({ value: "a" });
         return null;
       },
       null,
-      [{ _id: rowId, _creationTime: 1, owner: "o", value: 0 }, documentRow("hi")],
+      [{ _id: rowId, _creationTime: 1, owner: "o", value: 0, members: [] }, documentRow("hi")],
     );
     expect(patches).toEqual([]);
     const request = fields(at(commits, 0, "request"));

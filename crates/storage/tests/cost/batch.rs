@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use storage::{ColValue, DocWrite, EmbeddedStore, MergeOp, MergeOperation, RowKey, WriteBatch};
+use storage::{ColValue, DocWrite, EmbeddedStore, MergeOp, RowKey, WriteBatch};
 use support::{inserting, merge_schema};
 
 fn row(index: usize) -> RowKey {
@@ -41,11 +41,7 @@ fn load(batch: usize) -> u64 {
                         row: row(index),
                         field: "body".into(),
                         seed: None,
-                        operation: MergeOperation::TextSplice {
-                            index: 0,
-                            delete: 0,
-                            insert: "the quick brown fox".into(),
-                        },
+                        operation: support::insert_text("start", "the quick brown fox"),
                     })
                     .collect(),
                 fresh_ids: (0..batch).map(row).collect(),

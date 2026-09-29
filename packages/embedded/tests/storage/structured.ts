@@ -1,4 +1,3 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, onTestFinished, test } from "vitest";
 
@@ -8,18 +7,13 @@ import type { FieldValue, GroupId, TextRun, TreeEntry } from "../../src/merge/bi
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup, PlanScalarRun } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
-import { branded } from "../testkit/id";
+import { delivered, Edits, type Authored, type Opened } from "../testkit/field";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
+import { land, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { forged } from "../testkit/value";
 
@@ -48,11 +42,9 @@ const schema: StoreSchema = {
 };
 const rowId = "documents|00000000000040008000000000000001";
 const hosted = "documents:d1";
-const row = branded("documents", rowId);
 const FIELDS = ["doc", "tables"] as const;
 type FieldName = (typeof FIELDS)[number];
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
-const action = makeFunctionReference<"mutation", Forwarded, null>("documents:action");
 
 /** An editor may change anything; a viewer nothing. The rule authorizes each whole field update. */
 type Role = "editor" | "viewer";
@@ -64,24 +56,20 @@ function authorize(role: Role, updates: Forwarded): void {
   }
 }
 
-/** The application mutation: every forwarded update is authorized, then all land or none does. */
-class Mutations implements TransactionClient {
-  constructor(
-    private readonly device: Device,
-    private readonly role: Role,
-  ) {}
-
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    expect(getFunctionName(mutation)).toBe(getFunctionName(action));
-    const updates = forged<Forwarded>(args);
-    authorize(this.role, updates);
-    await this.device.world.publish(this.device, updates);
-    await this.device.land(updates);
-    return forged<Result>(null);
+/** The application mutation: every edited field is authorized, then all land or none does. */
+async function mutate(
+  device: Device,
+  role: Role,
+  edits: Partial<Record<FieldName, Authored<unknown>>>,
+) {
+  const updates: Forwarded = {};
+  for (const field of FIELDS) {
+    const edit = edits[field];
+    if (edit !== undefined) updates[field] = edit.update;
   }
+  authorize(role, updates);
+  await device.world.publish(device, updates);
+  await device.land(updates);
 }
 /**
  * Blocks per seed group: seven operations each, under the 256-operation group bound. It divides
@@ -155,9 +143,14 @@ class Device {
     readonly path: string,
     readonly store: Store<NativeStore>,
     readonly world: World,
-    readonly doc: Field<unknown, "map">,
-    readonly tables: Field<unknown, "map">,
+    readonly doc: Opened<unknown, "map", FieldValue<unknown>>,
+    readonly tables: Opened<unknown, "map", FieldValue<unknown>>,
   ) {}
+
+  /** A field's edits drafted apart from its handle, for a mutation that edits several fields. */
+  edits(field: FieldName): Edits<"doc"> {
+    return new Edits(this.store, { table: "documents", rowId, field }, "doc");
+  }
 
   /** Open device `name`, or reopen the store `closed` left, delivered as far as it was. */
   static async open(name: string, world: World, closed?: Device): Promise<Device> {
@@ -190,13 +183,12 @@ class Device {
       });
     const holder: { device?: Device } = {};
     const open = (field: FieldName) =>
-      Field.open<unknown, "map">(
-        native(store),
+      delivered<unknown, "map">(
+        store,
         { table: "documents", rowId, field, kind: "doc" },
         async (update) => {
           const device = holder.device ?? fail();
           await world.publish(device, { [field]: update });
-          await device.land({ [field]: update });
         },
       );
     const device = new Device(path, store, world, await open("doc"), await open("tables"));
@@ -206,13 +198,11 @@ class Device {
   }
 
   async land(updates: Forwarded): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
     for (const field of FIELDS) {
       const update = updates[field];
-      if (update !== undefined) await writer.field.merge("documents", row, field, { update });
+      if (update !== undefined)
+        land(this.store, { table: "documents", rowId, field }, "doc", update);
     }
-    await this.store.commit(staged.batch());
   }
 
   async sync(): Promise<void> {
@@ -750,9 +740,8 @@ describe("structured-editor workload", () => {
     const device = await Device.open("authorize", world);
     await seed(device, 4);
     const attempt = async (role: Role, text: string) => {
-      const transaction = new Transaction(new Mutations(device, role));
-      const staged = await transaction.stage(device.doc, await type(device, "b1", text));
-      return () => transaction.commit(action, { doc: staged.update });
+      const staged = await device.edits("doc").draft(await type(device, "b1", text));
+      return () => mutate(device, role, { doc: staged });
     };
     const groups = await world.groups();
     const before = await device.value();
@@ -780,18 +769,17 @@ describe("structured-editor workload", () => {
     const intoTable = async (device: Device, id: string) => {
       const { plan: retire, content } = await retirement(device, id);
       const cells = ref((await device.tables.root.get({ key: "t1" }))?.value, "sequence");
-      const transaction = new Transaction(new Mutations(device, "editor"));
-      const doc = await transaction.stage(device.doc, (group: Group) => {
+      const doc = await device.edits("doc").draft((group: Group) => {
         retire(group);
         return null;
       });
-      const tables = await transaction.stage(device.tables, (group: Group) => {
+      const tables = await device.edits("tables").draft((group: Group) => {
         const text = group.text();
         group.sequence.insert({ target: cells.id, at: { type: "end" }, value: text });
         group.text.insert({ target: text, at: { type: "start" }, text: content });
         return null;
       });
-      return () => transaction.commit(action, { doc: doc.update, tables: tables.update });
+      return () => mutate(device, "editor", { doc, tables });
     };
     const stale = await intoTable(a, "b3");
     await b.doc.author(await type(b, "b3", " late"));

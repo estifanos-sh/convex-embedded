@@ -28,6 +28,10 @@ exclude_re = [
   # The OPFS file pool exists only in the browser build; no native test can open one, and the
   # browser lane's incompatible-store test judges it.
   'replace pool -> Result<Arc<dyn lsm::Io>, StorageError> with',
+  # A commit's merge effect ids hash the field and payload beside the ordinal, and a commit holds
+  # one group per field (a mutation's edits to a field are one group; an initializer is its row's
+  # only op), so any ordinal spelling keeps every id of the commit distinct.
+  'replace \+ with [-*] in Txn<.*>::capture_merge_wire_ops',
   # Turn timing on the tick: observability for the host's diagnostics, with no protocol meaning.
   'replace \+= with \*= in RemoteDriver::settle_and_dispatch',
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate

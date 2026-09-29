@@ -4,15 +4,18 @@ import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
 import { Blobs } from "./blob";
 import { Commit } from "./commit";
+import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
 import {
   arenaValidator,
-  authorRequestValidator,
   editRequestValidator,
   editedValidator,
-  authoredValidator,
+  locateRequestValidator,
+  locatedValidator,
+  writerRequestValidator,
+  writerValidator,
   changeValidator,
   collectedValidator,
   commitRequestValidator,
@@ -78,10 +81,16 @@ export const commit = mutation({
   handler: (ctx, args) => new Commit(ctx).apply(args.request),
 });
 
-export const author = mutation({
-  args: authorRequestValidator.fields,
-  returns: authoredValidator,
-  handler: (ctx, args) => new Commit(ctx).author(args),
+export const writer = query({
+  args: writerRequestValidator.fields,
+  returns: writerValidator,
+  handler: (ctx, args) => new Writer(ctx).scope(args),
+});
+
+export const locate = query({
+  args: locateRequestValidator.fields,
+  returns: v.union(locatedValidator, v.null()),
+  handler: (ctx, { container, index, ...at }) => new Writer(ctx).locate(at, container, index),
 });
 
 export const edit = mutation({

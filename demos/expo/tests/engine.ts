@@ -63,10 +63,12 @@ async function openHarness(path: string): Promise<Harness> {
     title: async (id) => {
       const handle = await client.text({
         query: api.documents.title,
-        mutation: api.documents.updateTitle,
         args: { id: rowId(id) },
       });
-      return { title: new Title(handle), close: () => handle.close() };
+      const title = new Title(handle, (edit) =>
+        client.mutation(api.documents.editTitle, { id: rowId(id), ...edit }),
+      );
+      return { title, close: () => handle.close() };
     },
   };
 }

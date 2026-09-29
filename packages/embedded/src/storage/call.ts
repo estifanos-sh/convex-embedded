@@ -78,29 +78,14 @@ export interface LocalFieldRef {
   field: string;
 }
 export type MergeFieldKind = "text" | "count" | "doc" | "set";
-export type MergeOp =
-  | { kind: "count.add"; table: string; id: string; field: string; seed: string; delta: number }
-  | {
-      kind: "field.merge";
-      table: string;
-      id: string;
-      field: string;
-      seed: string;
-      update: Uint8Array;
-    }
-  | { kind: "field.plan"; table: string; id: string; field: string; seed: string; plan: string }
-  | { kind: "set.add"; table: string; id: string; field: string; seed: string; value: string }
-  | { kind: "set.delete"; table: string; id: string; field: string; seed: string; value: string }
-  | {
-      kind: "text.splice";
-      table: string;
-      id: string;
-      field: string;
-      seed: string;
-      index: number;
-      delete: number;
-      insert: string;
-    };
+export interface MergeOp {
+  table: string;
+  id: string;
+  field: string;
+  seed: string;
+  plan: string;
+  group: Uint8Array;
+}
 export type MergeRestore =
   | {
       kind: "checkpoint";
@@ -359,15 +344,10 @@ export interface AuthorRequest {
   field: string;
   kind: MergeFieldKind;
 }
-export interface Execution {
-  groupId: Token;
-  result: string;
-  update: Uint8Array;
-}
-export interface VisibilityGroup {
-  groupId: Token;
-  operationId: Token;
-  update: Uint8Array;
+export interface FieldWriter {
+  group: Uint8Array;
+  lineage: Uint8Array;
+  epoch: number;
 }
 export interface LedgerDelete {
   commitsDeleted: number;
@@ -838,162 +818,29 @@ function readMergeFieldKind(input: Reader): MergeFieldKind {
   }
 }
 function writeMergeOp(out: Writer, value: MergeOp): void {
-  switch (value.kind) {
-    case "count.add":
-      out.u32(0);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.f64(value.delta);
-      return;
-    case "field.merge":
-      out.u32(1);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.bytes(value.update);
-      return;
-    case "field.plan":
-      out.u32(2);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.str(value.plan);
-      return;
-    case "set.add":
-      out.u32(3);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.str(value.value);
-      return;
-    case "set.delete":
-      out.u32(4);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.str(value.value);
-      return;
-    case "text.splice":
-      out.u32(5);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.str(value.seed);
-      out.i64(value.index);
-      out.i64(value.delete);
-      out.str(value.insert);
-      return;
-  }
+  out.str(value.table);
+  out.str(value.id);
+  out.str(value.field);
+  out.str(value.seed);
+  out.str(value.plan);
+  out.bytes(value.group);
 }
 function readMergeOp(input: Reader): MergeOp {
-  switch (input.tag(6)) {
-    case 0: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $delta = input.f64();
-      const result: Extract<MergeOp, { kind: "count.add" }> = {
-        kind: "count.add",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        delta: $delta,
-      };
-      return result;
-    }
-    case 1: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $update = input.bytes();
-      const result: Extract<MergeOp, { kind: "field.merge" }> = {
-        kind: "field.merge",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        update: $update,
-      };
-      return result;
-    }
-    case 2: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $plan = input.str();
-      const result: Extract<MergeOp, { kind: "field.plan" }> = {
-        kind: "field.plan",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        plan: $plan,
-      };
-      return result;
-    }
-    case 3: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $value = input.str();
-      const result: Extract<MergeOp, { kind: "set.add" }> = {
-        kind: "set.add",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        value: $value,
-      };
-      return result;
-    }
-    case 4: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $value = input.str();
-      const result: Extract<MergeOp, { kind: "set.delete" }> = {
-        kind: "set.delete",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        value: $value,
-      };
-      return result;
-    }
-    default: {
-      const $table = input.str();
-      const $id = input.str();
-      const $field = input.str();
-      const $seed = input.str();
-      const $index = input.i64();
-      const $delete = input.i64();
-      const $insert = input.str();
-      const result: Extract<MergeOp, { kind: "text.splice" }> = {
-        kind: "text.splice",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        index: $index,
-        delete: $delete,
-        insert: $insert,
-      };
-      return result;
-    }
-  }
+  const $table = input.str();
+  const $id = input.str();
+  const $field = input.str();
+  const $seed = input.str();
+  const $plan = input.str();
+  const $group = input.bytes();
+  const result: MergeOp = {
+    table: $table,
+    id: $id,
+    field: $field,
+    seed: $seed,
+    plan: $plan,
+    group: $group,
+  };
+  return result;
 }
 function writeMergeRestore(out: Writer, value: MergeRestore): void {
   switch (value.kind) {
@@ -2284,28 +2131,16 @@ function readAuthorRequest(input: Reader): AuthorRequest {
   const result: AuthorRequest = { table: $table, rowId: $rowId, field: $field, kind: $kind };
   return result;
 }
-function writeExecution(out: Writer, value: Execution): void {
-  writeToken(out, value.groupId);
-  out.str(value.result);
-  out.bytes(value.update);
+function writeFieldWriter(out: Writer, value: FieldWriter): void {
+  out.bytes(value.group);
+  out.bytes(value.lineage);
+  out.i64(value.epoch);
 }
-function readExecution(input: Reader): Execution {
-  const $groupId = readToken(input);
-  const $result = input.str();
-  const $update = input.bytes();
-  const result: Execution = { groupId: $groupId, result: $result, update: $update };
-  return result;
-}
-function writeVisibilityGroup(out: Writer, value: VisibilityGroup): void {
-  writeToken(out, value.groupId);
-  writeToken(out, value.operationId);
-  out.bytes(value.update);
-}
-function readVisibilityGroup(input: Reader): VisibilityGroup {
-  const $groupId = readToken(input);
-  const $operationId = readToken(input);
-  const $update = input.bytes();
-  const result: VisibilityGroup = { groupId: $groupId, operationId: $operationId, update: $update };
+function readFieldWriter(input: Reader): FieldWriter {
+  const $group = input.bytes();
+  const $lineage = input.bytes();
+  const $epoch = input.i64();
+  const result: FieldWriter = { group: $group, lineage: $lineage, epoch: $epoch };
   return result;
 }
 function writeLedgerDelete(out: Writer, value: LedgerDelete): void {
@@ -3037,156 +2872,144 @@ function requestMergeFieldReadBatch(
     out.str(v0);
   }
 }
-function requestMergeFieldAuthor(out: Writer, request: AuthorRequest, plan: string): void {
+function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
   out.u32(37);
   writeAuthorRequest(out, request);
-  out.str(plan);
-}
-function requestMergeFieldVisibility(
-  out: Writer,
-  request: AuthorRequest,
-  targetGroupId: Token,
-  visible: boolean,
-): void {
-  out.u32(38);
-  writeAuthorRequest(out, request);
-  writeToken(out, targetGroupId);
-  out.bool(visible);
 }
 function requestLedgerDelete(out: Writer, upToSeq: number): void {
-  out.u32(39);
+  out.u32(38);
   out.i64(upToSeq);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(40);
+  out.u32(39);
 }
 function requestWalWrite(out: Writer): void {
-  out.u32(41);
+  out.u32(40);
 }
 function requestWalWriteBounded(out: Writer, frames: number): void {
-  out.u32(42);
+  out.u32(41);
   out.u32(frames);
 }
 function requestWalCheckpointDue(out: Writer): void {
-  out.u32(43);
+  out.u32(42);
 }
 function requestBlobRead(out: Writer, key: string): void {
-  out.u32(44);
+  out.u32(43);
   out.str(key);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(45);
+  out.u32(44);
   out.str(key);
 }
 function requestResultWrite(out: Writer, entry: ResultEntry): void {
-  out.u32(46);
+  out.u32(45);
   writeResultEntry(out, entry);
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(47);
+  out.u32(46);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(48);
+  out.u32(47);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(49);
+  out.u32(48);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(50);
+  out.u32(49);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string): void {
-  out.u32(51);
+  out.u32(50);
   out.str(table);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(52);
+  out.u32(51);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(53);
+  out.u32(52);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(54);
+  out.u32(53);
   out.str(storageId);
 }
 function requestUploadList(out: Writer): void {
-  out.u32(55);
+  out.u32(54);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(56);
+  out.u32(55);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer): void {
-  out.u32(57);
+  out.u32(56);
 }
 function requestScheduleWakeRead(out: Writer): void {
-  out.u32(58);
+  out.u32(57);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
-  out.u32(59);
+  out.u32(58);
   out.i64(nowMs);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(60);
+  out.u32(59);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(61);
+  out.u32(60);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(62);
+  out.u32(61);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(63);
+  out.u32(62);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(64);
+  out.u32(63);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(65);
+  out.u32(64);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(66);
+  out.u32(65);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(67);
+  out.u32(66);
 }
 function requestRemoteScopeWrite(out: Writer, scope: string): void {
-  out.u32(68);
+  out.u32(67);
   out.str(scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(69);
+  out.u32(68);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(70);
+  out.u32(69);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(71);
+  out.u32(70);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(72);
+  out.u32(71);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(73);
+  out.u32(72);
 }
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
@@ -3469,12 +3292,7 @@ export interface NativeMerge {
   valueRead(field: FieldRef, ops: readonly MergeOp[]): Promise<string | null>;
   fieldHas(field: FieldRef): Promise<boolean>;
   fieldReadBatch(field: FieldRef, requests: readonly string[]): Promise<ReadAnswer[]>;
-  fieldAuthor(request: AuthorRequest, plan: string): Promise<Execution>;
-  fieldVisibility(
-    request: AuthorRequest,
-    targetGroupId: Token,
-    visible: boolean,
-  ): Promise<VisibilityGroup>;
+  fieldWriter(request: AuthorRequest): Promise<FieldWriter>;
 }
 
 class MergeCalls implements NativeMerge {
@@ -3526,21 +3344,10 @@ class MergeCalls implements NativeMerge {
       input.list(() => readReadAnswer(input)),
     );
   }
-  async fieldAuthor(request: AuthorRequest, plan: string): Promise<Execution> {
+  async fieldWriter(request: AuthorRequest): Promise<FieldWriter> {
     const out = new Writer();
-    requestMergeFieldAuthor(out, request, plan);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readExecution(input));
-  }
-  async fieldVisibility(
-    request: AuthorRequest,
-    targetGroupId: Token,
-    visible: boolean,
-  ): Promise<VisibilityGroup> {
-    const out = new Writer();
-    requestMergeFieldVisibility(out, request, targetGroupId, visible);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      readVisibilityGroup(input),
-    );
+    requestMergeFieldWriter(out, request);
+    return Reader.reply(await this.transport.call(out.finish()), (input) => readFieldWriter(input));
   }
 }
 
@@ -4101,8 +3908,7 @@ export interface Types {
   ReadAnswer: ReadAnswer;
   Token: Token;
   AuthorRequest: AuthorRequest;
-  Execution: Execution;
-  VisibilityGroup: VisibilityGroup;
+  FieldWriter: FieldWriter;
   LedgerDelete: LedgerDelete;
   WalWrite: WalWrite;
   ResultEntry: ResultEntry;
@@ -4160,8 +3966,7 @@ export interface Operations {
   "merge.valueRead": [field: FieldRef, ops: readonly MergeOp[]];
   "merge.fieldHas": [field: FieldRef];
   "merge.fieldReadBatch": [field: FieldRef, requests: readonly string[]];
-  "merge.fieldAuthor": [request: AuthorRequest, plan: string];
-  "merge.fieldVisibility": [request: AuthorRequest, targetGroupId: Token, visible: boolean];
+  "merge.fieldWriter": [request: AuthorRequest];
   "ledger.delete": [upToSeq: number];
   "wal.fenceWrite": [];
   "wal.write": [];
@@ -4267,8 +4072,7 @@ const CODECS: Codecs = {
   ReadAnswer: [writeReadAnswer, readReadAnswer],
   Token: [writeToken, readToken],
   AuthorRequest: [writeAuthorRequest, readAuthorRequest],
-  Execution: [writeExecution, readExecution],
-  VisibilityGroup: [writeVisibilityGroup, readVisibilityGroup],
+  FieldWriter: [writeFieldWriter, readFieldWriter],
   LedgerDelete: [writeLedgerDelete, readLedgerDelete],
   WalWrite: [writeWalWrite, readWalWrite],
   ResultEntry: [writeResultEntry, readResultEntry],
@@ -4326,8 +4130,7 @@ const REQUESTS: Requests = {
   "merge.valueRead": requestMergeValueRead,
   "merge.fieldHas": requestMergeFieldHas,
   "merge.fieldReadBatch": requestMergeFieldReadBatch,
-  "merge.fieldAuthor": requestMergeFieldAuthor,
-  "merge.fieldVisibility": requestMergeFieldVisibility,
+  "merge.fieldWriter": requestMergeFieldWriter,
   "ledger.delete": requestLedgerDelete,
   "wal.fenceWrite": requestWalFenceWrite,
   "wal.write": requestWalWrite,
@@ -4414,8 +4217,7 @@ const PATHS: (keyof Operations)[] = [
   "merge.valueRead",
   "merge.fieldHas",
   "merge.fieldReadBatch",
-  "merge.fieldAuthor",
-  "merge.fieldVisibility",
+  "merge.fieldWriter",
   "ledger.delete",
   "wal.fenceWrite",
   "wal.write",

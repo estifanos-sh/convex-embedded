@@ -77,29 +77,15 @@ export interface DeleteIn {
   id: string;
 }
 
-export type MergeOp =
-  | { table: string; id: string; field: string; seed: unknown; kind: "count.add"; delta: number }
-  | {
-      table: string;
-      id: string;
-      field: string;
-      seed: unknown;
-      kind: "field.merge";
-      update: ArrayBuffer;
-    }
-  | { table: string; id: string; field: string; seed: unknown; kind: "field.plan"; plan: string }
-  | { table: string; id: string; field: string; seed: unknown; kind: "set.add"; value: unknown }
-  | { table: string; id: string; field: string; seed: unknown; kind: "set.delete"; value: unknown }
-  | {
-      table: string;
-      id: string;
-      field: string;
-      seed: unknown;
-      kind: "text.splice";
-      index: number;
-      delete: number;
-      insert: string;
-    };
+/** A mutation's edits to one field, as the plan its commit authors under the group `group`. */
+export interface MergeOp {
+  table: string;
+  id: string;
+  field: string;
+  seed: unknown;
+  plan: string;
+  group: Uint8Array;
+}
 
 export interface WriteBatch {
   docWrites: DocWrite[];
@@ -393,6 +379,14 @@ export interface MergeReads {
     read(table: string, rowId: string, ops?: MergeOp[]): Promise<MergeRevisionSnapshot[]>;
   };
   value: { read(at: FieldRef, ops?: MergeOp[]): Promise<unknown> };
+  /** The group the field's writer authors next, and the scope its identities name. */
+  writer: { read(at: FieldRef, kind: MergeFieldKind): Promise<MergeWriter> };
+}
+
+export interface MergeWriter {
+  group: Uint8Array;
+  lineage: Uint8Array;
+  epoch: number;
 }
 
 /** The merge slice a field handle authors and reads through. */
@@ -419,12 +413,6 @@ export interface MergeField {
    * in the same order; each answers or fails on its own.
    */
   read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]>;
-  author(kind: MergeFieldKind, plan: MergeAuthorPlan): Promise<MergeAuthorExecution>;
-  visibility(
-    kind: MergeFieldKind,
-    targetGroupId: MergeToken,
-    visible: boolean,
-  ): Promise<MergeVisibilityGroup>;
 }
 
 export interface LocalSurface {
@@ -693,20 +681,6 @@ export interface ClockSurface {
 export interface RuntimeStorageCapabilities {
   hasExactBounds?: boolean;
 }
-
-export type MergeToken = { bytes: Uint8Array; key: string };
-export type MergeAuthorPlan = string;
-export type MergeAuthorExecution = {
-  groupId: MergeToken;
-  result: unknown;
-  update: Uint8Array<ArrayBuffer>;
-};
-
-export type MergeVisibilityGroup = {
-  groupId: MergeToken;
-  operationId: MergeToken;
-  update: Uint8Array<ArrayBuffer>;
-};
 
 export type MergeChangePage = {
   page: unknown[];

@@ -242,6 +242,8 @@ import {
   docField,
   setField,
   textField,
+  type DocEditor,
+  type SetEditor,
 } from "@estifanos-sh/convex-embedded/server";
 import type { Local } from "@estifanos-sh/convex-embedded/local";
 import type {
@@ -313,36 +315,30 @@ type PlatformHandles = [
   Assert<Same<BrowserSetHandle<string>, BunSetHandle<string>>>,
   Assert<Same<BrowserSetHandle<string>, ExpoSetHandle<string>>>,
 ];
-function dynamicContainers(field: BrowserDocHandle<Record<string, never>>): void {
-  void field.author((group) => {
-    const cell = group.cell();
-    const count = group.count();
-    const set = group.set();
-    const map = group.map();
-    const sequence = group.sequence();
-    const text = group.text();
-    const tree = group.tree();
-    group.cell.assign({ target: cell, value: "cell" });
-    group.count.add({ target: count, delta: 1n });
-    group.set.add({ target: set, value: "set" });
-    group.map.assign({ target: map, key: "text", value: text });
-    const sequenceEntry = group.sequence.insert({ target: sequence, at: { type: "start" }, value: "sequence" });
-    group.sequence.move({ target: sequence, element: sequenceEntry.id, at: { type: "end" } });
-    group.sequence.retract({ target: sequence, element: sequenceEntry.id });
-    group.text.insert({ target: text, at: { type: "start" }, text: "text" });
-    const treeEntry = group.tree.insert({ target: tree, parent: null, at: { type: "start" }, value: map });
-    group.tree.move({ target: tree, node: treeEntry.id, parent: null, at: { type: "end" } });
-    group.tree.retract({ target: tree, node: treeEntry.id });
-    return null;
-  });
+async function dynamicContainers(editor: DocEditor): Promise<void> {
+  const cell = await editor.cell();
+  const count = await editor.count();
+  const set = await editor.set();
+  const map = await editor.map();
+  const sequence = await editor.sequence();
+  const text = await editor.text();
+  const tree = await editor.tree();
+  await editor.cell.assign({ target: cell, value: "cell" });
+  await editor.count.add({ target: count, delta: 1n });
+  await editor.set.add({ target: set, value: "set" });
+  await editor.map.assign({ target: map, key: "text", value: text });
+  const sequenceEntry = await editor.sequence.insert({ target: sequence, at: { type: "start" }, value: "sequence" });
+  await editor.sequence.move({ target: sequence, element: sequenceEntry.id, at: { type: "end" } });
+  await editor.sequence.retract({ target: sequence, element: sequenceEntry.id });
+  await editor.text.insert({ target: text, at: { type: "start" }, text: "text" });
+  const treeEntry = await editor.tree.insert({ target: tree, parent: null, at: { type: "start" }, value: map });
+  await editor.tree.move({ target: tree, node: treeEntry.id, parent: null, at: { type: "end" } });
+  await editor.tree.retract({ target: tree, node: treeEntry.id });
 }
-function typedSetRoot(field: BrowserSetHandle<string>): void {
-  void field.author((group) => {
-    group.set.add({ target: group.root, value: "member" });
-    // @ts-expect-error A declared set root rejects values outside its member type.
-    group.set.add({ target: group.root, value: 1 });
-    return null;
-  });
+async function typedSetRoot(editor: SetEditor<string>): Promise<void> {
+  await editor.add({ value: "member" });
+  // @ts-expect-error A declared set root rejects values outside its member type.
+  await editor.add({ value: 1 });
 }
 function generate(embedded: EmbeddedSchemaAnalysis) {
   return Bundle.open(new Project({ analysis: embedded }));

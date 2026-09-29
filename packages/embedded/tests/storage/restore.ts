@@ -7,19 +7,15 @@ import { create as revisionCreate, restore as revisionRestore } from "../../src/
 import { bytesHash } from "../../src/lib/hash";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { commitContext, commitRequest } from "../testkit/commit";
 import { database } from "../testkit/database";
-import { branded } from "../testkit/id";
 import { history, settings, type Kind } from "../testkit/merge/history";
 import { finalLineage } from "../testkit/merge/lineage";
 import { carried, code } from "../testkit/merge/verdict";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { land, nativeModule, openNativeStore } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { at, text } from "../testkit/value";
@@ -209,13 +205,8 @@ async function device(
       ],
     });
     for (const frame of shifted.accepted) {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(schema), new Ids(), staged);
       try {
-        await writer.field.merge("roots", branded("roots", rowId), kind, {
-          update: frame.slice().buffer,
-        });
-        await store.commit(staged.batch());
+        land(store, { table: "roots", rowId, field: kind }, kind, frame);
       } catch {
         return undefined;
       }

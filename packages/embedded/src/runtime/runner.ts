@@ -82,7 +82,6 @@ export interface Runner {
   readonly field?: {
     open<S, K extends ContainerKind, Member>(
       address: MergeFieldAddress,
-      apply: (update: ArrayBuffer) => Promise<void>,
       released?: () => void,
     ): Promise<Field<S, K, Member>>;
     settled(rejected: boolean): void;
@@ -180,10 +179,8 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.write",
   "merge.change.cursor",
   "merge.change.list",
-  "merge.field.author",
   "merge.field.has",
   "merge.field.read",
-  "merge.field.visibility",
   "merge.manifest.read",
   "merge.wal.fence.write",
   "mutation",
@@ -241,8 +238,8 @@ export class LocalRunner implements Runner {
     const port = field && change && wal ? { manifest, field, change, wal } : undefined;
     this.merge = port;
     this.field = port && {
-      open: (address, apply, released) =>
-        Field.open(port, address, apply, {
+      open: (address, released) =>
+        Field.open(port, address, {
           committed: (listener) => this.changes.subscribe(listener),
           settlements: (listener) => this.settlements.subscribe(listener),
           released,

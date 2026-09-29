@@ -10,6 +10,8 @@ import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { EmbeddedError } from "../../src/lib/error";
+import type { ContainerRef } from "../../src/merge/binding";
+import type { MergeDocScope } from "../../src/runtime/field";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
@@ -246,14 +248,6 @@ const mergeModules = {
     args: { id: v.id("documents") },
     handler: (_ctx, { id }) => textField("documents", id, "body"),
   }),
-  updateBody: mergeFunctions.mutation({
-    merge: { documents: [] },
-    args: { id: v.id("documents"), update: v.bytes() },
-    handler: async (ctx, { id, update }) => {
-      await ctx.db.field.merge("documents", id, "body", { update });
-      return null;
-    },
-  }),
   remove: mergeFunctions.mutation({
     args: { id: v.id("documents") },
     handler: (ctx, { id }) => ctx.db.delete("documents", id),
@@ -265,11 +259,6 @@ const removeMergeDocument = makeFunctionReference<"mutation", { id: string }, nu
 const mergeBody = makeFunctionReference<"query", { id: string }, TextFieldCapability>(
   "documents:body",
 );
-const mergeUpdateBody = makeFunctionReference<
-  "mutation",
-  { id: string; update: ArrayBuffer },
-  null
->("documents:updateBody");
 const createMergeDocument = makeFunctionReference<
   "mutation",
   { body: string; title: string },
@@ -314,12 +303,15 @@ const pagedModules = {
     args: { id: v.id("documents") },
     handler: (_ctx, { id }) => docField("documents", id, "body"),
   }),
-  updateBody: pagedFunctions.mutation({
+  writeBody: pagedFunctions.mutation({
     merge: { documents: [] },
-    args: { id: v.id("documents"), update: v.bytes() },
-    handler: async (ctx, { id, update }) => {
-      await ctx.db.field.merge("documents", id, "body", { update });
-      return null;
+    args: { id: v.id("documents"), text: v.string() },
+    handler: async (ctx, { id, text }) => {
+      const field = ctx.db.field("documents", id, "body");
+      const body = await field.text();
+      await field.assign({ key: "body", value: body });
+      await field.text.insert({ target: body, at: { type: "start" }, text });
+      return { body };
     },
   }),
 };
@@ -346,11 +338,11 @@ const getPagedDocument = makeFunctionReference<
   { id: string },
   { body: DocFieldCapability<{ body?: Value }>; title: string }
 >("documents:get");
-const pagedUpdateBody = makeFunctionReference<
+const pagedWriteBody = makeFunctionReference<
   "mutation",
-  { id: string; update: ArrayBuffer },
-  null
->("documents:updateBody");
+  { id: string; text: string },
+  { body: ContainerRef<MergeDocScope<{ body?: Value }>, "text"> }
+>("documents:writeBody");
 
 describe("current embedded client", () => {
   test("devtools resets only a failed local store before reopening the client", async () => {
@@ -565,7 +557,6 @@ describe("current embedded client", () => {
       await client.open();
       const id = await client.mutation(createMergeDocument, { body: "abc", title: "one" });
       const field = await client.text({
-        mutation: mergeUpdateBody,
         args: { id },
         query: mergeBody,
       });
@@ -605,7 +596,6 @@ describe("current embedded client", () => {
       const unheld = await source.mutation(createMergeDocument, { body: "abc", title: "one" });
       await client.open();
       const foreign = await client.text({
-        mutation: mergeUpdateBody,
         args: { id: unheld },
         query: mergeBody,
       });
@@ -614,7 +604,6 @@ describe("current embedded client", () => {
 
       const id = await client.mutation(createMergeDocument, { body: "abc", title: "two" });
       const field = await client.text({
-        mutation: mergeUpdateBody,
         args: { id },
         query: mergeBody,
       });
@@ -729,19 +718,13 @@ describe("current embedded client", () => {
       const beforeContent = rowUpdates;
 
       const field = await client.doc({
-        mutation: pagedUpdateBody,
         args: { id },
         query: pagedBody,
       });
       closeField = () => field.close();
       let fieldChanges = 0;
       const stopField = field.change.subscribe({ listener: () => (fieldChanges += 1) });
-      const receipt = await field.author((group) => {
-        const body = group.text();
-        group.map.assign({ target: group.root, key: "body", value: body });
-        group.text.insert({ target: body, at: { type: "start" }, text: "durable text" });
-        return { body };
-      });
+      const written = await client.mutation(pagedWriteBody, { id, text: "durable text" });
       await field.flush();
       await until(() => fieldChanges > 0);
       await settleHost();
@@ -757,7 +740,7 @@ describe("current embedded client", () => {
       ]);
       expect(JSON.stringify(rows)).not.toContain("durable text");
 
-      const opened = await field.container.get({ ref: { id: receipt.result.body, kind: "text" } });
+      const opened = await field.container.get({ ref: { id: written.body.id, kind: "text" } });
       if (!opened || opened.state !== "active") throw new Error("paged text is not active");
       await expect(
         opened.handle.list({ paginationOpts: { numItems: 1, cursor: null } }),
@@ -776,7 +759,6 @@ describe("current embedded client", () => {
       });
       await client.open();
       const reopenedField = await client.doc({
-        mutation: pagedUpdateBody,
         args: { id },
         query: pagedBody,
       });
@@ -785,7 +767,7 @@ describe("current embedded client", () => {
       if (!body?.value || typeof body.value !== "object") {
         throw new Error("reopened paged body is missing");
       }
-      const reference = body.value as { id: typeof receipt.result.body; kind: "text" };
+      const reference = body.value as ContainerRef<MergeDocScope<{ body?: Value }>, "text">;
       const reopened = await reopenedField.container.get({ ref: reference });
       if (!reopened || reopened.state !== "active") throw new Error("reopened text is not active");
       await expect(

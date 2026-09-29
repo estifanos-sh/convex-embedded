@@ -110,120 +110,14 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
 });
 
 describe("native merge verification", () => {
-  const splice = (index: number, remove: number, insert: string) => ({
-    op: "splice",
-    index,
-    delete: remove,
-    insert,
-  });
-
-  test.each([
-    [
-      "admits the group a text splice authorises against an empty field",
-      ACTOR,
-      0n,
-      "hi",
-      "admitted",
-    ],
-    ["refuses the same edit under a counter the field has not reached", ACTOR, 1n, "hi", "refused"],
-    ["refuses a group whose author the declared actor does not derive", OTHER, 0n, "hi", "refused"],
-    ["refuses a group carrying text the intent never asked for", ACTOR, 0n, "hi there", "refused"],
-  ] as const)("%s", async (_name, actorId, counter, text, verdict) => {
-    const engine = new FieldEngine(0n);
-    const candidate = await frame(unhex(actorId), counter, [textInsert(null, text)]);
-    expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      verdict,
-    );
-  });
-
   test("refuses bytes that are not a canonical frame", async () => {
     const engine = new FieldEngine(0n);
-    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")]);
-    expect(
-      await engine.verify(
-        request("text", ACTOR, splice(0, 0, "hi")),
-        buffer(candidate.slice(0, 40)),
-      ),
-    ).toBe("refused");
-  });
-
-  test("resolves a splice index against the causal base the field already holds", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    const first = await frame(actor, 0n, [textInsert(null, "hi")]);
-    engine.import(buffer(first));
-
-    // "hi" is two scalars under the first group's one operation, so deleting index one names that
-    // operation's second scalar and the insertion anchors on its first.
-    const second = await frame(actor, 1n, [
-      { type: "textRetract", address: null, scalarIds: [scalarId(actor, 0n, 0, 1)] },
-      textInsert(scalarId(actor, 0n, 0, 0), "ey"),
-    ]);
-    expect(await engine.verify(request("text", ACTOR, splice(1, 1, "ey")), buffer(second))).toBe(
-      "admitted",
-    );
-
-    // The same edit anchored on the wrong scalar is a different edit, whatever it spells.
-    const misanchored = await frame(actor, 1n, [
-      { type: "textRetract", address: null, scalarIds: [scalarId(actor, 0n, 0, 1)] },
-      textInsert(scalarId(actor, 0n, 0, 1), "ey"),
-    ]);
-    expect(
-      await engine.verify(request("text", ACTOR, splice(1, 1, "ey")), buffer(misanchored)),
-    ).toBe("refused");
-  });
-
-  test("refuses a splice that runs past the end of the field", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
-    const candidate = await frame(actor, 1n, [textInsert(null, "x")]);
-    expect(await engine.verify(request("text", ACTOR, splice(9, 0, "x")), buffer(candidate))).toBe(
-      "refused",
-    );
-  });
-
-  test("refuses a group whose identity the field already holds", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    const first = await frame(actor, 0n, [textInsert(null, "hi")]);
-    engine.import(buffer(first));
-    expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(first))).toBe(
-      "refused",
-    );
-  });
-
-  test("admits a count delta and refuses one the intent did not name", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    const add = (delta: bigint) =>
-      frame(actor, 0n, [{ type: "countAdd", address: null, delta } satisfies AuthoredOperation]);
-    expect(
-      await engine.verify(request("count", ACTOR, { op: "add", delta: 5 }), buffer(await add(5n))),
-    ).toBe("admitted");
-    expect(
-      await engine.verify(request("count", ACTOR, { op: "add", delta: 5 }), buffer(await add(6n))),
-    ).toBe("refused");
-  });
-
-  test("admits a set member spelled as either the integer or the float that denotes it", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    const exact = await frame(actor, 0n, [
-      { type: "setAdd", address: null, value: { kind: "bigint", value: 7n } },
-    ]);
-    const asFloat = await frame(actor, 0n, [
-      { type: "setAdd", address: null, value: { kind: "number", bits: 0x401c_0000_0000_0000n } },
-    ]);
-    const intent = request("set", ACTOR, { op: "add", value: 7 });
-    // Convex carries every JSON number as a float64, so the intent no longer says which spelling
-    // the client's own parser chose. Both denote seven and both are admitted; nothing else is.
-    expect(await engine.verify(intent, buffer(exact))).toBe("admitted");
-    expect(await engine.verify(intent, buffer(asFloat))).toBe("admitted");
-    const wrong = await frame(actor, 0n, [
-      { type: "setAdd", address: null, value: { kind: "bigint", value: 8n } },
-    ]);
-    expect(await engine.verify(intent, buffer(wrong))).toBe("refused");
+    const seed = await frame(SEED, 0n, [textInsert(null, "abc")]);
+    const intent = request("text", "73656564000000000000000000000001", {
+      op: "initialize",
+      value: "abc",
+    });
+    expect(await engine.verify(intent, buffer(seed.slice(0, 40)))).toBe("refused");
   });
 
   test("admits a seeded initialization only against an empty causal base", async () => {
@@ -237,23 +131,6 @@ describe("native merge verification", () => {
 
     engine.import(buffer(await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")])));
     expect(await engine.verify(intent, buffer(seed))).toBe("refused");
-  });
-
-  test("stands a seeded operation on the seed group the client authored under it", async () => {
-    const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    // The client authors the seed under the reserved actor first, so the operation that follows
-    // resolves its index against the seeded text — and stands on the seed causally too, which is
-    // the context its author-context root has to name.
-    const candidate = await frame(
-      actor,
-      0n,
-      [{ type: "textRetract", address: null, scalarIds: [scalarId(SEED, 0n, 0, 0)] }],
-      0n,
-      [{ actor: SEED, counter: 0n, height: 1n }],
-    );
-    const intent = request("text", ACTOR, { ...splice(0, 1, ""), seed: "abc" });
-    expect(await engine.verify(intent, buffer(candidate))).toBe("admitted");
   });
 
   test("admits a structural update on its own laws and holds nothing until it is appended", async () => {
@@ -338,33 +215,20 @@ describe("native merge verification", () => {
     expect(engine.snapshot()).toBeNull();
   });
 
-  test("refuses an intent the field's kind cannot author, rather than raising", async () => {
+  test("refuses an initialization whose seed the field's kind cannot carry, rather than raising", async () => {
     const engine = new FieldEngine(0n);
-    const actor = unhex(ACTOR);
-    const candidate = await frame(actor, 0n, [textInsert(null, "hi")]);
-    // A splice against a structural field, an initialization whose seed the kind cannot carry, and
-    // an edit that authors nothing are all answers rather than faults: the caller asked whether
-    // these bytes are the ones the application authorised.
-    expect(await engine.verify(request("doc", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      "refused",
-    );
+    const candidate = await frame(SEED, 0n, [textInsert(null, "hi")]);
     expect(
       await engine.verify(
-        request("doc", ACTOR, { op: "initialize", value: "not an object" }),
+        request("doc", SEED_ACTOR, { op: "initialize", value: "not an object" }),
         buffer(candidate),
       ),
     ).toBe("refused");
-    expect(await engine.verify(request("text", ACTOR, splice(0, 0, "")), buffer(candidate))).toBe(
-      "refused",
-    );
   });
 
   test("refuses a group authored into another epoch", async () => {
-    const engine = new FieldEngine(0n);
-    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")], 3n);
-    expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      "refused",
-    );
+    const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")], 3n));
+    expect(new FieldEngine(0n).admit("text", [candidate])).toEqual({ refused: "foreignEpoch" });
   });
 });
 
@@ -592,13 +456,6 @@ const withUnknownContextRoot = (bytes: Uint8Array): Uint8Array => {
 
 describe("native merge author-context admission", () => {
   const CLIENT_ACTOR = "00000000000000000000000000000009";
-  const splice = (index: number, remove: number, insert: string) => ({
-    op: "splice",
-    index,
-    delete: remove,
-    insert,
-  });
-
   test("the first edit stands on the empty clock and the next on the first", () => {
     const first = unhex(CLIENT_FIRST).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
     const second = unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
@@ -610,64 +467,46 @@ describe("native merge author-context admission", () => {
     );
   });
 
-  test("admits the first edit a real client authors into an empty field", async () => {
-    const engine = new FieldEngine(0n);
-    expect(
-      await engine.verify(
-        request("text", CLIENT_ACTOR, splice(0, 0, "base")),
-        buffer(unhex(CLIENT_FIRST)),
-      ),
-    ).toBe("admitted");
+  const admit = (engine: FieldEngine, bytes: Uint8Array) =>
+    engine.admit("text", [Frame.decode(bytes)]);
+
+  test("admits the first edit a real client authors into an empty field", () => {
+    expect(admit(new FieldEngine(0n), unhex(CLIENT_FIRST))).toHaveProperty("placed");
   });
 
-  test("admits the second edit a real client authors against the field it already holds", async () => {
+  test("admits the second edit a real client authors against the field it already holds", () => {
     const engine = new FieldEngine(0n);
     engine.import(buffer(unhex(CLIENT_FIRST)));
-    expect(
-      await engine.verify(
-        request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
-        buffer(unhex(CLIENT_SECOND)),
-      ),
-    ).toBe("admitted");
+    expect(admit(engine, unhex(CLIENT_SECOND))).toHaveProperty("placed");
   });
 
   /**
    * The same two frames with an unrecognized root isolate what refuses them: everything else about
-   * these bytes — actor, counter, epoch, operations — is what the intent authorises, so a run where
-   * only the altered pair is admitted has found the author-context check and nothing else.
+   * these bytes — actor, counter, epoch, operations — is what the client authored, so a run where
+   * only the altered pair is refused has found the author-context check and nothing else.
    */
-  test("refuses a group whose author-context root this field has never held", async () => {
+  test("refuses a group whose author-context root this field has never held", () => {
     const engine = new FieldEngine(0n);
-    expect(
-      await engine.verify(
-        request("text", CLIENT_ACTOR, splice(0, 0, "base")),
-        buffer(withUnknownContextRoot(unhex(CLIENT_FIRST))),
-      ),
-    ).toBe("refused");
-
+    expect(admit(engine, withUnknownContextRoot(unhex(CLIENT_FIRST)))).toEqual({
+      refused: "contextMismatch",
+    });
     engine.import(buffer(unhex(CLIENT_FIRST)));
-    expect(
-      await engine.verify(
-        request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
-        buffer(withUnknownContextRoot(unhex(CLIENT_SECOND))),
-      ),
-    ).toBe("refused");
+    expect(admit(engine, withUnknownContextRoot(unhex(CLIENT_SECOND)))).toEqual({
+      refused: "contextMismatch",
+    });
   });
 
   /**
    * A root the field will reach later is not a root its author can have seen. Admitting one would
    * let a client claim a causal context it never held, which is the whole of what this gate stops.
    */
-  test("refuses a root drawn from a state the field has not reached yet", async () => {
-    const engine = new FieldEngine(0n);
+  test("refuses a root drawn from a state the field has not reached yet", () => {
     const ahead = unhex(CLIENT_FIRST).slice();
     ahead.set(
       unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32),
       CONTEXT_ROOT_AT,
     );
-    expect(
-      await engine.verify(request("text", CLIENT_ACTOR, splice(0, 0, "base")), buffer(ahead)),
-    ).toBe("refused");
+    expect(admit(new FieldEngine(0n), ahead)).toEqual({ refused: "contextMismatch" });
   });
 });
 

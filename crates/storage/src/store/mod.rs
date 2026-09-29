@@ -61,7 +61,7 @@ pub(super) mod writer;
 pub(crate) mod writer_state;
 
 pub(crate) use txn::Txn;
-pub use views::{wal::WalWrite, FieldAt};
+pub use views::{merge::MergeWriter, wal::WalWrite, FieldAt};
 
 use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
@@ -88,6 +88,18 @@ struct MergeWriterReservation {
     actor_id: String,
     counter: u64,
     epoch: i64,
+}
+
+impl MergeWriterReservation {
+    /// The id of the group this reservation authors: its actor, then its counter.
+    fn group(&self) -> Result<Vec<u8>, StorageError> {
+        let actor = crate::field::actor_id_bytes(&self.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
+        })?;
+        let mut group = actor.to_vec();
+        group.extend_from_slice(&self.counter.to_be_bytes());
+        Ok(group)
+    }
 }
 
 struct MergeAuthorField {

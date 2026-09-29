@@ -5,6 +5,7 @@ import type { Transaction } from "prosemirror-state";
 import { openEditorBinding, type EditorBindingOptions } from "./editor-binding";
 import { equalEditorStatus, type EditorField, type EditorStatus, type Inline } from "./editor";
 import type { NativeEditorStructure } from "./editor-extension";
+import type { ScriptWrite } from "./script";
 
 type EditorBinding = Pick<
   Awaited<ReturnType<typeof openEditorBinding>>,
@@ -35,6 +36,7 @@ export interface BodyController {
 export function openBodyController(options: {
   bind?: (
     field: EditorField,
+    write: ScriptWrite,
     port: {
       current?(): Node;
       edit?(contents: ReadonlyMap<string, Inline>): Node | null;
@@ -50,6 +52,8 @@ export function openBodyController(options: {
   initial: Block[];
   matches?: (document: Block[]) => boolean;
   open: () => Promise<EditorField>;
+  /** Runs one edit script as the body's mutation. */
+  write: ScriptWrite;
   replace: (document: Block[]) => Node;
   restructure?: (structure: NativeEditorStructure) => Node;
   commitHoldMs?: number;
@@ -84,6 +88,7 @@ export function openBodyController(options: {
       const bind = options.bind ?? openEditorBinding;
       binding = await bind(
         field,
+        options.write,
         {
           current: options.current,
           edit: options.edit,

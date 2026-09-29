@@ -38,7 +38,7 @@ const captured = <S, K extends ContainerKind>(
 };
 
 /**
- * What a field's slots hold now, as evidence a plan can require: see `PlanGroup.require`. Each
+ * What a field's slots hold now, as evidence a plan can require: see `Editor.require`. Each
  * observation is read through the field's ordinary read, so it agrees with what a read reports.
  *
  * @typeParam S The field scope.

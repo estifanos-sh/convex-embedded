@@ -3,6 +3,9 @@ import { type ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
+/** The commands one plan holds, as the device store's `AUTHOR_PLAN_MAX_COMMANDS` bounds it. */
+const PLAN_COMMANDS = 256;
+
 declare const planBrand: unique symbol;
 declare const setRootBrand: unique symbol;
 
@@ -326,6 +329,8 @@ export interface PlanGroup<
 export type PlanCommands = {
   readonly commands: readonly Record<string, unknown>[];
   readonly result: unknown;
+  /** A visibility plan's one assignment, which authors a group of its own beside no command. */
+  readonly visibility?: { readonly target: unknown; readonly visible: boolean };
 };
 /**
  * The worker receipt that resolves a plan callback's projected symbols.
@@ -426,6 +431,10 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   readonly group: PlanGroup<RootKind, RootSetMember>;
   readonly #commands: Wire[] = [];
   readonly #root: PlanSymbol<string>;
+  /** Each slot's ordinal among the group's operations; a requirement is none. */
+  readonly #ordinals: (number | undefined)[] = [];
+  #operations = 0;
+  #visibility = false;
 
   constructor(readonly rootKind: ContainerKind) {
     // Plan symbols carry their kind only as a phantom type; the casts on the root and the group
@@ -456,7 +465,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
           throw new EmbeddedInvalidArgumentError(
             "A range requirement holds by members; any other holds by operation",
           );
-        this.#push(this.#requirement(observation));
+        this.#push(this.#requirement(observation), false);
       },
       cell: Object.assign(() => create("cell"), {
         assign: (args: Args<PlanGroup["cell"]["assign"]>) =>
@@ -606,6 +615,13 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
 
   /** The staged commands and projected result, as the worker executes them. */
   commands<Result extends PlanResult>(result: Result): PlanCommands {
+    const [first] = this.#commands;
+    if (this.#visibility && first !== undefined)
+      return Object.freeze({
+        commands: Object.freeze([]),
+        result: this.#projection(result),
+        visibility: Object.freeze({ target: first.target, visible: first.visible === true }),
+      });
     return Object.freeze({
       commands: Object.freeze([...this.#commands]),
       result: this.#projection(result),
@@ -635,9 +651,41 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return resolved(template, execution.result) as ResolvePlanResult<Result>;
   }
 
-  #push(command: Wire): number {
+  #push(command: Wire, operation = true): number {
+    if (this.#commands.length >= PLAN_COMMANDS)
+      throw new EmbeddedInvalidArgumentError(
+        `A mutation edits one field with at most ${PLAN_COMMANDS} commands`,
+      );
+    if (this.#visibility || (command.type === "groupVisibilityAssign" && this.#commands.length > 0))
+      throw new EmbeddedInvalidArgumentError("A visibility edit is a group of its own");
+    this.#visibility = command.type === "groupVisibilityAssign";
+    this.#ordinals.push(operation ? this.#operations++ : undefined);
     this.#commands.push(Object.freeze({ ...command, slot: this.#commands.length }));
     return this.#commands.length - 1;
+  }
+
+  /**
+   * The operation `symbol` names once this plan is authored as the group `group`: the group's id
+   * and the operation's ordinal among the group's operations, as the device engine numbers them.
+   */
+  raw(symbol: PlanSymbol<string>, group: Uint8Array): Uint8Array {
+    const ordinal = symbol.plan === this ? this.#ordinals[symbol.slot] : undefined;
+    if (ordinal === undefined) throw new EmbeddedInvariantError("A plan symbol names no operation");
+    const raw = new Uint8Array(group.length + 1);
+    raw.set(group);
+    raw[group.length] = ordinal;
+    return raw;
+  }
+
+  /** Assigns whether the group `target` names renders: an edit that is a group of its own. */
+  visibility(target: PlanToken, visible: boolean): PlanSymbol<"operation"> {
+    if (typeof visible !== "boolean")
+      throw new EmbeddedInvalidArgumentError("Visibility must be boolean");
+    return this.#operation({
+      type: "groupVisibilityAssign",
+      target: external(target).token,
+      visible,
+    });
   }
 
   #operation(command: Wire): PlanSymbol<"operation"> {

@@ -1,9 +1,7 @@
 import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 
-import { Field, type MergeDocScope } from "../../src/runtime/field";
-import { Transaction } from "../../src/runtime/transact";
+import type { Field, MergeDocScope } from "../../src/runtime/field";
 import type { ContainerRef, FieldValue } from "../../src/merge/binding";
-import type { PlanGroup } from "../../src/merge/plan";
 import { Worker } from "../../src/browser/runtime";
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { hostedId, localIdForIndex } from "../testkit/id";
@@ -43,21 +41,21 @@ interface Progress {
 
 type Scope = MergeDocScope<{ body?: string }>;
 
-const documentUpdateBody = makeFunctionReference<
+type Token = { bytes: ArrayBuffer; key: string };
+type Edited = Array<{ id: Token; kind?: string } | Token>;
+const documentEditBody = makeFunctionReference<
   "mutation",
-  { id: string; update: ArrayBuffer },
-  null
->("documents:updateBody");
-const documentUpdateTitle = makeFunctionReference<
+  { id: string; edits: unknown[] },
+  Edited
+>("documents:editBody");
+const documentAppendTitle = makeFunctionReference<"mutation", { id: string; text: string }, null>(
+  "documents:appendTitle",
+);
+const documentEdit = makeFunctionReference<
   "mutation",
-  { id: string; update: ArrayBuffer },
-  null
->("documents:updateTitle");
-const documentUpdate = makeFunctionReference<
-  "mutation",
-  { id: string; body: ArrayBuffer; title: ArrayBuffer },
-  null
->("documents:update");
+  { id: string; body: unknown[]; title: string },
+  Edited
+>("documents:edit");
 const CHUNK_BYTES = 16 * 1024;
 const MAX_PEAK_KIB = 256 * 1024;
 const TITLE = "paged field";
@@ -67,13 +65,35 @@ self.onmessage = (event: MessageEvent<Request>) => {
 };
 
 /**
- * One forwarded update in the order the leader committed it: the follower replays exactly this
- * sequence through the same product apply path, as a replica receiving the leader's groups.
+ * One edit in the order the leader committed it: the follower makes exactly this sequence through
+ * the same application mutations, into its own body text, so it holds what the leader holds.
  */
 type Applied =
-  | { kind: "body"; update: ArrayBuffer }
-  | { kind: "title"; update: ArrayBuffer }
-  | { kind: "transaction"; body: ArrayBuffer; title: ArrayBuffer };
+  | { kind: "body"; length: number }
+  | { kind: "title"; text: string }
+  | { kind: "transaction"; length: number; title: string };
+
+const append = (target: Token, length: number) => [
+  { verb: "text.insert", target, at: { type: "end" }, text: "x".repeat(length) },
+];
+
+/** Creates the body's text container and publishes it under `body`, answering its identity. */
+async function created(
+  mutate: (ref: FunctionReference<"mutation">, args: Record<string, unknown>) => Promise<unknown>,
+  id: string,
+): Promise<Token> {
+  const [text] = forged<Edited>(
+    await mutate(documentEditBody, {
+      id,
+      edits: [
+        { verb: "text" },
+        { verb: "map.assign", target: "root", key: "body", value: { ref: 0 } },
+      ],
+    }),
+  );
+  if (text === undefined || !("id" in text)) throw new Error("no body text created");
+  return text.id;
+}
 
 async function measure(request: Request): Promise<Result> {
   const original = WebAssembly.Memory;
@@ -143,31 +163,19 @@ async function measure(request: Request): Promise<Result> {
     const convexId = hostedId();
     await seed(state, id, convexId, request.storageId);
     phase = "field open";
-    body = await openBody(state, id, async (update) => {
-      beforeApplyKiB = leader.buffer.byteLength / 1024;
-      // A refused apply is the application's own mutation throwing inside its transaction: the
-      // store commits nothing, so the authored group must not exist afterwards.
-      await mutate(documentUpdateBody, { id: refuse ? missing : id, update });
-      applied.push({ kind: "body", update: update.slice(0) });
-      afterApplyKiB = leader.buffer.byteLength / 1024;
-    });
-    title = await openTitle(state, id, async (update) => {
-      await mutate(documentUpdateTitle, { id, update });
-      applied.push({ kind: "title", update: update.slice(0) });
-    });
+    body = await openBody(state, id);
+    title = await openTitle(state, id);
     phase = "container create";
-    const created = await body.author((group) => {
-      const text = group.text();
-      group.map.assign({ target: group.root, key: "body", value: text });
-      return text;
-    });
-    const ref = { id: created.result, kind: "text" as const };
-    const insert =
-      (length: number) =>
-      (group: PlanGroup<"map", FieldValue<Scope>>): null => {
-        group.text.insert({ target: ref.id, at: { type: "end" }, text: "x".repeat(length) });
-        return null;
-      };
+    const text = await created(mutate, id);
+    const ref = { id: forged<ContainerRef<Scope, "text">["id"]>(text), kind: "text" as const };
+    const insert = async (length: number) => {
+      beforeApplyKiB = leader.buffer.byteLength / 1024;
+      // A refused edit is the application's own mutation throwing inside its transaction: the
+      // store commits nothing, so the authored group must not exist afterwards.
+      await mutate(documentEditBody, { id: refuse ? missing : id, edits: append(text, length) });
+      applied.push({ kind: "body", length });
+      afterApplyKiB = leader.buffer.byteLength / 1024;
+    };
     const groups = Math.ceil(request.bytes / CHUNK_BYTES);
     const refusedAt = Math.floor(groups / 2);
     const refusal = { rejected: false, heldBytes: -1, retried: false };
@@ -196,7 +204,7 @@ async function measure(request: Request): Promise<Result> {
         phase = "refusal";
         refuse = true;
         try {
-          await body.author(insert(length));
+          await insert(length);
         } catch {
           refusal.rejected = true;
         } finally {
@@ -207,7 +215,7 @@ async function measure(request: Request): Promise<Result> {
       }
       beforeAuthorKiB = leader.buffer.byteLength / 1024;
       const started = performance.now();
-      await body.author(insert(length));
+      await insert(length);
       if (index === refusedAt) refusal.retried = true;
       lastGroupMs = performance.now() - started;
       groupSamples.push(lastGroupMs);
@@ -226,32 +234,8 @@ async function measure(request: Request): Promise<Result> {
 
     phase = "transaction";
     const transactionStarted = performance.now();
-    const transaction = new Transaction({
-      mutation: async <Args extends Record<string, unknown>, Result>(
-        mutation: FunctionReference<"mutation", "public", Args, Result>,
-        args: Args,
-      ): Promise<Result> => {
-        const result = await mutate(mutation, args);
-        const { body: bodyUpdate, title: titleUpdate } = args;
-        if (bodyUpdate instanceof ArrayBuffer && titleUpdate instanceof ArrayBuffer)
-          applied.push({
-            kind: "transaction",
-            body: bodyUpdate.slice(0),
-            title: titleUpdate.slice(0),
-          });
-        return forged<Result>(result);
-      },
-    });
-    const bodyStaged = transaction.stage(body, insert(CHUNK_BYTES));
-    const titleStaged = transaction.stage(title, (group) => {
-      group.text.insert({ target: group.root, at: { type: "end" }, text: TITLE });
-      return null;
-    });
-    await transaction.commit(documentUpdate, {
-      id,
-      body: (await bodyStaged).update,
-      title: (await titleStaged).update,
-    });
+    await mutate(documentEdit, { id, body: append(text, CHUNK_BYTES), title: TITLE });
+    applied.push({ kind: "transaction", length: CHUNK_BYTES, title: TITLE });
     const transactionMs = performance.now() - transactionStarted;
     sample();
     const total = request.bytes + CHUNK_BYTES;
@@ -280,10 +264,8 @@ async function measure(request: Request): Promise<Result> {
     const reopened = memory;
     if (reopened === undefined || constructions() !== 2)
       throw new Error("fresh reopen did not construct a new WASM memory");
-    body = await openBody(state, id, async (update) => {
-      await mutate(documentUpdateBody, { id, update });
-    });
-    title = await openTitle(state, id, async () => undefined);
+    body = await openBody(state, id);
+    title = await openTitle(state, id);
     if ((await readBytes(body, ref)) !== total) throw new Error("reopened field length changed");
     const reopenedTitle = await readTitle(title);
     if (reopenedTitle !== TITLE)
@@ -308,23 +290,33 @@ async function measure(request: Request): Promise<Result> {
     await seed(state, id, convexId, `${request.storageId}-follower`);
     // The follower is an open editor on the same row: it reads both fields before any group
     // reaches it, as a device showing the document does.
-    body = await openBody(state, id, async () => undefined);
-    title = await openTitle(state, id, async () => undefined);
+    body = await openBody(state, id);
+    title = await openTitle(state, id);
     if ((await readTitle(title)) !== "") throw new Error("the follower's title is not empty");
     const followerStarted = performance.now();
+    const followed = await created(mutate, id);
+    const followedRef = {
+      id: forged<ContainerRef<Scope, "text">["id"]>(followed),
+      kind: "text" as const,
+    };
     for (const [index, entry] of applied.entries()) {
       phase = `follower apply ${index} ${entry.kind}`;
-      if (entry.kind === "body") await mutate(documentUpdateBody, { id, update: entry.update });
-      else if (entry.kind === "title")
-        await mutate(documentUpdateTitle, { id, update: entry.update });
-      else await mutate(documentUpdate, { id, body: entry.body, title: entry.title });
+      if (entry.kind === "body")
+        await mutate(documentEditBody, { id, edits: append(followed, entry.length) });
+      else if (entry.kind === "title") await mutate(documentAppendTitle, { id, text: entry.text });
+      else
+        await mutate(documentEdit, {
+          id,
+          body: append(followed, entry.length),
+          title: entry.title,
+        });
       followerPeakKiB = Math.max(followerPeakKiB, follower.buffer.byteLength / 1024);
     }
     const followerApplyMs = performance.now() - followerStarted;
     phase = "follower read";
-    const followed = {
+    const follow = {
       applyMs: followerApplyMs,
-      bytes: await readBytes(body, ref),
+      bytes: await readBytes(body, followedRef),
       title: await readTitle(title),
       peakKiB: followerPeakKiB,
     };
@@ -348,7 +340,7 @@ async function measure(request: Request): Promise<Result> {
       transaction: transacted,
       reopenMs,
       reopenedKiB,
-      follower: followed,
+      follower: follow,
     };
   } catch (error) {
     throw new Error(`${phase}: ${error instanceof Error ? error.message : String(error)}`);
@@ -393,34 +385,29 @@ async function seed(state: Worker, id: string, convexId: string, slug: string): 
   );
 }
 
-function port(state: Worker) {
-  const merge = state.runner.merge;
-  if (merge === undefined) throw new Error("worker has no merge field port");
-  return merge;
+/** A field's read handle as the runner opens one: it hears the runner's own commits. */
+function fields(state: Worker) {
+  const field = state.runner.field;
+  if (field === undefined) throw new Error("worker has no merge field port");
+  return field;
 }
 
-async function openBody(
-  state: Worker,
-  id: string,
-  apply: (update: ArrayBuffer) => Promise<void>,
-): Promise<Field<Scope, "map">> {
-  return await Field.open<Scope, "map">(
-    port(state),
-    { table: "documents", rowId: id, field: "body", kind: "doc" },
-    apply,
-  );
+async function openBody(state: Worker, id: string): Promise<Field<Scope, "map">> {
+  return await fields(state).open<Scope, "map", FieldValue<Scope>>({
+    table: "documents",
+    rowId: id,
+    field: "body",
+    kind: "doc",
+  });
 }
 
-async function openTitle(
-  state: Worker,
-  id: string,
-  apply: (update: ArrayBuffer) => Promise<void>,
-): Promise<Field<unknown, "text">> {
-  return await Field.open<unknown, "text">(
-    port(state),
-    { table: "documents", rowId: id, field: "title", kind: "text" },
-    apply,
-  );
+async function openTitle(state: Worker, id: string): Promise<Field<unknown, "text">> {
+  return await fields(state).open<unknown, "text", FieldValue<unknown>>({
+    table: "documents",
+    rowId: id,
+    field: "title",
+    kind: "text",
+  });
 }
 
 async function readBytes(

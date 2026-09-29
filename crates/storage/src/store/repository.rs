@@ -220,6 +220,42 @@ impl Txn<'_> {
         Ok(key)
     }
 
+    /// Reads of a field a schema change made collaborative, before its first edit seeds it: it
+    /// holds its row's plain value and reads as that seed, the group the edit authors first, so
+    /// what a read locates is what the edit anchors on. No manifest is written, or the edit would
+    /// find the field already seeded.
+    pub(super) fn merge_seed_read(
+        &self,
+        at: &FieldAt<'_>,
+        kind: crate::types::MergeFieldKind,
+        requests: Vec<crate::MergeMaterializedReadRequest>,
+    ) -> Result<Vec<Result<crate::MergeMaterializedReadResult, StorageError>>, StorageError> {
+        let seed = self
+            .read_plain_field_value(at.table, at.row_id, at.field)?
+            .ok_or(StorageError::Inadmissible(merge::Refusal::TargetNotLive))?;
+        let scope = self.merge_lineage_ensure(at)?;
+        let mut doc = MergeField::default().scoped(scope.lineage_key);
+        crate::field::apply_repository_intent(
+            &mut doc,
+            kind,
+            crate::field::SEED_ACTOR_ID,
+            scope.epoch,
+            None,
+            &crate::types::MergeRepositoryIntentKind::Initializer { value: seed },
+        )?;
+        let reader = crate::field::MergeMaterializedReader::new(
+            &doc,
+            kind,
+            scope,
+            0,
+            self.merge_materialized_cursor_key()?,
+        );
+        Ok(requests
+            .into_iter()
+            .map(|request| reader.execute(request))
+            .collect())
+    }
+
     pub(super) fn merge_forked_field(
         &self,
         table: &str,
@@ -266,14 +302,25 @@ impl Txn<'_> {
             } else {
                 crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone())
             };
+            // A plan bound to its writer's group reads as that group: a visibility edit names an
+            // earlier group of the same writer, which no other actor may author.
+            let (actor, counter) = match &op.operation {
+                crate::types::MergeOperation::Plan {
+                    group: Some(group), ..
+                } if group.len() == 24 => (
+                    merge::bytes::hex(&group[..16]),
+                    group[16..].try_into().ok().map(u64::from_be_bytes),
+                ),
+                _ => (replica_id.to_owned(), None),
+            };
             let _ = crate::field::apply_repository_intent(
                 &mut doc,
                 field.kind,
-                replica_id,
+                &actor,
                 u64::try_from(manifest.as_ref().map_or(0, |value| value.epoch)).map_err(|_| {
                     StorageError::Unsatisfiable("merge manifest epoch is negative".to_owned())
                 })?,
-                None,
+                counter,
                 &intent,
             )?;
             wrote = true;

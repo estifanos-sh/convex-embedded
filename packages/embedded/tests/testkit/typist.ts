@@ -39,7 +39,7 @@ export class Typist {
     this.#actor = unhex(actorId);
   }
 
-  async splice(index: number, remove: number, insert: string, as: "splice" | "merge") {
+  async splice(index: number, remove: number, insert: string) {
     const operations: AuthoredOperation[] = [];
     const group = groupId(this.#actor, this.#counter);
     if (remove > 0) {
@@ -76,10 +76,7 @@ export class Typist {
       paged: false,
       payload,
       hash,
-      intent:
-        as === "merge"
-          ? { op: "merge", updateHash: hash }
-          : { op: "splice", index, delete: remove, insert },
+      intent: { op: "merge", updateHash: hash },
     };
     const ordinal = remove > 0 ? 1 : 0;
     const commit = () => {
@@ -104,7 +101,7 @@ export async function grow(host: Host, typist: Typist, count: number) {
   for (let remaining = count; remaining > 0; remaining -= 16) {
     const effects: MergeEffect[] = [];
     for (let index = 0; index < Math.min(16, remaining); index += 1) {
-      const step = await typist.splice(typist.length, 0, "a", "merge");
+      const step = await typist.splice(typist.length, 0, "a");
       effects.push(step.effect);
       step.commit();
     }

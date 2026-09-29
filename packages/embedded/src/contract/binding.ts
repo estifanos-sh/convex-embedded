@@ -76,22 +76,13 @@ export const BINDING_DECLARATION = {
     LocalFieldRef: { fields: { table: "str", id: "str", field: "str" } },
     MergeFieldKind: { values: ["text", "count", "doc", "set"] },
     MergeOp: {
-      tag: "kind",
-      variants: {
-        "count.add": { table: "str", id: "str", field: "str", seed: "json", delta: "f64" },
-        "field.merge": { table: "str", id: "str", field: "str", seed: "json", update: "bytes" },
-        "field.plan": { table: "str", id: "str", field: "str", seed: "json", plan: "str" },
-        "set.add": { table: "str", id: "str", field: "str", seed: "json", value: "json" },
-        "set.delete": { table: "str", id: "str", field: "str", seed: "json", value: "json" },
-        "text.splice": {
-          table: "str",
-          id: "str",
-          field: "str",
-          seed: "json",
-          index: "i64",
-          delete: "i64",
-          insert: "str",
-        },
+      fields: {
+        table: "str",
+        id: "str",
+        field: "str",
+        seed: "json",
+        plan: "str",
+        group: "bytes",
       },
     },
     MergeRestore: {
@@ -336,8 +327,7 @@ export const BINDING_DECLARATION = {
     AuthorRequest: {
       fields: { table: "str", rowId: "str", field: "str", kind: "MergeFieldKind" },
     },
-    Execution: { fields: { groupId: "Token", result: "json", update: "bytes" } },
-    VisibilityGroup: { fields: { groupId: "Token", operationId: "Token", update: "bytes" } },
+    FieldWriter: { fields: { group: "bytes", lineage: "bytes", epoch: "i64" } },
     LedgerDelete: { fields: { commitsDeleted: "i64", mutationsDeleted: "i64" } },
     WalWrite: { fields: { frames: "u32", remaining: "u32" } },
     ResultEntry: {
@@ -514,11 +504,7 @@ export const BINDING_DECLARATION = {
       args: { field: "FieldRef", requests: "json[]" },
       returns: "ReadAnswer[]",
     },
-    "merge.fieldAuthor": { args: { request: "AuthorRequest", plan: "json" }, returns: "Execution" },
-    "merge.fieldVisibility": {
-      args: { request: "AuthorRequest", targetGroupId: "Token", visible: "bool" },
-      returns: "VisibilityGroup",
-    },
+    "merge.fieldWriter": { args: { request: "AuthorRequest" }, returns: "FieldWriter" },
     "ledger.delete": { args: { upToSeq: "i64" }, returns: "LedgerDelete" },
     "wal.fenceWrite": {},
     "wal.write": {},

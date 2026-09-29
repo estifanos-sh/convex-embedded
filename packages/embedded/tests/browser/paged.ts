@@ -18,12 +18,18 @@ const get = makeFunctionReference<
 const body = makeFunctionReference<"query", { id: string }, DocFieldCapability<{ body?: Value }>>(
   "documents:body",
 );
-const apply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
-  "documents:updateBody",
-);
-const refuse = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
+type Token = { bytes: ArrayBuffer; key: string };
+const edit = makeFunctionReference<
+  "mutation",
+  { id: string; edits: unknown[] },
+  Array<{ id: Token; kind?: string } | Token>
+>("documents:editBody");
+const refuse = makeFunctionReference<"mutation", { id: string; edits: unknown[] }, null>(
   "documents:bodyRefuse",
 );
+const append = (target: Token, text: string) => [
+  { verb: "text.insert", target, at: { type: "end" }, text },
+];
 const GROUP_BYTES = 32 * 1024;
 
 for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
@@ -68,18 +74,12 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       await until(() => row.localQueryResult() !== undefined);
       const before = rowUpdates;
 
-      const field = await step(
-        "field open",
-        client.doc({ mutation: apply, args: { id }, query: body }),
-      );
+      const field = await step("field open", client.doc({ args: { id }, query: body }));
       resources.push(field);
       const follower = new ConvexEmbeddedClient();
       resources.push(follower);
       await step("follower open", follower.open());
-      const reading = await step(
-        "follower field",
-        follower.doc({ mutation: apply, args: { id }, query: body }),
-      );
+      const reading = await step("follower field", follower.doc({ args: { id }, query: body }));
       resources.push(reading);
       let changes = 0;
       stops.push(
@@ -89,21 +89,22 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
           },
         }),
       );
-      const receipt = await field.author((group) => {
-        const text = group.text();
-        group.map.assign({ target: group.root, key: "body", value: text });
-        return { text };
+      const [created] = await client.mutation(edit, {
+        id,
+        edits: [
+          { verb: "text" },
+          { verb: "map.assign", target: "root", key: "body", value: { ref: 0 } },
+        ],
       });
+      if (created === undefined || !("id" in created)) throw new Error("no body text created");
+      const text = created.id;
       const authorMs: number[] = [];
       const chunks: string[] = [];
       for (let index = 0; index < bytes / GROUP_BYTES; index += 1) {
         const chunk = String.fromCharCode(65 + (index % 26)).repeat(GROUP_BYTES);
         chunks.push(chunk);
         const started = performance.now();
-        await field.author((group) => {
-          group.text.insert({ target: receipt.result.text, at: { type: "end" }, text: chunk });
-          return null;
-        });
+        await client.mutation(edit, { id, edits: append(text, chunk) });
         authorMs.push(performance.now() - started);
         await telemetry.read();
         if ((index + 1) % 8 === 0) console.info("paged stage", bytes, index + 1, telemetry.peakKiB);
@@ -125,29 +126,20 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       });
       expect(JSON.stringify(ordinary).length).toBeLessThan(1024);
 
-      const refusing = await client.doc({ mutation: refuse, args: { id }, query: body });
-      resources.push(refusing);
-      await expect(
-        refusing.author((group) => {
-          group.text.insert({ target: receipt.result.text, at: { type: "end" }, text: "REFUSED" });
-          return null;
-        }),
-      ).rejects.toThrow("paged rollback probe");
+      await expect(client.mutation(refuse, { id, edits: append(text, "REFUSED") })).rejects.toThrow(
+        "paged rollback probe",
+      );
       const afterRefusal = await telemetry.read();
       await read(field, expected);
       await read(reading, expected);
       const retryStarted = performance.now();
-      await field.author((group) => {
-        group.text.insert({ target: receipt.result.text, at: { type: "end" }, text: "!" });
-        return null;
-      });
+      await client.mutation(edit, { id, edits: append(text, "!") });
       const retryMs = performance.now() - retryStarted;
       await read(reading, `${expected}!`);
       expect(rowUpdates).toBe(before);
       const beforeClose = await telemetry.read();
 
       for (const stop of stops.splice(0)) stop();
-      await refusing.close();
       await reading.close();
       await follower.close();
       await field.close();
@@ -160,7 +152,7 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
         status: "ready",
         persistence: "durable",
       });
-      const reopened = await client.doc({ mutation: apply, args: { id }, query: body });
+      const reopened = await client.doc({ args: { id }, query: body });
       resources.push(reopened);
       const reopenedRead = await read(reopened, `${expected}!`);
       const reopenMs = performance.now() - reopenedAt;

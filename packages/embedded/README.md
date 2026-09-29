@@ -78,7 +78,7 @@ export default defineEmbeddedSchema({
 `replicatedTable` data exists in Convex and on the device. Plain Convex tables
 remain hosted. `localTable` data remains on the device. Use `e.remote` or
 `e.local` for fields with different placement, and `e.doc`, `e.text`, `e.count`,
-or `e.set` for collaborative fields.
+or `e.set` for collaborative fields, which a mutation edits with `ctx.db.field`.
 
 ## Configure Vite
 

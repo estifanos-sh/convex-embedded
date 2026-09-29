@@ -74,11 +74,13 @@ fn splice(store: &EmbeddedStore, index: usize) -> MergeWireOp {
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: i64::try_from(index).expect("index"),
-                        delete: 0,
-                        insert: "x".into(),
-                    },
+                    operation: support::splice(
+                        store,
+                        &storage::FieldAt::new("issues", "source", "body"),
+                        index,
+                        0,
+                        "x",
+                    ),
                 }],
                 ..WriteBatch::default()
             },
@@ -234,11 +236,13 @@ fn keystroke(size: usize) -> u64 {
                         },
                         field: "body".into(),
                         seed: None,
-                        operation: MergeOperation::TextSplice {
+                        operation: support::splice(
+                            &store,
+                            &storage::FieldAt::new("issues", &local_id, "body"),
                             index,
-                            delete: 0,
-                            insert: "y".into(),
-                        },
+                            0,
+                            "y",
+                        ),
                     }],
                     ..WriteBatch::default()
                 },
@@ -309,11 +313,13 @@ fn keystroke_on(store: &EmbeddedStore, local_id: &str, index: usize) -> MergeWir
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: i64::try_from(index).expect("index"),
-                        delete: 0,
-                        insert: "y".into(),
-                    },
+                    operation: support::splice(
+                        store,
+                        &storage::FieldAt::new("issues", local_id, "body"),
+                        index,
+                        0,
+                        "y",
+                    ),
                 }],
                 ..WriteBatch::default()
             },

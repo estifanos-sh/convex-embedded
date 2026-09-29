@@ -207,139 +207,7 @@ fn seed_operations(
     })
 }
 
-/// The operations one intent authors against the field's current state.
-///
-/// A text splice is where an index becomes a causal anchor. The index is resolved against the text
-/// as this replica currently reads it, and what gets authored is "after this scalar" and "retract
-/// these scalars" — which is what makes the edit mean the same thing on a peer whose indexes have
-/// since moved.
-fn field_operations(
-    field: &MergeField,
-    kind: MergeFieldKind,
-    op: &MergeOperation,
-) -> Result<Vec<AuthoredOperation>, StorageError> {
-    match (kind, op) {
-        (MergeFieldKind::Count, MergeOperation::CountAdd { delta }) => {
-            if !delta.is_finite() {
-                return Err(StorageError::Unsatisfiable(
-                    "count delta must be finite".to_owned(),
-                ));
-            }
-            // The native count is an exact integer sum. `as i64` would take a fractional delta by
-            // truncation and an out-of-range one by saturation, either of which makes the field
-            // read as a number nobody added, so both are refused here instead.
-            let delta = whole(*delta, "count delta")?;
-            // The sum, not just the delta: two deltas that are each representable can still leave
-            // the range together, and a count that cannot be read back as a number is a field the
-            // application can no longer see. Summed exactly: at the edge a float sum rounds the
-            // step past it back onto it.
-            let current = field.count()?;
-            if i64::try_from(current + i128::from(delta)).is_err() {
-                return Err(StorageError::Unsatisfiable(
-                    "count result is outside the representable range".to_owned(),
-                ));
-            }
-            Ok(vec![AuthoredOperation::CountAdd {
-                container: None,
-                delta: format!("{delta}"),
-            }])
-        }
-        (MergeFieldKind::Set, MergeOperation::SetAdd { value_json }) => {
-            Ok(vec![AuthoredOperation::SetAdd {
-                container: None,
-                value: canonical(&parse_json(value_json)?),
-            }])
-        }
-        (MergeFieldKind::Set, MergeOperation::SetDelete { value_json }) => {
-            Ok(vec![AuthoredOperation::SetRetract {
-                container: None,
-                value: canonical(&parse_json(value_json)?),
-            }])
-        }
-        (
-            MergeFieldKind::Text,
-            MergeOperation::TextSplice {
-                index,
-                delete,
-                insert,
-            },
-        ) => text_splice(field, *index, *delete, insert),
-        (kind, _) => Err(StorageError::Unsatisfiable(format!(
-            "merge op does not match field kind {}",
-            kind.as_wire()
-        ))),
-    }
-}
-
-fn text_splice(
-    field: &MergeField,
-    index: i64,
-    delete: i64,
-    insert: &str,
-) -> Result<Vec<AuthoredOperation>, StorageError> {
-    let index = usize::try_from(index).map_err(|_| StorageError::Decode {
-        expected: "nonnegative text splice index",
-        index: 0,
-        got: index.to_string(),
-    })?;
-    let delete = usize::try_from(delete).map_err(|_| StorageError::Decode {
-        expected: "nonnegative text splice delete",
-        index: 0,
-        got: delete.to_string(),
-    })?;
-    let anchored = usize::from(index > 0);
-    let (length, scalars) = field.text_span(index - anchored, anchored + delete)?;
-    if index > length || index.saturating_add(delete) > length {
-        return Err(StorageError::Unsatisfiable(
-            "text splice runs past the end of the field".to_owned(),
-        ));
-    }
-
-    let mut operations = Vec::new();
-    if delete > 0 {
-        operations.push(AuthoredOperation::TextRetract {
-            container: None,
-            scalars: scalars[anchored..].to_vec(),
-        });
-    }
-    if !insert.is_empty() {
-        // Anchored to the scalar the insertion follows, so concurrent edits elsewhere in the text
-        // cannot move where this one lands.
-        let after = (anchored == 1).then(|| scalars[0]);
-        operations.push(AuthoredOperation::TextInsert {
-            container: None,
-            after,
-            text: insert.to_owned(),
-        });
-    }
-    Ok(operations)
-}
-
-fn parse_json(text: &str) -> Result<JsonValue, StorageError> {
-    serde_json::from_str(text).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-}
-
-/// Author one canonical intent into the field, returning the group it wrote.
-///
-/// `None` is an intent that authored nothing. An initializer whose seed is already the kind's
-/// empty value contributes no operations, and a group with no operations has no encoding — the
-/// empty field is what that seed means, so there is nothing to record.
-fn author_operations(
-    field: &mut MergeField,
-    kind: MergeFieldKind,
-    actor: [u8; 16],
-    counter: Option<u64>,
-    epoch: u64,
-    operations: &[AuthoredOperation],
-) -> Result<Vec<u8>, StorageError> {
-    match counter {
-        Some(counter) => field.author_reserved(kind, actor, counter, epoch, operations),
-        None => field.author(kind, actor, epoch, operations),
-    }
-}
-
-/// The group a store-authored operation writes: a mutation's plan executed whole, or the
-/// operations an intent derives against the field.
+/// The group a store-authored operation writes: a mutation's plan, executed whole.
 fn authored_operation(
     field: &mut MergeField,
     kind: MergeFieldKind,
@@ -348,17 +216,31 @@ fn authored_operation(
     epoch: u64,
     operation: &MergeOperation,
 ) -> Result<Vec<u8>, StorageError> {
-    if let MergeOperation::Plan { plan } = operation {
-        return field.author_plan(
-            kind,
-            actor,
-            counter,
-            epoch,
-            MergeAuthorPlan::from_json(plan)?,
-        );
+    match operation {
+        MergeOperation::Plan { plan, .. } => {
+            let frame = field.author_plan(
+                kind,
+                actor,
+                counter,
+                epoch,
+                MergeAuthorPlan::from_json(plan)?,
+            )?;
+            // A count that cannot be read back as a number is a field the application can no
+            // longer see, so the sum an edit reaches must stay inside i64.
+            if kind == MergeFieldKind::Count && i64::try_from(field.count()?).is_err() {
+                return Err(StorageError::Unsatisfiable(
+                    "count result is outside the representable range".to_owned(),
+                ));
+            }
+            Ok(frame)
+        }
+        // An update authored elsewhere is admitted as it stands: re-authoring it would mint a
+        // second identity for operations that already have one, which no merge heals.
+        MergeOperation::FieldMerge { update } => {
+            field.admit(kind, update)?;
+            Ok(update.clone())
+        }
     }
-    let operations = field_operations(field, kind, operation)?;
-    author_operations(field, kind, actor, counter, epoch, &operations)
 }
 
 pub(crate) fn apply_repository_intent(
@@ -394,13 +276,6 @@ pub(crate) fn apply_repository_intent(
                     "merge operation cannot use the reserved seed actor".to_owned(),
                 ));
             }
-            // A structural update arrives already authored, by an application-owned field rather
-            // than by this store. It is admitted as it stands: re-authoring it would mint a second
-            // identity for operations that already have one, which is the divergence no merge heals.
-            if let MergeOperation::FieldMerge { update } = operation {
-                field.admit(kind, update)?;
-                return Ok(Some(update.clone()));
-            }
             authored_operation(field, kind, actor, reserved_counter, epoch, operation).map(Some)
         }
         MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
@@ -422,14 +297,7 @@ pub(crate) fn apply_repository_intent(
             } else {
                 Some(field.author(kind, SEED_ACTOR, epoch, &seeded)?)
             };
-            // A forwarded update is admitted as it stands, over the seed, exactly as the unseeded
-            // path admits it; only a store-authored operation is authored here.
-            let frame = if let MergeOperation::FieldMerge { update } = operation {
-                field.admit(kind, update)?;
-                update.clone()
-            } else {
-                authored_operation(field, kind, actor, reserved_counter, epoch, operation)?
-            };
+            let frame = authored_operation(field, kind, actor, reserved_counter, epoch, operation)?;
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
@@ -590,12 +458,19 @@ mod field_tests {
     const ACTOR_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
     const ACTOR_BELOW_SEED: &str = "00000000000000000000000000000001";
 
-    fn splice(index: i64, delete: i64, insert: &str) -> MergeOperation {
-        MergeOperation::TextSplice {
-            index,
-            delete,
-            insert: insert.to_owned(),
+    fn plan(commands: &JsonValue) -> MergeOperation {
+        MergeOperation::Plan {
+            plan: serde_json::json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+            group: None,
         }
+    }
+
+    /// Text inserted at one end of the root.
+    fn insert(at: &str, text: &str) -> MergeOperation {
+        plan(&serde_json::json!([{
+            "type": "textInsert", "slot": 0, "target": {"type": "root"},
+            "anchor": {"type": at}, "text": text,
+        }]))
     }
 
     fn apply(
@@ -652,9 +527,9 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "hello"),
+            insert("start", "hello"),
         )
-        .expect("apply text splice");
+        .expect("apply text insert");
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("hello")
@@ -662,7 +537,7 @@ mod field_tests {
     }
 
     #[test]
-    fn a_splice_at_index_zero_lands_before_the_text_already_there() {
+    fn an_insert_at_the_start_lands_before_the_text_already_there() {
         let mut field = MergeField::default();
         apply_repository_intent(
             &mut field,
@@ -679,28 +554,33 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "abc"),
+            insert("start", "abc"),
         )
-        .expect("splice at the front");
+        .expect("insert at the start");
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("abchistory"),
-            "an index-addressed splice must land where the index says"
+            "an insert at the start must land before the text there"
         );
         apply(
             &mut field,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "de"),
+            insert("start", "de"),
         )
-        .expect("splice at the front again");
+        .expect("insert at the start again");
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("deabchistory"),
-            "a second front splice must land ahead of the first"
+            "a second insert at the start must land ahead of the first"
         );
-        apply(&mut field, MergeFieldKind::Text, ACTOR_A, splice(0, 0, "f"))
-            .expect("splice at the front a third time");
+        apply(
+            &mut field,
+            MergeFieldKind::Text,
+            ACTOR_A,
+            insert("start", "f"),
+        )
+        .expect("insert at the start a third time");
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("fdeabchistory")
@@ -708,7 +588,7 @@ mod field_tests {
     }
 
     #[test]
-    fn sixty_four_front_splices_accumulate_at_the_front() {
+    fn sixty_four_inserts_at_the_start_accumulate_at_the_front() {
         assert!(
             actor_id_bytes(ACTOR_BELOW_SEED).unwrap() < SEED_ACTOR
                 && SEED_ACTOR < actor_id_bytes(ACTOR_A).unwrap()
@@ -731,9 +611,9 @@ mod field_tests {
                     &mut field,
                     MergeFieldKind::Text,
                     actor_id,
-                    splice(0, 0, "x"),
+                    insert("start", "x"),
                 )
-                .expect("splice at the front");
+                .expect("insert at the start");
             }
             assert_eq!(
                 value(&field, MergeFieldKind::Text),
@@ -755,7 +635,7 @@ mod field_tests {
             ACTOR_A,
             0,
             None,
-            &MergeRepositoryIntentKind::Operation(splice(0, 0, "title")),
+            &MergeRepositoryIntentKind::Operation(insert("start", "title")),
         )
         .expect("author on the leader")
         .expect("an authored update");
@@ -782,6 +662,44 @@ mod field_tests {
         );
     }
 
+    /// A seeded operation may anchor on a scalar of its own seed: the seed group is what a read
+    /// of the unseeded field located.
+    #[test]
+    fn a_seeded_operation_anchors_on_its_seed() {
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&[0; 40]);
+        bytes.extend_from_slice(&SEED_ACTOR);
+        bytes.extend_from_slice(&[0; 9]);
+        let token = crate::field::MergeToken {
+            key: merge::token::IdentityTokenValue::key(&bytes),
+            bytes,
+        };
+        let operation = plan(&serde_json::json!([{
+            "type": "textInsert", "slot": 0, "target": {"type": "root"},
+            "anchor": {"type": "after", "ref": {"type": "externalScalar", "selector": {
+                "operationId": {"bytes": token.bytes, "key": token.key}, "scalarOffset": 6,
+            }}},
+            "text": "!",
+        }]));
+        let mut authored = MergeField::default();
+        apply_repository_intent(
+            &mut authored,
+            MergeFieldKind::Text,
+            ACTOR_A,
+            0,
+            Some(0),
+            &MergeRepositoryIntentKind::SeededOperation {
+                operation,
+                seed: JsonValue::from("history"),
+            },
+        )
+        .expect("apply the seeded operation");
+        assert_eq!(
+            value(&authored, MergeFieldKind::Text),
+            JsonValue::from("history!")
+        );
+    }
+
     /// A seeded operation authors two groups, and both have to travel.
     ///
     /// The seed is its own group under the reserved actor so that two devices seeding the same
@@ -799,7 +717,7 @@ mod field_tests {
             0,
             None,
             &MergeRepositoryIntentKind::SeededOperation {
-                operation: splice(7, 0, "!"),
+                operation: insert("end", "!"),
                 seed: JsonValue::from("history"),
             },
         )
@@ -826,7 +744,9 @@ mod field_tests {
             &mut counter,
             MergeFieldKind::Count,
             ACTOR_A,
-            MergeOperation::CountAdd { delta: 3.0 },
+            plan(&serde_json::json!([{
+                "type": "countAdd", "slot": 0, "target": {"type": "root"}, "delta": "3",
+            }])),
         )
         .expect("apply count add");
         assert_eq!(value(&counter, MergeFieldKind::Count), JsonValue::from(3.0));
@@ -836,9 +756,10 @@ mod field_tests {
             &mut set,
             MergeFieldKind::Set,
             ACTOR_A,
-            MergeOperation::SetAdd {
-                value_json: r#""member""#.to_owned(),
-            },
+            plan(&serde_json::json!([{
+                "type": "setAdd", "slot": 0, "target": {"type": "root"},
+                "value": {"type": "string", "value": "member"},
+            }])),
         )
         .expect("apply set add");
         assert_eq!(
@@ -848,65 +769,13 @@ mod field_tests {
     }
 
     #[test]
-    fn counter_rejects_non_finite_delta() {
-        let mut field = MergeField::default();
-        let refused = apply(
-            &mut field,
-            MergeFieldKind::Count,
-            ACTOR_A,
-            MergeOperation::CountAdd {
-                delta: f64::INFINITY,
-            },
-        );
-        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
-    }
-
-    #[test]
-    fn a_count_at_the_edge_of_i64_refuses_the_step_that_leaves_it() {
-        let mut field = MergeField::default();
-        let edge = -9_223_372_036_854_775_808.0;
-        apply(
-            &mut field,
-            MergeFieldKind::Count,
-            ACTOR_A,
-            MergeOperation::CountAdd { delta: edge },
-        )
-        .expect("i64::MIN is a representable count");
-        assert_eq!(field.count().expect("exact count"), i128::from(i64::MIN));
-        // The sum is checked exactly: at the edge, a float check would round -2^63 - 1 back to
-        // -2^63 and admit a count the application can no longer read as a number.
-        let refused = apply(
-            &mut field,
-            MergeFieldKind::Count,
-            ACTOR_A,
-            MergeOperation::CountAdd { delta: -1.0 },
-        );
-        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
-        assert_eq!(field.count().expect("exact count"), i128::from(i64::MIN));
-    }
-
-    #[test]
-    fn a_fractional_count_delta_is_refused_rather_than_truncated() {
-        let mut field = MergeField::default();
-        let refused = apply(
-            &mut field,
-            MergeFieldKind::Count,
-            ACTOR_A,
-            MergeOperation::CountAdd { delta: 2.5 },
-        );
-        // The native count is an exact integer sum, so a fractional delta has no representation.
-        // Truncating it silently would make the field read as a number the caller never added.
-        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
-    }
-
-    #[test]
     fn authored_operations_cannot_use_the_reserved_seed_actor() {
         let mut field = MergeField::default();
         let refused = apply(
             &mut field,
             MergeFieldKind::Text,
             crate::field::SEED_ACTOR_ID,
-            splice(0, 0, "x"),
+            insert("start", "x"),
         );
         assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
     }
@@ -918,9 +787,9 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "abc"),
+            insert("start", "abc"),
         )
-        .expect("apply text splice");
+        .expect("apply text insert");
         let once = value(&field, MergeFieldKind::Text);
         field
             .admit(MergeFieldKind::Text, &frame)
@@ -935,7 +804,7 @@ mod field_tests {
             &mut field,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "local"),
+            insert("start", "local"),
         )
         .expect("author local group");
 
@@ -946,7 +815,7 @@ mod field_tests {
             ACTOR_B,
             1,
             None,
-            &MergeRepositoryIntentKind::Operation(splice(0, 0, "foreign")),
+            &MergeRepositoryIntentKind::Operation(insert("start", "foreign")),
         )
         .expect("author foreign group")
         .expect("foreign operation writes a group");
@@ -966,14 +835,14 @@ mod field_tests {
             &mut left,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "left"),
+            insert("start", "left"),
         )
         .expect("author on the left");
         let from_right = apply(
             &mut right,
             MergeFieldKind::Text,
             ACTOR_B,
-            splice(0, 0, "right"),
+            insert("start", "right"),
         )
         .expect("author on the right");
         left.admit(MergeFieldKind::Text, &from_right)
@@ -997,14 +866,14 @@ mod field_tests {
             &mut source,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "one"),
+            insert("start", "one"),
         )
         .expect("author one");
         let two = apply(
             &mut source,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(3, 0, "two"),
+            insert("end", "two"),
         )
         .expect("author two");
         first.admit(MergeFieldKind::Text, &one).expect("admit one");
@@ -1031,7 +900,9 @@ mod field_tests {
             0,
             None,
             &MergeRepositoryIntentKind::SeededOperation {
-                operation: MergeOperation::CountAdd { delta: 2.0 },
+                operation: plan(&serde_json::json!([{
+                    "type": "countAdd", "slot": 0, "target": {"type": "root"}, "delta": "2",
+                }])),
                 seed: JsonValue::from(5.0),
             },
         )
@@ -1056,14 +927,14 @@ mod field_tests {
             &mut source,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "one"),
+            insert("start", "one"),
         )
         .expect("author one");
         let two = apply(
             &mut source,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(3, 0, "two"),
+            insert("end", "two"),
         )
         .expect("author two");
         let actor = update_actor(&Checkpoint::new(vec![&one, &two]).encode())
@@ -1078,14 +949,14 @@ mod field_tests {
             &mut source,
             MergeFieldKind::Text,
             ACTOR_A,
-            splice(0, 0, "mine"),
+            insert("start", "mine"),
         )
         .expect("author mine");
         let theirs = apply(
             &mut source,
             MergeFieldKind::Text,
             ACTOR_B,
-            splice(4, 0, "theirs"),
+            insert("end", "theirs"),
         )
         .expect("author theirs");
         let error = update_actor(&Checkpoint::new(vec![&mine, &theirs]).encode())

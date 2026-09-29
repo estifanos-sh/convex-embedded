@@ -841,18 +841,15 @@ describe("browser deployment coordination", () => {
     await leader.close();
   });
 
-  // Authoring reserves a group counter and hands the encoded group back; nothing lands in the
-  // field until the runner applies it through its own replay-safe mutation, so a reservation the
-  // dead leader made and never answered is a permanent counter gap the protocol allows. An upload
-  // may have completed on the dead leader, so it is refused rather than run again.
-  // Waits on main 1bc73fc5 (merge.field.author admitted to REPLAY_SAFE) landing in src/runtime/runner.ts.
-  test("a leader change re-sends an unanswered group authoring and refuses an unanswered upload", async () => {
+  // A field read changes nothing, so the next leader answers it again; an upload may have
+  // completed on the dead leader, so it is refused rather than run again.
+  test("a leader change re-sends an unanswered field read and refuses an unanswered upload", async () => {
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const leaderResponses: WorkerResponse[] = [];
     const followerResponses: WorkerResponse[] = [];
-    const authored: string[] = [];
-    const plan = '{"commands":[],"result":{"type":"null"}}';
+    const answered: string[] = [];
+    const requests = [{ address: { kind: "text", ref: null }, method: "value", args: {} }];
     const runtimeFor = (name: string) =>
       withRemote({
         runner: {
@@ -861,14 +858,10 @@ describe("browser deployment coordination", () => {
           merge: {
             field: () =>
               forged({
-                author: async () => {
-                  authored.push(name);
+                read: async () => {
+                  answered.push(name);
                   if (name === "first-old") return await new Promise(() => undefined);
-                  return {
-                    groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
-                    result: null,
-                    update: Uint8Array.of(5),
-                  };
+                  return ["read"];
                 },
               }),
           },
@@ -894,10 +887,10 @@ describe("browser deployment coordination", () => {
     expect(follower.state.kind).toBe("follower");
 
     follower.handle({
-      args: [{ field: "body", rowId: "documents:1", table: "documents" }, "doc", plan],
+      args: [{ field: "body", rowId: "documents:1", table: "documents" }, requests],
       id: 2,
       op: "call",
-      path: "merge.field.author",
+      path: "merge.field.read",
       runnerId: "second",
     });
     follower.handle({
@@ -907,8 +900,8 @@ describe("browser deployment coordination", () => {
       path: "upload",
       runnerId: "second",
     });
-    await until(() => authored.length === 1);
-    expect(authored).toEqual(["first-old"]);
+    await until(() => answered.length === 1);
+    expect(answered).toEqual(["first-old"]);
 
     await old.close();
     const next = coordinator("first-new", [], {
@@ -921,67 +914,17 @@ describe("browser deployment coordination", () => {
     await until(() => result(followerResponses, 3) !== undefined);
 
     expect(result(followerResponses, 2)?.error).toBeUndefined();
-    expect(authored).toEqual(["first-old", "first-new"]);
+    expect(answered).toEqual(["first-old", "first-new"]);
     expect(result(followerResponses, 2)).toEqual({
       id: 2,
       op: "result",
-      result: {
-        groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
-        result: null,
-        update: Uint8Array.of(5),
-      },
+      result: ["read"],
     });
     expect(result(followerResponses, 3)?.error?.name).toBe(
       "ConvexEmbeddedOperationIndeterminateError",
     );
     await follower.close();
     await next.close();
-  });
-
-  test("browser field author executes one copied plan without a retained reservation", async () => {
-    const responses: WorkerResponse[] = [];
-    const opened: unknown[] = [];
-    const execute = vi.fn(async (kind: string, plan: string) => {
-      expect(kind).toBe("doc");
-      expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
-      return {
-        groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
-        result: { created: { bytes: Uint8Array.of(4), key: "ci_container" } },
-        update: Uint8Array.of(5),
-      };
-    });
-    const runtime = withRemote({
-      runner: {
-        local: { configured: false },
-        changes: { subscribe: () => () => undefined },
-        merge: {
-          field: (at: FieldRef) => {
-            opened.push(at);
-            return forged({ author: execute });
-          },
-        },
-      },
-      store: { close: async () => undefined },
-    });
-    const leader = testLeader(runtime);
-    const runner = testClient(responses);
-    leader.attach(runner);
-    const plan = '{"commands":[],"result":{"type":"null"}}';
-    await leader.handle(runner, {
-      args: [{ field: "body", rowId: "documents:1", table: "documents" }, "doc", plan],
-      id: 1,
-      op: "call",
-      path: "merge.field.author",
-      runnerId: "runner",
-    });
-    expect(execute).toHaveBeenCalledOnce();
-    expect(opened).toEqual([{ table: "documents", rowId: "documents:1", field: "body" }]);
-    expect(result(responses, 1)?.result).toEqual({
-      groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
-      result: { created: { bytes: Uint8Array.of(4), key: "ci_container" } },
-      update: Uint8Array.of(5),
-    });
-    await leader.close();
   });
 });
 

@@ -209,6 +209,44 @@ impl Author<'_> {
     }
 }
 
+/// Who authors a mutation's next group on one field, and the scope its identities name.
+pub struct MergeWriter {
+    pub group: Vec<u8>,
+    pub lineage: [u8; 32],
+    pub epoch: i64,
+}
+
+impl Author<'_> {
+    /// The group the field's writer authors next, reserved without spending its counter: a
+    /// mutation names its edits' identities by it before it commits them.
+    pub fn writer(
+        &self,
+        request: crate::field::MergeFieldAuthorRequest,
+    ) -> Result<MergeWriter, StorageError> {
+        self.store.read(|txn| {
+            let field = txn.store().merge_author_field(request)?;
+            txn.atomic(|| {
+                if txn.merge_row_deleted(&field.at())? {
+                    return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
+                }
+                let scope = txn.merge_lineage_ensure(&field.at())?;
+                let epoch = match txn.merge_manifest_read(&field.at())? {
+                    Some(manifest) => manifest.epoch,
+                    None => i64::try_from(scope.epoch).map_err(|_| {
+                        StorageError::Unsatisfiable("merge lineage epoch is invalid".to_owned())
+                    })?,
+                };
+                let reservation = txn.merge_writer_reserve_at(&field.at(), epoch)?;
+                Ok(MergeWriter {
+                    group: reservation.group()?,
+                    lineage: scope.lineage_key,
+                    epoch: reservation.epoch,
+                })
+            })
+        })
+    }
+}
+
 impl Visibility<'_> {
     pub fn encode(
         &self,
@@ -430,7 +468,7 @@ impl Materialized<'_> {
                         return Err(not_live());
                     };
                     if crate::data::Data::path(&stored, at.field).is_some() {
-                        return Err(not_live());
+                        return txn.merge_seed_read(at, definition.kind, requests);
                     }
                     txn.ensure_merge_manifest_for(at, definition.kind)?
                 };

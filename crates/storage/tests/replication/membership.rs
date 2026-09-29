@@ -530,11 +530,7 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: 0,
-                        delete: 0,
-                        insert: text.into(),
-                    },
+                    operation: support::insert_text("start", text),
                 }],
                 fresh_ids: vec![RowKey {
                     table: "issues".into(),
@@ -630,15 +626,17 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
                 merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".into(),
-                        document_id: source_id,
+                        document_id: source_id.clone(),
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: 6,
-                        delete: 0,
-                        insert: "A".into(),
-                    },
+                    operation: support::splice(
+                        &source,
+                        &storage::FieldAt::new("issues", &source_id, "body"),
+                        6,
+                        0,
+                        "A",
+                    ),
                 }],
                 ..WriteBatch::default()
             },
@@ -670,7 +668,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
         .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
-    let commit = |index, insert| {
+    let commit = |index: i64, insert: String| {
         source
             .doc()
             .commit(
@@ -682,11 +680,13 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
                         },
                         field: "body".into(),
                         seed: None,
-                        operation: MergeOperation::TextSplice {
+                        operation: support::splice(
+                            &source,
+                            &storage::FieldAt::new("issues", &source_id, "body"),
                             index,
-                            delete: 0,
-                            insert,
-                        },
+                            0,
+                            &insert,
+                        ),
                     }],
                     ..WriteBatch::default()
                 },

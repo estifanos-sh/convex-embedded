@@ -1,9 +1,12 @@
 import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 import { expect, test } from "vitest";
 
+import type { DocHandle } from "@estifanos-sh/convex-embedded/browser";
 import type { DocFieldCapability } from "@estifanos-sh/convex-embedded/server";
 
 import { getTimerTime } from "../../src/lib/time";
+import { forged } from "../testkit/value";
 import { read as readTime } from "../testkit/time";
 
 const createDocument = makeFunctionReference<
@@ -16,11 +19,17 @@ const documentBody = makeFunctionReference<
   { id: string },
   DocFieldCapability<{ opened?: boolean; body?: string }>
 >("documents:body");
-const documentUpdateBody = makeFunctionReference<
+type Token = { bytes: ArrayBuffer; key: string };
+/** A text container's identity, as the edit's result carries it and the field's reads take it. */
+type BodyId = Extract<
+  NonNullable<Parameters<DocHandle<Value>["container"]["get"]>[0]>["ref"],
+  { kind: "text" }
+>["id"];
+const documentEditBody = makeFunctionReference<
   "mutation",
-  { id: string; update: ArrayBuffer },
-  null
->("documents:updateBody");
+  { id: string; edits: unknown[] },
+  Array<{ id: Token; kind?: string } | Token>
+>("documents:editBody");
 
 function step<T>(label: string, promise: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -49,24 +58,25 @@ test("authors and reopens a document field through the packaged browser runtime"
     );
     field = await step(
       "first field open",
-      client.doc({
-        mutation: documentUpdateBody,
-        args: { id: document._id },
-        query: documentBody,
-      }),
+      client.doc({ args: { id: document._id }, query: documentBody }),
     );
     expect(await step("initial field read", field.root.get({ key: "opened" }))).toBeNull();
     expect(await step("initial body read", field.root.get({ key: "body" }))).toBeNull();
-    const receipt = await step(
-      "field author",
-      field.author((group) => {
-        const body = group.text();
-        group.map.assign({ target: group.root, key: "opened", value: true });
-        group.map.assign({ target: group.root, key: "body", value: body });
-        group.text.insert({ target: body, at: { type: "start" }, text: "durable text" });
-        return { body };
+    // The mutation's result carries the identity the edit created, as `ctx.db.insert` returns an id.
+    const created = await step(
+      "field edit",
+      client.mutation(documentEditBody, {
+        id: document._id,
+        edits: [
+          { verb: "text" },
+          { verb: "map.assign", target: "root", key: "opened", value: true },
+          { verb: "map.assign", target: "root", key: "body", value: { ref: 0 } },
+          { verb: "text.insert", target: { ref: 0 }, at: { type: "start" }, text: "durable text" },
+        ],
       }),
     );
+    const bodyId = created[0] !== undefined && "id" in created[0] ? created[0].id : undefined;
+    if (bodyId === undefined) throw new Error("the edit returned no body container");
     expect(await step("local field read", field.root.get({ key: "opened" }))).toMatchObject({
       key: "opened",
       value: true,
@@ -74,7 +84,7 @@ test("authors and reopens a document field through the packaged browser runtime"
     const beforeClose = await step(
       "local body open",
       field.container.get({
-        ref: { id: receipt.result.body, kind: "text" },
+        ref: { id: forged<BodyId>(bodyId), kind: "text" },
       }),
     );
     if (!beforeClose || beforeClose.state !== "active") throw new Error("body is not active");
@@ -93,11 +103,7 @@ test("authors and reopens a document field through the packaged browser runtime"
     await step("reopened client open", client.open());
     field = await step(
       "reopened field open",
-      client.doc({
-        mutation: documentUpdateBody,
-        args: { id: document._id },
-        query: documentBody,
-      }),
+      client.doc({ args: { id: document._id }, query: documentBody }),
     );
     expect(await step("reopened field read", field.root.get({ key: "opened" }))).toMatchObject({
       key: "opened",
@@ -112,7 +118,7 @@ test("authors and reopens a document field through the packaged browser runtime"
     const reopened = await step(
       "reopened body open",
       field.container.get({
-        ref: { id: reopenedRef.id as typeof receipt.result.body, kind: "text" },
+        ref: { id: forged<BodyId>(reopenedRef.id), kind: "text" },
       }),
     );
     if (!reopened || reopened.state !== "active") throw new Error("reopened body is not active");
@@ -122,15 +128,12 @@ test("authors and reopens a document field through the packaged browser runtime"
         reopened.handle.list({ paginationOpts: { numItems: 32, cursor: null } }),
       ),
     ).toMatchObject({ page: [{ text: "durable text" }] });
+    expect(reopenedRef.id).toEqual(bodyId);
     await step(
       "reopened body append",
-      field.author((group) => {
-        group.text.insert({
-          target: reopenedRef.id as typeof receipt.result.body,
-          at: { type: "end" },
-          text: " again",
-        });
-        return null;
+      client.mutation(documentEditBody, {
+        id: document._id,
+        edits: [{ verb: "text.insert", target: bodyId, at: { type: "end" }, text: " again" }],
       }),
     );
     expect(

@@ -2,7 +2,8 @@ import { Value, commitTsPlaceholder } from "../../src/runtime/value";
 import { Failure } from "../../src/runtime/failure";
 import { nextUpdate, reported, settled, temporaryPath as tmp, until } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
-import { errorMessage } from "../../src/lib/error";
+import { EmbeddedInvalidArgumentError, errorMessage } from "../../src/lib/error";
+import type { TextEditor } from "../../src/merge/editor";
 import { reference } from "../testkit/component";
 import { files, scheduler, system } from "../testkit/context";
 import { branded } from "../testkit/id";
@@ -43,6 +44,7 @@ import type {
   StoredDoc,
   WriteBatch,
   FieldRef,
+  MergeField,
 } from "../../src/storage/types";
 import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
@@ -678,8 +680,27 @@ class FakeStorage implements RuntimeStorage {
   };
 
   private readonly acceptedMergeCursors = new Map<string, string>();
+  private groups = 0n;
   readonly merge = {
     ...emptyMergeStorage(),
+    // Each edited field authors under one writer whose next group this answers.
+    writer: {
+      read: async () => {
+        const group = new Uint8Array(24);
+        group.fill(7, 0, 16);
+        new DataView(group.buffer).setBigUint64(16, this.groups++);
+        return { group, lineage: new Uint8Array(32), epoch: 0 };
+      },
+    },
+    // It holds no field history, so a field keeps the value its row stores.
+    value: {
+      read: async ({ rowId, field }: FieldRef) => this.docs.get(rowId)?.[field],
+    },
+    // A locate against this backend finds nothing: it holds no field history.
+    field: (_at: FieldRef) =>
+      forged<MergeField>({
+        read: async (requests: string[]) => requests.map(() => ({ value: "null" })),
+      }),
     manifest: {
       read: ({ table, rowId, field }: FieldRef) => {
         const acceptedCursor = this.acceptedMergeCursors.get(`${table}\0${rowId}\0${field}`);
@@ -793,7 +814,15 @@ class FakeStorage implements RuntimeStorage {
         table: op.table,
         rowId: op.id,
         field: op.field,
-        kind: op.kind.split(".")[0],
+        // The seed is the field's empty value, which names its kind.
+        kind:
+          typeof op.seed === "string"
+            ? "text"
+            : typeof op.seed === "number"
+              ? "count"
+              : Array.isArray(op.seed)
+                ? "set"
+                : "doc",
       }));
       this.pushEnvelopes.push(envelope);
     }
@@ -854,6 +883,32 @@ function resolveJsonCommitTs(value: unknown, timestamp: bigint): unknown {
   return value;
 }
 
+/**
+ * One text splice as a mutation writes it: it locates the scalars it removes and the one its text
+ * follows, then retracts and inserts against those positions.
+ */
+async function textSplice(
+  body: TextEditor,
+  change: { index: number; delete: number; insert: string },
+): Promise<null> {
+  const scalars = [];
+  for (let offset = 0; offset < change.delete; offset += 1) {
+    const located = await body.locate({ index: change.index + offset });
+    if (located === null) throw new EmbeddedInvalidArgumentError("splice runs past the text");
+    scalars.push({ ...located.id, count: 1 });
+  }
+  if (scalars.length > 0) await body.retract({ scalars });
+  if (change.insert === "") return null;
+  const before = change.index === 0 ? null : await body.locate({ index: change.index - 1 });
+  if (change.index > 0 && before === null)
+    throw new EmbeddedInvalidArgumentError("splice runs past the text");
+  await body.insert({
+    at: before === null ? { type: "start" } : { type: "after", anchor: before.id },
+    text: change.insert,
+  });
+  return null;
+}
+
 function textFixture() {
   const schema = defineSchema({ docs: defineTable({ title: v.string(), body: e.text() }) });
   const { mutation, query } =
@@ -870,7 +925,7 @@ function textFixture() {
       splice: mutation({
         args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
         handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
+          textSplice(ctx.db.field("docs", args.id, "body"), {
             index: args.index,
             delete: args.delete,
             insert: args.insert,
@@ -1027,11 +1082,7 @@ describe("runtime", () => {
       body: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 4,
-            insert: " body",
-          }),
+          ctx.db.field("docs", args.id, "body").insert({ at: { type: "end" }, text: " body" }),
       }),
       title: mergeMutation({
         args: { id: v.id("docs") },
@@ -1040,11 +1091,9 @@ describe("runtime", () => {
       mixed: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
-          await ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 9,
-            insert: " mixed",
-          });
+          await ctx.db
+            .field("docs", args.id, "body")
+            .insert({ at: { type: "end" }, text: " mixed" });
           await ctx.db.patch(args.id, { title: "mixed" });
         },
       }),
@@ -1086,12 +1135,18 @@ describe("runtime", () => {
     expect(at(await push("mixed", 5), "afterImages", 0, "value")).toEqual({ title: "mixed" });
   });
 
-  test("merge write witnesses include the fields the mutation reads or authors", async () => {
+  test("merge write witnesses include the fields the mutation reads or locates in", async () => {
     const mergeSchema = defineSchema({
       docs: defineTable({ body: e.text(), title: e.text() }),
     });
     type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
     const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
+    // An edit's outcome depends on the field only through what it locates: an insert at an end
+    // merges wherever the field has moved, and one after a located scalar was computed from it.
+    const append = async (field: TextEditor, index: number, text: string) => {
+      await field.locate({ index });
+      await field.insert({ at: { type: "end" }, text });
+    };
     const docs = {
       seed: mergeMutation({
         args: {},
@@ -1099,38 +1154,26 @@ describe("runtime", () => {
       }),
       body: mergeMutation({
         args: { id: v.id("docs") },
-        handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 4,
-            insert: "!",
-          }),
+        handler: (ctx, args) => append(ctx.db.field("docs", args.id, "body"), 3, "!"),
       }),
       both: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
-          await ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 5,
-            insert: "?",
-          });
-          await ctx.db.text.splice("docs", args.id, "title", {
-            delete: 0,
-            index: 5,
-            insert: "!",
-          });
+          await append(ctx.db.field("docs", args.id, "body"), 4, "?");
+          await append(ctx.db.field("docs", args.id, "title"), 4, "!");
         },
+      }),
+      blind: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.field("docs", args.id, "body").insert({ at: { type: "end" }, text: "-" }),
       }),
       observed: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
           if (!document?.title) throw new Error("title is required");
-          await ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 6,
-            insert: ".",
-          });
+          await append(ctx.db.field("docs", args.id, "body"), 5, ".");
         },
       }),
     };
@@ -1139,7 +1182,7 @@ describe("runtime", () => {
     const id = text(await runner.mutation("docs:seed", {}));
     store.setMergeCursor("docs", id, "body", "body:1");
     store.setMergeCursor("docs", id, "title", "title:1");
-    const push = async (name: "body" | "both" | "observed", ordinal: number) => {
+    const push = async (name: "body" | "both" | "blind" | "observed", ordinal: number) => {
       const mutationId = `mutation:merge-witness:${ordinal}`;
       await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
       await runner.mutation(
@@ -1154,7 +1197,7 @@ describe("runtime", () => {
       const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
         (read) => at(read, "kind") === "point",
       );
-      return at(point, "merge");
+      return point === undefined ? [] : at(point, "merge");
     };
 
     expect(await push("body", 1)).toEqual([{ field: "body", epoch: 0, cursor: "body:1" }]);
@@ -1166,6 +1209,7 @@ describe("runtime", () => {
       { field: "title", epoch: 0, cursor: "title:1" },
       { field: "body", epoch: 0, cursor: "body:1" },
     ]);
+    expect(await push("blind", 4)).toEqual([]);
   });
 
   test.each([
@@ -1531,81 +1575,89 @@ describe("runtime", () => {
     expect(drawn).toBe(reference.random());
   });
 
-  test("embedded merge fields use intent APIs after insert", { timeout: 30_000 }, async () => {
-    const mergeSchema = defineSchema({
-      docs: defineTable({
-        title: v.string(),
-        body: e.text(),
-        votes: e.count(),
-        tags: e.set(v.string()),
-      }),
-    });
-    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
-    const { mutation: mergeMutation, query: mergeQuery } =
-      defineFunctions<MergeDataModel>().replicated;
-    const docs = {
-      seed: mergeMutation({
-        args: {},
-        handler: (ctx) =>
-          ctx.db.insert("docs", { body: "", tags: ["draft"], title: "first", votes: 0 }),
-      }),
-      seedUnicode: mergeMutation({
-        args: {},
-        handler: (ctx) =>
-          ctx.db.insert("docs", { body: "a🙂b", tags: [], title: "unicode", votes: 0 }),
-      }),
-      applyIntents: mergeMutation({
-        args: { id: v.id("docs") },
-        handler: async (ctx, args) => {
-          await ctx.db.count.add("docs", args.id, "votes", 3);
-          await ctx.db.set.add("docs", args.id, "tags", "urgent");
-          await ctx.db.set.delete("docs", args.id, "tags", "draft");
-          await ctx.db.text.splice("docs", args.id, "body", {
-            delete: 0,
-            index: 0,
-            insert: "hello",
-          });
-        },
-      }),
-      patchBody: mergeMutation({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) => ctx.db.patch(args.id, { body: "direct" }),
-      }),
-      spliceUnicode: mergeMutation({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", { delete: 1, index: 3, insert: "c" }),
-      }),
-      replaceDoc: mergeMutation({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) =>
-          ctx.db.replace(args.id, { body: "direct", tags: [], title: "replaced", votes: 1 }),
-      }),
-      get: mergeQuery({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) => ctx.db.get(args.id),
-      }),
-    };
-    const { r } = await nativeFixture("rt_merge_fields.db", { docs }, embedded(mergeSchema).store);
+  test(
+    "embedded merge fields are edited through ctx.db.field after insert",
+    { timeout: 30_000 },
+    async () => {
+      const mergeSchema = defineSchema({
+        docs: defineTable({
+          title: v.string(),
+          body: e.text(),
+          votes: e.count(),
+          tags: e.set(v.string()),
+        }),
+      });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: {},
+          handler: (ctx) =>
+            ctx.db.insert("docs", { body: "", tags: ["draft"], title: "first", votes: 0 }),
+        }),
+        seedUnicode: mergeMutation({
+          args: {},
+          handler: (ctx) =>
+            ctx.db.insert("docs", { body: "a🙂b", tags: [], title: "unicode", votes: 0 }),
+        }),
+        applyIntents: mergeMutation({
+          args: { id: v.id("docs") },
+          handler: async (ctx, args) => {
+            await ctx.db.field("docs", args.id, "votes").add({ delta: BigInt(3) });
+            await ctx.db.field("docs", args.id, "tags").add({ value: "urgent" });
+            await ctx.db.field("docs", args.id, "tags").retract({ value: "draft" });
+            await textSplice(ctx.db.field("docs", args.id, "body"), {
+              delete: 0,
+              index: 0,
+              insert: "hello",
+            });
+          },
+        }),
+        patchBody: mergeMutation({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) => ctx.db.patch(args.id, { body: "direct" }),
+        }),
+        spliceUnicode: mergeMutation({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) =>
+            textSplice(ctx.db.field("docs", args.id, "body"), { delete: 1, index: 2, insert: "c" }),
+        }),
+        replaceDoc: mergeMutation({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) =>
+            ctx.db.replace(args.id, { body: "direct", tags: [], title: "replaced", votes: 1 }),
+        }),
+        get: mergeQuery({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) => ctx.db.get(args.id),
+        }),
+      };
+      const { r } = await nativeFixture(
+        "rt_merge_fields.db",
+        { docs },
+        embedded(mergeSchema).store,
+      );
 
-    const id = text(await r.mutation("docs:seed", {}));
-    await r.mutation("docs:applyIntents", { id });
-    expect(await r.query("docs:get", { id })).toMatchObject({
-      body: "hello",
-      tags: ["urgent"],
-      title: "first",
-      votes: 3,
-    });
-    const unicodeId = text(await r.mutation("docs:seedUnicode", {}));
-    await r.mutation("docs:spliceUnicode", { id: unicodeId });
-    expect(await r.query("docs:get", { id: unicodeId })).toMatchObject({ body: "a🙂c" });
-    await expect(r.mutation("docs:patchBody", { id })).rejects.toThrow(
-      "patch cannot write embedded text field docs.body",
-    );
-    await expect(r.mutation("docs:replaceDoc", { id })).rejects.toThrow(
-      "replace cannot write embedded merge fields on docs",
-    );
-  });
+      const id = text(await r.mutation("docs:seed", {}));
+      await r.mutation("docs:applyIntents", { id });
+      expect(await r.query("docs:get", { id })).toMatchObject({
+        body: "hello",
+        tags: ["urgent"],
+        title: "first",
+        votes: 3,
+      });
+      const unicodeId = text(await r.mutation("docs:seedUnicode", {}));
+      await r.mutation("docs:spliceUnicode", { id: unicodeId });
+      expect(await r.query("docs:get", { id: unicodeId })).toMatchObject({ body: "a🙂c" });
+      await expect(r.mutation("docs:patchBody", { id })).rejects.toThrow(
+        "patch cannot write embedded text field docs.body",
+      );
+      await expect(r.mutation("docs:replaceDoc", { id })).rejects.toThrow(
+        "replace cannot write embedded merge fields on docs",
+      );
+    },
+  );
 
   test(
     "an inline field that would cross a Convex document's bound is refused typed and lands nothing",
@@ -1633,21 +1685,16 @@ describe("runtime", () => {
         grow: boundMutation({
           args: { id: v.id("docs") },
           handler: async (ctx, args) => {
-            for (let step = 0; step < 2; step += 1) {
-              const index = body + step * 32_768;
-              await ctx.db.text.splice("docs", args.id, "body", {
-                delete: 0,
-                index,
-                insert: "y".repeat(32_768),
-              });
-            }
+            const field = ctx.db.field("docs", args.id, "body");
+            for (let step = 0; step < 2; step += 1)
+              await field.insert({ at: { type: "end" }, text: "y".repeat(32_768) });
           },
         }),
         tag: boundMutation({
           args: { id: v.id("docs"), from: v.number(), to: v.number() },
           handler: async (ctx, args) => {
             for (let tag = args.from; tag < args.to; tag += 1)
-              await ctx.db.set.add("docs", args.id, "tags", String(tag));
+              await ctx.db.field("docs", args.id, "tags").add({ value: String(tag) });
           },
         }),
         get: boundQuery({
@@ -1668,8 +1715,8 @@ describe("runtime", () => {
       await expect(r.mutation("docs:grow", { id })).rejects.toSatisfy(limitExceeded);
       const kept = (await r.query("docs:get", { id })) as { body: string; tags: string[] };
       expect(kept.body.length).toBe(body);
-      for (let from = 0; from < 8_192; from += 1_024) {
-        await r.mutation("docs:tag", { id, from, to: from + 1_024 });
+      for (let from = 0; from < 8_192; from += 256) {
+        await r.mutation("docs:tag", { id, from, to: from + 256 });
       }
       await expect(r.mutation("docs:tag", { id, from: 8_192, to: 8_193 })).rejects.toSatisfy(
         limitExceeded,
@@ -1727,7 +1774,7 @@ describe("runtime", () => {
   );
 
   test(
-    "text.splice takes a change of exactly index, delete and insert",
+    "an insert carries only its anchor and text: another key reaches no command",
     { timeout: 30_000 },
     async () => {
       const mergeSchema = defineSchema({
@@ -1744,14 +1791,10 @@ describe("runtime", () => {
         splice: mergeMutation({
           args: { id: v.id("docs"), extra: v.boolean() },
           handler: (ctx, args) =>
-            ctx.db.text.splice(
-              "docs",
-              args.id,
-              "body",
-              forged<{ index: number; delete: number; insert: string }>({
-                delete: 0,
-                index: 5,
-                insert: " world",
+            ctx.db.field("docs", args.id, "body").insert(
+              forged<{ at: { type: "end" }; text: string }>({
+                at: { type: "end" },
+                text: " world",
                 ...(args.extra ? { base: "0".repeat(64) } : {}),
               }),
             ),
@@ -1767,18 +1810,15 @@ describe("runtime", () => {
       const r = new LocalRunner({ docs }, store, layout);
 
       const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
-      await expect(r.mutation("docs:splice", { id, extra: true })).rejects.toThrow(
-        "text.splice: a change carries only index, delete and insert",
-      );
-      expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello" });
-
-      await r.mutation("docs:splice", { id, extra: false });
+      await r.mutation("docs:splice", { id, extra: true });
       expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world" });
+      await r.mutation("docs:splice", { id, extra: false });
+      expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world world" });
     },
   );
 
   test(
-    "count.add enforces finite deltas, results, and a zero no-op",
+    "a count add takes a whole delta and keeps its result representable",
     { timeout: 30_000 },
     async () => {
       const mergeSchema = defineSchema({
@@ -1797,8 +1837,8 @@ describe("runtime", () => {
           handler: (ctx) => ctx.db.insert("docs", { title: "bad", votes: Number.NaN }),
         }),
         add: mergeMutation({
-          args: { id: v.id("docs"), delta: v.number() },
-          handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
+          args: { id: v.id("docs"), delta: v.int64() },
+          handler: (ctx, args) => ctx.db.field("docs", args.id, "votes").add({ delta: args.delta }),
         }),
         get: mergeQuery({
           args: { id: v.id("docs") },
@@ -1812,20 +1852,12 @@ describe("runtime", () => {
       );
 
       const id = text(await r.mutation("docs:seed", { votes: 0 }));
-      await r.mutation("docs:add", { id, delta: 5 });
+      await r.mutation("docs:add", { id, delta: 5n });
       expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
 
-      await expect(r.mutation("docs:add", { id, delta: Number.NaN })).rejects.toThrow(
-        "delta must be a finite number",
-      );
-      await expect(r.mutation("docs:add", { id, delta: Number.POSITIVE_INFINITY })).rejects.toThrow(
-        "delta must be a finite number",
-      );
+      await r.mutation("docs:add", { id, delta: 0n });
       expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
-
-      await r.mutation("docs:add", { id, delta: 0 });
-      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
-      await r.mutation("docs:add", { id, delta: 2 });
+      await r.mutation("docs:add", { id, delta: 2n });
       expect(await r.query("docs:get", { id })).toMatchObject({ votes: 7 });
 
       // The count is an exact integer, not a float. That is a convergence requirement rather than
@@ -1834,14 +1866,11 @@ describe("runtime", () => {
       // and so must the total they reach together.
       const ceiling = 9_000_000_000_000_000_000;
       const big = text(await r.mutation("docs:seed", { votes: ceiling }));
-      await expect(r.mutation("docs:add", { id: big, delta: 2.5 })).rejects.toThrow(
-        "delta must be a whole number",
-      );
-      await expect(r.mutation("docs:add", { id: big, delta: ceiling })).rejects.toThrow(
-        "count result is outside the representable range",
-      );
+      await expect(
+        r.mutation("docs:add", { id: big, delta: 9_000_000_000_000_000_000n }),
+      ).rejects.toThrow("count result is outside the representable range");
       expect(await r.query("docs:get", { id: big })).toMatchObject({ votes: ceiling });
-      await r.mutation("docs:add", { id: big, delta: -1 });
+      await r.mutation("docs:add", { id: big, delta: -1n });
       expect(await r.query("docs:get", { id: big })).toMatchObject({ votes: ceiling - 1 });
 
       await expect(r.mutation("docs:seedBad", {})).rejects.toThrow(
@@ -1852,7 +1881,7 @@ describe("runtime", () => {
   );
 
   test(
-    "text.splice uses UTF-16 offsets and guards scalar boundaries",
+    "a text splice locates by Unicode scalar and refuses an unpaired surrogate",
     { timeout: 30_000 },
     async () => {
       const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
@@ -1867,8 +1896,8 @@ describe("runtime", () => {
           handler: async (ctx, args) => {
             const document = await ctx.db.get(args.id);
             const body = document?.body ?? "";
-            await ctx.db.text.splice("docs", args.id, "body", {
-              index: body.length,
+            await textSplice(ctx.db.field("docs", args.id, "body"), {
+              index: Array.from(body).length,
               delete: 0,
               insert: args.insert,
             });
@@ -1886,16 +1915,10 @@ describe("runtime", () => {
       expect(await r.query("docs:get", { id: astral })).toMatchObject({ body: "a🙂b!" });
 
       const targeted = text(await r.mutation("docs:seed", { body: "a🙂b" }));
-      await r.mutation("docs:splice", { id: targeted, index: 1, delete: 2, insert: "" });
+      await r.mutation("docs:splice", { id: targeted, index: 1, delete: 1, insert: "" });
       expect(await r.query("docs:get", { id: targeted })).toMatchObject({ body: "ab" });
 
       const guard = text(await r.mutation("docs:seed", { body: "a🙂b" }));
-      await expect(
-        r.mutation("docs:splice", { id: guard, index: 2, delete: 0, insert: "X" }),
-      ).rejects.toThrow("Unicode scalar boundary");
-      await expect(
-        r.mutation("docs:splice", { id: guard, index: 1, delete: 1, insert: "X" }),
-      ).rejects.toThrow("Unicode scalar boundary");
       await expect(
         r.mutation("docs:splice", { id: guard, index: 0, delete: 0, insert: "\uD800" }),
       ).rejects.toThrow("unpaired surrogate");
@@ -1925,7 +1948,7 @@ describe("runtime", () => {
           const before = await ctx.db.get(args.id);
           if (!before) throw new Error("document not found");
           expect(() => before.body).toThrow(/docs\.body was not disclosed/);
-          await ctx.db.text.splice("docs", args.id, "body", {
+          await textSplice(ctx.db.field("docs", args.id, "body"), {
             index: 0,
             delete: 0,
             insert: args.insert,
@@ -2034,7 +2057,7 @@ describe("runtime", () => {
     }
   });
 
-  test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
+  test("applies multiple splices in one mutation, each located in the text as it stood, and replays idempotently", async () => {
     const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
@@ -2045,7 +2068,7 @@ describe("runtime", () => {
         },
         handler: async (ctx, args) => {
           for (const splice of args.splices) {
-            await ctx.db.text.splice("docs", args.id, "body", splice);
+            await textSplice(ctx.db.field("docs", args.id, "body"), splice);
           }
         },
       }),
@@ -2063,7 +2086,7 @@ describe("runtime", () => {
         id,
         splices: [
           { index: 1, delete: 0, insert: "CD" },
-          { index: 4, delete: 0, insert: "E" },
+          { index: 2, delete: 0, insert: "E" },
           { index: 0, delete: 0, insert: "Z" },
         ],
       },
@@ -2077,7 +2100,7 @@ describe("runtime", () => {
         id,
         splices: [
           { index: 1, delete: 0, insert: "CD" },
-          { index: 4, delete: 0, insert: "E" },
+          { index: 2, delete: 0, insert: "E" },
           { index: 0, delete: 0, insert: "Z" },
         ],
       },
@@ -2152,7 +2175,7 @@ describe("runtime", () => {
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
           if (!document || document.body !== undefined) return null;
-          await ctx.db.text.splice("docs", args.id, "body", {
+          await textSplice(ctx.db.field("docs", args.id, "body"), {
             index: 0,
             delete: 0,
             insert: document.legacyBody,
@@ -2221,7 +2244,8 @@ describe("runtime", () => {
       }),
       add: optionalMutation({
         args: { id: v.id("docs"), delta: v.number() },
-        handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
+        handler: (ctx, args) =>
+          ctx.db.field("docs", args.id, "votes").add({ delta: BigInt(args.delta) }),
       }),
       get: optionalQuery({
         args: { id: v.id("docs") },
@@ -2375,7 +2399,7 @@ describe("runtime", () => {
       edit: revisionMutation({
         args: { id: v.id("docs"), index: v.number(), insert: v.string() },
         handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
+          textSplice(ctx.db.field("docs", args.id, "body"), {
             index: args.index,
             delete: 0,
             insert: args.insert,
@@ -2397,7 +2421,7 @@ describe("runtime", () => {
       editAndSavepoint: revisionMutation({
         args: { id: v.id("docs"), index: v.number(), insert: v.string() },
         handler: async (ctx, args) => {
-          await ctx.db.text.splice("docs", args.id, "body", {
+          await textSplice(ctx.db.field("docs", args.id, "body"), {
             index: args.index,
             delete: 0,
             insert: args.insert,
@@ -2456,7 +2480,8 @@ describe("runtime", () => {
     });
     await r.mutation("docs:edit", { id, index: 9, insert: " later" });
     await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
+    // A mutation's reads see its fields as they stood before it: its edits land when it commits.
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh" });
     await store.close();
   });
 
@@ -2477,7 +2502,7 @@ describe("runtime", () => {
       edit: revisionMutation({
         args: { id: v.id("docs"), index: v.number(), insert: v.string() },
         handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
+          textSplice(ctx.db.field("docs", args.id, "body"), {
             index: args.index,
             delete: 0,
             insert: args.insert,

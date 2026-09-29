@@ -356,24 +356,19 @@ export class EmbeddedClient {
   /**
    * Opens a collaborative document field through its authorized capability query.
    *
-   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam Args The capability query's arguments.
    * @typeParam Projection Materialized document projection.
-   * @typeParam MutationResult App mutation return type.
-   * @param options Field query, forwarding mutation, and address arguments for one field.
+   * @param options The field's capability query and its arguments.
    * @returns The open map-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened, or an error when the
    * configured runtime has no native collaborative-field support.
    * @example
    * ```ts
-   * const body = await client.doc({
-   *   query: api.documents.body,
-   *   mutation: api.documents.updateBody,
-   *   args: { id },
-   * });
+   * const body = await client.doc({ query: api.documents.body, args: { id } });
    * ```
    */
-  doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
-    options: DocOptions<Args, Projection, MutationResult>,
+  doc<Args extends Record<string, Value>, Projection extends Value>(
+    options: DocOptions<Args, Projection>,
   ): Promise<DocHandle<Projection>> {
     return this.field<MergeDocScope<Projection>, "map">("doc", "map", options);
   }
@@ -381,45 +376,38 @@ export class EmbeddedClient {
   /**
    * Opens a collaborative text field through its authorized capability query.
    *
-   * @typeParam Args Shared capability-query and update-mutation arguments.
-   * @typeParam MutationResult App mutation return type.
-   * @param options Field query, forwarding mutation, and address arguments for one field.
+   * @typeParam Args The capability query's arguments.
+   * @param options The field's capability query and its arguments.
    * @returns The open text-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
-  text<Args extends Record<string, Value>, MutationResult>(
-    options: TextOptions<Args, MutationResult>,
-  ): Promise<TextHandle> {
+  text<Args extends Record<string, Value>>(options: TextOptions<Args>): Promise<TextHandle> {
     return this.field<MergeTextScope, "text">("text", "text", options);
   }
 
   /**
    * Opens a collaborative counter field through its authorized capability query.
    *
-   * @typeParam Args Shared capability-query and update-mutation arguments.
-   * @typeParam MutationResult App mutation return type.
-   * @param options Field query, forwarding mutation, and address arguments for one field.
+   * @typeParam Args The capability query's arguments.
+   * @param options The field's capability query and its arguments.
    * @returns The open count-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
-  count<Args extends Record<string, Value>, MutationResult>(
-    options: CountOptions<Args, MutationResult>,
-  ): Promise<CountHandle> {
+  count<Args extends Record<string, Value>>(options: CountOptions<Args>): Promise<CountHandle> {
     return this.field<MergeCountScope, "count">("count", "count", options);
   }
 
   /**
    * Opens a collaborative set field through its authorized capability query.
    *
-   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam Args The capability query's arguments.
    * @typeParam Member Value category admitted by the set.
-   * @typeParam MutationResult App mutation return type.
-   * @param options Field query, forwarding mutation, and address arguments for one field.
+   * @param options The field's capability query and its arguments.
    * @returns The open set-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
-  set<Args extends Record<string, Value>, Member, MutationResult>(
-    options: SetOptions<Args, Member, MutationResult>,
+  set<Args extends Record<string, Value>, Member>(
+    options: SetOptions<Args, Member>,
   ): Promise<SetHandle<Member>> {
     return this.field<MergeSetScope<Member>, "set", Member>("set", "set", options);
   }
@@ -707,7 +695,7 @@ export class EmbeddedClient {
   private async field<S, K extends "map" | "text" | "count" | "set", Member = FieldValue<S>>(
     kind: MergeFieldAddress["kind"],
     root: K,
-    options: FieldOptions<Record<string, Value>, unknown, unknown>,
+    options: FieldOptions<Record<string, Value>, unknown>,
   ): Promise<Field<S, K, Member>> {
     this.ensureOpen();
     const runner = await this.runner();
@@ -718,7 +706,6 @@ export class EmbeddedClient {
     }
     const args = structuredClone(options.args);
     const query: FunctionReference<"query"> = options.query;
-    const mutation: FunctionReference<"mutation"> = options.mutation;
     const capabilityKind: MergeFieldCapabilityKind = kind === "doc" ? "docField" : `${kind}Field`;
     const capability = decodeCapability(await this.query(query, args), capabilityKind);
     if (capability === undefined) {
@@ -737,13 +724,7 @@ export class EmbeddedClient {
     // the handle holds this watch and stops with it — and the open below waits for it to land.
     const release = this.watch(query, args).onUpdate(() => undefined);
     try {
-      return await runner.field.open<S, K, Member>(
-        address,
-        async (update) => {
-          await this.mutation(mutation, { ...args, update: update.slice(0) });
-        },
-        release,
-      );
+      return await runner.field.open<S, K, Member>(address, release);
     } catch (error) {
       release();
       throw error;

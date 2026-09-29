@@ -8,6 +8,7 @@
 use napi_derive::napi;
 
 use super::HEAP;
+use crate::addon::Store;
 
 /// Every thread's heap counters since the artifact loaded; see `testkit::Usage`.
 #[napi(object)]
@@ -298,4 +299,118 @@ pub fn testkit_binding_echo(
     ::binding::echo(&name, &bytes)
         .map(|echoed| echoed.map(|(bytes, _)| bytes.into()))
         .map_err(|refusal| napi::Error::from_reason(refusal.to_string()))
+}
+
+use crate::lane::storage_error;
+
+#[napi]
+impl Store {
+    /// Drafts one group from a plan on this store's field without committing it, as the field's
+    /// writer would author it next: the storage tests' stand-in for a device that authors a group
+    /// and hands it to its deployment before its own store holds it. Answers
+    /// `{ groupId, result, update }` as JSON, the update as hex.
+    #[napi(js_name = "testkitDraft")]
+    pub fn testkit_draft(
+        &self,
+        table: String,
+        row_id: String,
+        field: String,
+        kind: String,
+        plan: String,
+    ) -> napi::Result<String> {
+        let request = storage::MergeFieldAuthorRequest {
+            table,
+            row_id,
+            field,
+            kind: field_kind(&kind)?,
+        };
+        let store = self.lane.store()?;
+        let plan = storage::MergeAuthorPlan::from_json(&plan).map_err(storage_error)?;
+        let executed = store
+            .merge()
+            .author()
+            .execute(request, plan)
+            .map_err(storage_error)?;
+        Ok(serde_json::json!({
+            "groupId": { "bytes": executed.group_id.bytes, "key": executed.group_id.key },
+            "result": executed.result,
+            "update": merge::bytes::hex(&executed.update),
+        })
+        .to_string())
+    }
+
+    /// Drafts one visibility group, as `testkitDraft` drafts a plan's.
+    #[napi(js_name = "testkitDraftVisibility")]
+    pub fn testkit_draft_visibility(
+        &self,
+        table: String,
+        row_id: String,
+        field: String,
+        kind: String,
+        target: String,
+        visible: bool,
+    ) -> napi::Result<String> {
+        let request = storage::MergeFieldAuthorRequest {
+            table,
+            row_id,
+            field,
+            kind: field_kind(&kind)?,
+        };
+        let target: storage::MergeToken = serde_json::from_str(&target)
+            .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        let store = self.lane.store()?;
+        let group = store
+            .merge()
+            .visibility()
+            .encode(request, &target, visible)
+            .map_err(storage_error)?;
+        Ok(serde_json::json!({
+            "groupId": { "bytes": group.group_id.bytes, "key": group.group_id.key },
+            "result": { "bytes": group.operation_id.bytes, "key": group.operation_id.key },
+            "update": merge::bytes::hex(&group.update),
+        })
+        .to_string())
+    }
+
+    /// Lands an update another replica authored in one field of this store, as the group a pull
+    /// delivers: the storage tests' stand-in for the deployment carrying it here.
+    #[napi(js_name = "testkitLand")]
+    pub fn testkit_land(
+        &self,
+        table: String,
+        row_id: String,
+        field: String,
+        kind: String,
+        update: napi::bindgen_prelude::Uint8Array,
+    ) -> napi::Result<()> {
+        let kind = field_kind(&kind)?;
+        let store = self.lane.store()?;
+        let now =
+            storage::wall_ms().map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "wall milliseconds fit an i64 for millennia"
+        )]
+        storage::testkit::intent_write(
+            &store,
+            &storage::FieldAt::new(&table, &row_id, &field),
+            kind,
+            &storage::MergeOperation::FieldMerge {
+                update: update.to_vec(),
+            },
+            now as i64,
+        )
+        .map_err(storage_error)?;
+        Ok(())
+    }
+}
+
+fn field_kind(kind: &str) -> napi::Result<storage::MergeFieldKind> {
+    match kind {
+        "text" => Ok(storage::MergeFieldKind::Text),
+        "count" => Ok(storage::MergeFieldKind::Count),
+        "set" => Ok(storage::MergeFieldKind::Set),
+        "doc" => Ok(storage::MergeFieldKind::Doc),
+        _ => Err(napi::Error::from_reason("a merge field kind")),
+    }
 }

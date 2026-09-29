@@ -1,9 +1,7 @@
-import { ROOT, decodeScalarText } from "../../merge/frame";
-import type { AuthoredOperation } from "../../merge/operation";
+import { ROOT } from "../../merge/frame";
 import { Refusal } from "../../merge/refusal";
 import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
-import { FieldEngine, type Intent } from "./engine";
 import { Fields, type Tail } from "./field";
 import { Order, Unindexable } from "./order";
 import { Finding, Tree } from "./tree";
@@ -81,24 +79,30 @@ export class Projection {
     return Projection.#read(async () => this.order.text(ROOT, 0, await this.order.length(ROOT)));
   }
 
-  /** The last scalar the text renders, `null` for an empty text. */
-  last(): Promise<Uint8Array | null | undefined> {
+  /** The unit `container` walks last, rendered or not; `null` for an empty container. */
+  last(container: string): Promise<string | null | undefined> {
+    return Projection.#read(() => this.order.last(container));
+  }
+
+  /** The unit `container` walks just before `anchor`, rendered or not; `null` at its start. */
+  preceding(container: string, anchor: string, text: boolean): Promise<string | null | undefined> {
     return Projection.#read(async () => {
-      const length = await this.order.length(ROOT);
-      if (length === 0) return null;
-      const [last] = await this.order.scalars(ROOT, length - 1, 1);
-      return last === undefined ? null : (decodeScalarText(last) ?? null);
+      const found = await this.order.preceding(container, anchor, text);
+      if (found === undefined) throw new Unindexable(`order of ${container} holds no ${anchor}`);
+      return found;
     });
   }
 
-  /** The operations a splice intent authors against the rendered text; `null` for none. */
-  splice(intent: Intent): Promise<AuthoredOperation[] | null | undefined> {
-    return Projection.#read(async () =>
-      FieldEngine.splice(
-        await this.order.length(ROOT),
-        (from, count) => this.order.scalars(ROOT, from, count),
-        intent,
-      ),
-    );
+  /** The scalar the text `container` renders at `index` and its value; `null` past its end. */
+  locate(
+    container: string,
+    index: number,
+  ): Promise<{ scalar: string; value: string } | null | undefined> {
+    return Projection.#read(async () => {
+      if (index >= (await this.order.length(container))) return null;
+      const [scalar] = await this.order.scalars(container, index, 1);
+      if (scalar === undefined) return null;
+      return { scalar, value: await this.order.text(container, index, 1) };
+    });
   }
 }

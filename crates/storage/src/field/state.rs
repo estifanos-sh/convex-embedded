@@ -454,6 +454,36 @@ impl MergeField {
         let epoch = self.authoring_epoch(epoch)?;
         let (context_root, context) = self.author_context(kind, epoch)?;
         let counter = counter.unwrap_or_else(|| self.next_counter(&hex(&actor)));
+        let scope = merge::checkpoint::CausalScope {
+            lineage_key: self.lineage,
+            epoch,
+        };
+        if let Some((target, visible)) = plan.visibility(scope)? {
+            if !self
+                .with_materialized_engine(kind, |engine| Ok(engine.group(&target).ordinary()))?
+            {
+                return Err(StorageError::InvalidArgument(
+                    "merge visibility target is not a prior ordinary group".to_owned(),
+                ));
+            }
+            let authored = merge::AuthoredGroup::visibility(
+                &GroupHeader {
+                    lineage: self.lineage,
+                    actor,
+                    counter,
+                    epoch,
+                    context_root,
+                    context,
+                },
+                &target,
+                visible,
+            )
+            .map_err(StorageError::from)?;
+            let frame = authored.frame().to_vec();
+            self.validate_group(kind, &frame)?;
+            self.admit(kind, &frame)?;
+            return Ok(frame);
+        }
         let author = merge::Author::new(
             GroupHeader {
                 lineage: self.lineage,
@@ -468,10 +498,7 @@ impl MergeField {
         )
         .map_err(StorageError::from)?;
         let mut draft = crate::field::MergeFieldDraft::new(
-            merge::checkpoint::CausalScope {
-                lineage_key: self.lineage,
-                epoch,
-            },
+            scope,
             crate::store::MergeGroupDraft::unbound(author),
         );
         draft.execute_plan(plan)?;
@@ -765,61 +792,6 @@ impl MergeField {
         self.with_materialized_engine(kind, |engine| judge(engine.clone()))
     }
 
-    /// The text's visible length and the identities of up to `count` scalars from `start`.
-    ///
-    /// An index-addressed edit — "splice at 3" — has to become a causal anchor before it can be
-    /// authored, because an index means something different on every replica within one round trip.
-    /// Each scalar is found by rank, so the translation costs the edit, not the text.
-    pub(crate) fn text_span(
-        &self,
-        start: usize,
-        count: usize,
-    ) -> Result<(usize, Vec<[u8; 27]>), StorageError> {
-        if self.groups.is_empty() {
-            return Ok((0, Vec::new()));
-        }
-        self.with_materialized_engine(MergeFieldKind::Text, |engine| {
-            let length = engine.materialized().text_length(ROOT).unwrap_or(0);
-            let end = start.saturating_add(count).min(length);
-            let ids = (start..end)
-                .map(|index| {
-                    let id = engine
-                        .materialized()
-                        .text_scalar_at(ROOT, index)
-                        .flatten()
-                        .and_then(|scalar| scalar.production_scalar_id)
-                        .ok_or_else(|| {
-                            StorageError::Unsatisfiable(
-                                "CRDT text scalar has no production identity".to_owned(),
-                            )
-                        })?;
-                    let mut raw = [0; 27];
-                    raw[..25].copy_from_slice(id.operation_id.as_bytes());
-                    raw[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
-                    Ok(raw)
-                })
-                .collect::<Result<_, StorageError>>()?;
-            Ok((length, ids))
-        })
-    }
-
-    /// The exact sum a count field holds.
-    pub(crate) fn count(&self) -> Result<i128, StorageError> {
-        if self.groups.is_empty() {
-            return Ok(0);
-        }
-        self.with_materialized_engine(MergeFieldKind::Count, |engine| {
-            engine
-                .materialized()
-                .count(ROOT)
-                .unwrap_or_else(|| "0".to_owned())
-                .parse()
-                .map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
-                })
-        })
-    }
-
     /// Every operation of this field that renders nothing, with why: references a render could not
     /// follow, edits whose container a concurrent group retired, and tree operations that hold no
     /// place. Sorted by identity bytes, then
@@ -874,6 +846,23 @@ impl MergeField {
         inert.sort_unstable();
         inert.dedup();
         Ok(inert)
+    }
+
+    /// A count root's exact sum.
+    pub(crate) fn count(&self) -> Result<i128, StorageError> {
+        if self.groups.is_empty() {
+            return Ok(0);
+        }
+        self.with_materialized_engine(MergeFieldKind::Count, |engine| {
+            engine
+                .materialized()
+                .count(ROOT)
+                .unwrap_or_else(|| "0".to_owned())
+                .parse()
+                .map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
+                })
+        })
     }
 
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {

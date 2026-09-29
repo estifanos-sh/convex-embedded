@@ -18,7 +18,6 @@ import {
   decodeDocAnswers,
   decodeDocFields,
   decodeRow,
-  decodeExecution,
   decodeJson,
   decodeJsonValue,
   decodeMapping,
@@ -42,11 +41,8 @@ import type {
   CommitOptions,
   CommitResult,
   FieldRef,
-  MergeAuthorPlan,
   MergeField,
-  MergeFieldKind,
   MergeReadAnswer,
-  MergeToken,
   OneDocWriteCommit,
   StoreSchema,
   WriteBatch,
@@ -226,6 +222,16 @@ export class NativeStore implements StoreBinding {
               (ops ?? []).map((op) => encodeOp(op)),
             ),
           ),
+      },
+      writer: {
+        read: async (at, kind) => {
+          const writer = await merge.fieldWriter({ ...at, kind });
+          return {
+            group: Uint8Array.from(writer.group),
+            lineage: Uint8Array.from(writer.lineage),
+            epoch: writer.epoch,
+          };
+        },
       },
       field: (at) => new NativeMergeField(merge, at),
       wal: this.wal,
@@ -408,14 +414,5 @@ export class NativeMergeField implements MergeField {
     return answers.map((answer) =>
       answer.kind === "error" ? { error: answer.error } : { value: answer.value },
     );
-  }
-
-  async author(kind: MergeFieldKind, plan: MergeAuthorPlan) {
-    return decodeExecution(await this.merge.fieldAuthor({ ...this.at, kind }, plan));
-  }
-
-  async visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
-    const group = await this.merge.fieldVisibility({ ...this.at, kind }, targetGroupId, visible);
-    return { ...group, update: Uint8Array.from(group.update) };
   }
 }

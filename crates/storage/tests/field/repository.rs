@@ -5,7 +5,7 @@ use storage::{
     ColValue, ColumnDef, CommitOptions, DocWrite, MergeFieldDef, MergeOp, RowKey, TableDef,
     TablePlacement, WriteBatch,
 };
-use storage::{EmbeddedStore, MergeFieldKind, MergeOperation, StoreSchema};
+use storage::{EmbeddedStore, MergeFieldKind, StoreSchema};
 
 fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
     document_store_as(path, kind, "")
@@ -72,123 +72,6 @@ fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
         .clone()
 }
 
-/// A row inserted and spliced by one mutation must seed its merge field with the value the insert
-/// supplied — the pre-op value the server's `consume()` compares a carried seed against — and then
-/// apply the splice exactly once.
-///
-#[test]
-fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once() {
-    let path = storage::testkit::Scratch::path("merge_insert_splice.db");
-    let store = document_store(&path, MergeFieldKind::Text);
-    let row = RowKey {
-        table: "issues".to_owned(),
-        document_id: "row-1".to_owned(),
-    };
-    let committed = store
-        .doc()
-        .commit(
-            WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: "issues".to_owned(),
-                    id: "row-1".to_owned(),
-                    // The runtime stages the post-splice value, exactly as `text.splice` does.
-                    data: storage::testkit::data(r#"{"body":"hello world","title":"draft"}"#),
-                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
-                    creation_time: 1.0,
-                }],
-                merge_ops: vec![MergeOp {
-                    row: row.clone(),
-                    field: "body".to_owned(),
-                    seed: Some(serde_json::json!("hello")),
-                    operation: MergeOperation::TextSplice {
-                        index: 5,
-                        delete: 0,
-                        insert: " world".to_owned(),
-                    },
-                }],
-                fresh_ids: vec![row],
-                ..WriteBatch::default()
-            },
-            &support::inserting("m-insert-splice"),
-        )
-        .expect("commit an insert and a splice in one batch");
-
-    assert_eq!(
-        committed
-            .merge_ops
-            .first()
-            .expect("one merge effect")
-            .intent["seed"],
-        serde_json::json!("hello")
-    );
-    assert_eq!(
-        document_body(&store, "read the spliced row"),
-        serde_json::json!("hello world")
-    );
-}
-
-#[test]
-fn same_batch_operations_seed_once_then_apply_in_order() {
-    let path = storage::testkit::Scratch::path("merge_two_splices.db");
-    let store = document_store(&path, MergeFieldKind::Text);
-    let row = RowKey {
-        table: "issues".to_owned(),
-        document_id: "row-1".to_owned(),
-    };
-    let committed = store
-        .doc()
-        .commit(
-            WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: "issues".to_owned(),
-                    id: "row-1".to_owned(),
-                    data: storage::testkit::data(
-                        r#"{"body":"hello first second","title":"draft"}"#,
-                    ),
-                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
-                    creation_time: 1.0,
-                }],
-                merge_ops: vec![
-                    MergeOp {
-                        row: row.clone(),
-                        field: "body".to_owned(),
-                        seed: Some(serde_json::json!("hello")),
-                        operation: MergeOperation::TextSplice {
-                            index: 5,
-                            delete: 0,
-                            insert: " first".to_owned(),
-                        },
-                    },
-                    MergeOp {
-                        row: row.clone(),
-                        field: "body".to_owned(),
-                        seed: Some(serde_json::json!("hello first")),
-                        operation: MergeOperation::TextSplice {
-                            index: 11,
-                            delete: 0,
-                            insert: " second".to_owned(),
-                        },
-                    },
-                ],
-                fresh_ids: vec![row],
-                ..WriteBatch::default()
-            },
-            &support::inserting("m-two-splices"),
-        )
-        .expect("commit two splices on the first collaborative write");
-
-    assert_eq!(committed.merge_ops.len(), 2);
-    assert_eq!(
-        committed.merge_ops[0].intent["seed"],
-        serde_json::json!("hello")
-    );
-    assert!(committed.merge_ops[1].intent.get("seed").is_none());
-    assert_eq!(
-        document_body(&store, "read the twice-spliced row"),
-        serde_json::json!("hello first second")
-    );
-}
-
 fn splice_batch(fresh: bool) -> WriteBatch {
     let row = RowKey {
         table: "issues".to_owned(),
@@ -206,11 +89,7 @@ fn splice_batch(fresh: bool) -> WriteBatch {
             row: row.clone(),
             field: "body".to_owned(),
             seed: None,
-            operation: MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "x".to_owned(),
-            },
+            operation: support::insert_text("start", "x"),
         }],
         fresh_ids: if fresh { vec![row] } else { Vec::new() },
         ..WriteBatch::default()
@@ -332,11 +211,7 @@ fn seed_text_document(store: &EmbeddedStore) {
                     row: row.clone(),
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: 0,
-                        delete: 0,
-                        insert: "history".to_owned(),
-                    },
+                    operation: support::insert_text("start", "history"),
                 }],
                 fresh_ids: vec![row],
                 ..WriteBatch::default()
@@ -457,20 +332,8 @@ fn a_merge_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store
     assert_eq!(document_body(&store, "preserved active body"), "history");
 }
 
-/// A field that gains merge status has no causal state to reinterpret, so the copy must carry the
-/// migration through rather than treat it as the kind change it superficially resembles.
-#[test]
-fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy() {
-    let path = storage::testkit::Scratch::path("merge_seeded_kind.db");
-    let store = document_store(&path, MergeFieldKind::Text);
-    seed_text_document(&store);
-    let source_effects = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
-        .map(|page| page.entries)
-        .expect("read source effects");
-    assert_eq!(source_effects.len(), 1);
+/// The row's plain `title` becomes a text field by a migration: it has no history yet.
+fn gain_title(store: &EmbeddedStore) {
     let mut target = document_target('4', MergeFieldKind::Text);
     target.tables[0].merge_fields.push(MergeFieldDef {
         field: "title".to_owned(),
@@ -480,7 +343,7 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         projection: None,
         member: None,
     });
-    let candidate = support::prepare_migration(&store, &target).expect("copy candidate");
+    let candidate = support::prepare_migration(store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
     store
         .migration()
@@ -510,6 +373,23 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         .migration()
         .cutover(&target, generation)
         .expect("cut over");
+}
+
+/// A field that gains merge status has no causal state to reinterpret, so the copy must carry the
+/// migration through rather than treat it as the kind change it superficially resembles.
+#[test]
+fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy() {
+    let path = storage::testkit::Scratch::path("merge_seeded_kind.db");
+    let store = document_store(&path, MergeFieldKind::Text);
+    seed_text_document(&store);
+    let source_effects = store
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
+        .expect("read source effects");
+    assert_eq!(source_effects.len(), 1);
+    gain_title(&store);
 
     // The field that kept its kind kept its history; the field that gained merge status starts with
     // none, which is what lets its first edit seed from the row's stored plain value.
@@ -768,11 +648,13 @@ fn keystroke(
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
-                        index: i64::try_from(index).expect("index"),
-                        delete: 0,
-                        insert: insert.to_owned(),
-                    },
+                    operation: support::splice(
+                        store,
+                        &storage::FieldAt::new("issues", local_id, "body"),
+                        index,
+                        0,
+                        insert,
+                    ),
                 }],
                 ..WriteBatch::default()
             },
@@ -844,4 +726,157 @@ fn a_pulled_field_s_accepted_frontier_names_none_of_its_pending_groups() {
         held.accepted_frontier, clean.accepted_frontier,
         "the accepted frontier names a pending group"
     );
+}
+
+/// `issues` whose `title` is plain, or a text field once `merge` is set.
+fn titled(hash: char, merge: bool) -> StoreSchema {
+    StoreSchema {
+        hash: hash.to_string().repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: if merge {
+                vec![MergeFieldDef {
+                    field: "title".to_owned(),
+                    kind: MergeFieldKind::Text,
+                    optional: false,
+                    paged: false,
+                    projection: None,
+                    member: None,
+                }]
+            } else {
+                Vec::new()
+            },
+            local_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+/// A row pulled with a plain `title`, and its local id.
+fn pulled_title(store: &EmbeddedStore) -> String {
+    store
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
+            subscription: "issues:list".to_owned(),
+            members: vec![storage::RemoteMember {
+                table: "issues".to_owned(),
+                server_document_id: PULLED.to_owned(),
+            }],
+            projections: vec![storage::AuthoritativeRow {
+                table: "issues".to_owned(),
+                local_document_id: None,
+                server_document_id: PULLED.to_owned(),
+                plain_hash: "plain".to_owned(),
+                projection_hash: "projection".to_owned(),
+                current_root_id: None,
+                current_node_id: None,
+                row: Some(format!(
+                    r#"{{"_id":"{PULLED}","_creationTime":1,"title":"draft"}}"#
+                )),
+                logical_clock: Some(1.0),
+                received_time: 10,
+            }],
+            merge: Vec::new(),
+            blobs: Vec::new(),
+            received_time: 10,
+            result: None,
+        })
+        .expect("the row");
+    store
+        .id()
+        .local()
+        .read("issues", PULLED)
+        .expect("mapping")
+        .expect("the pulled row")
+}
+
+/// A field that gained merge status reads as its row's plain value before its first edit, so an
+/// edit locates a scalar of that value and anchors on it: the commit seeds the field first.
+#[test]
+fn a_field_that_gained_merge_status_locates_its_seed_and_an_edit_anchors_on_it() {
+    let path = storage::testkit::Scratch::path("merge_seed_locate.db");
+    let store =
+        EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "").expect("open");
+    store.setup(&titled('5', false)).expect("plain schema");
+    let local_id = pulled_title(&store);
+    let row = RowKey {
+        table: "issues".to_owned(),
+        document_id: local_id.clone(),
+    };
+    let target = titled('6', true);
+    let candidate = support::prepare_migration(&store, &target).expect("copy candidate");
+    support::complete_empty_queue_policy(&store, candidate.candidate_generation);
+    support::cutover_migration(&store, &target, candidate.candidate_generation).expect("cut over");
+
+    let at = FieldAt::new("issues", &local_id, "title");
+    assert!(store
+        .merge()
+        .manifest()
+        .read(&at)
+        .expect("manifest")
+        .is_none());
+    let located: serde_json::Value = serde_json::from_str(
+        &store
+            .merge()
+            .materialized()
+            .read(
+                &at,
+                storage::MergeMaterializedReadRequest::from_json(
+                    &serde_json::json!({
+                        "address": {"kind": "text", "ref": null},
+                        "method": "locate",
+                        "args": {"index": "4"},
+                    })
+                    .to_string(),
+                )
+                .expect("a locate request"),
+            )
+            .expect("the seed is read before any edit")
+            .into_json(),
+    )
+    .expect("json");
+    assert_eq!(located["value"], "t");
+    assert!(store
+        .merge()
+        .manifest()
+        .read(&at)
+        .expect("manifest")
+        .is_none());
+    let selector = serde_json::json!({
+        "operationId": located["id"]["operationId"],
+        "scalarOffset": located["id"]["scalarOffset"],
+    });
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row,
+                    field: "title".to_owned(),
+                    seed: None,
+                    operation: storage::MergeOperation::Plan {
+                        plan: serde_json::json!({
+                            "commands": [{
+                                "type": "textInsert", "slot": 0, "target": {"type": "root"},
+                                "anchor": {"type": "after", "ref": {"type": "externalScalar", "selector": selector}},
+                                "text": "s",
+                            }],
+                            "result": {"type": "null"},
+                        })
+                        .to_string(),
+                        group: None,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("an edit anchored on the seed commits");
+    let row = support::read_doc(&store, "issues", &local_id).expect("row");
+    assert_eq!(row["title"], "drafts");
 }

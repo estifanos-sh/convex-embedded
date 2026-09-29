@@ -1,5 +1,5 @@
-import { ConvexError, asObjectValidator, v } from "convex/values";
-import { EmbeddedDefinitionError, hostedError } from "../lib/error";
+import { asObjectValidator, v } from "convex/values";
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
@@ -17,7 +17,6 @@ import { hashValue } from "../lib/hash";
 import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import { validatorJson } from "../schema/meta";
-import type { HostedAuthored, HostedIntent } from "../schema/field";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import { Edits } from "./edits";
@@ -137,7 +136,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         disclosure,
       );
       const mutationId = replay.mutationId;
-      const effects = new EffectCursor(capture, replay.merge, mergeFields);
+      const effects = new EffectCursor(ctx, installation, capture, replay.merge);
       const schedules = new Allocations(
         mutationId,
         replay.schedules,
@@ -179,13 +178,13 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       } catch (error) {
         if (replayFailureOf(error, true) !== null) throw error;
+        effects.faulted();
         throw replayFailure(
           "EMBEDDED_REJECTED",
           [],
           error instanceof Error ? error.message : String(error),
         );
       }
-      await effects.edited();
       await effects.initializers(capture.initializers());
       effects.finish();
       schedules.finish();
@@ -298,53 +297,10 @@ function hostedIntentCtx(
   installation: Embedded,
   edits: Edits,
 ): MutationCtx {
-  const reject = (): never => {
-    throw new ConvexError({
-      code: "EMBEDDED_UNSUPPORTED",
-      message:
-        "A direct hosted call to a mutation that executes a merge intent method fails unless it carries an Embedded-generated effect.",
-    });
-  };
-  const author = async (
-    table: string,
-    id: string,
-    field: string,
-    change: { action: string; intent: HostedIntent },
-  ): Promise<HostedAuthored> => {
-    const kind = installation.mergeFields.get(table)?.get(field)?.kind;
-    if (kind !== "text" && kind !== "count" && kind !== "set") {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `${table}.${field} is not a text, count, or set merge field.`,
-      );
-    }
-    if ((await capture.visible(table, id)) === null) {
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field.author: document not found: ${id}`);
-    }
-    const authored = await ctx.runMutation(installation.component.protocol.author, {
-      table,
-      rowId: id,
-      field,
-      kind,
-      action: change.action,
-      intent: change.intent,
-    });
-    if (authored.applied) await capture.writeMerge({ table, rowId: id });
-    return { id: authored.groupId, applied: authored.applied };
-  };
   return {
     ...ctx,
     db: Object.assign(capture, {
-      count: { add: reject },
-      field: Object.assign(
-        (table: string, id: string, field: string) => edits.editor(table, id, field),
-        {
-          merge: reject,
-          author,
-        },
-      ),
-      set: { add: reject, delete: reject },
-      text: { splice: reject },
+      field: (table: string, id: string, field: string) => edits.editor(table, id, field),
     }),
     runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,

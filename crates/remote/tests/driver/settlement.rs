@@ -480,10 +480,9 @@ impl History {
                 update: executed.update,
             }
         } else {
-            storage::MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "x".to_owned(),
+            storage::MergeOperation::Plan {
+                plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#.to_owned(),
+                group: None,
             }
         };
         let committed = store

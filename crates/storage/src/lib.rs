@@ -28,7 +28,7 @@ pub use field::{
     MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeMaterializedReadRequest,
     MergeMaterializedReadResult, MergeToken, MergeTokenizedChangePage, MergeVisibilityGroup,
 };
-pub use store::{EmbeddedStore, FieldAt, WalWrite};
+pub use store::{EmbeddedStore, FieldAt, MergeWriter, WalWrite};
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, Disposition, DocAnswer,

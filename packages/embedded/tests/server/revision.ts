@@ -10,12 +10,7 @@ const row = { table: views.table, rowId: views.rowId };
 
 async function added(host: Host, runs: number) {
   for (let run = 0; run < runs; run += 1) {
-    await host.convex.mutation(api.protocol.author, {
-      ...views,
-      kind: "count",
-      action: `run:${run}`,
-      intent: { op: "add", delta: 1 },
-    });
+    await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
   }
   await host.folds();
 }

@@ -1,380 +1,32 @@
-import * as hegel from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
-import type { FunctionReturnType } from "convex/server";
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
-import { Admission } from "../../src/component/merge/admission";
-import { FieldEngine, rootKind } from "../../src/component/merge/engine";
 import { Fields } from "../../src/component/merge/field";
-import { Rows } from "../../src/component/merge/rows";
-import { bytesHash } from "../../src/lib/hash";
-import { Editor } from "../../src/merge/editor";
-import { Frame } from "../../src/merge/frame";
-import { hex, hostedActor, hostedWriter, unhex } from "../../src/merge/identity";
+import { LEAF_BYTES } from "../../src/component/merge/tree";
+import type { GroupId, OperationId, ScalarSelector } from "../../src/merge/binding";
+import type { LocatedScalar } from "../../src/merge/editor";
+import { hex, hostedWriter } from "../../src/merge/identity";
+import { Token } from "../../src/merge/token";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { component as componentApi, path, protocol, reference } from "../testkit/component";
-import { Host, type Address, type MergeEffect } from "../testkit/hosted";
-import { settings } from "../testkit/merge/history";
-import { frame } from "../testkit/merge/requirement";
+import { Host, type Address } from "../testkit/hosted";
 import { branded } from "../testkit/id";
+import { Job, jobComponent } from "../testkit/job";
 import * as fn from "../testkit/registered";
 
 vi.setConfig({ testTimeout: 300_000 });
 
 /**
  * `ctx.db.field` in a mutation no device ran: its edits are authored by the component as one group
- * per field under the field epoch's hosted writer, in the mutation's transaction.
+ * per field under the field epoch's hosted writer, in the mutation's transaction, and its verbs
+ * return the identities that group names, as a device's do.
  */
 
-type Kind = "count" | "set" | "text";
-const KINDS = ["count", "set", "text"] as const;
-const MEMBERS = ["x", "y", "z"] as const;
-
-const fields: Record<Kind, Address> = {
+const fields = {
   count: { table: "documents", rowId: "documents:job", field: "views" },
-  set: { table: "documents", rowId: "documents:job", field: "tags" },
   text: { table: "documents", rowId: "documents:job", field: "title" },
-};
-
-type Edited = FunctionReturnType<typeof api.protocol.edit>;
-type Step =
-  | { kind: "count"; delta: number }
-  | { kind: "set"; add: boolean; member: string }
-  | { kind: "text"; at: "start" | "end"; text: string };
-type Answer<T> = { ok: T } | { refused: string | undefined };
-
-async function outcome<T>(run: Promise<T>): Promise<Answer<T>> {
-  try {
-    return { ok: await run };
-  } catch (error) {
-    if (!(error instanceof ConvexError)) {
-      return { refused: error instanceof Error ? error.message : undefined };
-    }
-    const data: unknown = error.data;
-    if (typeof data !== "object" || data === null) return { refused: undefined };
-    const refusal = "refusal" in data ? data.refusal : "code" in data ? data.code : undefined;
-    return { refused: typeof refusal === "string" ? refusal : undefined };
-  }
-}
-
-/** The plan an editor builds for `step`, as `ctx.db.field` builds it in a handler. */
-function plan(step: Step): string {
-  const editor = new Editor(step.kind);
-  if (step.kind === "count") editor.add({ delta: BigInt(step.delta) });
-  else if (step.kind === "set") {
-    if (step.add) editor.add({ value: step.member });
-    else editor.retract({ value: step.member });
-  } else editor.insert({ at: { type: step.at }, text: step.text });
-  return editor.plan();
-}
-
-const request = (step: Step) => ({ ...fields[step.kind], kind: step.kind, plan: plan(step) });
-
-/** What the fields hold: a count's sum, a set's members, a text's inserts at its two ends. */
-class Model {
-  count = 0;
-  text = "";
-  readonly members = new Set<string>();
-  readonly hosted: Record<Kind, number> = { count: 0, set: 0, text: 0 };
-  readonly groups: Record<Kind, number> = { count: 0, set: 0, text: 0 };
-
-  apply(step: Step, hosted: boolean) {
-    this.groups[step.kind] += 1;
-    if (hosted) this.hosted[step.kind] += 1;
-    if (step.kind === "count") this.count += step.delta;
-    else if (step.kind === "set") {
-      if (step.add) this.members.add(step.member);
-      else this.members.delete(step.member);
-    } else this.text = step.at === "start" ? step.text + this.text : this.text + step.text;
-  }
-}
-
-class Run {
-  readonly host = new Host();
-  readonly model = new Model();
-  devices = 0;
-
-  constructor(readonly tc: hegel.TestCase) {}
-
-  step(kind: Kind): Step {
-    if (kind === "count")
-      return { kind, delta: this.tc.draw(gs.integers({ minValue: -3, maxValue: 5 })) };
-    if (kind === "set")
-      return {
-        kind,
-        add: this.tc.draw(gs.booleans()),
-        member: this.tc.draw(gs.sampledFrom(MEMBERS)),
-      };
-    return {
-      kind,
-      at: this.tc.draw(gs.sampledFrom(["start", "end"] as const)),
-      text: this.tc.draw(gs.sampledFrom(["p", "qr"])),
-    };
-  }
-
-  /** A hosted edit, or one inside a mutation that also writes a row and then throws. */
-  async edit(step: Step, thrown: boolean): Promise<Answer<Edited>> {
-    if (!thrown) return await outcome(this.host.convex.mutation(api.protocol.edit, request(step)));
-    return await outcome(
-      this.host.convex.run(async (ctx) => {
-        await ctx.db.insert("blobs", {
-          hash: "row",
-          bytes: 0,
-          chunks: 0,
-          createdAt: 0,
-          updatedAt: 0,
-        });
-        await ctx.runMutation(api.protocol.edit, request(step));
-        throw new Error("rolled back");
-      }),
-    );
-  }
-
-  async job(kind: Kind, thrown: boolean) {
-    const step = this.step(kind);
-    const answer = await this.edit(step, thrown);
-    if (thrown) {
-      expect(answer).toEqual({ refused: "rolled back" });
-      return;
-    }
-    if (!("ok" in answer)) throw new Error(`edit refused: ${answer.refused}`);
-    expect(answer.ok.actorId).toBe(await hostedWriter(fields[kind], 0));
-    expect(hostedActor(answer.ok.actorId)).toBe(answer.ok.actorId);
-    expect(answer.ok.counter).toBe(String(this.model.hosted[kind]));
-    this.model.apply(step, true);
-  }
-
-  /** A device group with an empty context, or one forged under the field's hosted writer. */
-  async device(kind: "count" | "set", forged: boolean) {
-    const step = this.step(kind);
-    const intent =
-      step.kind === "count"
-        ? { op: "add" as const, delta: step.delta }
-        : {
-            op: step.kind === "set" && step.add ? ("add" as const) : ("delete" as const),
-            value: step.kind === "set" ? step.member : "",
-          };
-    const operations = FieldEngine.stateless(kind, intent);
-    if (!operations) throw new Error("not a stateless intent");
-    this.devices += 1;
-    const actor = forged
-      ? unhex(await hostedWriter(fields[kind], 0))
-      : unhex(`dd${this.devices.toString(16).padStart(30, "0")}`);
-    const counter = forged ? BigInt(this.model.hosted[kind]) : 0n;
-    const payload = frame(actor, counter, [], operations).bytes.slice().buffer;
-    const effect: MergeEffect = {
-      effectId: `device:${this.devices}`,
-      actorId: hex(actor),
-      ...fields[kind],
-      kind,
-      paged: false,
-      payload,
-      hash: await bytesHash(payload),
-      intent,
-    };
-    const pushed = await outcome(this.host.push([effect]));
-    if (forged) {
-      expect(pushed).toEqual({ refused: "actorMismatch" });
-      return;
-    }
-    expect(pushed).toMatchObject({ ok: { result: { outcome: "applied" } } });
-    // A device's delete here names an empty context and covers nothing.
-    if (step.kind === "set" && !step.add) this.model.groups.set += 1;
-    else this.model.apply(step, false);
-  }
-
-  /**
-   * Convex serializes two edits under OCC and convex-test runs them one at a time, so the race is
-   * staged: edit B is authored against the snapshot edit A also reads, A commits, and B's stale
-   * group then reaches placement: the same bytes as A's are A's group, any other is refused.
-   */
-  async stale(kind: Kind) {
-    const exists = await this.host.convex.run(
-      async (ctx) =>
-        (await ctx.db
-          .query("fields")
-          .withIndex("by_table_and_rowid_and_field", (q) =>
-            q
-              .eq("table", fields[kind].table)
-              .eq("rowId", fields[kind].rowId)
-              .eq("field", fields[kind].field),
-          )
-          .unique()) !== null,
-    );
-    if (!exists) return;
-    const derived = this.step(kind);
-    let stale: ArrayBuffer | undefined;
-    await outcome(
-      this.host.convex.run(async (ctx) => {
-        stale = (await ctx.runMutation(api.protocol.edit, request(derived))).update;
-        throw new Error("rolled back");
-      }),
-    );
-    if (stale === undefined) throw new Error("the stale edit authored nothing");
-    const first = this.step(kind);
-    const landed = await this.edit(first, false);
-    if (!("ok" in landed)) throw new Error(`edit refused: ${landed.refused}`);
-    this.model.apply(first, true);
-    const bytes = stale;
-    const judged = await this.host.convex.run(async (ctx) => {
-      const field = await ctx.db.get(await this.host.fieldIdIn(ctx, fields[kind]));
-      if (field === null) throw new Error("field missing");
-      const frames = [Frame.decode(new Uint8Array(bytes))];
-      return new Admission(
-        await Rows.open(ctx, field, await new Fields(ctx).canonical(field), frames),
-        rootKind(kind),
-      ).judge(frames, new Set());
-    });
-    expect(judged).toEqual(
-      hex(new Uint8Array(bytes)) === hex(new Uint8Array(landed.ok.update))
-        ? { placed: [] }
-        : { refused: "duplicateIdentity" },
-    );
-  }
-
-  async check() {
-    const held = await this.host.convex.run(async (ctx) => {
-      const out: Partial<Record<Kind, { value: unknown; groups: string[] }>> = {};
-      for (const kind of KINDS) {
-        const at = fields[kind];
-        const found = await ctx.db
-          .query("fields")
-          .withIndex("by_table_and_rowid_and_field", (q) =>
-            q.eq("table", at.table).eq("rowId", at.rowId).eq("field", at.field),
-          )
-          .unique();
-        if (found === null) continue;
-        const groups = await ctx.db
-          .query("groups")
-          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-            q.eq("fieldId", found._id).eq("epoch", 0),
-          )
-          .collect();
-        out[kind] = {
-          value: (await new Fields(ctx).fold(found)).engine.materialize(kind),
-          groups: groups.map((row) => row.groupId),
-        };
-      }
-      return { out, rows: (await ctx.db.query("blobs").collect()).length };
-    });
-    expect(held.rows).toBe(0);
-    expect(Number(held.out.count?.value ?? 0)).toBe(this.model.count);
-    expect(held.out.text?.value ?? "").toBe(this.model.text);
-    const members = held.out.set?.value ?? [];
-    expect(Array.isArray(members) ? new Set(members.map(String)) : members).toEqual(
-      this.model.members,
-    );
-    for (const kind of KINDS) {
-      const groups = held.out[kind]?.groups ?? [];
-      expect(groups).toHaveLength(this.model.groups[kind]);
-      const hosted = await hostedWriter(fields[kind], 0);
-      expect(groups.filter((id) => id.startsWith(hosted))).toHaveLength(this.model.hosted[kind]);
-    }
-  }
-}
-
-describe("a hosted edit authors under the field's hosted writer", () => {
-  test("under drawn edits, rollbacks, stale snapshots and device pushes, an edit authors only as its epoch's hosted writer, one group per edit at the writer's next counter, lands with its row writes or not at all, never forks its chain, and converges with device groups", async () => {
-    await hegel.testAsync(async (tc) => {
-      const run = new Run(tc);
-      const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
-      for (let step = 0; step < steps; step += 1) {
-        const kind = tc.draw(gs.sampledFrom(KINDS));
-        const device = kind === "text" ? "count" : kind;
-        switch (
-          tc.draw(gs.sampledFrom(["job", "rollback", "device", "forged", "stale"] as const))
-        ) {
-          case "job":
-            await run.job(kind, false);
-            break;
-          case "rollback":
-            await run.job(kind, true);
-            break;
-          case "device":
-            await run.device(device, false);
-            break;
-          case "forged":
-            await run.device(device, true);
-            break;
-          case "stale":
-            await run.stale(kind);
-            break;
-        }
-        await run.check();
-      }
-    }, settings(200));
-  }, 600_000);
-
-  test.each([
-    { kind: "count", delta: 1 },
-    { kind: "set", add: true, member: "x" },
-    { kind: "text", at: "end", text: "p" },
-  ] satisfies Step[])(
-    "a $kind edit reads what it names, flat within a log factor at 1x and 10x history",
-    async (step) => {
-      const edit = async (history: number) => {
-        const host = new Host();
-        for (let run = 0; run < history; run += 1) {
-          await host.convex.mutation(api.protocol.edit, request(step));
-        }
-        await host.folds();
-        const measured = await host.measure((ctx) =>
-          ctx.runMutation(api.protocol.edit, request(step)),
-        );
-        return measured.cost;
-      };
-      const small = await edit(64);
-      const large = await edit(640);
-      expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead + 4);
-      expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead + small.bytesRead / 4 + 4_096);
-    },
-  );
-
-  test("an edit that names what only a device can author is refused unsupported", async () => {
-    const host = new Host();
-    const editor = new Editor("text");
-    editor.insert({ at: { type: "start" }, text: "a" });
-    await host.convex.mutation(api.protocol.edit, {
-      ...fields.text,
-      kind: "text",
-      plan: editor.plan(),
-    });
-    const token = { bytes: new Uint8Array(8).buffer, key: "k" };
-    const refused = [
-      (edit: Editor) =>
-        edit.insert({
-          at: { type: "after", anchor: { operationId: token, scalarOffset: 0 } },
-          text: "b",
-        }),
-      (edit: Editor) =>
-        edit.retract({ scalars: [{ operationId: token, scalarOffset: 0, count: 1 }] }),
-      (edit: Editor) => {
-        const written = edit.insert({ at: { type: "start" }, text: "b" });
-        edit.insert({
-          at: { type: "before", anchor: { operationId: written.id, scalarOffset: 0 } },
-          text: "c",
-        });
-      },
-    ];
-    for (const build of refused) {
-      const edit = new Editor("text");
-      build(edit);
-      expect(
-        await outcome(
-          host.convex.mutation(api.protocol.edit, {
-            ...fields.text,
-            kind: "text",
-            plan: edit.plan(),
-          }),
-        ),
-      ).toEqual({ refused: "EMBEDDED_UNSUPPORTED" });
-    }
-  });
-});
+} satisfies Record<string, Address>;
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -384,98 +36,263 @@ const schema = defineEmbeddedSchema({
     title: e.text(),
   }),
 });
-const component = componentApi({
-  protocol: { edit: protocol("edit"), materialize: protocol("materialize") },
-  rows: { changed: reference("components/embedded/rows:changed") },
-});
+const embedded = defineEmbedded({ component: jobComponent, schema });
 const jobRow = branded("documents", "documents:job");
 const row = { _id: "documents:job", _creationTime: 1, owner: "o", views: 0, tags: [], title: "" };
 
-/** A job's context: an internal mutation whose component calls land on the real component. */
-function jobCtx(host: Host) {
-  return {
-    auth: { getUserIdentity: async () => null },
-    db: {
-      get: async (_table: string, id?: string) => ((id ?? _table) === row._id ? row : null),
-      normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
-    },
-    meta: {
-      getFunctionMetadata: async () => ({
-        name: "jobs:tally",
-        componentPath: "",
-        type: "mutation" as const,
-        visibility: "internal" as const,
-      }),
-      getRequestMetadata: async () => ({ requestId: "request-1" }),
-    },
-    runQuery: async (reference: unknown, args: never) =>
-      path(reference)?.endsWith("materialize")
-        ? await host.convex.query(api.protocol.materialize, args)
-        : [],
-    runMutation: async (reference: unknown, args: never) => {
-      if (path(reference)?.endsWith("rows:changed")) return null;
-      if (!path(reference)?.endsWith("edit")) throw new Error(`unexpected ${path(reference)}`);
-      return await host.convex.mutation(api.protocol.edit, args);
-    },
-  };
+type Anchor =
+  | { type: "start" | "end" }
+  | { type: "before" | "after"; anchor: ScalarSelector<unknown> };
+
+const tally = embedded.replicated.internalMutation({
+  args: { fail: v.boolean() },
+  handler: async (ctx, { fail }) => {
+    await ctx.db.field("documents", jobRow, "views").add({ delta: 2n });
+    const title = ctx.db.field("documents", jobRow, "title");
+    const hello = await title.insert({ at: { type: "end" }, text: "hello" });
+    await title.insert({
+      at: { type: "after", anchor: { operationId: hello.id, scalarOffset: 4 } },
+      text: "!",
+    });
+    if (fail) throw new Error("refused by the job");
+    return { hello: hello.id };
+  },
+});
+
+const write = embedded.replicated.internalMutation({
+  args: { at: v.any(), text: v.string() },
+  handler: async (ctx, args: { at: Anchor; text: string }) => ({
+    id: (await ctx.db.field("documents", jobRow, "title").insert(args)).id,
+  }),
+});
+
+const remove = embedded.replicated.internalMutation({
+  args: { index: v.number() },
+  handler: async (ctx, { index }) => {
+    const title = ctx.db.field("documents", jobRow, "title");
+    const located = await title.locate({ index });
+    if (located === null) return { located };
+    const { operationId, scalarOffset } = located.id;
+    await title.retract({ scalars: [{ operationId, scalarOffset, count: 1 }] });
+    return { located };
+  },
+});
+
+const hide = embedded.replicated.internalMutation({
+  args: { target: v.any(), visible: v.boolean() },
+  handler: async (ctx, args: { target: GroupId<unknown>; visible: boolean }) => ({
+    id: await ctx.db
+      .field("documents", jobRow, "title")
+      .group.visibility.assign({ targetGroupId: args.target, visible: args.visible }),
+  }),
+});
+
+const locate = embedded.replicated.query({
+  args: { index: v.number() },
+  handler: async (ctx, { index }) =>
+    await ctx.db.field("documents", jobRow, "title").locate({ index }),
+});
+
+/** The embedded component under convex-test, driven by the application's own functions. */
+class Hosted {
+  readonly host = new Host();
+
+  async run<T>(registered: unknown, args: unknown): Promise<T> {
+    // The registered function's declared return, which the test names at the call.
+    return (await this.host.convex.run((ctx) =>
+      fn.invoke(registered, new Job(ctx, [row]).context, args),
+    )) as T;
+  }
+
+  async measure<T>(registered: unknown, args: unknown) {
+    const measured = await this.host.measure((ctx) =>
+      fn.invoke(registered, new Job(ctx, [row]).context, args),
+    );
+    // As `run`, the registered function's declared return.
+    return { result: measured.result as T, cost: measured.cost };
+  }
+
+  async held(at: Address) {
+    return await this.host.convex.run(async (ctx) => {
+      const field = await ctx.db.get(await this.host.fieldIdIn(ctx, at));
+      if (field === null) throw new Error("field missing");
+      const groups = await ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", 0),
+        )
+        .collect();
+      return {
+        value: (await new Fields(ctx).fold(field)).engine.materialize(field.kind),
+        groups: groups.map((group) => group.groupId),
+      };
+    });
+  }
+}
+
+/** The group an identity's operation belongs to, as its token names it. */
+function groupOf(id: OperationId<unknown>): GroupId<unknown> {
+  const named = Token.decode(id);
+  if (named === undefined) throw new Error("not an identity token");
+  return Token.group(named.scope, named.raw.subarray(0, 24));
 }
 
 describe("ctx.db.field in a mutation no device ran", () => {
-  const embedded = defineEmbedded({ component, schema });
-  const tally = embedded.replicated.internalMutation({
-    args: { fail: v.boolean() },
-    handler: async (ctx, { fail }) => {
-      ctx.db.field("documents", jobRow, "views").add({ delta: 2n });
-      const title = ctx.db.field("documents", jobRow, "title");
-      const hello = title.insert({ at: { type: "end" }, text: "hello" });
-      title.insert({
-        at: { type: "after", anchor: { operationId: hello.id, scalarOffset: 4 } },
-        text: "!",
-      });
-      if (fail) throw new Error("refused by the job");
-      return null;
-    },
-  });
-
   test("authors each field's edits as one group under its hosted writer", async () => {
-    const host = new Host();
-    await fn.invoke(tally, jobCtx(host), { fail: false });
-    await fn.invoke(tally, jobCtx(host), { fail: false });
-    const held = await host.convex.run(async (ctx) => {
-      const out: Record<string, { value: unknown; groups: string[] }> = {};
-      for (const at of [fields.count, fields.text]) {
-        const field = await ctx.db.get(await host.fieldIdIn(ctx, at));
-        if (field === null) throw new Error("field missing");
-        const groups = await ctx.db
-          .query("groups")
-          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-            q.eq("fieldId", field._id).eq("epoch", 0),
-          )
-          .collect();
-        out[at.field] = {
-          value: (await new Fields(ctx).fold(field)).engine.materialize(field.kind),
-          groups: groups.map((group) => group.groupId),
-        };
-      }
-      return out;
-    });
-    expect(Number(held.views?.value)).toBe(4);
-    expect(held.title?.value).toBe("hello!hello!");
-    for (const at of [fields.count, fields.text]) {
-      const hosted = await hostedWriter(at, 0);
-      expect(held[at.field]?.groups.every((id) => id.startsWith(hosted))).toBe(true);
-      expect(held[at.field]?.groups).toHaveLength(2);
+    const hosted = new Hosted();
+    await hosted.run(tally, { fail: false });
+    await hosted.run(tally, { fail: false });
+    const views = await hosted.held(fields.count);
+    const title = await hosted.held(fields.text);
+    expect(Number(views.value)).toBe(4);
+    expect(title.value).toBe("hello!hello!");
+    for (const [at, held] of [
+      [fields.count, views],
+      [fields.text, title],
+    ] as const) {
+      const writer = await hostedWriter(at, 0);
+      expect(held.groups.every((id) => id.startsWith(writer))).toBe(true);
+      expect(held.groups).toHaveLength(2);
     }
   });
 
   test("a job that throws after its edits authors nothing", async () => {
-    const host = new Host();
-    await expect(fn.invoke(tally, jobCtx(host), { fail: true })).rejects.toThrow(
-      "refused by the job",
-    );
-    const fieldsHeld = await host.convex.run(
+    const hosted = new Hosted();
+    await expect(hosted.run(tally, { fail: true })).rejects.toThrow("refused by the job");
+    const held = await hosted.host.convex.run(
       async (ctx) => (await ctx.db.query("fields").collect()).length,
     );
-    expect(fieldsHeld).toBe(0);
+    expect(held).toBe(0);
+  });
+
+  test("a verb returns the identity the committed group gives its operation, and a later mutation anchors on it", async () => {
+    const hosted = new Hosted();
+    const first = await hosted.run<{ hello: OperationId<unknown> }>(tally, { fail: false });
+    const named = Token.decode(first.hello);
+    const writer = await hostedWriter(fields.text, 0);
+    expect(named?.kind).toBe("operation");
+    expect(hex(named?.raw.subarray(0, 16) ?? new Uint8Array())).toBe(writer);
+    const groups = (await hosted.held(fields.text)).groups;
+    expect(groups).toEqual([`${writer}:0`]);
+    expect(hex(named?.raw.subarray(16, 24) ?? new Uint8Array())).toBe("0".repeat(16));
+    await hosted.run(write, { at: { type: "start" }, text: ">" });
+    await hosted.run(write, {
+      at: { type: "after", anchor: { operationId: first.hello, scalarOffset: 1 } },
+      text: "_",
+    });
+    await hosted.run(write, {
+      at: { type: "before", anchor: { operationId: first.hello, scalarOffset: 0 } },
+      text: "[",
+    });
+    await hosted.run(write, { at: { type: "end" }, text: "]" });
+    expect((await hosted.held(fields.text)).value).toBe(">[he_llo!]");
+  });
+
+  test("locate reads the scalar a text renders at an index, in a mutation and in a query, and a job deletes what it locates", async () => {
+    const hosted = new Hosted();
+    await hosted.run(write, { at: { type: "end" }, text: "abc" });
+    const read = await hosted.run<LocatedScalar | null>(locate, { index: 1 });
+    expect(read?.value).toBe("b");
+    expect(await hosted.run(locate, { index: 3 })).toBeNull();
+    const removed = await hosted.run<{ located: LocatedScalar | null }>(remove, { index: 1 });
+    expect(removed.located?.value).toBe("b");
+    expect(removed.located?.id.key).toBe(read?.id.key);
+    expect((await hosted.held(fields.text)).value).toBe("ac");
+    expect((await hosted.run<LocatedScalar | null>(locate, { index: 1 }))?.value).toBe("c");
+    expect(await hosted.run(remove, { index: 2 })).toEqual({ located: null });
+  });
+
+  test("a job hides and shows an earlier group of the hosted writer with the visibility verb", async () => {
+    const hosted = new Hosted();
+    await hosted.run(write, { at: { type: "end" }, text: "ab" });
+    const hidden = await hosted.run<{ id: OperationId<unknown> }>(write, {
+      at: { type: "end" },
+      text: "cd",
+    });
+    await hosted.run(hide, { target: groupOf(hidden.id), visible: false });
+    expect((await hosted.held(fields.text)).value).toBe("ab");
+    await hosted.run(hide, { target: groupOf(hidden.id), visible: true });
+    expect((await hosted.held(fields.text)).value).toBe("abcd");
+  });
+
+  test("an edit naming what the deployment cannot author is refused unsupported, and lands nothing", async () => {
+    const hosted = new Hosted();
+    await hosted.run(write, { at: { type: "end" }, text: "a" });
+    const refused = [
+      embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => {
+          const title = ctx.db.field("documents", jobRow, "title");
+          const located = await title.locate({ index: 0 });
+          if (located === null) throw new Error("nothing located");
+          const { operationId, scalarOffset } = located.id;
+          await title.mark.assign({
+            scalars: [{ operationId, scalarOffset, count: 1 }],
+            key: "bold",
+            value: true,
+            affinity: { start: "fixed", end: "fixed" },
+          });
+          return null;
+        },
+      }),
+      embedded.replicated.internalMutation({
+        args: {},
+        handler: async (ctx) => {
+          const title = ctx.db.field("documents", jobRow, "title");
+          const written = await title.insert({ at: { type: "start" }, text: "b" });
+          await title.insert({
+            at: { type: "before", anchor: { operationId: written.id, scalarOffset: 0 } },
+            text: "c",
+          });
+          return null;
+        },
+      }),
+    ];
+    for (const job of refused) {
+      await expect(hosted.run(job, {})).rejects.toMatchObject({
+        data: { code: "EMBEDDED_UNSUPPORTED" },
+      });
+    }
+    const held = await hosted.held(fields.text);
+    expect(held.value).toBe("a");
+    expect(held.groups).toHaveLength(1);
+  });
+
+  // Read cost laws: a locate and an anchored insertion read the text's projection along the path
+  // to what they name and the unfolded tail. Ten times the text, in as many edits, adds at most a
+  // page on each path; the pages read fill toward their byte bound as the text grows, so their
+  // bytes stay within it.
+  test("a query's locate and a job's before, after and end insertions read flat within a log factor at 1x and 10x text", async () => {
+    const measured = async (length: number) => {
+      const hosted = new Hosted();
+      for (let at = 0; at < length; at += length / 64)
+        await hosted.run(write, { at: { type: "end" }, text: "a".repeat(length / 64) });
+      await hosted.host.folds();
+      const middle = length / 2;
+      const located = await hosted.measure<LocatedScalar | null>(locate, { index: middle });
+      if (located.result === null) throw new Error("nothing located");
+      const anchor = {
+        operationId: located.result.id.operationId,
+        scalarOffset: located.result.id.scalarOffset,
+      };
+      const before = await hosted.measure(write, { at: { type: "before", anchor }, text: "x" });
+      const after = await hosted.measure(write, { at: { type: "after", anchor }, text: "y" });
+      const end = await hosted.measure(write, { at: { type: "end" }, text: "z" });
+      const text = "a".repeat(length);
+      expect((await hosted.held(fields.text)).value).toBe(
+        `${text.slice(0, middle)}xay${text.slice(middle + 1)}z`,
+      );
+      return { locate: located.cost, before: before.cost, after: after.cost, end: end.cost };
+    };
+    const small = await measured(16_384);
+    const large = await measured(163_840);
+    console.log(JSON.stringify({ small, large }));
+    const factor = Math.log(163_840) / Math.log(16_384);
+    for (const read of ["locate", "before", "after", "end"] as const) {
+      expect(large[read].documentsRead).toBeLessThanOrEqual(
+        Math.ceil(small[read].documentsRead * factor),
+      );
+      expect(large[read].bytesRead).toBeLessThanOrEqual(large[read].documentsRead * LEAF_BYTES);
+    }
   });
 });

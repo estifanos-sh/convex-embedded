@@ -4,11 +4,12 @@ import { Signal } from "../../../../packages/embedded/src/lib/signal";
 import { Field, type MergeDocScope } from "../../../../packages/embedded/src/runtime/field";
 import { Change, type Commit } from "../../../../packages/embedded/src/runtime/change";
 import type {
-  MergeAuthorExecution,
   MergeFieldPort,
   MergeReadAnswer,
 } from "../../../../packages/embedded/src/storage/types";
+import type { Edit, EditResult } from "../../../app/convex/lib/edits";
 import type { EditorProjection } from "../src/lib/editor";
+import { Script, type Resolved } from "../src/lib/script";
 import type { SourceEditorField } from "./testkit/editor";
 
 interface EditorFieldFixture {
@@ -167,6 +168,7 @@ export function createEditorField(): EditorFieldFixture {
         const at = nodes.findIndex((node) => node.id.key === args.nodeId.key);
         const node = nodes.splice(at, 1)[0];
         node.parentNodeId = args.position.parentNodeId;
+        node.positionId = result.id;
         place(args.position, node);
         return { ...result, operationId: result.id };
       },
@@ -264,37 +266,24 @@ export function createEditorField(): EditorFieldFixture {
   let publications = 0;
   const target = (address: any) =>
     address.ref === null ? field.root : handles.get(address.ref.id.key);
-  const planRef = (value: any, slots: Map<number, any>) => {
-    if (value.type === "root") return field.root;
-    if (value.type === "slot") return slots.get(value.slot)?.handle;
-    if (value.type === "external") return handles.get(value.token.key);
-    throw new Error("Invalid test plan reference");
+  // A script edit names an identity as a token or as a ref to what an earlier edit returned,
+  // exactly as `documents.editBody` resolves it.
+  const resolved = (input: any, results: any[]) => {
+    if (!("ref" in input)) return input;
+    const result = results[input.ref];
+    return input.field === undefined ? result : result[input.field];
   };
-  const tokenRef = (value: any, slots: Map<number, any>) => {
-    if (value.type === "slot") {
-      const result = slots.get(value.slot);
-      return value.kind?.endsWith("placement") ? result?.positionId : result?.id;
-    }
-    if (value.type === "external") return value.token;
-    throw new Error("Invalid test plan token");
+  const identity = (input: any, results: any[]) => {
+    const value = resolved(input, results);
+    return "kind" in value ? value.id : value;
   };
-  const value = (input: any, slots: Map<number, any>): any => {
-    if (input.type === "container") return { id: tokenRef(input.ref, slots), kind: input.kind };
-    if (input.type === "array") return input.items.map((item: any) => value(item, slots));
-    if (input.type === "object")
-      return Object.fromEntries(
-        input.entries.map((entry: any) => [entry.key, value(entry.value, slots)]),
-      );
-    if (input.type === "null") return null;
-    if (input.type === "integer") return BigInt(input.value);
-    if (input.type === "float") {
-      const bytes = new DataView(new ArrayBuffer(8));
-      bytes.setBigUint64(0, BigInt(`0x${input.bits}`));
-      return bytes.getFloat64(0);
-    }
-    return input.value;
-  };
-  const treePosition = (handle: any, parentNodeId: any, anchor: any, slots: Map<number, any>) => {
+  const container = (input: any, results: any[]) =>
+    input === "root" ? field.root : handles.get(identity(input, results).key);
+  const value = (input: any, results: any[]) =>
+    input !== null && typeof input === "object" && "ref" in input
+      ? resolved(input, results)
+      : input;
+  const treePosition = (handle: any, parentNodeId: any, anchor: any, results: any[]) => {
     const siblings = handle._nodes.filter(
       (node: any) => node.parentNodeId?.key === parentNodeId?.key,
     );
@@ -306,150 +295,101 @@ export function createEditorField(): EditorFieldFixture {
         index: BigInt(siblings.length),
         affinity: "right",
       });
-    const anchorId = tokenRef(anchor.ref, slots);
-    const index = siblings.findIndex((node: any) => node.id.key === anchorId.key);
+    const anchorId = identity(anchor.anchor, results);
+    const index = siblings.findIndex(
+      (node: any) => node.id.key === anchorId.key || node.positionId.key === anchorId.key,
+    );
     return handle.position.capture({
       parentNodeId,
       index: BigInt(index + (anchor.type === "after" ? 1 : 0)),
       affinity: "right",
     });
   };
-  const textPosition = (handle: any, anchor: any, slots: Map<number, any>) => {
+  const textPosition = (handle: any, anchor: any, results: any[]) => {
     if (anchor.type === "start") return handle.position.capture({ index: 0n, affinity: "right" });
     if (anchor.type === "end")
       return handle.position.capture({ index: BigInt(handle._chars.length), affinity: "right" });
-    const selected =
-      anchor.ref.type === "externalScalar"
-        ? anchor.ref.selector
-        : { operationId: tokenRef(anchor.ref, slots), scalarOffset: anchor.ref.scalarOffset };
+    const operationId = identity(anchor.anchor.operationId, results);
     const index = handle._chars.findIndex(
       (char: any) =>
-        char.id.operationId.key === selected.operationId.key &&
-        char.id.scalarOffset === selected.scalarOffset,
+        char.id.operationId.key === operationId.key &&
+        char.id.scalarOffset === anchor.anchor.scalarOffset,
     );
     return handle.position.capture({
       index: BigInt(index + (anchor.type === "after" ? 1 : 0)),
       affinity: "right",
     });
   };
-  const scalar = (input: any, slots: Map<number, any>) =>
-    input.type === "externalScalar"
-      ? input.selector
-      : { operationId: tokenRef(input, slots), scalarOffset: input.scalarOffset };
-  const scalars = (runs: any[], slots: Map<number, any>) =>
+  const scalars = (runs: any[], results: any[]) =>
     runs.flatMap((run: any) => {
-      const start = scalar(run.ref, slots);
+      const operationId = identity(run.operationId, results);
       return Array.from({ length: run.count }, (_, index) => ({
-        operationId: start.operationId,
-        scalarOffset: start.scalarOffset + index,
+        operationId,
+        scalarOffset: run.scalarOffset + index,
       }));
     });
-  const execute = async (plan: any): Promise<MergeAuthorExecution> => {
+  const run = (edit: any, results: any[]): any => {
+    if (edit.verb === "map" || edit.verb === "text" || edit.verb === "tree")
+      return field.container.create({ kind: edit.verb }).ref;
+    const handle = container(edit.target, results);
+    switch (edit.verb) {
+      case "map.assign":
+        return handle.assign({ key: edit.key, value: value(edit.value, results) }).id;
+      case "map.retract":
+        return handle.retract({ key: edit.key }).id;
+      case "text.insert": {
+        const result = handle.insert({
+          position: textPosition(handle, edit.at, results),
+          text: edit.text,
+        });
+        return { id: result.id, scalarCount: result.scalarCount };
+      }
+      case "text.retract":
+        return handle.retract({ scalarIds: scalars(edit.scalars, results) }).id;
+      case "text.mark.assign":
+      case "text.mark.retract":
+        return handle.mark[edit.verb === "text.mark.assign" ? "assign" : "retract"]({
+          scalarIds: scalars(edit.scalars, results),
+          key: edit.key,
+          ...(edit.verb === "text.mark.assign" ? { value: edit.value } : {}),
+          affinity: edit.affinity,
+        }).id;
+      case "tree.insert": {
+        const parent = edit.parent === null ? null : identity(edit.parent, results);
+        const result = handle.insert({
+          position: treePosition(handle, parent, edit.at, results),
+          value: value(edit.value, results),
+        });
+        return { id: result.id, positionId: result.positionId };
+      }
+      case "tree.move": {
+        const nodeId = identity(edit.node, results);
+        const parent = edit.parent === null ? null : identity(edit.parent, results);
+        const result = handle.move({
+          nodeId,
+          position: treePosition(handle, parent, edit.at, results),
+        });
+        return { id: nodeId, positionId: result.id };
+      }
+      case "tree.retract":
+        return handle.retract({ nodeId: identity(edit.node, results) }).id;
+      default:
+        throw new Error(`Unsupported test edit ${edit.verb}`);
+    }
+  };
+  /** Runs an edit script as `documents.editBody` would, as one group. */
+  const write = async (edits: readonly Edit[]): Promise<EditResult[]> => {
     if (deferredExecute) {
       const deferred = deferredExecute;
       deferredExecute = undefined;
       deferred.resolveStarted();
       await deferred.release;
     }
-    const slots = new Map<number, any>();
-    for (const command of plan.commands) {
-      if (command.type === "containerCreate") {
-        const created = field.container.create({ kind: command.kind });
-        slots.set(command.slot, { ...created.ref, handle: created.handle });
-        continue;
-      }
-      const handle = planRef(command.target, slots);
-      switch (command.type) {
-        case "mapAssign":
-          handle.assign({ key: command.key, value: value(command.value, slots) });
-          break;
-        case "mapRetract":
-          handle.retract({ key: command.key });
-          break;
-        case "textInsert": {
-          const result = handle.insert({
-            position: textPosition(handle, command.anchor, slots),
-            text: command.text,
-          });
-          slots.set(command.slot, { id: result.id });
-          break;
-        }
-        case "textRetract":
-          handle.retract({ scalarIds: scalars(command.scalars, slots) });
-          break;
-        case "textMarkAssign":
-        case "textMarkRetract":
-          handle.mark[command.type === "textMarkAssign" ? "assign" : "retract"]({
-            scalarIds: scalars(command.scalars, slots),
-            key: command.key,
-            ...(command.type === "textMarkAssign" ? { value: value(command.value, slots) } : {}),
-            affinity: command.affinity,
-          });
-          break;
-        case "treeInsert": {
-          const result = handle.insert({
-            position: treePosition(
-              handle,
-              command.parent === null ? null : tokenRef(command.parent, slots),
-              command.anchor,
-              slots,
-            ),
-            value: value(command.value, slots),
-          });
-          slots.set(command.slot, { id: result.id });
-          break;
-        }
-        case "treeMove": {
-          const nodeId = tokenRef(command.node, slots);
-          const result = handle.move({
-            nodeId,
-            position: treePosition(
-              handle,
-              command.parent === null ? null : tokenRef(command.parent, slots),
-              command.anchor,
-              slots,
-            ),
-          });
-          slots.set(command.slot, { id: nodeId, positionId: result.id });
-          break;
-        }
-        case "treeRetract":
-          handle.retract({ nodeId: tokenRef(command.node, slots) });
-          break;
-        default:
-          throw new Error(`Unsupported test plan command ${command.type}`);
-      }
-    }
+    const results: any[] = [];
+    for (const edit of edits) results.push(run(edit, results));
     publications++;
     committed();
-    const group = wire.encodeIdentity(id());
-    return {
-      groupId: { bytes: Uint8Array.from(group.bytes), key: group.key },
-      result: projected(plan.result, slots),
-      update: new Uint8Array(),
-    };
-  };
-  // The plan's projected result with each slot resolved to the identity the executor minted for
-  // it, as the native executor hands it back: tokens as byte arrays, primitives still tagged.
-  const projected = (input: any, slots: Map<number, any>): unknown => {
-    switch (input.type) {
-      case "object":
-        return Object.fromEntries(
-          input.entries.map((entry: any) => [entry.key, projected(entry.value, slots)]),
-        );
-      case "array":
-        return input.items.map((item: any) => projected(item, slots));
-      case "slot":
-        return wire.encodeIdentity(
-          input.output === "position"
-            ? slots.get(input.slot)?.positionId
-            : slots.get(input.slot)?.id,
-        );
-      case "external":
-        return input.token;
-      default:
-        return input;
-    }
+    return results;
   };
   // Reads leave the model in the reader's wire encoding: identities as byte arrays with their
   // key, values tagged, so the field decodes them exactly as it decodes the native store's.
@@ -526,10 +466,6 @@ export function createEditorField(): EditorFieldFixture {
         }
         return answers;
       },
-      author: async (_kind, plan) => execute(JSON.parse(plan)),
-      visibility: async () => {
-        throw new Error("Unused test operation");
-      },
     }),
     // No journal: the binding reads the document whole on every change, and a test about the
     // journal stands its own pages in on the bound field.
@@ -547,19 +483,14 @@ export function createEditorField(): EditorFieldFixture {
     // The opened field is handed out with a status and change feed the test can drive: a status
     // emitted here stands in for the store's, and an invalidation for a remote commit it saw.
     bind: async () => {
-      const opened = await Field.open<MergeDocScope<EditorProjection>, "map">(
-        port,
-        address,
-        async () => undefined,
-        {
-          committed: (listener) => {
-            commits.add(listener);
-            return () => {
-              commits.delete(listener);
-            };
-          },
+      const opened = await Field.open<MergeDocScope<EditorProjection>, "map">(port, address, {
+        committed: (listener) => {
+          commits.add(listener);
+          return () => {
+            commits.delete(listener);
+          };
         },
-      );
+      });
       const status = new Signal<FieldStatus>(opened.status.get());
       // The field's own transitions are mirrored until a test emits a status of its own; from
       // then on the test speaks for the store, and only the field's closing still comes through.
@@ -573,6 +504,12 @@ export function createEditorField(): EditorFieldFixture {
       statuses.add(status);
       return {
         ...opened,
+        write,
+        author: async <T>(build: (script: Script) => T): Promise<Resolved<T>> => {
+          const script = new Script();
+          const planned = build(script);
+          return script.resolve(planned, await write(script.edits));
+        },
         change: {
           ...opened.change,
           subscribe: ({ listener }: { listener: () => void }) => {

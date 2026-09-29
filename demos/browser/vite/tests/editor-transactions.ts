@@ -219,7 +219,9 @@ test("retained mark reconciliation does not require scalar index lookup", async 
     .editor()
     .prosemirrorState.tr.insertText("!", textStart(target.editor()) + text.length / 2);
   const [before, after] = editorTransactionBlocks(transaction);
-  (await model.bind()).author((group: any) => {
+  await (
+    await model.bind()
+  ).author((group: any) => {
     authorEditorTransaction(group, state, transaction, before, after);
     return null;
   });

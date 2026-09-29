@@ -61,8 +61,7 @@ import type {
   ReadAnswer,
   Token,
   AuthorRequest,
-  Execution,
-  VisibilityGroup,
+  FieldWriter,
   LedgerDelete,
   WalWrite,
   ResultEntry,
@@ -280,108 +279,21 @@ export function drawMergeFieldKind(tc: TestCase): MergeFieldKind {
   return tc.draw(gs.sampledFrom(["text", "count", "doc", "set"] as const));
 }
 export function drawMergeOp(tc: TestCase): MergeOp {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 5 }))) {
-    case 0: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $delta = tc.draw(gs.floats());
-      const result: Extract<MergeOp, { kind: "count.add" }> = {
-        kind: "count.add",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        delta: $delta,
-      };
-      return result;
-    }
-    case 1: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $update = Uint8Array.from(tc.draw(BYTES));
-      const result: Extract<MergeOp, { kind: "field.merge" }> = {
-        kind: "field.merge",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        update: $update,
-      };
-      return result;
-    }
-    case 2: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $plan = tc.draw(TEXT);
-      const result: Extract<MergeOp, { kind: "field.plan" }> = {
-        kind: "field.plan",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        plan: $plan,
-      };
-      return result;
-    }
-    case 3: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $value = tc.draw(TEXT);
-      const result: Extract<MergeOp, { kind: "set.add" }> = {
-        kind: "set.add",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        value: $value,
-      };
-      return result;
-    }
-    case 4: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $value = tc.draw(TEXT);
-      const result: Extract<MergeOp, { kind: "set.delete" }> = {
-        kind: "set.delete",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        value: $value,
-      };
-      return result;
-    }
-    default: {
-      const $table = tc.draw(TEXT);
-      const $id = tc.draw(TEXT);
-      const $field = tc.draw(TEXT);
-      const $seed = tc.draw(TEXT);
-      const $index = tc.draw(SAFE);
-      const $delete = tc.draw(SAFE);
-      const $insert = tc.draw(TEXT);
-      const result: Extract<MergeOp, { kind: "text.splice" }> = {
-        kind: "text.splice",
-        table: $table,
-        id: $id,
-        field: $field,
-        seed: $seed,
-        index: $index,
-        delete: $delete,
-        insert: $insert,
-      };
-      return result;
-    }
-  }
+  const $table = tc.draw(TEXT);
+  const $id = tc.draw(TEXT);
+  const $field = tc.draw(TEXT);
+  const $seed = tc.draw(TEXT);
+  const $plan = tc.draw(TEXT);
+  const $group = Uint8Array.from(tc.draw(BYTES));
+  const result: MergeOp = {
+    table: $table,
+    id: $id,
+    field: $field,
+    seed: $seed,
+    plan: $plan,
+    group: $group,
+  };
+  return result;
 }
 export function drawMergeRestore(tc: TestCase): MergeRestore {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 1 }))) {
@@ -988,18 +900,11 @@ export function drawAuthorRequest(tc: TestCase): AuthorRequest {
   const result: AuthorRequest = { table: $table, rowId: $rowId, field: $field, kind: $kind };
   return result;
 }
-export function drawExecution(tc: TestCase): Execution {
-  const $groupId = drawToken(tc);
-  const $result = tc.draw(TEXT);
-  const $update = Uint8Array.from(tc.draw(BYTES));
-  const result: Execution = { groupId: $groupId, result: $result, update: $update };
-  return result;
-}
-export function drawVisibilityGroup(tc: TestCase): VisibilityGroup {
-  const $groupId = drawToken(tc);
-  const $operationId = drawToken(tc);
-  const $update = Uint8Array.from(tc.draw(BYTES));
-  const result: VisibilityGroup = { groupId: $groupId, operationId: $operationId, update: $update };
+export function drawFieldWriter(tc: TestCase): FieldWriter {
+  const $group = Uint8Array.from(tc.draw(BYTES));
+  const $lineage = Uint8Array.from(tc.draw(BYTES));
+  const $epoch = tc.draw(SAFE);
+  const result: FieldWriter = { group: $group, lineage: $lineage, epoch: $epoch };
   return result;
 }
 export function drawLedgerDelete(tc: TestCase): LedgerDelete {
@@ -1329,8 +1234,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   ReadAnswer: drawReadAnswer,
   Token: drawToken,
   AuthorRequest: drawAuthorRequest,
-  Execution: drawExecution,
-  VisibilityGroup: drawVisibilityGroup,
+  FieldWriter: drawFieldWriter,
   LedgerDelete: drawLedgerDelete,
   WalWrite: drawWalWrite,
   ResultEntry: drawResultEntry,
@@ -1411,8 +1315,7 @@ export const OPERATIONS: {
     drawFieldRef(tc),
     Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT)),
   ],
-  "merge.fieldAuthor": (tc) => [drawAuthorRequest(tc), tc.draw(TEXT)],
-  "merge.fieldVisibility": (tc) => [drawAuthorRequest(tc), drawToken(tc), tc.draw(gs.booleans())],
+  "merge.fieldWriter": (tc) => [drawAuthorRequest(tc)],
   "ledger.delete": (tc) => [tc.draw(SAFE)],
   "wal.fenceWrite": () => [],
   "wal.write": () => [],

@@ -89,6 +89,10 @@ impl Txn<'_> {
                 seeds.insert(key, value);
                 continue;
             }
+            // A row this batch writes seeds its field through its own insert, never a plan.
+            if matches!(op.operation, crate::types::MergeOperation::Plan { .. }) {
+                continue;
+            }
             if let Some(write) = batch
                 .doc_writes
                 .iter()
@@ -208,6 +212,32 @@ impl Txn<'_> {
             .is_some_and(|declared| declared.paged))
     }
 
+    /// The writer reservation a plan commits under: nothing is authored into a row this store
+    /// deleted, and the mutation handed out identities in the group its field's writer would
+    /// author next, so a writer that moved since would author other identities. Kept out of
+    /// line so the commit path stays one bounded body.
+    #[inline(never)]
+    fn merge_plan_reservation(
+        &self,
+        at: &FieldAt<'_>,
+        kind: crate::types::MergeFieldKind,
+        group: Option<&[u8]>,
+    ) -> Result<super::MergeWriterReservation, StorageError> {
+        if self.merge_row_deleted(at)? {
+            return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
+        }
+        self.merge_lineage_ensure(at)?;
+        let reservation = self.merge_writer_reserve_field_in_transaction(at, kind)?;
+        if let Some(group) = group {
+            if group != reservation.group()?.as_slice() {
+                return Err(StorageError::Unsatisfiable(
+                    "the field's writer moved since the mutation named its edits".to_owned(),
+                ));
+            }
+        }
+        Ok(reservation)
+    }
+
     pub(super) fn capture_merge_wire_ops(
         &self,
         batch: &WriteBatch,
@@ -230,21 +260,19 @@ impl Txn<'_> {
             let key = (table.clone(), id.clone(), op.field.clone());
             let at = FieldAt::new(table, id, &op.field);
             let plan = matches!(op.operation, crate::types::MergeOperation::Plan { .. });
-            // A plan is authored by the field's writer, standing on its initializer; an authored
-            // update already carries its field's history. Seeding either would stand a second
-            // origin beside it.
-            let authored = plan
-                || matches!(
-                    op.operation,
-                    crate::types::MergeOperation::FieldMerge { .. }
-                );
+            // An authored update already carries its field's history; seeding it would stand a
+            // second origin beside it. A plan is seeded only where the field has none yet, as a
+            // field a schema change made collaborative: its reads located the seed's scalars.
+            let authored = matches!(
+                op.operation,
+                crate::types::MergeOperation::FieldMerge { .. }
+            );
             let reservation = if plan {
-                // Nothing is authored into a row this store deleted.
-                if self.merge_row_deleted(&at)? {
-                    return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
-                }
-                self.merge_lineage_ensure(&at)?;
-                Some(self.merge_writer_reserve_field_in_transaction(&at, kind)?)
+                let group = match &op.operation {
+                    crate::types::MergeOperation::Plan { group, .. } => group.as_deref(),
+                    crate::types::MergeOperation::FieldMerge { .. } => None,
+                };
+                Some(self.merge_plan_reservation(&at, kind, group)?)
             } else {
                 None
             };
@@ -585,10 +613,10 @@ impl Txn<'_> {
 fn plan_of(request: &crate::types::MergeRepositoryIntent) -> Option<&str> {
     match &request.intent {
         crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::Plan { plan },
+            crate::types::MergeOperation::Plan { plan, .. },
         )
         | crate::types::MergeRepositoryIntentKind::SeededOperation {
-            operation: crate::types::MergeOperation::Plan { plan },
+            operation: crate::types::MergeOperation::Plan { plan, .. },
             ..
         } => Some(plan),
         _ => None,

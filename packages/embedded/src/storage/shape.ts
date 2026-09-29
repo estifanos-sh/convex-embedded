@@ -18,7 +18,6 @@ import type {
   DocPage,
   DocRead,
   IdMapping,
-  MergeAuthorExecution,
   MergeFieldDef,
   MergeOp,
   MergeRestore,
@@ -193,30 +192,8 @@ export function encodeColumns(cols: ColValues, pending?: () => void): Call.Colum
 }
 
 export function encodeOp(op: MergeOp): Call.MergeOp {
-  const { table, id, field } = op;
-  const seed = RuntimeValue.encode(op.seed);
-  switch (op.kind) {
-    case "count.add":
-      return { kind: op.kind, table, id, field, seed, delta: op.delta };
-    case "field.merge":
-      return { kind: op.kind, table, id, field, seed, update: new Uint8Array(op.update) };
-    case "field.plan":
-      return { kind: op.kind, table, id, field, seed, plan: op.plan };
-    case "set.add":
-    case "set.delete":
-      return { kind: op.kind, table, id, field, seed, value: RuntimeValue.encode(op.value) };
-    case "text.splice":
-      return {
-        kind: op.kind,
-        table,
-        id,
-        field,
-        seed,
-        index: op.index,
-        delete: op.delete,
-        insert: op.insert,
-      };
-  }
+  const { table, id, field, plan, group } = op;
+  return { table, id, field, seed: RuntimeValue.encode(op.seed), plan, group };
 }
 
 function encodeRestore(restore: MergeRestore): Call.MergeRestore {
@@ -359,14 +336,6 @@ export function decodeMapping(mapping: Call.IdMapping): IdMapping {
 
 export function decodeMaterialization(values: Call.Materialization[]): MergeRevisionSnapshot[] {
   return values.map((value) => ({ ...value, bytes: Uint8Array.from(value.bytes).buffer }));
-}
-
-export function decodeExecution(executed: Call.Execution): MergeAuthorExecution {
-  return {
-    groupId: { bytes: Uint8Array.from(executed.groupId.bytes), key: executed.groupId.key },
-    result: decodeJson(executed.result),
-    update: Uint8Array.from(executed.update),
-  };
 }
 
 function encodeField(field: MergeFieldDef): Call.MergeFieldDef {

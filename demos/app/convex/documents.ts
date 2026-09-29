@@ -1,7 +1,8 @@
-import { docField, textField } from "@estifanos-sh/convex-embedded/server";
+import { docField, textField, type TextEditor } from "@estifanos-sh/convex-embedded/server";
 import { type GenericId, type Infer, type Value, v } from "convex/values";
 
 import { replicated } from "./embedded";
+import { editResultValidator, editValidator, Script, tokenValidator } from "./lib/edits";
 import { read as readTime } from "./time";
 
 const summaryValidator = v.object({
@@ -26,6 +27,20 @@ const textSpliceValidator = v.object({
   index: v.number(),
   insert: v.string(),
 });
+
+const scalarRunValidator = v.object({
+  operationId: tokenValidator,
+  scalarOffset: v.number(),
+  count: v.number(),
+});
+
+const textAnchorValidator = v.union(
+  v.object({ type: v.union(v.literal("start"), v.literal("end")) }),
+  v.object({
+    type: v.union(v.literal("before"), v.literal("after")),
+    anchor: v.object({ operationId: tokenValidator, scalarOffset: v.number() }),
+  }),
+);
 
 const textFieldValidator = v.object({
   field: v.string(),
@@ -124,9 +139,8 @@ function documentLimit(value: number | undefined): number {
  * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
- * existing title changes through `splices` here or its open field ({@link title} and
- * {@link updateTitle}) — and `body` never travels here at all; it moves through {@link body} and
- * {@link updateBody}.
+ * existing title changes through `splices` here or through {@link editTitle} — and `body` never
+ * travels here at all; it moves through {@link editBody}.
  */
 export const write = replicated.mutation({
   // A title splice reads the title it edits; the body never shapes it.
@@ -165,13 +179,7 @@ export const write = replicated.mutation({
       );
     }
     if (args.splices !== undefined) {
-      for (const splice of args.splices) {
-        await ctx.db.text.splice("documents", args.id, "title", {
-          index: splice.index,
-          delete: splice.delete,
-          insert: splice.insert,
-        });
-      }
+      await splice(ctx.db.field("documents", args.id, "title"), existing.title, args.splices);
       await ctx.db.patch(args.id, { updatedAt: readTime() });
     } else if (args.slug !== undefined) {
       await ctx.db.patch(args.id, { slug: args.slug });
@@ -186,7 +194,7 @@ export const write = replicated.mutation({
   },
 });
 
-/** The open title holds `title` live and sends its edits through `updateTitle`. */
+/** The open title holds `title` live; its edits go through `editTitle`. */
 export const title = replicated.query({
   merge: { documents: [] },
   args: { id: v.id("documents") },
@@ -197,19 +205,32 @@ export const title = replicated.query({
   },
 });
 
-export const updateTitle = replicated.mutation({
+/**
+ * One edit of the title, in stable positions the client read: retract `scalars`, then insert
+ * `text` at `at`. Returns the insertion's identity, which names its scalars as
+ * `{ operationId, scalarOffset }`, or `null` when nothing was inserted.
+ */
+export const editTitle = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
-  returns: v.null(),
+  args: {
+    id: v.id("documents"),
+    scalars: v.array(scalarRunValidator),
+    at: textAnchorValidator,
+    text: v.string(),
+  },
+  returns: v.union(tokenValidator, v.null()),
   handler: async (ctx, args) => {
     requireCanEdit(await ctx.db.get(args.id));
-    await ctx.db.field.merge("documents", args.id, "title", { update: args.update });
-    return null;
+    const title = ctx.db.field("documents", args.id, "title");
+    if (args.scalars.length > 0) await title.retract({ scalars: args.scalars });
+    const written =
+      args.text.length > 0 ? await title.insert({ at: args.at, text: args.text }) : null;
+    return written === null ? null : { bytes: written.id.bytes, key: written.id.key };
   },
 });
 
 /**
- * The open editor holds `body` live and sends its updates through `updateBody`; both check the
+ * The open editor holds `body` live and sends its edits through `editBody`; both check the
  * document exists first. This demo has no accounts, so that is the whole authorization.
  */
 export const body = replicated.query({
@@ -222,14 +243,17 @@ export const body = replicated.query({
   },
 });
 
-export const updateBody = replicated.mutation({
+/**
+ * Runs one script of body edits as one group, and returns what each edit returned: the
+ * identities the client binds and anchors its next edit on.
+ */
+export const editBody = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
-  returns: v.null(),
+  args: { id: v.id("documents"), edits: v.array(editValidator) },
+  returns: v.array(editResultValidator),
   handler: async (ctx, args) => {
     requireCanEdit(await ctx.db.get(args.id));
-    await ctx.db.field.merge("documents", args.id, "body", { update: args.update });
-    return null;
+    return await new Script(ctx.db.field("documents", args.id, "body")).run(args.edits);
   },
 });
 
@@ -251,3 +275,60 @@ export const del = replicated.mutation({
     return null;
   },
 });
+
+type Selector = { operationId: { bytes: ArrayBuffer; key: string }; scalarOffset: number };
+
+/**
+ * Applies index splices, each against the title the previous one left, as stable positions: a
+ * scalar the title held before this mutation is found by `locate` at its original index, and one
+ * an earlier splice inserted is named by the identity that insertion returned.
+ */
+async function splice(
+  title: TextEditor,
+  before: string,
+  splices: readonly Infer<typeof textSpliceValidator>[],
+): Promise<void> {
+  const current: (number | Selector)[] = Array.from(before, (_, index) => index);
+  const resolve = async (entry: number | Selector): Promise<Selector> => {
+    if (typeof entry !== "number") return entry;
+    const located = await title.locate({ index: entry });
+    if (located === null) throw new Error("The title changed under the splice.");
+    return located.id;
+  };
+  for (const { index, delete: count, insert } of splices) {
+    if (index < 0 || count < 0 || index + count > current.length)
+      throw new Error("A splice lies outside the title.");
+    const removed = await Promise.all(current.slice(index, index + count).map(resolve));
+    if (removed.length > 0) await title.retract({ scalars: runs(removed) });
+    const inserted = Array.from(insert);
+    let written: Selector[] = [];
+    if (inserted.length > 0) {
+      const next = current[index + count];
+      const previous = current[index - 1];
+      const at =
+        previous !== undefined
+          ? { type: "after" as const, anchor: await resolve(previous) }
+          : next !== undefined
+            ? { type: "before" as const, anchor: await resolve(next) }
+            : { type: "start" as const };
+      const { id } = await title.insert({ at, text: insert });
+      written = inserted.map((_, scalarOffset) => ({ operationId: id, scalarOffset }));
+    }
+    current.splice(index, count, ...written);
+  }
+}
+
+function runs(scalars: readonly Selector[]) {
+  const result: (Selector & { count: number })[] = [];
+  for (const scalar of scalars) {
+    const last = result.at(-1);
+    if (
+      last &&
+      last.operationId.key === scalar.operationId.key &&
+      last.scalarOffset + last.count === scalar.scalarOffset
+    )
+      last.count++;
+    else result.push({ ...scalar, count: 1 });
+  }
+  return result;
+}

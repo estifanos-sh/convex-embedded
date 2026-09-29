@@ -1,4 +1,3 @@
-import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import type { EmbeddedMergeKind } from "./meta";
 import type { DocFieldCapability } from "./document";
@@ -10,7 +9,15 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId } from "convex/values";
-import type { CountEditor, DocEditor, Editor, SetEditor, TextEditor } from "../merge/editor";
+import type {
+  CountEditor,
+  DocEditor,
+  DocReader,
+  Editor,
+  SetEditor,
+  TextEditor,
+  TextReader,
+} from "../merge/editor";
 
 type PagedInsertValue<Value> = Value extends undefined
   ? undefined
@@ -38,19 +45,6 @@ export interface EmbeddedDatabaseWriter<DataModel extends GenericDataModel> exte
     table: Table,
     value: EmbeddedInsertDocument<WithoutSystemFields<DocumentByName<DataModel, Table>>>,
   ): Promise<GenericId<Table>>;
-}
-
-/** The merge intents `ctx.db` accepts inside a mutation, hosted and embedded alike. */
-/** The intent a hosted job authors: the same shape a device carries for one field kind. */
-export type HostedIntent =
-  | { op: "splice"; index: number; delete: number; insert: string }
-  | { op: "add"; delta: number }
-  | { op: "add" | "delete"; value: unknown };
-
-/** One group a hosted job authored, or already had applied under the same action. */
-export interface HostedAuthored {
-  readonly id: string;
-  readonly applied: boolean;
 }
 
 /** The value a dotted field path names in a document. */
@@ -90,43 +84,33 @@ export type FieldEdit<DataModel extends GenericDataModel> = <
   field: Path,
 ) => EditorOf<PathValue<DocumentByName<DataModel, Table>, Path>>;
 
+/** What a query reads of a collaborative field whose value reads as `Value`. */
+export type ReaderOf<Value> = 0 extends 1 & Value
+  ? DocReader
+  : Value extends string
+    ? TextReader
+    : Value extends number | readonly unknown[]
+      ? Record<never, never>
+      : DocReader;
+
+/** `ctx.db.field(table, id, field)` in a query: what it reads of one collaborative field. */
+export type FieldRead<DataModel extends GenericDataModel> = <
+  Table extends TableNamesInDataModel<DataModel>,
+  Path extends string,
+>(
+  table: Table,
+  id: GenericId<Table>,
+  field: Path,
+) => ReaderOf<PathValue<DocumentByName<DataModel, Table>, Path>>;
+
 /** The merge writer a replicated mutation's handler is typed against, by its data model. */
-export type EmbeddedMergeWriter<DataModel extends GenericDataModel> = Omit<
-  MergeIntentWriter,
-  "field"
-> & { field: FieldEdit<DataModel> & Pick<MergeIntentWriter["field"], "merge" | "author"> };
+export type EmbeddedMergeWriter<DataModel extends GenericDataModel> = {
+  field: FieldEdit<DataModel>;
+};
 
 /** The merge writer as the runtime implements it, whatever the data model. */
 export type MergeIntentWriter = {
-  field: ((table: string, id: string, field: string) => Editor) & {
-    merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
-    /**
-     * Author one group as the field's hosted writer, from server code with no device: a scheduled
-     * job, a cron, or a bot. `action` is fixed before the job runs; a retry under it answers the
-     * group already applied. A mutation replayed from a device refuses it.
-     */
-    author(
-      table: string,
-      id: string,
-      field: string,
-      change: { action: string; intent: HostedIntent },
-    ): Promise<HostedAuthored>;
-  };
-  text: {
-    splice(
-      table: string,
-      id: string,
-      field: string,
-      change: { index: number; delete: number; insert: string },
-    ): Promise<void>;
-  };
-  count: {
-    add(table: string, id: string, field: string, value: number): Promise<void>;
-  };
-  set: {
-    add(table: string, id: string, field: string, value: unknown): Promise<void>;
-    delete(table: string, id: string, field: string, value: unknown): Promise<void>;
-  };
+  field: (table: string, id: string, field: string) => Editor;
 };
 
 export function fieldValue(document: unknown, field: string): unknown {
@@ -143,15 +127,6 @@ function lowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
-function splitsSurrogatePair(text: string, offset: number): boolean {
-  return (
-    offset > 0 &&
-    offset < text.length &&
-    highSurrogate(text.charCodeAt(offset - 1)) &&
-    lowSurrogate(text.charCodeAt(offset))
-  );
-}
-
 export function hasUnpairedSurrogate(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     const unit = text.charCodeAt(i);
@@ -163,28 +138,6 @@ export function hasUnpairedSurrogate(text: string): boolean {
     }
   }
   return false;
-}
-
-export function assertIntentField(
-  table: string,
-  field: string,
-  kind: EmbeddedMergeKind,
-  declared: EmbeddedMergeKind | undefined,
-): void {
-  if (declared === undefined)
-    throw new EmbeddedInvalidArgumentError(`${table}.${field} is not an embedded ${kind} field`);
-  if (declared !== kind)
-    throw new EmbeddedInvalidArgumentError(
-      `${table}.${field} is embedded ${declared}, not ${kind}`,
-    );
-}
-
-export function assertFiniteDelta(table: string, field: string, delta: number): void {
-  if (!Number.isFinite(delta)) {
-    throw new EmbeddedInvalidArgumentError(
-      `count.add: ${table}.${field} delta must be a finite number`,
-    );
-  }
 }
 
 export function emptyMergeValue(kind: EmbeddedMergeKind): "" | 0 | [] | Record<string, never> {
@@ -212,106 +165,4 @@ export function fillMergeValues<T extends Record<string, unknown>>(
     filled[field] = emptyMergeValue(kind);
   }
   return filled as T;
-}
-
-export type CountAddDecision = { consume: false } | { consume: true; next: number };
-
-export function validateCountAdd(
-  table: string,
-  id: string,
-  field: string,
-  document: Record<string, unknown> | null,
-  delta: number,
-): CountAddDecision {
-  assertFiniteDelta(table, field, delta);
-  if (!document) throw new EmbeddedInvalidArgumentError(`count.add: document not found: ${id}`);
-  const currentValue = fieldValue(document, field);
-  if (currentValue !== undefined && typeof currentValue !== "number") {
-    throw new EmbeddedInvalidArgumentError(`count.add: ${table}.${field} is not a number`);
-  }
-  if (delta === 0) return { consume: false };
-  const next = (currentValue ?? 0) + delta;
-  if (!Number.isFinite(next)) {
-    throw new EmbeddedInvalidArgumentError(
-      `count.add: ${table}.${field} result must be a finite number`,
-    );
-  }
-  return { consume: true, next };
-}
-
-export function validateSetField(
-  operation: "set.add" | "set.delete",
-  table: string,
-  id: string,
-  field: string,
-  document: Record<string, unknown> | null,
-): unknown[] {
-  if (!document) throw new EmbeddedInvalidArgumentError(`${operation}: document not found: ${id}`);
-  const currentValue = fieldValue(document, field);
-  if (currentValue !== undefined && !Array.isArray(currentValue)) {
-    throw new EmbeddedInvalidArgumentError(`${operation}: ${table}.${field} is not an array`);
-  }
-  return (currentValue as unknown[] | undefined) ?? [];
-}
-
-export function validateTextSplice(
-  table: string,
-  id: string,
-  field: string,
-  document: Record<string, unknown> | null,
-  change: { delete: number; index: number; insert: string },
-): string {
-  if (Object.keys(change).some((key) => key !== "index" && key !== "delete" && key !== "insert"))
-    throw new EmbeddedInvalidArgumentError(
-      "text.splice: a change carries only index, delete and insert",
-    );
-  if (!document) throw new EmbeddedInvalidArgumentError(`text.splice: document not found: ${id}`);
-  const currentValue = fieldValue(document, field);
-  if (currentValue !== undefined && typeof currentValue !== "string") {
-    throw new EmbeddedInvalidArgumentError(`text.splice: ${table}.${field} is not a string`);
-  }
-  const source = (currentValue as string | undefined) ?? "";
-  const end = change.index + change.delete;
-  if (
-    change.index < 0 ||
-    change.delete < 0 ||
-    change.index > source.length ||
-    end > source.length
-  ) {
-    throw new EmbeddedInvalidArgumentError(
-      "text.splice: change range is outside the current value",
-    );
-  }
-  if (splitsSurrogatePair(source, change.index) || splitsSurrogatePair(source, end)) {
-    throw new EmbeddedInvalidArgumentError(
-      "text.splice: change range must start and end on a Unicode scalar boundary",
-    );
-  }
-  if (hasUnpairedSurrogate(change.insert)) {
-    throw new EmbeddedInvalidArgumentError(
-      "text.splice: insert is not valid Unicode (contains an unpaired surrogate)",
-    );
-  }
-  return source;
-}
-
-export function textSpliceIntent(
-  source: string,
-  change: { delete: number; index: number; insert: string },
-): { delete: number; index: number; insert: string } {
-  const end = change.index + change.delete;
-  return {
-    delete: codePointLength(source.slice(change.index, end)),
-    index: codePointLength(source.slice(0, change.index)),
-    insert: change.insert,
-  };
-}
-
-function codePointLength(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (highSurrogate(text.charCodeAt(i)) && lowSurrogate(text.charCodeAt(i + 1))) i += 1;
-    count += 1;
-  }
-  return count;
 }

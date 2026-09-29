@@ -61,23 +61,29 @@ test("a refused requirement publishes nothing and every device converges without
           15_000,
         );
         if (!row) throw new Error("Missing replicated document");
-        return await client.doc<{ id: Id<"documents"> }, Record<string, Value>, null>({
-          mutation: api.documents.updateBody,
+        const field = await client.doc<{ id: Id<"documents"> }, Record<string, Value>>({
           args: { id: row._id },
           query: api.documents.body,
         });
+        return { client, id: row._id, field };
       }),
     );
-    const [leftField, rightField] = fields;
-    if (!leftField || !rightField) throw new Error("Missing fields");
+    const [leftOpened, rightOpened] = fields;
+    if (!leftOpened || !rightOpened) throw new Error("Missing fields");
+    const leftField = leftOpened.field;
+    const rightField = rightOpened.field;
+    const assign = (opened: typeof leftOpened, key: string, value: string, require?: unknown) =>
+      opened.client.mutation(api.documents.assign, {
+        id: opened.id,
+        key,
+        value,
+        ...(require === undefined ? {} : { require }),
+      });
     try {
       const absent = await leftField.observation.get({ map: null, key: "k" });
       expect(absent.operationId).toBeNull();
 
-      await rightField.author((group) => {
-        group.map.assign({ target: group.root, key: "k", value: "right" });
-        return null;
-      });
+      await assign(rightOpened, "k", "right");
       await rightField.flush();
       await waitUntil(
         () => leftField.root.get({ key: "k" }),
@@ -86,13 +92,7 @@ test("a refused requirement publishes nothing and every device converges without
         15_000,
       );
 
-      await leftField
-        .author((group) => {
-          group.require(absent, "operation");
-          group.map.assign({ target: group.root, key: "k2", value: "left" });
-          return null;
-        })
-        .catch(() => undefined);
+      await assign(leftOpened, "k2", "left", absent).catch(() => undefined);
       await leftField.flush().catch(() => undefined);
 
       const settled = await waitUntil(
@@ -164,23 +164,29 @@ test("a rejected group's contributions leave every listing on every device", asy
           15_000,
         );
         if (!row) throw new Error("Missing replicated document");
-        return await client.doc<{ id: Id<"documents"> }, Record<string, Value>, null>({
-          mutation: api.documents.updateBody,
+        const field = await client.doc<{ id: Id<"documents"> }, Record<string, Value>>({
           args: { id: row._id },
           query: api.documents.body,
         });
+        return { client, id: row._id, field };
       }),
     );
-    const [leftField, rightField] = fields;
-    if (!leftField || !rightField) throw new Error("Missing fields");
+    const [leftOpened, rightOpened] = fields;
+    if (!leftOpened || !rightOpened) throw new Error("Missing fields");
+    const leftField = leftOpened.field;
+    const rightField = rightOpened.field;
+    const assign = (opened: typeof leftOpened, key: string, value: string, require?: unknown) =>
+      opened.client.mutation(api.documents.assign, {
+        id: opened.id,
+        key,
+        value,
+        ...(require === undefined ? {} : { require }),
+      });
     try {
       const absent = await leftField.observation.get({ map: null, key: "k" });
       expect(absent.operationId).toBeNull();
 
-      await rightField.author((group) => {
-        group.map.assign({ target: group.root, key: "k", value: "right" });
-        return null;
-      });
+      await assign(rightOpened, "k", "right");
       await rightField.flush();
       await waitUntil(
         () => leftField.root.get({ key: "k" }),
@@ -191,13 +197,9 @@ test("a rejected group's contributions leave every listing on every device", asy
 
       const listing = (field: typeof leftField) =>
         field.root.operation.list({ key: "k", paginationOpts: { numItems: 64, cursor: null } });
-      const refused = await leftField.author((group) => {
-        group.require(absent, "operation");
-        group.map.assign({ target: group.root, key: "k", value: "left" });
-        return null;
-      });
+      const refused = await assign(leftOpened, "k", "left", absent);
       const pending = await listing(leftField);
-      expect(pending.page.map((entry) => entry.groupId.key)).toContain(refused.id.key);
+      expect(pending.page.map((entry) => entry.operationId.key)).toContain(refused.key);
       await leftField.flush().catch(() => undefined);
 
       const settled = await waitUntil(
@@ -207,7 +209,7 @@ test("a rejected group's contributions leave every listing on every device", asy
               const page = await listing(field);
               return {
                 total: page.total,
-                groups: page.page.map((entry) => entry.groupId.key),
+                operations: page.page.map((entry) => entry.operationId.key),
                 dispositions: page.page.map((entry) => entry.disposition),
                 draft: field.status.get().draft,
               };
@@ -218,7 +220,7 @@ test("a rejected group's contributions leave every listing on every device", asy
         20_000,
       );
       for (const view of settled) {
-        expect(view.groups).not.toContain(refused.id.key);
+        expect(view.operations).not.toContain(refused.key);
         expect(view.dispositions).toEqual(["current"]);
       }
       expect(rejections()).toMatchObject([

@@ -5,7 +5,7 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { SEED_ACTOR, hex, unhex, hostedWriter, hostedActor } from "../merge/identity";
+import { SEED_ACTOR, hex, hostedActor } from "../merge/identity";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
@@ -13,15 +13,13 @@ import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
 import { fits } from "../merge/limits";
 import { Edit } from "./merge/edit";
+import { Walk } from "./merge/walk";
+import { Writer } from "./merge/writer";
 import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
-import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields, type Tail } from "./merge/field";
+import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields } from "./merge/field";
 import { Arena } from "./merge/arena";
-import { Projection } from "./merge/projection";
-import type { AuthoredOperation } from "../merge/operation";
 import type {
-  authorRequestValidator,
-  authoredValidator,
   commitRequestValidator,
   editRequestValidator,
   editedValidator,
@@ -36,10 +34,9 @@ type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
 type Settlement = Infer<typeof settlementValidator>;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
-type AuthorRequest = Infer<typeof authorRequestValidator>;
-type Authored = Infer<typeof authoredValidator>;
 type EditRequest = Infer<typeof editRequestValidator>;
 type Edited = Infer<typeof editedValidator>;
+
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<
   Extract<Request, { kind: "apply" }>["verification"],
@@ -211,106 +208,42 @@ export class Commit {
   }
 
   /**
-   * Author one group for a hosted job or bot, which has no device: the intent is derived into a
-   * group under the field epoch's hosted writer, standing on everything the field holds, and
-   * placed through the same admission as a device's group, all in this transaction. The action
-   * key is the group's effect id, so a retry answers the group it already applied.
-   */
-  async author(request: AuthorRequest): Promise<Authored> {
-    if (request.action.length === 0 || request.action.length > 256) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A hosted action key must hold 1-256 characters.",
-      );
-    }
-    const at = { table: request.table, rowId: request.rowId, field: request.field };
-    const found = await this.#fields.read(at);
-    if (found && (found.kind !== request.kind || found.detached)) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "merge field kind or epoch does not match the active field.",
-      );
-    }
-    const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
-    const actorId = await hostedWriter(at, epoch);
-    const effectId = `hosted:${request.action}`;
-    const prior = found ? await this.#effects.read(found, effectId) : null;
-    if (prior) {
-      if (JSON.stringify(prior.intent) !== JSON.stringify(request.intent)) {
-        throw new ConvexError({
-          code: "EMBEDDED_MUTATION_ID_REUSE",
-          message: "A hosted action key was reused for a different intent.",
-          priorOutcome: "applied",
-        });
-      }
-      const { group } = Frame.decode(new Uint8Array(prior.bytes));
-      return { groupId: group.id, actorId, counter: group.counter, applied: false };
-    }
-    let authored: { frame: Frame; operations?: readonly AuthoredOperation[] } | undefined;
-    try {
-      authored = await this.#authored(found, at, epoch, actorId, request);
-    } catch (error) {
-      if (error instanceof Refusal) throw inadmissible("intentMismatch");
-      throw error;
-    }
-    if (authored === undefined) throw inadmissible("intentMismatch");
-    const payload = authored.frame.bytes.slice().buffer;
-    const written = await this.#write(
-      {
-        effectId,
-        actorId,
-        ...at,
-        kind: request.kind,
-        paged: found?.paged === true,
-        payload,
-        hash: await bytesHash(payload),
-        intent: request.intent,
-      },
-      0,
-      undefined,
-      [],
-      found,
-      new Set(),
-      authored.operations,
-    );
-    if (written.fold) {
-      await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
-        fieldId: written.field._id,
-        epoch: written.field.epoch,
-      });
-    }
-    const { group } = authored.frame;
-    return { groupId: group.id, actorId, counter: group.counter, applied: true };
-  }
-
-  /**
    * Author the edits a mutation no device ran made to one field, as the field epoch's hosted
    * writer, standing on everything the field holds, and place the group through the same admission
-   * as a device's, all in the mutation's transaction. The group's id is its effect's, so nothing
-   * but the mutation committing it once makes it land.
+   * as a device's, all in the mutation's transaction. The group is the one `writer` named.
    */
   async edit(request: EditRequest): Promise<Edited> {
-    const at = { table: request.table, rowId: request.rowId, field: request.field };
-    const found = await this.#fields.read(at);
-    if (found && found.kind !== request.kind) {
+    const next = await new Writer(this.ctx).next(request);
+    const group = groupId(next.actor, next.counter);
+    if (!sameBytes(group, new Uint8Array(request.group))) {
       throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "merge field kind does not match the active field.",
+        "EMBEDDED_INVARIANT",
+        "The field's hosted writer moved within one mutation.",
       );
     }
-    if (found?.detached) throw inadmissible("targetNotLive");
-    const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
-    const actorId = await hostedWriter(at, epoch);
-    const frame = await this.#edited(found, at, epoch, unhex(actorId), request);
+    const operations = await Edit.compile(
+      request.plan,
+      group,
+      rootKind(request.kind),
+      { lineage: next.lineage, epoch: BigInt(next.epoch) },
+      new Walk(this.ctx, next.found, next.tail),
+    );
+    const frame =
+      next.clock !== undefined
+        ? FieldEngine.frame(next.clock, next.lineage, next.actor, next.counter, operations)
+        : next.engine?.authored(next.actor, operations);
+    if (frame === undefined) throw hostedError("EMBEDDED_INVARIANT", "An edit stood on no field.");
     const payload = frame.bytes.slice().buffer;
     const hash = await bytesHash(payload);
     const written = await this.#write(
       {
         effectId: `hosted:${frame.group.id}`,
-        actorId,
-        ...at,
+        actorId: hex(next.actor),
+        table: request.table,
+        rowId: request.rowId,
+        field: request.field,
         kind: request.kind,
-        paged: found?.paged === true,
+        paged: next.found?.paged === true,
         payload,
         hash,
         intent: { op: "merge", updateHash: hash },
@@ -318,7 +251,7 @@ export class Commit {
       0,
       undefined,
       [],
-      found,
+      next.found,
       new Set(),
     );
     if (written.fold) {
@@ -327,122 +260,7 @@ export class Commit {
         epoch: written.field.epoch,
       });
     }
-    return {
-      groupId: frame.group.id,
-      actorId,
-      counter: frame.counter.toString(),
-      update: payload,
-    };
-  }
-
-  /**
-   * The group an edit authors. It stands on the field's stored clock and reads the text's last
-   * rendered scalar from its projection when it inserts at the root's end; the field is folded
-   * only where neither answers.
-   */
-  async #edited(
-    found: Field | null,
-    at: { table: string; rowId: string; field: string },
-    epoch: number,
-    actor: Uint8Array,
-    request: EditRequest,
-  ): Promise<Frame> {
-    const root = rootKind(request.kind);
-    if (found !== null) {
-      const tail = await this.#fields.tail(found);
-      const clock = await this.#fields.clock(found, tail);
-      if (clock !== undefined) {
-        const held = clock.context.leaves.find((leaf) => sameActor(leaf.actor, actor));
-        const counter = held === undefined ? 0n : held.counter + 1n;
-        const operations = await Edit.compile(
-          request.plan,
-          groupId(actor, counter),
-          root,
-          async () =>
-            (await (await Projection.open(this.ctx, found, tail))?.last()) ??
-            (await this.#fields.fold(found)).engine.last(),
-        );
-        return FieldEngine.frame(
-          clock,
-          unhex(await this.#fields.canonical(found)),
-          actor,
-          counter,
-          operations,
-        );
-      }
-    }
-    const engine = found
-      ? (await this.#fields.fold(found)).engine
-      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
-    const operations = await Edit.compile(
-      request.plan,
-      groupId(actor, engine.counter(actor)),
-      root,
-      async () => engine.last(),
-    );
-    return engine.authored(actor, operations);
-  }
-
-  /**
-   * The group a job's intent authors, and the operations it carries when they were derived without
-   * folding. A count or set intent authors the same operations whatever the field holds, and a
-   * splice reads only the scalars it names from the field's text projection, so either stands on
-   * the field's stored clock and never reads its history; the field is folded only where the
-   * projection cannot answer.
-   */
-  async #authored(
-    found: Field | null,
-    at: { table: string; rowId: string; field: string },
-    epoch: number,
-    actorId: string,
-    request: AuthorRequest,
-  ): Promise<{ frame: Frame; operations?: readonly AuthoredOperation[] } | undefined> {
-    const actor = unhex(actorId);
-    const stateless = FieldEngine.stateless(request.kind, request.intent);
-    if (stateless === null || stateless?.length === 0) return undefined;
-    if (found !== null) {
-      const tail = await this.#fields.tail(found);
-      const operations =
-        stateless ?? (await this.#spliced(found, request.kind, request.intent, tail));
-      if (operations === null || operations?.length === 0) return undefined;
-      const clock = operations === undefined ? undefined : await this.#fields.clock(found, tail);
-      if (operations !== undefined && clock !== undefined) {
-        const held = clock.context.leaves.find((leaf) => hex(leaf.actor) === actorId);
-        const frame = FieldEngine.frame(
-          clock,
-          unhex(await this.#fields.canonical(found)),
-          actor,
-          held === undefined ? 0n : held.counter + 1n,
-          operations,
-        );
-        return { frame, operations };
-      }
-    }
-    const engine = found
-      ? (await this.#fields.fold(found)).engine
-      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
-    const frame = await engine.author(request.kind, actor, request.intent);
-    return frame === undefined ? undefined : { frame };
-  }
-
-  /**
-   * The operations a splice intent authors against the field's text projection: `null` for an
-   * intent that authors nothing, `undefined` for any other intent or where the projection cannot
-   * answer, which the folded field then does.
-   */
-  async #spliced(
-    field: Field,
-    kind: MergeEffect["kind"],
-    intent: MergeEffect["intent"] | AuthorRequest["intent"],
-    tail?: Tail,
-  ): Promise<AuthoredOperation[] | null | undefined> {
-    if (
-      kind !== "text" ||
-      intent.op !== "splice" ||
-      ("seed" in intent && intent.seed !== undefined)
-    )
-      return undefined;
-    return await (await Projection.open(this.ctx, field, tail))?.splice(intent);
+    return { update: payload };
   }
 
   #bounds(request: Request): void {
@@ -584,7 +402,6 @@ export class Commit {
     targets: readonly Target[],
     found: Field | null,
     following: ReadonlySet<string>,
-    derived?: readonly AuthoredOperation[],
   ): Promise<{ fold: boolean; field: Field }> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
@@ -640,7 +457,7 @@ export class Commit {
     const [, prior, placement] = await Promise.all([
       this.#fields.lineage(effect, field.epoch, settlement),
       this.#effects.read(field, effect.effectId),
-      this.#place(field, effect, targets, following, derived).then(
+      this.#place(field, effect, targets, following).then(
         (groups) => ({ groups }),
         (error: unknown) => ({ error }),
       ),
@@ -684,57 +501,21 @@ export class Commit {
   }
 
   /**
-   * Place an effect's groups on the field's clock. An intent-derived group is re-derived against
-   * the field's folded state. A structural update — one the application authorized by digest — is
-   * judged by the field's admission against the rows it names, and against the folded field only
-   * when a law must render history.
+   * Place an effect's groups on the field's clock. An initializer is re-derived from the value its
+   * row was inserted with. An authored update is judged by the field's admission against the rows
+   * it names, and against the folded field only when a law must render history.
    */
   async #place(
     field: Field,
     effect: MergeEffect,
     targets: readonly Target[],
     following: ReadonlySet<string>,
-    derived?: readonly AuthoredOperation[],
   ): Promise<readonly Placed[]> {
     if (effect.intent.op !== "merge") {
-      const stateless = FieldEngine.stateless(effect.kind, effect.intent);
-      if (stateless !== undefined) {
-        // A count or set intent authors the same operations whatever the field holds, so its bytes
-        // are checked against the derivation and placed like any structural group, by the rows
-        // they name rather than the field's history.
-        if (effect.actorId === SEED_ACTOR) throw inadmissible("actorMismatch");
-        let frame;
-        try {
-          frame = Frame.decode(new Uint8Array(effect.payload));
-        } catch (error) {
-          const code = ADMISSION_CODES.find(
-            (known) => error instanceof Refusal && known === error.code,
-          );
-          if (code === undefined) throw error;
-          throw inadmissible(code);
-        }
-        if (frame.group.actorId !== effect.actorId) throw inadmissible("actorMismatch");
-        if (stateless === null || !FieldEngine.carries(stateless, frame)) {
-          throw inadmissible("intentMismatch");
-        }
-        return await this.#admit(field, effect.kind, [frame], targets, following);
-      }
-      const spliced =
-        effect.actorId === SEED_ACTOR
-          ? undefined
-          : (derived ?? (await this.#spliced(field, effect.kind, effect.intent)));
-      const carried = spliced ? await this.#carried(field, effect, spliced, following) : undefined;
-      if (carried !== undefined) return carried;
-      const initialize = effect.intent.op === "initialize";
-      // A seeded or initializing intent stands only on an empty field, which one row answers.
-      if (
-        (initialize || ("seed" in effect.intent && effect.intent.seed !== undefined)) &&
-        (await this.#fields.occupied(field))
-      ) {
-        throw inadmissible("intentMismatch");
-      }
+      // An initializer stands only on an empty field, which one row answers.
+      if (await this.#fields.occupied(field)) throw inadmissible("intentMismatch");
       const folded = await this.#fields.fold(field);
-      if (initialize && (folded.checkpoint !== undefined || folded.tail !== 0)) {
+      if (folded.checkpoint !== undefined || folded.tail !== 0) {
         throw inadmissible("intentMismatch");
       }
       const verdict = await folded.engine.verify(
@@ -747,7 +528,7 @@ export class Commit {
       if (placed === undefined) {
         throw hostedError(
           "EMBEDDED_INVARIANT",
-          "merge intent-derived group was admitted without a placement.",
+          "merge initializer was admitted without a placement.",
         );
       }
       return [placed];
@@ -769,33 +550,6 @@ export class Commit {
       throw inadmissible("actorMismatch");
     }
     return await this.#admit(field, effect.kind, frames, targets, following);
-  }
-
-  /**
-   * A group placed by the rows it names when its bytes carry exactly `operations`, as the folded
-   * field would place it; `undefined` for anything else, which the folded field then judges, so
-   * every refusal keeps the code the fold gives it.
-   */
-  async #carried(
-    field: Field,
-    effect: MergeEffect,
-    operations: readonly AuthoredOperation[],
-    following: ReadonlySet<string>,
-  ): Promise<readonly Placed[] | undefined> {
-    let frame: Frame;
-    try {
-      frame = Frame.decode(new Uint8Array(effect.payload));
-    } catch {
-      return undefined;
-    }
-    if (frame.group.actorId !== effect.actorId || !FieldEngine.carries(operations, frame)) {
-      return undefined;
-    }
-    const judged = new Admission(
-      await Rows.open(this.ctx, field, await this.#fields.canonical(field), [frame]),
-      rootKind(effect.kind),
-    ).judge([frame], following);
-    return "placed" in judged ? judged.placed : undefined;
   }
 
   async #admit(
@@ -876,6 +630,6 @@ export class Commit {
   }
 }
 
-function sameActor(left: Uint8Array, right: Uint8Array): boolean {
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }

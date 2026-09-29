@@ -21,12 +21,7 @@ describe("the component answers every failure with a typed code", () => {
   test("stored state that breaks the component's assumptions is EMBEDDED_INVARIANT", async () => {
     const host = new Host();
     for (let run = 0; run < 64; run += 1) {
-      await host.convex.mutation(api.protocol.author, {
-        ...views,
-        kind: "count",
-        action: `run:${run}`,
-        intent: { op: "add", delta: 1 },
-      });
+      await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
     }
     await host.folds();
     await host.convex.run(async (ctx) => {

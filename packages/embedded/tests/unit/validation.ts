@@ -2,9 +2,7 @@ import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
 import { validateJson } from "../../src/runtime/validate";
-import { assertFiniteDelta, assertIntentField, validateTextSplice } from "../../src/schema/field";
-
-const textChange = { delete: 0, index: 0, insert: "x" };
+import { Editor, type EditorPort } from "../../src/merge/editor";
 
 describe("convex value limits", () => {
   test("rejects reserved and empty field names", () => {
@@ -74,14 +72,25 @@ describe("validator failure messages", () => {
   });
 });
 
-describe("merge intent validation", () => {
-  test("an intent a caller passes against a field it does not fit is an invalid argument", () => {
+describe("merge edit validation", () => {
+  test("an edit a caller passes against a field it does not fit is an invalid argument", async () => {
     const invalid = expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" });
-    expect(() => validateTextSplice("docs", "docs:1", "body", null, textChange)).toThrow(invalid);
-    expect(() =>
-      validateTextSplice("docs", "docs:1", "body", { body: "hi" }, { ...textChange, index: 9 }),
-    ).toThrow(invalid);
-    expect(() => assertFiniteDelta("docs", "votes", Number.NaN)).toThrow(invalid);
-    expect(() => assertIntentField("docs", "body", "text", undefined)).toThrow(invalid);
+    const port: EditorPort = {
+      open: () =>
+        Promise.resolve({
+          group: new Uint8Array(24),
+          scope: { lineage: new Uint8Array(32), epoch: 0n },
+        }),
+      read: () => Promise.resolve(null as never),
+    };
+    await expect(new Editor("text", port).add({ delta: 1n })).rejects.toThrow(invalid);
+    await expect(new Editor("count", port).retract({ value: "x" })).rejects.toThrow(invalid);
+    await expect(new Editor("set", port).retract({ scalars: [] })).rejects.toThrow(invalid);
+    const doc = new Editor("doc", port);
+    const count = await doc.count();
+    await expect(
+      doc.text.insert({ target: count as never, at: { type: "end" }, text: "x" }),
+    ).rejects.toThrow(invalid);
+    await expect(doc.text.locate({ target: count as never, index: 0 })).rejects.toThrow(invalid);
   });
 });

@@ -7,11 +7,11 @@ use storage::{EmbeddedStore, FieldAt, StorageError};
 use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite,
-    DocCommit, DocReadAnswer, DocReadRequest, Execution, Failure, FieldRef, FileMetadata,
+    DocCommit, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, Manifest, Materialization, MergeOp,
     MergeRestore, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
     OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
-    Schema, Token, VisibilityGroup, WalWrite, WriteBatch,
+    Schema, WalWrite, WriteBatch,
 };
 use storage::json;
 
@@ -170,98 +170,22 @@ impl TryFrom<MergeOp> for storage::MergeOp {
     type Error = Failure;
 
     fn try_from(op: MergeOp) -> Result<Self, Failure> {
-        let (table, id, field, seed, operation) = match op {
-            MergeOp::CountAdd {
-                table,
-                id,
-                field,
-                seed,
-                delta,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::CountAdd { delta },
-            ),
-            MergeOp::FieldMerge {
-                table,
-                id,
-                field,
-                seed,
-                update,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::FieldMerge { update },
-            ),
-            MergeOp::FieldPlan {
-                table,
-                id,
-                field,
-                seed,
-                plan,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::Plan { plan },
-            ),
-
-            MergeOp::SetAdd {
-                table,
-                id,
-                field,
-                seed,
-                value,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::SetAdd { value_json: value },
-            ),
-            MergeOp::SetDelete {
-                table,
-                id,
-                field,
-                seed,
-                value,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::SetDelete { value_json: value },
-            ),
-            MergeOp::TextSplice {
-                table,
-                id,
-                field,
-                seed,
-                index,
-                delete,
-                insert,
-            } => (
-                table,
-                id,
-                field,
-                seed,
-                storage::MergeOperation::TextSplice {
-                    index,
-                    delete,
-                    insert,
-                },
-            ),
-        };
+        let MergeOp {
+            table,
+            id,
+            field,
+            seed,
+            plan,
+            group,
+        } = op;
         Ok(Self {
             row: row(table, id),
             field,
             seed: Some(json(&seed, "merge seed JSON")?),
-            operation,
+            operation: storage::MergeOperation::Plan {
+                plan,
+                group: Some(group),
+            },
         })
     }
 }
@@ -779,13 +703,6 @@ fn step(step: storage::MigrationStep) -> MigrationStep {
     }
 }
 
-fn token(token: storage::MergeToken) -> Token {
-    Token {
-        bytes: token.bytes,
-        key: token.key,
-    }
-}
-
 fn author(request: AuthorRequest) -> Result<storage::MergeFieldAuthorRequest, Failure> {
     Ok(storage::MergeFieldAuthorRequest {
         kind: kind(request.kind)?,
@@ -1285,40 +1202,12 @@ impl Handler for EmbeddedStore {
             .collect())
     }
 
-    fn merge_field_author(
-        &self,
-        request: AuthorRequest,
-        plan: String,
-    ) -> Result<Execution, Failure> {
-        let request = author(request)?;
-        let plan = storage::MergeAuthorPlan::from_json(&plan)?;
-        let executed = self.merge().author().execute(request, plan)?;
-        Ok(Execution {
-            group_id: token(executed.group_id),
-            result: executed.result.to_string(),
-            update: executed.update,
-        })
-    }
-
-    fn merge_field_visibility(
-        &self,
-        request: AuthorRequest,
-        target_group_id: Token,
-        visible: bool,
-    ) -> Result<VisibilityGroup, Failure> {
-        let request = author(request)?;
-        let target = storage::MergeToken {
-            bytes: target_group_id.bytes,
-            key: target_group_id.key,
-        };
-        let group = self
-            .merge()
-            .visibility()
-            .encode(request, &target, visible)?;
-        Ok(VisibilityGroup {
-            group_id: token(group.group_id),
-            operation_id: token(group.operation_id),
-            update: group.update,
+    fn merge_field_writer(&self, request: AuthorRequest) -> Result<FieldWriter, Failure> {
+        let writer = self.merge().author().writer(author(request)?)?;
+        Ok(FieldWriter {
+            group: writer.group,
+            lineage: writer.lineage.to_vec(),
+            epoch: writer.epoch,
         })
     }
 

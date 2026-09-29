@@ -59,10 +59,11 @@ const textModules = {
     args: { id: v.id("documents"), index: v.number(), insert: v.string() },
     returns: v.null(),
     handler: async (ctx, args) => {
-      await ctx.db.text.splice("documents", args.id, "body", {
-        index: args.index,
-        delete: 0,
-        insert: args.insert,
+      const body = ctx.db.field("documents", args.id, "body");
+      const before = args.index === 0 ? null : await body.locate({ index: args.index - 1 });
+      await body.insert({
+        at: before === null ? { type: "start" } : { type: "after", anchor: before.id },
+        text: args.insert,
       });
       return null;
     },

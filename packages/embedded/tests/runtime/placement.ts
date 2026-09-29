@@ -119,22 +119,6 @@ test("setup patches a local field the source manifest recorded without a validat
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
 });
 
-test("a device writer refuses field.author, which only hosted server code may run", async () => {
-  const staged = new Staged();
-  const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged);
-  let caught: unknown;
-  try {
-    await writer.field.author("documents", "documents|00000000000040008000000000000001", "body", {
-      action: "a",
-      intent: { op: "splice", index: 0, delete: 0, insert: "x" },
-    });
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toBeInstanceOf(EmbeddedError);
-  expect(caught).toHaveProperty("code", "EMBEDDED_UNSUPPORTED");
-});
-
 test("replicated writer rejects device fields before staging a base row", async () => {
   const staged = new Staged();
   const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged);

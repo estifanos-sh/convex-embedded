@@ -3,11 +3,17 @@ import { v, type Infer } from "convex/values";
 import { replicated } from "./embedded";
 import {
   body as documentsBody,
-  updateBody as documentsUpdateBody,
+  editBody as documentsEditBody,
   del as documentsDel,
   read as documentsRead,
   write as documentsWrite,
 } from "../../../../../demos/app/convex/documents";
+import {
+  type EditResult,
+  editResultValidator,
+  editValidator,
+  Script,
+} from "../../../../../demos/app/convex/lib/edits";
 
 /** Mirrors the demo's own (unexported) summary shape: metadata without the document `body`. */
 const documentSummaryValidator = v.object({
@@ -89,35 +95,40 @@ export const body = replicated.query({
     delegate(documentsBody, ctx, args),
 });
 
-export const updateBody = replicated.mutation({
-  // The apply discloses no merge field, so the body is never rendered.
+export const editBody = replicated.mutation({
+  // The edit discloses no merge field, so the body is never rendered.
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
-  returns: v.null(),
-  handler: (ctx, args): Promise<null> => delegate(documentsUpdateBody, ctx, args),
+  args: { id: v.id("documents"), edits: v.array(editValidator) },
+  returns: v.array(editResultValidator),
+  handler: (ctx, args): Promise<EditResult[]> => delegate(documentsEditBody, ctx, args),
 });
 
 /**
- * The title's own apply, and one mutation forwarding a body and a title update together: the
- * atomic boundary a multi-field `Transaction` commits through. Neither discloses a merge field.
+ * One mutation editing the body and the title together: both fields' groups commit, settle and
+ * roll back as one. Neither discloses a merge field.
  */
-export const updateTitle = replicated.mutation({
+export const edit = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
-  returns: v.null(),
+  args: { id: v.id("documents"), body: v.array(editValidator), title: v.string() },
+  returns: v.array(editResultValidator),
   handler: async (ctx, args) => {
-    await ctx.db.field.merge("documents", args.id, "title", { update: args.update });
-    return null;
+    const results = await new Script(ctx.db.field("documents", args.id, "body")).run(args.body);
+    await ctx.db
+      .field("documents", args.id, "title")
+      .insert({ at: { type: "end" }, text: args.title });
+    return results;
   },
 });
 
-export const update = replicated.mutation({
+/** The title's own edit: `text` appended at its end. */
+export const appendTitle = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), body: v.bytes(), title: v.bytes() },
+  args: { id: v.id("documents"), text: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.db.field.merge("documents", args.id, "body", { update: args.body });
-    await ctx.db.field.merge("documents", args.id, "title", { update: args.title });
+    await ctx.db
+      .field("documents", args.id, "title")
+      .insert({ at: { type: "end" }, text: args.text });
     return null;
   },
 });

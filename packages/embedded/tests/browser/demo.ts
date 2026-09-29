@@ -190,7 +190,7 @@ describe("browser demo durability", () => {
     const second = await openPage();
     await selectDemoDocument(second, title);
     await writeDemoBody(first, `${runId} seed line`);
-    await waitForSettlements(first, "documents:updateBody", 1);
+    await waitForSettlements(first, "documents:editBody", 1);
     await waitForDemoBody(second, "seed line");
 
     const firstLines = ["alpha one", "alpha two", "alpha three"];
@@ -254,18 +254,18 @@ describe("browser demo durability", () => {
     const firstText = `${runId} first-to-second`;
     const secondText = `${runId} second-to-first`;
     const firstSettlements = (await readDemoProbe(first)).settlements.filter(
-      ({ functionName }) => functionName === "documents:updateBody",
+      ({ functionName }) => functionName === "documents:editBody",
     ).length;
 
     await writeDemoBody(first, firstText);
-    await waitForSettlements(first, "documents:updateBody", firstSettlements + 1);
+    await waitForSettlements(first, "documents:editBody", firstSettlements + 1);
     expect(await waitForDemoBody(second, firstText)).toContain(firstText);
     const secondSettlements = (await readDemoProbe(second)).settlements.filter(
-      ({ functionName }) => functionName === "documents:updateBody",
+      ({ functionName }) => functionName === "documents:editBody",
     ).length;
 
     await writeDemoBody(second, secondText);
-    await waitForSettlements(second, "documents:updateBody", secondSettlements + 1);
+    await waitForSettlements(second, "documents:editBody", secondSettlements + 1);
     expect(await waitForDemoBody(first, secondText)).toContain(secondText);
     expect(await readDemoBody(first)).toContain(firstText);
     expect(await readDemoBody(second)).toContain(secondText);
@@ -310,7 +310,7 @@ describe("browser demo durability", () => {
     );
     const settlements = (await readDemoProbe(page)).settlements
       .slice(settledBeforeBurst)
-      .filter(({ functionName }) => functionName === "documents:updateBody");
+      .filter(({ functionName }) => functionName === "documents:editBody");
     expect(settlements.length).toBeGreaterThan(0);
     witness({ kind: "burst-settlements", settlements: (await readDemoProbe(page)).settlements });
     expect(settlements.map(({ outcome }) => outcome)).toEqual(settlements.map(() => "applied"));
@@ -341,12 +341,12 @@ describe("browser demo durability", () => {
     const id = await create(page, title);
     const body = `${runId} body survives refresh`;
     const settledBeforeWrite = (await readDemoProbe(page)).settlements.filter(
-      ({ functionName }) => functionName === "documents:updateBody",
+      ({ functionName }) => functionName === "documents:editBody",
     ).length;
 
     await writeDemoBody(page, body);
     expect(await readDemoBody(page)).toContain(body);
-    await waitForSettlements(page, "documents:updateBody", settledBeforeWrite + 1);
+    await waitForSettlements(page, "documents:editBody", settledBeforeWrite + 1);
     await page.reload();
     await waitForDemoReady(page);
     await selectDemoDocument(page, title);
@@ -659,7 +659,7 @@ describe("browser demo pressure", () => {
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
     for (const settlement of displaced) {
-      expect(settlement.functionName).toBe("documents:updateBody");
+      expect(settlement.functionName).toBe("documents:editBody");
       expect(String(settlement.cause)).toContain("foreignEpoch");
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");

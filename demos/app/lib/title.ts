@@ -1,17 +1,29 @@
-import type { PlanScalar, PlanScalarRun, TextHandle } from "@estifanos-sh/convex-embedded/node";
+import type { PlanToken, TextHandle } from "@estifanos-sh/convex-embedded/node";
 
-type Scalar = PlanScalar & { readonly value: string };
+type Selector = { readonly operationId: PlanToken; readonly scalarOffset: number };
+type Scalar = Selector & { readonly value: string };
+type Run = Selector & { readonly count: number };
+
+/** One title edit in stable positions, as `documents.editTitle` takes it. */
+export type TitleEdit = {
+  readonly scalars: Run[];
+  readonly at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Selector };
+  readonly text: string;
+};
 
 /**
- * A title edited as a whole string over its collaborative text field: each edit is one authored
- * group that retracts the scalars the edit removed and inserts what it typed, anchored to the
- * scalars it kept, so concurrent edits to the same title merge rather than overwrite.
+ * A title edited as a whole string over its collaborative text field: each edit is one mutation
+ * that retracts the scalars the edit removed and inserts what it typed, anchored to the scalars
+ * it kept, so concurrent edits to the same title merge rather than overwrite.
  */
 export class Title {
   #desired: { next: string; base: string | undefined } | undefined;
   #writing: Promise<void> | undefined;
 
-  constructor(private readonly field: TextHandle) {}
+  constructor(
+    private readonly field: TextHandle,
+    private readonly edit: (edit: TitleEdit) => Promise<unknown>,
+  ) {}
 
   /** Whether a written value is still to be authored. */
   get pending(): boolean {
@@ -73,22 +85,16 @@ export class Title {
       );
       const removed = current.slice(from, to);
       if (removed.length === 0 && inserted.length === 0) continue;
-      await this.field.author((group) => {
-        if (removed.length > 0) group.text.retract({ target: group.root, scalars: runs(removed) });
-        if (inserted.length > 0) {
-          const before = current[from - 1];
-          const after = current[to];
-          group.text.insert({
-            target: group.root,
-            at: before
-              ? { type: "after", anchor: before }
-              : after
-                ? { type: "before", anchor: after }
-                : { type: "start" },
-            text: inserted,
-          });
-        }
-        return null;
+      const before = current[from - 1];
+      const after = current[to];
+      await this.edit({
+        scalars: runs(removed),
+        at: before
+          ? { type: "after", anchor: selector(before) }
+          : after
+            ? { type: "before", anchor: selector(after) }
+            : { type: "start" },
+        text: inserted,
       });
     }
   }
@@ -136,11 +142,19 @@ function edit(current: readonly string[], base: readonly string[] | undefined, n
   return whole();
 }
 
-function runs(scalars: readonly PlanScalar[]): PlanScalarRun[] {
-  const result: PlanScalarRun[] = [];
+function selector({ operationId, scalarOffset }: Selector): Selector {
+  return { operationId, scalarOffset };
+}
+
+function runs(scalars: readonly Selector[]): Run[] {
+  const result: Run[] = [];
   for (const { operationId, scalarOffset } of scalars) {
     const last = result.at(-1);
-    if (last && last.operationId === operationId && last.scalarOffset + last.count === scalarOffset)
+    if (
+      last &&
+      last.operationId.key === operationId.key &&
+      last.scalarOffset + last.count === scalarOffset
+    )
       result[result.length - 1] = { ...last, count: last.count + 1 };
     else result.push({ operationId, scalarOffset, count: 1 });
   }

@@ -6,7 +6,6 @@ import {
   reportListenerError,
   storageError,
 } from "../lib/error";
-import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import type {
   FieldRef,
@@ -26,7 +25,6 @@ import type {
   Contribution,
   FieldStatus,
   FieldValue,
-  GroupId,
   InertEntry,
   Identity,
   MaterializedChange,
@@ -39,8 +37,6 @@ import type {
 import * as wire from "../merge/wire";
 import { CONTAINER_KINDS, type ContainerKind } from "../merge/operation";
 import { Observations } from "./observation";
-import { Plan, type PlanGroup, type PlanResult, type ResolvePlanResult } from "../merge/plan";
-import type { Stage } from "./stage";
 import type {
   CountFieldCapability,
   DocFieldCapability,
@@ -121,68 +117,38 @@ export interface MergeSetScope<Member> {
 export type DocStatus = FieldStatus;
 
 /**
- * Connects a field's capability query to the mutation that persists authored updates.
+ * Opens one field through the capability query that authorizes reading it.
  *
- * @typeParam Args Arguments shared by the field query and its mutation.
+ * @typeParam Args The query's arguments.
  * @typeParam Capability The capability the query answers, naming one authorized field.
- * @typeParam MutationResult Result returned by the app's mutation.
- * @remarks The update bytes are opaque to the application and must be forwarded unchanged by
- * `mutation`.
  */
-export interface FieldOptions<Args extends Record<string, Value>, Capability, MutationResult> {
+export interface FieldOptions<Args extends Record<string, Value>, Capability> {
   query: FunctionReference<"query", "public", Args, Capability>;
-  mutation: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
   args: Args;
 }
 
-/**
- * Connects a document-field capability query to its update mutation.
- *
- * @typeParam Args Arguments shared by the field query and its mutation.
- * @typeParam Projection Document projection materialized by the field.
- * @typeParam MutationResult Result returned by the app's mutation.
- */
-export type DocOptions<
-  Args extends Record<string, Value>,
-  Projection extends Value,
-  MutationResult,
-> = FieldOptions<Args, DocFieldCapability<Projection>, MutationResult>;
-
-/**
- * Connects a text-field capability query to its update mutation.
- *
- * @typeParam Args Arguments shared by the field query and its mutation.
- * @typeParam MutationResult Result returned by the app's mutation.
- */
-export type TextOptions<Args extends Record<string, Value>, MutationResult> = FieldOptions<
+/** Opens a document field. @typeParam Args The query's arguments. */
+export type DocOptions<Args extends Record<string, Value>, Projection extends Value> = FieldOptions<
   Args,
-  TextFieldCapability,
-  MutationResult
+  DocFieldCapability<Projection>
 >;
 
-/**
- * Connects a count-field capability query to its update mutation.
- *
- * @typeParam Args Arguments shared by the field query and its mutation.
- * @typeParam MutationResult Result returned by the app's mutation.
- */
-export type CountOptions<Args extends Record<string, Value>, MutationResult> = FieldOptions<
+/** Opens a text field. @typeParam Args The query's arguments. */
+export type TextOptions<Args extends Record<string, Value>> = FieldOptions<
   Args,
-  CountFieldCapability,
-  MutationResult
+  TextFieldCapability
 >;
 
-/**
- * Connects a set-field capability query to its update mutation.
- *
- * @typeParam Args Arguments shared by the field query and its mutation.
- * @typeParam Member Value category admitted by the set field.
- * @typeParam MutationResult Result returned by the app's mutation.
- */
-export type SetOptions<Args extends Record<string, Value>, Member, MutationResult> = FieldOptions<
+/** Opens a count field. @typeParam Args The query's arguments. */
+export type CountOptions<Args extends Record<string, Value>> = FieldOptions<
   Args,
-  SetFieldCapability<Member>,
-  MutationResult
+  CountFieldCapability
+>;
+
+/** Opens a set field. @typeParam Args The query's arguments. */
+export type SetOptions<Args extends Record<string, Value>, Member> = FieldOptions<
+  Args,
+  SetFieldCapability<Member>
 >;
 
 /** @internal */
@@ -193,7 +159,6 @@ export interface MergeFieldAddress {
   readonly kind: "count" | "doc" | "set" | "text";
 }
 
-type Apply = (update: ArrayBuffer) => Promise<void>;
 type Subscribe<T> = (listener: (value: T) => void) => () => void;
 /** What a field listens to while open: the store's commits, hosted settlements, and refusals. */
 export type FieldSignals = {
@@ -206,20 +171,6 @@ export type FieldSignals = {
 type RefreshScope = "queued" | "committed";
 
 const ROOT_KINDS = { doc: "map", text: "text", count: "count", set: "set" } as const;
-
-function nativeAuthorResult(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(nativeAuthorResult);
-  const fields = record(value);
-  if (fields === undefined) return value;
-  if (
-    typeof fields.key === "string" &&
-    (typeof fields.bytes === "string" || Array.isArray(fields.bytes))
-  )
-    return wire.decodeIdentity(fields);
-  return Object.fromEntries(
-    Object.entries(fields).map(([key, item]) => [key, nativeAuthorResult(item)]),
-  );
-}
 
 function manifestVersion(value: MergeManifest): bigint {
   if (value.version < 0)
@@ -262,7 +213,6 @@ export class Field<
     Object.freeze({ lifecycle: "ready", draft: false, error: null }),
   );
   readonly #changes = new Signal<undefined>(undefined);
-  #pending: Promise<unknown> | undefined;
   readonly #fences = new Set<Promise<void>>();
   #closing: Promise<void> | undefined;
   #closed = false;
@@ -277,7 +227,6 @@ export class Field<
   private constructor(
     private readonly port: MergeFieldPort,
     private readonly address: MergeFieldAddress,
-    private readonly apply: Apply,
     manifest: MergeManifest | undefined,
     private readonly signals: FieldSignals,
   ) {
@@ -309,7 +258,6 @@ export class Field<
   static async open<S, K extends ContainerKind = ContainerKind, RootSetMember = FieldValue<S>>(
     port: MergeFieldPort,
     address: MergeFieldAddress,
-    apply: Apply,
     signals: FieldSignals = {},
   ): Promise<Field<S, K, RootSetMember>> {
     const at = { table: address.table, rowId: address.rowId, field: address.field };
@@ -347,74 +295,10 @@ export class Field<
         );
       }
     }
-    const field = new Field<S, K, RootSetMember>(port, address, apply, manifest, signals);
+    const field = new Field<S, K, RootSetMember>(port, address, manifest, signals);
     if (await field.#field.has()) field.#update({ draft: true });
     return field;
   }
-
-  /**
-   * Stages one atomic authored group and sends it as one plan.
-   *
-   * @returns The group's receipt, `{ id, result }`, with every returned plan symbol resolved to a
-   * copied causal identity.
-   * @throws If the field is closed, another group is in progress, the callback is asynchronous,
-   * the projected result is unsupported, or the store rejects the atomic plan.
-   */
-  readonly author = <Result extends PlanResult>(
-    operations: (
-      group: PlanGroup<K, RootSetMember>,
-    ) => Result extends PromiseLike<unknown> ? never : Result,
-    stage?: Stage<S, ResolvePlanResult<Result>>,
-  ): Promise<{ readonly id: GroupId<S>; readonly result: ResolvePlanResult<Result> }> =>
-    this.#publish(async () => {
-      const plan = new Plan<K, RootSetMember>(ROOT_KINDS[this.address.kind]);
-      const result = operations(plan.group);
-      const returned: unknown = result;
-      if (
-        returned !== null &&
-        (typeof returned === "object" || typeof returned === "function") &&
-        "then" in returned &&
-        typeof returned.then === "function"
-      )
-        throw new EmbeddedInvalidArgumentError("Group callback must be synchronous");
-      const executed = await this.#field.author(
-        this.address.kind,
-        JSON.stringify(plan.commands(result)),
-      );
-      const authored = Object.freeze({
-        id: wire.decodeIdentity<S, "group">(executed.groupId),
-        result: plan.resolve(result, {
-          id: wire.decodeIdentity(executed.groupId),
-          result: nativeAuthorResult(
-            typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
-          ),
-        }),
-      });
-      if (stage === undefined) await this.apply(executed.update.buffer);
-      else await stage.carry({ ...authored, update: executed.update.buffer.slice(0) });
-      return authored;
-    });
-
-  readonly group = Object.freeze({
-    visibility: Object.freeze({
-      assign: ({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) =>
-        this.#publish(async () => {
-          if (typeof visible !== "boolean")
-            throw new EmbeddedInvalidArgumentError("Visibility must be boolean");
-          const id = wire.encodeIdentity(targetGroupId);
-          const encoded = await this.#field.visibility(
-            this.address.kind,
-            { bytes: Uint8Array.from(id.bytes), key: id.key },
-            visible,
-          );
-          await this.apply(encoded.update.buffer);
-          return {
-            id: wire.decodeIdentity<S, "group">(encoded.groupId),
-            operationId: wire.decodeIdentity<S, "operation">(encoded.operationId),
-          };
-        }),
-    }),
-  });
 
   readonly container = Object.freeze({
     get: async <Kind extends ContainerKind>({
@@ -529,11 +413,7 @@ export class Field<
   /** Fences local storage through work already authored; it does not await remote settlement. */
   readonly flush = async (): Promise<void> => {
     this.#ready();
-    const pending = this.#pending;
-    const fence = (async () => {
-      await pending;
-      await this.port.wal.fence.write();
-    })();
+    const fence = this.port.wal.fence.write();
     this.#fences.add(fence);
     void fence.then(
       () => this.#fences.delete(fence),
@@ -548,10 +428,7 @@ export class Field<
       this.#closed = true;
       this.#stops[1]?.();
       try {
-        const settled = await Promise.allSettled([
-          ...(this.#pending === undefined ? [] : [this.#pending]),
-          ...this.#fences,
-        ]);
+        const settled = await Promise.allSettled([...this.#fences]);
         for (const result of settled) {
           if (result.status === "rejected") throw result.reason;
         }
@@ -622,46 +499,10 @@ export class Field<
     this.#status.write(Object.freeze({ ...this.#status.get(), ...patch }));
   }
 
-  // Announced once the group in flight settles either way: a commit that landed during a group
-  // the store then refused is still a change the reader has not seen.
   #changed(): void {
-    void Promise.resolve(this.#pending)
-      .catch(() => undefined)
-      .then(() => {
-        queueMicrotask(() => {
-          if (!this.#closed) this.#changes.write(undefined);
-        });
-      });
-  }
-
-  /** One group or control at a time; the field is draft while it runs and until it settles. */
-  #publish<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      this.#ready();
-      if (this.#pending) throw new EmbeddedInvalidArgumentError("A group is already in progress");
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    this.#update({ draft: true, error: null });
-    const publication = (async () => {
-      let published = false;
-      try {
-        const result = await run();
-        published = true;
-        return result;
-      } catch (error) {
-        this.#update({
-          error: { message: error instanceof Error ? error.message : String(error) },
-        });
-        throw error;
-      } finally {
-        this.#pending = undefined;
-        if (!this.#closed) this.#update({ draft: await this.#field.has() });
-        if (published && this.#stops[0] === undefined) this.#changed();
-      }
-    })();
-    this.#pending = publication;
-    return publication;
+    queueMicrotask(() => {
+      if (!this.#closed) this.#changes.write(undefined);
+    });
   }
 
   async #refresh(scope: RefreshScope): Promise<void> {
@@ -681,7 +522,7 @@ export class Field<
       }
     }
     const durablePending = await this.#field.has();
-    if (!this.#closed) this.#update({ draft: this.#pending !== undefined || durablePending });
+    if (!this.#closed) this.#update({ draft: durablePending });
   }
 
   // A committed refresh subsumes a queued one; a wider request supersedes the one waiting.

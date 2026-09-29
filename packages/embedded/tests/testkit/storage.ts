@@ -72,6 +72,9 @@ export function emptyMergeStorage() {
     manifest: { read: () => Promise.resolve(undefined) },
     materialize: { read: () => Promise.resolve([]) },
     value: { read: () => Promise.resolve(undefined) },
+    writer: {
+      read: (): Promise<never> => Promise.reject(new Error("this store holds no merge field")),
+    },
   };
 }
 

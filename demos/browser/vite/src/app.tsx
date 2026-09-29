@@ -302,7 +302,6 @@ export function App(): ReactElement {
     void client
       .text({
         query: api.documents.title,
-        mutation: api.documents.updateTitle,
         args: { id: selectedDocumentId },
       })
       .then(
@@ -312,7 +311,12 @@ export function App(): ReactElement {
             return;
           }
           handle = opened;
-          titleRef.current = { handle: opened, title: new Title(opened) };
+          titleRef.current = {
+            handle: opened,
+            title: new Title(opened, (edit) =>
+              client.mutation(api.documents.editTitle, { id: selectedDocumentId, ...edit }),
+            ),
+          };
         },
         (error: unknown) => {
           if (!closed) setAppError(errorMessage(error));

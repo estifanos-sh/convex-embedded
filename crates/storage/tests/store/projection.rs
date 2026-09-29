@@ -1,3 +1,4 @@
+use crate::support;
 use base64::Engine as _;
 use std::cell::Cell;
 
@@ -6,8 +7,8 @@ use serde_json::{json, Value as Json};
 use storage::testkit::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
 use storage::{
     CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
-    MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, RowKey, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    MergeFieldKind, MergeMaterializedReadRequest, MergeOp, RowKey, StoreSchema, TableDef,
+    TablePlacement, WriteBatch,
 };
 
 const AT: FieldAt<'static> = FieldAt::new("notes", "note-1", "body");
@@ -84,11 +85,13 @@ fn splice(store: &EmbeddedStore, index: i64, delete: i64, insert: &str, first: b
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::TextSplice {
+                    operation: support::splice(
+                        store,
+                        &FieldAt::new("notes", "note-1", "body"),
                         index,
                         delete,
-                        insert: insert.to_owned(),
-                    },
+                        insert,
+                    ),
                 }],
                 ..WriteBatch::default()
             },

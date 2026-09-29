@@ -435,11 +435,10 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
                 // there is no group to author and no effect to retry. The rebase this test drives
                 // needs a real pending edit.
                 intent: storage::MergeRepositoryIntentKind::Operation(
-                    storage::MergeOperation::TextSplice {
-                        index: 0,
-                        delete: 0,
-                        insert: "z".to_owned(),
-                    },
+                    storage::MergeOperation::Plan {
+ plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"z"}],"result":{"type":"null"}}"#.to_owned(),
+ group: None,
+ },
                 ),
                 created_time: 2,
             },
@@ -639,11 +638,10 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 intent: storage::MergeRepositoryIntentKind::Operation(
-                    storage::MergeOperation::TextSplice {
-                        index: 2,
-                        delete: 0,
-                        insert: "!".to_owned(),
-                    },
+                    storage::MergeOperation::Plan {
+ plan: r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"end"},"text":"!"}],"result":{"type":"null"}}"#.to_owned(),
+ group: None,
+ },
                 ),
                 created_time: 2,
             },

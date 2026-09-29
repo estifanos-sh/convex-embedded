@@ -44,11 +44,7 @@ fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
             },
             field: "body".into(),
             seed: None,
-            operation: MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "the quick brown fox jumps over the lazy dog".into(),
-            },
+            operation: support::insert_text("start", "the quick brown fox jumps over the lazy dog"),
         })
         .collect();
     store

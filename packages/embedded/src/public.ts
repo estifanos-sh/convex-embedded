@@ -1,6 +1,4 @@
 export { EmbeddedError } from "./lib/error";
-export { Transaction, type TransactionClient } from "./runtime/transact";
-export type { StagedGroup } from "./runtime/stage";
 export type { EmbeddedErrorCode } from "./lib/error";
 export type {
   CountHandle,
@@ -15,16 +13,7 @@ export type {
   TextHandle,
   TextOptions,
 } from "./runtime/field";
-export type {
-  PlanContainer,
-  PlanGroup,
-  PlanPlacementAnchor,
-  PlanScalar,
-  PlanScalarRun,
-  PlanTarget,
-  PlanTextAnchor,
-  PlanToken,
-} from "./merge/plan";
+export type { PlanScalar, PlanScalarRun, PlanToken } from "./merge/plan";
 export type {
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,

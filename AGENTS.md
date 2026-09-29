@@ -148,59 +148,58 @@ Every growing read takes `paginationOpts` with a safe-integer `numItems` from 1 
 cursor. `bigint` carries exact counts and ordered indexes.
 
 A mutation edits a field with `ctx.db.field(table, id, field)`: the field's editor, typed by the
-schema, whose verbs are the root kind's authoring verbs with the plan's argument shapes (`insert`,
-`retract` and `mark.assign` on text; `add` on count; `add` and `retract` on set; `assign` and
-`retract` on a document's root map, beside the plan's container nouns for what it holds). Every
-`ctx.db.field` of one field in one mutation answers the same editor, and a verb returns the plan
-symbols later verbs of that editor target or anchor to; they never escape the mutation. The
-mutation's edits to a field are one group: the device engine authors it under the field's writer
-when the mutation commits, standing on the field as it is then (after its row's initializer, for a
-row the mutation inserts), with the plan's bases and requirements judged there. A mutation that
-throws authors nothing and spends no counter; its edits render once it commits, not to reads
-within it. The group is carried with the replayed mutation as an effect `{ op: "merge",
-updateHash }` in the order the mutation first took each editor; the deployment's replay of the
-same handler consumes it for each edited field and admits its bytes as they are, never authoring
-it again, so its identities and counters are the device's. A replay whose handler edits a field no
-carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan names outside the
-field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`.
+schema, whose verbs are the root kind's authoring verbs (`insert`, `retract` and `mark.assign` on
+text; `add` on count; `add` and `retract` on set; `assign` and `retract` on a document's root map,
+beside a noun per container kind that creates one and edits one it targets) and
+`group.visibility.assign`, which shows or hides an earlier group of the field's writer. It is the
+one write path: there is no client-side authoring, no staged transaction, and no update bytes an
+application forwards. Every `ctx.db.field` of one field in one mutation answers the same editor.
+A verb returns the identities it names, as `ctx.db.insert` returns an id: the group is fixed at the
+editor's first verb, so an identity is final once returned, a later verb of the same mutation
+targets or anchors on it, and the mutation may return it. The client's mutation result carries the
+committed identity; offline it resolves at once, and the deployment's replay returns the same one.
+
+Every write names stable positions only: `start`, `end`, or `before` / `after` a scalar, element or
+placement. An index is never an argument to a write. An application that holds an index turns it
+into a position with the field's read API: `locate` answers the scalar a text, or the element a
+sequence, renders at an index, from the field as it stood before the mutation. `ctx.db.field` in a
+query is that read API alone.
+
+A mutation's edits to a field are one group: the device engine authors it under the field's writer
+when the mutation commits, with the plan's bases and requirements judged there. It holds at most 256
+commands on the device and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that). A mutation that
+throws authors nothing and spends no counter; its edits render once it commits, not to reads within
+it. A row the mutation itself inserts has no lineage yet, so its fields are edited by a later
+mutation (`EMBEDDED_INVALID_ARGUMENT`). The group is carried with the replayed mutation as an effect
+`{ op: "merge", updateHash }` in the order the mutation first took each editor; the deployment's
+replay of the same handler consumes it for each edited field and admits its bytes as they are,
+never authoring it again, so its identities and counters are the device's. A replay whose handler
+edits a field no carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan
+names outside the field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`. A `locate` records the
+field as a read of the mutation, so a replay whose field moved since is `EMBEDDED_REBASE`.
 
 A mutation no device ran (an internal or scheduled mutation, a cron, or an action through
-`ctx.runMutation`) edits with the same `ctx.db.field`. When its handler returns, the component
-(`protocol.edit`) authors each edited field's plan as one group under the field epoch's hosted
-writer at its next counter, standing on the field's stored clock, in the mutation's own
-transaction, and places it through the same admission as a device's group; the group id is its
-effect id. The hosted laws below hold for it (Idempotency as the mutation's own: it authors once
-per committed run). A hosted plan names only what a job can: the root and what the plan itself
-creates or writes, at a container's start, after an item the plan wrote, or at the end of a
-container the plan created or of the root text (after its last rendered scalar, read from the
-projection). An identity from a read, a requirement, a basis, a text retraction, a mark, a move,
-or an insertion before an item is `EMBEDDED_UNSUPPORTED` there.
-
-`field.author` builds one synchronous typed plan and resolves `{ id, result }` once the group is
-authored; plan symbols, identities, and updates never escape as raw inputs. A `Transaction` spans
-fields and rows: `transaction.stage(field, plan)` authors one group per field without applying it,
-and `transaction.commit(mutation, args)` runs one application mutation that forwards every staged
-update beside its row writes, so they commit, settle, and roll back as one. A refused or abandoned
-transaction spends no actor counter.
+`ctx.runMutation`) edits with the same `ctx.db.field`, and locates a text's scalars the same way (a sequence's
+`locate` is answered on a device only). Its group is fixed by the component's `protocol.writer` (the field epoch's hosted writer
+at its next counter); when the handler returns, `protocol.edit` authors each edited field's plan as
+that group, reading its anchors from the field's order and tail, in the mutation's own transaction,
+and places it through the same admission as a device's group. A mark, a move, a requirement, a
+basis, an insertion before a tree node, and the end of a tree the plan did not create are
+`EMBEDDED_UNSUPPORTED` there, as is an anchor while the field's order cannot answer it. A replayed
+device mutation never authors as the hosted writer.
 
 Authorization is ordinary code in the application's query and mutation handlers. A client opens a
-field with `client.doc({ query, mutation, args })` (`text`, `count`, and `set` alike): the query
-checks access and returns the field's capability; the mutation checks access again and forwards
-the whole update with `ctx.db.field.merge`, which takes no root kind and no import or recovery
-path. The component's admission is the one judge of what an update contains; the hosted mutation
-alone holds the application schema, so a set member outside the declared member validator is
-refused there as `memberSchemaMismatch`, and the device store refuses it the same way.
-
-A hosted job authors through `ctx.db.field.author(table, id, field, { action, intent })` in a
-mutation no device carried (an internal or scheduled mutation, a cron, or an action through
-`ctx.runMutation`), with the intent a device would carry (`splice`, count `add`, set `add` or
-`delete`). It resolves `{ id, applied }`. A replayed device mutation and the device runtime refuse
-it with `EMBEDDED_UNSUPPORTED`.
+field to read it with `client.doc({ query, args })` (`text`, `count`, and `set` alike): the query
+checks access and returns the field's capability. Every edit is the application's own mutation,
+which checks access again. The component's admission is the one judge of what a group contains;
+the hosted mutation alone holds the application schema, so a set member outside the declared
+member validator is refused there as `memberSchemaMismatch`, and the device store refuses it the
+same way.
 
 | Law         | Guarantee                                                                                                                                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Identity    | A job authors as its field epoch's hosted writer; it cannot name, and no device can claim, that actor (`actorMismatch`).                                             |
-| Idempotency | One `action` applies at most one group; a retry answers it with `applied: false`; another intent under it is `EMBEDDED_MUTATION_ID_REUSE`.                           |
+| Idempotency | A hosted mutation's idempotency is the mutation's own: Convex runs a scheduled mutation once.                                                                        |
 | Atomicity   | The group and the mutation's row writes commit or roll back together.                                                                                                |
 | Counter     | A refused or rolled-back authoring spends no counter.                                                                                                                |
 | Concurrency | Two jobs authoring one field serialize under OCC; a group derived from a stale snapshot is refused `duplicateIdentity` at placement, never forks the writer's chain. |
@@ -440,8 +439,8 @@ than a walk reads is judged by folding it.
 
 A text run keeps the text of its rendered scalars, and an insertion is cut into runs of at most
 `CHUNK` scalars at fixed offsets, so a leaf holds a bounded share of the text. That order is the
-text's projection (`Projection`): a hosted job's splice and a device's splice intent read the
-scalar they anchor after and the ones they remove from it, and a hosted value read reads the pages
+text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
+hosted `locate` the scalar at an index from it, and a hosted value read reads the pages
 holding what renders, each with the tail applied on top; neither folds the field. A group whose
 order work (the scalars its retractions and marks name, the runs its insertions place) reaches
 `FOLD_GROUP_OPERATIONS` schedules a fold and is folded even alone, so the tail a read applies

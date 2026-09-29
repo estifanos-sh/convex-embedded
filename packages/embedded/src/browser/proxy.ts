@@ -20,13 +20,7 @@ import {
 } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
-import type {
-  FieldRef,
-  MergeField,
-  MergeFieldKind,
-  MergeFieldPort,
-  MergeToken,
-} from "../storage/types";
+import type { FieldRef, MergeField, MergeFieldPort } from "../storage/types";
 import { Field } from "../runtime/field";
 import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
@@ -324,8 +318,8 @@ export class WorkerRunner implements EmbeddedRunner {
   };
 
   readonly field: NonNullable<Runner["field"]> = {
-    open: (address, apply, released) =>
-      Field.open(this.merge, address, apply, {
+    open: (address, released) =>
+      Field.open(this.merge, address, {
         committed: (listener) => this.changes.subscribe(listener),
         settlements: (listener) => this.settlements.subscribe(listener),
         refused: (listener) =>
@@ -976,14 +970,6 @@ class WorkerMergeField implements MergeField {
 
   read(requests: readonly string[]) {
     return this.runner.invoke("merge.field.read", [this.at, requests]);
-  }
-
-  author(kind: MergeFieldKind, plan: string) {
-    return this.runner.invoke("merge.field.author", [this.at, kind, plan]);
-  }
-
-  visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
-    return this.runner.invoke("merge.field.visibility", [this.at, kind, targetGroupId, visible]);
   }
 }
 

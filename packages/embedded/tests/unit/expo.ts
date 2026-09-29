@@ -98,22 +98,18 @@ describe("Expo native bridge", () => {
     ]);
   });
 
-  test("field author executes one opaque command plan", async () => {
+  test("the field writer answers the group it authors next and the scope it names", async () => {
+    const group = new Uint8Array(24).fill(3);
+    const lineage = new Uint8Array(32).fill(7);
     const { native, calls } = bridge({
-      "merge.fieldAuthor": () =>
-        reply("Execution", {
-          groupId: { bytes: new Uint8Array([3]), key: "cg_private" },
-          result: '{"id":{"bytes":[9],"key":"ci_write"}}',
-          update: new Uint8Array([4, 5]),
-        }),
+      "merge.fieldWriter": () => reply("FieldWriter", { group, lineage, epoch: 2 }),
     });
-    const plan = '{"commands":[],"result":{"type":"null"}}';
-    await expect(store(native).merge.field(address).author("doc", plan)).resolves.toEqual({
-      groupId: { bytes: new Uint8Array([3]), key: "cg_private" },
-      result: { id: { bytes: [9], key: "ci_write" } },
-      update: new Uint8Array([4, 5]),
+    await expect(store(native).merge.writer.read(address, "doc")).resolves.toEqual({
+      group,
+      lineage,
+      epoch: 2,
     });
-    expect(calls).toEqual([Codec.call("merge.fieldAuthor", [{ ...address, kind: "doc" }, plan])]);
+    expect(calls).toEqual([Codec.call("merge.fieldWriter", [{ ...address, kind: "doc" }])]);
   });
 
   test("sends the durability fence over the WAL receiver and propagates a sync error", async () => {

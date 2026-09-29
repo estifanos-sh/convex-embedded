@@ -21,13 +21,8 @@ const views: Address = { table: "documents", rowId: "documents:retained", field:
 
 type Reason = "restore" | "export" | "read";
 
-async function add(host: Host, run: number) {
-  await host.convex.mutation(api.protocol.author, {
-    ...views,
-    kind: "count",
-    action: `run:${run}`,
-    intent: { op: "add", delta: 1 },
-  });
+async function add(host: Host) {
+  await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
 }
 
 /** Bump the field to a new epoch as a restore does, leaving the epoch's history behind it. */
@@ -83,7 +78,6 @@ type Held = {
 class Retained {
   readonly host = new Host();
   epoch = 0;
-  runs = 0;
   readonly adds = new Map<number, number>();
   readonly holds: Held[] = [];
   readonly chunks = new Map<Id<"checkpoints">, { epoch: number; bytes: string[] }>();
@@ -117,8 +111,7 @@ class Retained {
   async grow(fold = false, counts: readonly number[] = [1, 7, 32]) {
     const count = this.tc.draw(gs.sampledFrom(counts));
     for (let each = 0; each < count; each += 1) {
-      await add(this.host, this.runs);
-      this.runs += 1;
+      await add(this.host);
     }
     this.adds.set(this.epoch, (this.adds.get(this.epoch) ?? 0) + count);
     await this.host.folds();

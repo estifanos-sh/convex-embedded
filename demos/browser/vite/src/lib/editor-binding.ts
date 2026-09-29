@@ -24,6 +24,7 @@ import {
   type Inline,
 } from "./editor";
 import type { NativeEditorStructure } from "./editor-extension";
+import { Script, type ScriptWrite } from "./script";
 import type { DocChange, PlanToken as Token } from "@estifanos-sh/convex-embedded/browser";
 
 type TreeNode = { id: Token; positionId: Token; parentNodeId: Token | null; value: unknown };
@@ -70,6 +71,7 @@ export type EditorBindingOptions = {
 
 export async function openEditorBinding(
   field: EditorField,
+  write: ScriptWrite,
   port: {
     current?(): Node;
     /** Replace the inline content of the blocks named, by id; `null` when one is not a text block. */
@@ -437,16 +439,14 @@ export async function openEditorBinding(
         // The document is written in the same bounded steps as any other change: the first one
         // creates the tree, and each later one stands on the blocks the previous step wrote.
         const [first, ...rest] = editorTransactionSteps(new Map(), after);
-        await field.author((group) => {
-          initializeEditor(group, editorBlocksToDocument(first?.[1] ?? after));
-          return null;
-        });
+        const initial = new Script();
+        initializeEditor(initial, editorBlocksToDocument(first?.[1] ?? after));
+        await write(initial.edits);
         state = (await readEditor(field)).state;
         for (const [from, to] of rest) {
-          await field.author((group) => {
-            authorEditorTransaction(group, state, transaction, from, to);
-            return null;
-          });
+          const script = new Script();
+          authorEditorTransaction(script, state, transaction, from, to);
+          if (!script.empty) await write(script.edits);
           state = (await readEditor(field)).state;
         }
         // The batches behind this one stand on the tree just written, closing or not.
@@ -473,13 +473,15 @@ export async function openEditorBinding(
         // A later step stands on the blocks the previous one wrote, so it reads them back
         // first; the page is left alone until the whole change is in the field.
         if (index > 0) state = (await readEditor(field)).state;
-        const { result } = await field.author((group) =>
-          authorEditorTransaction(group, state, transaction, from, to),
-        );
-        // The scalars this group wrote are what the next group anchors on, whether or not the
-        // refresh that follows patches anything: a refresh that finds nothing else to do, or is
-        // overtaken by more input, leaves the bindings as they are.
-        spliceEditorTextBindings(state, result);
+        const script = new Script();
+        const planned = authorEditorTransaction(script, state, transaction, from, to);
+        if (script.empty) continue;
+        const results = await write(script.edits);
+        // The scalars this group wrote, named by the identities the mutation returned, are what
+        // the next group anchors on, whether or not the refresh that follows patches anything: a
+        // refresh that finds nothing else to do, or is overtaken by more input, leaves the
+        // bindings as they are.
+        spliceEditorTextBindings(state, script.resolve(planned, results));
       }
       trace({ kind: "phase", phase: "committed" });
       if (steps.length > 1) refreshRequested = true;

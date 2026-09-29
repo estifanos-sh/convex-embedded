@@ -225,7 +225,6 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       void client
         .text({
           query: api.documents.title,
-          mutation: api.documents.updateTitle,
           args: { id: openedDocumentId as Id<"documents"> },
         })
         .then(
@@ -235,7 +234,13 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
               return;
             }
             handle = opened;
-            titleRef.current = { handle: opened, title: new Title(opened) };
+            const id = openedDocumentId as Id<"documents">;
+            titleRef.current = {
+              handle: opened,
+              title: new Title(opened, (edit) =>
+                client.mutation(api.documents.editTitle, { id, ...edit }),
+              ),
+            };
           },
           (reason: unknown) => {
             if (closed) return;

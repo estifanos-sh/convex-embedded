@@ -825,6 +825,62 @@ export class Order {
     return top === undefined ? 0 : Order.#sum(top).shown;
   }
 
+  /**
+   * The unit the order walks last, rendered or not: a scalar as `op/offset`, a placement by its
+   * id; `null` for an empty container. What an insertion at the container's end follows.
+   */
+  async last(container: string): Promise<string | null> {
+    const top = await this.#topPage(container);
+    const total = top === undefined ? 0 : Order.#sum(top).total;
+    return total === 0 ? null : await this.#unit(container, total - 1);
+  }
+
+  /**
+   * The unit the order walks just before `anchor` (a scalar `op/offset`, or a placement), rendered
+   * or not: what an insertion before `anchor` follows. `null` at the start; `undefined` where the
+   * order does not hold `anchor`.
+   */
+  async preceding(
+    container: string,
+    anchor: string,
+    text: boolean,
+  ): Promise<string | null | undefined> {
+    const found = text
+      ? await this.#scalar(container, anchor, false)
+      : await this.#placement(container, anchor).then((placed) =>
+          placed === undefined ? undefined : { ...placed, offset: 0 },
+        );
+    const item = found?.page.items[found.at];
+    if (found === undefined || item === undefined) return undefined;
+    const within = item.run === undefined ? 0 : found.offset - item.run.start;
+    const { items } = await this.#before(found.page, found.at);
+    const rank = items + within;
+    return rank === 0 ? null : await this.#unit(container, rank - 1);
+  }
+
+  /** The unit at `rank` among every unit the order walks, rendered or not. */
+  async #unit(container: string, rank: number): Promise<string> {
+    let page = await this.#topPage(container);
+    let remaining = rank;
+    while (page !== undefined && page.level > 0) {
+      const child = page.children.find((each) => {
+        if (remaining < each.total) return true;
+        remaining -= each.total;
+        return false;
+      });
+      if (child === undefined) break;
+      page = await this.#child(page, child);
+    }
+    for (const item of page?.items ?? []) {
+      if (remaining >= item.items) {
+        remaining -= item.items;
+        continue;
+      }
+      return item.run === undefined ? item.id : `${item.run.op}/${item.run.start + remaining}`;
+    }
+    throw new Unindexable(`order rank ${rank} is past ${container}`);
+  }
+
   /** The identities of the rendered items `from` onward, `count` of them: scalars as `op/offset`. */
   async scalars(container: string, from: number, count: number): Promise<string[]> {
     return (await this.#rendered(container, from, count)).flatMap(({ item, skip, take }) => {

@@ -1,23 +1,16 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
+import type { GenericDataModel } from "convex/server";
 import { describe, expect, test } from "vitest";
 
-import type { FieldValue } from "../../src/merge/binding";
-import { Frame } from "../../src/merge/frame";
-import type { PlanGroup } from "../../src/merge/plan";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
+import type { TextEditor, DocEditor } from "../../src/merge/editor";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
 import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { branded } from "../testkit/id";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
-import { relineage } from "../testkit/merge/lineage";
-import { ACTOR, frame } from "../testkit/merge/requirement";
-import { forged } from "../testkit/value";
 
 const schema: StoreSchema = {
   hash: "a".repeat(64),
@@ -37,32 +30,30 @@ const schema: StoreSchema = {
 const rowId = "documents|00000000000040008000000000000001";
 const row = branded("documents", rowId);
 
-type Edit = { body: ArrayBuffer; outline: ArrayBuffer; title: string };
-const edit = makeFunctionReference<"mutation", Edit, null>("documents:edit");
-const refuse = makeFunctionReference<"mutation", Edit, null>("documents:refuse");
-
 /**
- * The application mutation a transaction commits through: both fields forwarded and the row patched in
- * one store commit, the same boundary a replicated mutation's handler commits at. `refuse` throws
- * after staging everything, as a handler refusing late does.
+ * One application mutation: its edits to both fields and its row patch, committed as one store
+ * commit, the boundary a replicated mutation's handler commits at. `commit` returns the writer and
+ * staging to commit, or leaves them uncommitted, as a handler that throws late does.
  */
-class Mutations implements TransactionClient {
-  constructor(private readonly store: Store<NativeStore>) {}
+class Mutation {
+  readonly staged = new Staged();
+  readonly writer: Writer<GenericDataModel>;
 
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    const { body, outline, title } = forged<Edit>(args);
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
-    await writer.field.merge("documents", row, "body", { update: body });
-    await writer.field.merge("documents", row, "outline", { update: outline });
-    await writer.patch("documents", row, { title });
-    if (getFunctionName(mutation) === getFunctionName(refuse))
-      throw new Error("refused by the application");
-    await this.store.commit(staged.batch());
-    return forged<Result>(null);
+  constructor(private readonly store: Store<NativeStore>) {
+    this.writer = new Writer(store, tables(schema), new Ids(), this.staged);
+  }
+
+  get body(): TextEditor {
+    return this.writer.field("documents", row, "body");
+  }
+
+  get outline(): DocEditor {
+    return this.writer.field("documents", row, "outline");
+  }
+
+  async commit(): Promise<void> {
+    await this.writer.settle();
+    await this.store.commit(this.staged.batch());
   }
 }
 
@@ -98,184 +89,141 @@ async function created(store: Store<NativeStore>) {
   });
 }
 
-async function fields(store: Store<NativeStore>) {
-  const apply = (field: string) => async (update: ArrayBuffer) => {
-    const staged = new Staged();
-    const writer = new Writer(store, tables(schema), new Ids(), staged);
-    await writer.field.merge("documents", row, field, { update });
-    await store.commit(staged.batch());
-  };
-  const text = await Field.open<unknown, "text">(
-    native(store),
-    { table: "documents", rowId, field: "body", kind: "text" },
-    apply("body"),
-  );
-  const doc = await Field.open<unknown, "map">(
-    native(store),
-    { table: "documents", rowId, field: "outline", kind: "doc" },
-    apply("outline"),
-  );
-  return { text, doc };
-}
-
 async function read(store: Store<NativeStore>) {
   const reader = new Writer(store, tables(schema), new Ids(), new Staged());
   return await reader.get("documents", row);
 }
 
-const hello = (text: string) => (group: PlanGroup<"text", FieldValue<unknown>>) => {
-  group.text.insert({ target: group.root, at: { type: "start" }, text });
-  return null;
-};
-const key = (name: string, value: string) => (group: PlanGroup<"map", FieldValue<unknown>>) => {
-  group.map.assign({ target: group.root, key: name, value });
-  return null;
-};
+const writers = async (store: Store<NativeStore>) => ({
+  body: await store.merge.writer.read({ table: "documents", rowId, field: "body" }, "text"),
+  outline: await store.merge.writer.read({ table: "documents", rowId, field: "outline" }, "doc"),
+});
 
-describe("a transaction authors several fields and a row as one settlement", () => {
+async function edited(mutation: Mutation, text: string, key: string, value: string) {
+  const typed = await mutation.body.insert({ at: { type: "start" }, text });
+  await mutation.outline.assign({ key, value });
+  await mutation.writer.patch("documents", row, { title: text });
+  return typed;
+}
+
+describe("a mutation edits several fields and a row as one commit", () => {
   test("commits both fields and the row together", async () => {
     const store = await open(tmp("action_commit.db"));
     await created(store);
-    const { text, doc } = await fields(store);
-    const transaction = new Transaction(new Mutations(store));
-    const typed = await transaction.stage(text, hello("hello"));
-    const keyed = await transaction.stage(doc, key("k", "v"));
+    const mutation = new Mutation(store);
+    const typed = await edited(mutation, "hello", "k", "v");
     expect(await read(store)).toMatchObject({ body: "", outline: {}, title: "before" });
-    await transaction.commit(edit, { body: typed.update, outline: keyed.update, title: "after" });
+    await mutation.commit();
     expect(await read(store)).toMatchObject({
       body: "hello",
       outline: { k: "v" },
-      title: "after",
+      title: "hello",
     });
     expect(typed.id.bytes.byteLength).toBeGreaterThan(0);
-    await text.close();
-    await doc.close();
     await store.close();
   });
 
   test("a refusal anywhere in the mutation leaves every field and the row untouched", async () => {
     const store = await open(tmp("action_refuse.db"));
     await created(store);
-    const { text, doc } = await fields(store);
-    const transaction = new Transaction(new Mutations(store));
-    const typed = await transaction.stage(text, hello("lost"));
-    const keyed = await transaction.stage(doc, key("lost", "yes"));
+    const before = await writers(store);
+    const refused = new Mutation(store);
+    await edited(refused, "lost", "lost", "yes");
+    await refused.writer.settle();
+    const batch = refused.staged.batch();
     await expect(
-      transaction.commit(refuse, { body: typed.update, outline: keyed.update, title: "no" }),
-    ).rejects.toThrow("refused by the application");
+      store.commit({
+        ...batch,
+        docWrites: [
+          ...batch.docWrites,
+          { table: "missing", id: rowId, data: {}, cols: {}, creationTime: 2 },
+        ],
+      }),
+    ).rejects.toThrow();
     expect(await read(store)).toMatchObject({ body: "", outline: {}, title: "before" });
-    expect(text.status.get().draft).toBe(false);
-    expect(doc.status.get().draft).toBe(false);
-    await text.author(hello("kept"));
-    await doc.author(key("kept", "yes"));
+    expect(await writers(store)).toEqual(before);
+    const kept = new Mutation(store);
+    await edited(kept, "kept", "kept", "yes");
+    await kept.commit();
     expect(await read(store)).toMatchObject({ body: "kept", outline: { kept: "yes" } });
-    await text.close();
-    await doc.close();
     await store.close();
   });
 
-  test("a field is staged at most once per transaction, and nothing else authors on it meanwhile", async () => {
+  test("every edit of one field in one mutation is one group, through one editor", async () => {
     const store = await open(tmp("action_once.db"));
     await created(store);
-    const { doc } = await fields(store);
-    {
-      await using transaction = new Transaction(new Mutations(store));
-      await transaction.stage(doc, key("a", "1"));
-      await expect(transaction.stage(doc, key("b", "2"))).rejects.toThrow();
-      await expect(doc.author(key("c", "3"))).rejects.toThrow();
-    }
-    expect(await read(store)).toMatchObject({ outline: {} });
-    await doc.close();
+    const before = await writers(store);
+    const mutation = new Mutation(store);
+    expect(mutation.outline).toBe(mutation.outline);
+    await mutation.outline.assign({ key: "a", value: "1" });
+    await mutation.outline.assign({ key: "b", value: "2" });
+    await mutation.writer.settle();
+    const batch = mutation.staged.batch();
+    expect(batch.mergeOps).toHaveLength(1);
+    await store.commit(batch);
+    expect(await read(store)).toMatchObject({ outline: { a: "1", b: "2" } });
+    const after = await writers(store);
+    expect(after.outline.group).not.toEqual(before.outline.group);
+    expect(after.body).toEqual(before.body);
     await store.close();
   });
 
-  test("a transaction closed without commit publishes nothing and frees its fields", async () => {
+  test("a mutation that never commits publishes nothing and spends no writer counter", async () => {
     const store = await open(tmp("action_abandon.db"));
     await created(store);
-    const { text, doc } = await fields(store);
-    {
-      await using transaction = new Transaction(new Mutations(store));
-      await transaction.stage(text, hello("abandoned"));
-      await transaction.stage(doc, key("abandoned", "yes"));
-    }
+    const before = await writers(store);
+    await edited(new Mutation(store), "abandoned", "abandoned", "yes");
     expect(await read(store)).toMatchObject({ body: "", outline: {} });
-    await doc.author(key("after", "yes"));
+    expect(await writers(store)).toEqual(before);
+    const after = new Mutation(store);
+    await after.outline.assign({ key: "after", value: "yes" });
+    await after.commit();
     expect(await read(store)).toMatchObject({ outline: { after: "yes" } });
-    await text.close();
-    await doc.close();
     await store.close();
   });
 
-  test("a store reopened between staging and commit holds nothing staged; a committed transaction survives", async () => {
+  test("a store reopened between editing and commit holds nothing edited; a committed mutation survives", async () => {
     const path = tmp("action_reopen.db");
     const first = await open(path);
     await created(first);
-    {
-      const { text, doc } = await fields(first);
-      const transaction = new Transaction(new Mutations(first));
-      await transaction.stage(text, hello("crashed"));
-      await transaction.stage(doc, key("crashed", "yes"));
-      await first.close();
-    }
+    await edited(new Mutation(first), "crashed", "crashed", "yes");
+    await first.close();
     const second = await open(path);
     expect(await read(second)).toMatchObject({ body: "", outline: {}, title: "before" });
-    const { text, doc } = await fields(second);
-    const transaction = new Transaction(new Mutations(second));
-    const typed = await transaction.stage(text, hello("durable"));
-    const keyed = await transaction.stage(doc, key("durable", "yes"));
-    await transaction.commit(edit, { body: typed.update, outline: keyed.update, title: "d" });
-    await text.close();
-    await doc.close();
+    const mutation = new Mutation(second);
+    await edited(mutation, "durable", "durable", "yes");
+    await mutation.commit();
     await second.close();
     const third = await open(path);
     expect(await read(third)).toMatchObject({
       body: "durable",
       outline: { durable: "yes" },
-      title: "d",
+      title: "durable",
     });
     await third.close();
   });
 
-  test("one store commit whose second field is inadmissible lands neither field nor the row", async () => {
+  test("one store commit whose second field names a group its writer does not author next lands neither field nor the row", async () => {
     const store = await open(tmp("action_torn.db"));
     await created(store);
-    const { text, doc } = await fields(store);
-    let update: ArrayBuffer;
-    let outline: ArrayBuffer;
-    {
-      await using transaction = new Transaction(new Mutations(store));
-      update = (await transaction.stage(text, hello("torn"))).update;
-      outline = (await transaction.stage(doc, key("torn", "yes"))).update;
-    }
-    const scope = Frame.decode(new Uint8Array(outline)).lineage;
-    const gap = frame(
-      ACTOR,
-      5n,
-      [],
-      [
-        {
-          type: "mapAssign",
-          address: null,
-          key: new TextEncoder().encode("gap"),
-          value: { kind: "string", value: "gap" },
-        },
-      ],
-    );
-    const staged = new Staged();
-    const writer = new Writer(store, tables(schema), new Ids(), staged);
-    await writer.field.merge("documents", row, "body", { update });
-    await writer.patch("documents", row, { title: "torn" });
+    const mutation = new Mutation(store);
+    await edited(mutation, "torn", "torn", "yes");
+    await mutation.writer.settle();
+    const batch = mutation.staged.batch();
+    const skipped = (group: Uint8Array) => {
+      const next = group.slice();
+      next[23] = (next[23] ?? 0) + 5;
+      return next;
+    };
     await expect(
-      (async () => {
-        await writer.field.merge("documents", row, "outline", {
-          update: relineage(gap.bytes, scope).buffer,
-        });
-        await store.commit(staged.batch());
-      })(),
-    ).rejects.toThrow(/actorChain/);
+      store.commit({
+        ...batch,
+        mergeOps: (batch.mergeOps ?? []).map((op) =>
+          op.field === "outline" ? { ...op, group: skipped(op.group) } : op,
+        ),
+      }),
+    ).rejects.toThrow();
     expect(await read(store)).toMatchObject({ body: "", outline: {}, title: "before" });
-    await text.close();
-    await doc.close();
     await store.close();
   });
 });

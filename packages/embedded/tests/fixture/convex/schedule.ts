@@ -42,23 +42,20 @@ export const scheduledAppend = replicated.internalMutation({
 });
 
 export const retitle = replicated.mutation({
-  args: { id: v.id("documents"), action: v.string() },
+  args: { id: v.id("documents") },
   returns: v.id("_scheduled_functions"),
   handler: async (ctx, args): Promise<GenericId<"_scheduled_functions">> => {
     return await ctx.scheduler.runAfter(0, internal.schedule.scheduledRetitle, args);
   },
 });
 
-/** A scheduled run authors its merge group as the field epoch's hosted writer. */
+/** A scheduled run edits the title as the field epoch's hosted writer. */
 export const scheduledRetitle = replicated.internalMutation({
-  args: { id: v.id("documents"), action: v.string() },
+  args: { id: v.id("documents") },
   returns: v.null(),
   handler: async (ctx, args) => {
     if (!(await ctx.db.get(args.id))) return null;
-    await ctx.db.field.author("documents", args.id, "title", {
-      action: args.action,
-      intent: { op: "splice", index: 0, delete: 0, insert: "!" },
-    });
+    await ctx.db.field("documents", args.id, "title").insert({ at: { type: "start" }, text: "!" });
     return null;
   },
 });

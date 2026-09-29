@@ -1,4 +1,3 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, onTestFinished, test } from "vitest";
 
@@ -8,18 +7,13 @@ import type { FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
-import { branded } from "../testkit/id";
+import { delivered, Edits, type Authored, type Opened } from "../testkit/field";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
+import { land, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { forged } from "../testkit/value";
 
@@ -27,7 +21,7 @@ import { forged } from "../testkit/value";
  * The workflow/project workload: one project row whose task lists (`todo`, `done`) are sequences,
  * whose `board` holds a status cell and an assignee entry per task, and whose `notes` is the
  * comment text. Devices edit it concurrently; a job moves a task between lists as one
- * transaction; a status transition requires the status it saw; the application authorizes each
+ * mutation; a status transition requires the status it saw; the application authorizes each
  * forwarded field update whole.
  */
 const schema: StoreSchema = {
@@ -52,12 +46,10 @@ type FieldName = (typeof FIELDS)[number];
 const KIND = { todo: "doc", done: "doc", board: "doc", notes: "text" } as const;
 const rowId = "projects|00000000000040008000000000000001";
 const hosted = "projects:p1";
-const row = branded("projects", rowId);
 /** Tasks per seed group: every project size seeds groups of the same size, so a cost compared across sizes is the field's and not a group's. */
 const CHUNK = 100;
 
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
-const move = makeFunctionReference<"mutation", Forwarded, null>("projects:move");
 
 type MapGroup = PlanGroup<"map", FieldValue<unknown>>;
 type TextGroup = PlanGroup<"text", FieldValue<unknown>>;
@@ -69,29 +61,24 @@ function authorize(role: Role, field: FieldName): void {
 }
 
 /**
- * The application mutation a device or job commits through: every forwarded update is authorized,
- * then all of them land in one store commit or none does.
+ * The application mutation a device or job commits through: every edited field is authorized,
+ * then all of them reach the deployment in one commit request and land in the device's store, or
+ * none does.
  */
-class Mutations implements TransactionClient {
-  constructor(
-    private readonly device: Device,
-    private readonly role: Role,
-  ) {}
-
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    expect(getFunctionName(mutation)).toBe(getFunctionName(move));
-    const updates = forged<Forwarded>(args);
-    for (const field of FIELDS) {
-      const update = updates[field];
-      if (update !== undefined) authorize(this.role, field);
-    }
-    await this.device.world.publish(this.device, updates);
-    await this.device.land(updates);
-    return forged<Result>(null);
+async function mutate(
+  device: Device,
+  role: Role,
+  edits: Partial<Record<FieldName, Authored<unknown>>>,
+) {
+  const updates: Forwarded = {};
+  for (const field of FIELDS) {
+    const edit = edits[field];
+    if (edit === undefined) continue;
+    authorize(role, field);
+    updates[field] = edit.update;
   }
+  await device.world.publish(device, updates);
+  await device.land(updates);
 }
 
 /**
@@ -167,12 +154,17 @@ class Device {
     readonly store: Store<NativeStore>,
     readonly world: World,
     readonly fields: {
-      todo: Field<unknown, "map">;
-      done: Field<unknown, "map">;
-      board: Field<unknown, "map">;
-      notes: Field<unknown, "text">;
+      todo: Opened<unknown, "map", FieldValue<unknown>>;
+      done: Opened<unknown, "map", FieldValue<unknown>>;
+      board: Opened<unknown, "map", FieldValue<unknown>>;
+      notes: Opened<unknown, "text", FieldValue<unknown>>;
     },
   ) {}
+
+  /** A field's edits drafted apart from its handle, for a mutation that edits several fields. */
+  edits(field: "todo" | "done" | "board"): Edits<"doc"> {
+    return new Edits(this.store, { table: "projects", rowId, field }, "doc");
+  }
 
   static async open(name: string, world: World): Promise<Device> {
     const store = await openNativeStore(nativeModule().Store, tmp(`workflow_${name}.db`));
@@ -205,14 +197,9 @@ class Device {
       const device = holder.device;
       if (device === undefined) throw new Error("device is not open");
       await world.publish(device, { [field]: update });
-      await device.land({ [field]: update });
     };
     const open = <K extends "map" | "text">(field: FieldName, kind: "doc" | "text") =>
-      Field.open<unknown, K>(
-        native(store),
-        { table: "projects", rowId, field, kind },
-        apply(field),
-      );
+      delivered<unknown, K>(store, { table: "projects", rowId, field, kind }, apply(field));
     const device = new Device(store, world, {
       todo: await open<"map">("todo", "doc"),
       done: await open<"map">("done", "doc"),
@@ -225,13 +212,11 @@ class Device {
 
   /** One store commit forwarding every update: the boundary one application mutation commits at. */
   async land(updates: Forwarded): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
     for (const field of FIELDS) {
       const update = updates[field];
-      if (update !== undefined) await writer.field.merge("projects", row, field, { update });
+      if (update !== undefined)
+        land(this.store, { table: "projects", rowId, field }, KIND[field], update);
     }
-    await this.store.commit(staged.batch());
   }
 
   /** Everything the world acknowledged since this device last caught up, each update on its own. */
@@ -345,29 +330,25 @@ async function assign(device: Device, id: string, who: string) {
   };
 }
 
-/** The job's move of task `id` from `todo` to `done`, with its status, as one transaction. */
+/** The job's move of task `id` from `todo` to `done`, with its status, as one mutation. */
 async function moveDone(device: Device, id: string, role: Role = "member") {
   const from = await device.list("todo", bucket(id));
   const into = await device.list("done", bucket(id));
   const element = from.entries.find((entry) => entry.value === id)?.id;
   if (element === undefined) throw new Error(`${id} is not in todo`);
   const status = await transition(device, id, "done");
-  const transaction = new Transaction(new Mutations(device, role));
-  const todo = await transaction.stage(device.fields.todo, (group: MapGroup) => {
+  const todo = await device.edits("todo").draft((group) => {
     group.sequence.retract({ target: from.target.id, element: forged(element) });
     return null;
   });
-  const done = await transaction.stage(device.fields.done, (group: MapGroup) => {
+  const done = await device.edits("done").draft((group) => {
     group.sequence.insert({ target: into.target.id, at: { type: "start" }, value: id });
     return null;
   });
-  const board = await transaction.stage(device.fields.board, status);
+  const board = await device.edits("board").draft(status);
   return {
-    transaction,
-    updates: { todo: todo.update, done: done.update, board: board.update },
     ids: { todo: todo.id, done: done.id, board: board.id },
-    commit: () =>
-      transaction.commit(move, { todo: todo.update, done: done.update, board: board.update }),
+    commit: () => mutate(device, role, { todo, done, board }),
   };
 }
 
@@ -637,9 +618,12 @@ describe("workflow/project workload", () => {
     expect(await viewer.values()).toEqual(before);
     expect(await world.groups()).toEqual(groups);
 
-    const transaction = new Transaction(new Mutations(viewer, "viewer"));
-    const noted = await transaction.stage(viewer.fields.notes, comment("looks good\n"));
-    await transaction.commit(move, { notes: noted.update });
+    const noted = await new Edits(
+      viewer.store,
+      { table: "projects", rowId, field: "notes" },
+      "text",
+    ).draft(comment("looks good\n"));
+    await mutate(viewer, "viewer", { notes: noted });
     expect((await viewer.values()).notes).toBe("looks good\n");
     await viewer.close();
   });

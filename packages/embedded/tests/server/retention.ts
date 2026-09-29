@@ -21,18 +21,13 @@ const views: Address = { table: "documents", rowId: "documents:retained", field:
 
 type Reason = "restore" | "export" | "read";
 
-async function add(host: Host, run: number) {
-  await host.convex.mutation(api.protocol.author, {
-    ...views,
-    kind: "count",
-    action: `run:${run}`,
-    intent: { op: "add", delta: 1 },
-  });
+async function add(host: Host) {
+  await host.edit(views, "count", (editor) => editor.add({ delta: 1n }));
 }
 
 /** A field folded twice, so it holds a superseded checkpoint beside its latest. */
 async function folded(host: Host) {
-  for (let run = 0; run < 64; run += 1) await add(host, run);
+  for (let run = 0; run < 64; run += 1) await add(host);
   await host.folds();
 }
 
@@ -108,11 +103,11 @@ async function collect(host: Host, limit = 1024) {
 describe("history retention", () => {
   test("a device reading a collected checkpoint is told stale, deterministically", async () => {
     const host = new Host();
-    for (let run = 0; run < 32; run += 1) await add(host, run);
+    for (let run = 0; run < 32; run += 1) await add(host);
     await host.folds();
     const [first] = await checkpoints(host, 0);
     if (first === undefined) throw new Error("no first checkpoint");
-    for (let run = 32; run < 64; run += 1) await add(host, run);
+    for (let run = 32; run < 64; run += 1) await add(host);
     await host.folds();
     const read = () =>
       host.convex.query(api.protocol.checkpointRead, {
@@ -162,7 +157,7 @@ describe("scheduled collection and orphan blobs", () => {
       value: {},
       deleted: false,
     });
-    for (let run = 64; run < 70; run += 1) await add(host, run);
+    for (let run = 64; run < 70; run += 1) await add(host);
     await host.convex.mutation(api.rev.create, {
       table: views.table,
       rowId: views.rowId,
@@ -194,7 +189,7 @@ describe("scheduled collection and orphan blobs", () => {
     await folded(host);
     const row = { table: views.table, rowId: views.rowId };
     const first = await host.convex.mutation(api.rev.create, { ...row, value: {}, deleted: false });
-    for (let run = 64; run < 70; run += 1) await add(host, run);
+    for (let run = 64; run < 70; run += 1) await add(host);
     const second = await host.convex.mutation(api.rev.create, {
       ...row,
       value: {},
@@ -352,7 +347,7 @@ describe("scheduled collection and orphan blobs", () => {
         let collected = await collect(host);
         while (!collected.isDone) collected = await collect(host);
       }
-      await add(host, 1_000);
+      await add(host);
       await rotate(host);
       const fieldId = await host.fieldId(views);
       const pass = await host.measure((ctx) =>

@@ -94,73 +94,49 @@ export const mergeEffectValidator = v.object({
   payload: v.bytes(),
   hash: v.string(),
   intent: v.union(
-    v.object({
-      op: v.literal("splice"),
-      index: v.number(),
-      delete: v.number(),
-      insert: v.string(),
-      seed: v.string().optional(),
-    }),
-    v.object({ op: v.literal("add"), delta: v.number(), seed: v.string().optional() }),
-    v.object({
-      op: v.union(v.literal("add"), v.literal("delete")),
-      value: v.any(),
-      seed: v.string().optional(),
-    }),
     v.object({ op: v.literal("merge"), updateHash: v.string() }),
     v.object({ op: v.literal("initialize"), value: v.any() }),
   ),
 });
 
-/**
- * A hosted job's authoring request: one field, the intent a device would carry, and the action key
- * the job fixed before it ran. It names no actor, counter, or context; the component owns them.
- */
-export const authorRequestValidator = v.object({
+/** One field a mutation no device ran edits or reads. */
+export const writerRequestValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
-  action: v.string(),
-  intent: v.union(
-    v.object({
-      op: v.literal("splice"),
-      index: v.number(),
-      delete: v.number(),
-      insert: v.string(),
-    }),
-    v.object({ op: v.literal("add"), delta: v.number() }),
-    v.object({ op: v.union(v.literal("add"), v.literal("delete")), value: v.any() }),
-  ),
+});
+
+/** The group a field's hosted writer authors next, and the scope its identities name. */
+export const writerValidator = v.object({
+  group: v.bytes(),
+  lineage: v.bytes(),
+  epoch: v.number(),
 });
 
 /**
- * The edits a mutation no device ran made to one field: the plan its `ctx.db.field` verbs built.
- * It names no actor, counter, or context; the component authors it as the field's hosted writer.
+ * The edits a mutation no device ran made to one field: the plan its `ctx.db.field` verbs built,
+ * and the group `writer` named for it. It names no actor, counter, or context; the component
+ * authors it as the field's hosted writer.
  */
 export const editRequestValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  kind: mergeKindValidator,
+  ...writerRequestValidator.fields,
   plan: v.string(),
+  group: v.bytes(),
 });
 
-/** The group a hosted edit authored, with its bytes for the schema only the application holds. */
-export const editedValidator = v.object({
-  groupId: v.string(),
-  actorId: v.string(),
-  counter: v.string(),
-  update: v.bytes(),
+/** The group a hosted edit authored, for the schema only the application holds. */
+export const editedValidator = v.object({ update: v.bytes() });
+
+/** A text container of a field (`null` for its root) and the index a read locates in it. */
+export const locateRequestValidator = v.object({
+  ...writerRequestValidator.fields,
+  container: v.union(v.null(), v.object({ bytes: v.bytes(), key: v.string() })),
+  index: v.number(),
 });
 
-export const authoredValidator = v.object({
-  groupId: v.string(),
-  actorId: v.string(),
-  counter: v.string(),
-  /** False when the action was already applied and this call authored nothing. */
-  applied: v.boolean(),
-});
+/** The scalar a text renders at an index, and its value. */
+export const locatedValidator = v.object({ scalar: v.bytes(), value: v.string() });
 
 /** The arena a checkpoint names: its build and the digest of each tree, or the finding that dropped it. */
 export const arenaValidator = v.union(

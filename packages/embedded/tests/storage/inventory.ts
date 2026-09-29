@@ -1,4 +1,3 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, onTestFinished, test } from "vitest";
 
@@ -8,20 +7,14 @@ import type { ContainerRef, FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
-import { branded } from "../testkit/id";
+import { delivered, Edits, type Authored, type Opened } from "../testkit/field";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
+import { land, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
-import { forged } from "../testkit/value";
 
 /**
  * The reservation/inventory workload. One `stock` field holds, per SKU, a count of units on hand
@@ -51,7 +44,6 @@ const schema: StoreSchema = {
 };
 const rowId = "inventory|00000000000040008000000000000001";
 const hosted = "inventory:i1";
-const row = branded("inventory", rowId);
 /** Operations per SKU in the seed: create, place, add, version. Under the 256-operation bound. */
 const CHUNK = 50;
 /**
@@ -64,8 +56,6 @@ const bucketOf = (id: string) => `b${Number(id.slice(1)) % BUCKETS}`;
 const version = (id: string) => `v:${id}`;
 const RESERVATIONS = "reservations";
 
-type Forwarded = { stock?: ArrayBuffer };
-const reserveMutation = makeFunctionReference<"mutation", Forwarded, null>("inventory:reserve");
 type StockGroup = PlanGroup<"map", FieldValue<unknown>>;
 
 /** A viewer may not change stock at all; the rule is ordinary code in the mutation handler. */
@@ -74,24 +64,11 @@ function authorize(role: Role): void {
   if (role === "viewer") throw new Error("a viewer may not change stock");
 }
 
-class Mutations implements TransactionClient {
-  constructor(
-    private readonly device: Device,
-    private readonly role: Role,
-  ) {}
-
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    expect(getFunctionName(mutation)).toBe(getFunctionName(reserveMutation));
-    const { stock } = forged<Forwarded>(args);
-    if (stock === undefined) throw new Error("nothing forwarded");
-    authorize(this.role);
-    await this.device.world.publish(this.device, stock);
-    await this.device.land(stock);
-    return forged<Result>(null);
-  }
+/** The application mutation a reservation commits through: authorized, then acknowledged, then landed. */
+async function mutate(device: Device, role: Role, stock: Authored<unknown>) {
+  authorize(role);
+  await device.world.publish(device, stock.update);
+  await device.land(stock.update);
 }
 
 /** The deployment: an update is acknowledged when the component applies it, and only then logged. */
@@ -143,7 +120,7 @@ class Device {
   private constructor(
     readonly store: Store<NativeStore>,
     readonly world: World,
-    readonly stock: Field<unknown, "map">,
+    readonly stock: Opened<unknown, "map", FieldValue<unknown>>,
   ) {}
 
   static async open(name: string, world: World): Promise<Device> {
@@ -171,10 +148,9 @@ class Device {
       const device = holder.device;
       if (device === undefined) throw new Error("device is not open");
       await world.publish(device, update);
-      await device.land(update);
     };
-    const stock = await Field.open<unknown, "map">(
-      native(store),
+    const stock = await delivered<unknown, "map">(
+      store,
       { table: "inventory", rowId, field: "stock", kind: "doc" },
       apply,
     );
@@ -184,10 +160,7 @@ class Device {
   }
 
   async land(update: ArrayBuffer): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
-    await writer.field.merge("inventory", row, "stock", { update });
-    await this.store.commit(staged.batch());
+    land(this.store, { table: "inventory", rowId, field: "stock" }, "doc", update);
   }
 
   async sync(): Promise<void> {
@@ -297,11 +270,14 @@ async function restock(device: Device, id: string, quantity: bigint) {
   };
 }
 
-/** Stage `plan` now, commit it later: the device's offline queue of one reservation. */
+/** Draft `plan` now, commit it later: the device's offline queue of one reservation. */
 async function staged(device: Device, plan: (group: StockGroup) => null, role: Role = "clerk") {
-  const transaction = new Transaction(new Mutations(device, role));
-  const stock = await transaction.stage(device.stock, plan);
-  return () => transaction.commit(reserveMutation, { stock: stock.update });
+  const stock = await new Edits(
+    device.store,
+    { table: "inventory", rowId, field: "stock" },
+    "doc",
+  ).draft(plan);
+  return () => mutate(device, role, stock);
 }
 
 const refused = (error: unknown) =>

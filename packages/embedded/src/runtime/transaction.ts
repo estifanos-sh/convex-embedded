@@ -11,7 +11,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import type { DisclosureMap } from "../schema/disclosure";
-import { Editor, type FieldKind } from "../merge/editor";
+import { Editor, type EditorPort, type FieldKind } from "../merge/editor";
 import { Value } from "./value";
 import { Change } from "./change";
 import type { Core } from "./core";
@@ -202,11 +202,11 @@ export class Staged {
   }
 
   /** The editor of one field in this mutation: every `ctx.db.field` of it answers the same one. */
-  editor(table: string, id: string, field: string, kind: FieldKind): Editor {
+  editor(table: string, id: string, field: string, kind: FieldKind, port: EditorPort): Editor {
     const key = `${rowKey(table, id)}\u0000${field}`;
     const existing = this.edits.get(key);
     if (existing !== undefined) return existing.editor;
-    const editor = new Editor(kind);
+    const editor = new Editor(kind, port);
     this.edits.set(key, { table, id, field, editor });
     this.journal.record(() => this.edits.delete(key));
     return editor;

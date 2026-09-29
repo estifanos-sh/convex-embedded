@@ -24,23 +24,6 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     protocol: {
-      author: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          action: string;
-          field: string;
-          intent:
-            | { delete: number; index: number; insert: string; op: "splice" }
-            | { delta: number; op: "add" }
-            | { op: "add" | "delete"; value: any };
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          table: string;
-        },
-        { actorId: string; applied: boolean; counter: string; groupId: string },
-        Name
-      >;
       causalRead: FunctionReference<
         "query",
         "internal",
@@ -149,15 +132,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   field: string;
                   hash: string;
                   intent:
-                    | {
-                        delete: number;
-                        index: number;
-                        insert: string;
-                        op: "splice";
-                        seed?: string;
-                      }
-                    | { delta: number; op: "add"; seed?: string }
-                    | { op: "add" | "delete"; seed?: string; value: any }
                     | { op: "merge"; updateHash: string }
                     | { op: "initialize"; value: any };
                   kind: "text" | "count" | "doc" | "set";
@@ -169,7 +143,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:5232cd01d9284e539ec06e47289aff3d230b6e95a0f76f246c5f80448e8b920b";
+                  contractId: "sha256:611d1d4dd0a8416f72a96f2dbcf14f30af0bcb3f28764994e209172a490c840d";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -244,7 +218,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:5232cd01d9284e539ec06e47289aff3d230b6e95a0f76f246c5f80448e8b920b";
+                  contractId: "sha256:611d1d4dd0a8416f72a96f2dbcf14f30af0bcb3f28764994e209172a490c840d";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -513,17 +487,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           field: string;
+          group: ArrayBuffer;
           kind: "text" | "count" | "doc" | "set";
           plan: string;
           rowId: string;
           table: string;
         },
-        {
-          actorId: string;
-          counter: string;
-          groupId: string;
-          update: ArrayBuffer;
-        },
+        { update: ArrayBuffer },
         Name
       >;
       hold: FunctionReference<
@@ -537,6 +507,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ttlMs: number;
         },
         string,
+        Name
+      >;
+      locate: FunctionReference<
+        "query",
+        "internal",
+        {
+          container: null | { bytes: ArrayBuffer; key: string };
+          field: string;
+          index: number;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { scalar: ArrayBuffer; value: string } | null,
         Name
       >;
       materialize: FunctionReference<
@@ -576,7 +560,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:5232cd01d9284e539ec06e47289aff3d230b6e95a0f76f246c5f80448e8b920b";
+            contractId: "sha256:611d1d4dd0a8416f72a96f2dbcf14f30af0bcb3f28764994e209172a490c840d";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -634,6 +618,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { fieldId: string; limit: number },
         null,
+        Name
+      >;
+      writer: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { epoch: number; group: ArrayBuffer; lineage: ArrayBuffer },
         Name
       >;
     };

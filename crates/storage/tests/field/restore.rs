@@ -68,16 +68,12 @@ fn insert(store: &EmbeddedStore, id: &str) {
         .unwrap();
 }
 
-fn splice(id: &str, index: i64, insert: &str) -> MergeOp {
+fn splice(store: &EmbeddedStore, id: &str, index: i64, insert: &str) -> MergeOp {
     MergeOp {
         row: row(id),
         field: "body".into(),
         seed: None,
-        operation: MergeOperation::TextSplice {
-            index,
-            delete: 0,
-            insert: insert.into(),
-        },
+        operation: support::splice(store, &FieldAt::new("issues", id, "body"), index, 0, insert),
     }
 }
 
@@ -180,9 +176,9 @@ fn refused(store: &EmbeddedStore, id: &str, bytes: Vec<u8>, code: &str) {
 fn history(name: &str) -> (EmbeddedStore, Vec<u8>) {
     let store = store(name);
     insert(&store, "a");
-    write(&store, splice("a", 0, "hello"));
+    write(&store, splice(&store, "a", 0, "hello"));
     let saved = snapshot(&store, "a", &[]);
-    write(&store, splice("a", 5, " world"));
+    write(&store, splice(&store, "a", 5, " world"));
     (store, saved)
 }
 
@@ -211,7 +207,7 @@ fn a_causally_closed_prefix_of_held_history_restores() {
 #[test]
 fn a_snapshot_holding_a_group_the_field_never_held_is_refused() {
     let (store, _) = history("restore_unheld.db");
-    let forged = snapshot(&store, "a", &[splice("a", 0, "!")]);
+    let forged = snapshot(&store, "a", &[splice(&store, "a", 0, "!")]);
     refused(&store, "a", forged, "unadmitted");
 }
 
@@ -221,11 +217,11 @@ fn a_snapshot_holding_a_group_the_field_never_held_is_refused() {
 fn another_fields_history_is_refused() {
     let (store, _) = history("restore_other_field.db");
     insert(&store, "b");
-    write(&store, splice("b", 0, "theirs"));
+    write(&store, splice(&store, "b", 0, "theirs"));
     let theirs = frames(&snapshot(&store, "b", &[]));
-    refused(&store, "a", joined(&theirs), "duplicateIdentity");
-    write(&store, splice("b", 6, "!"));
-    write(&store, splice("b", 7, "!"));
+    refused(&store, "a", joined(&theirs), "unadmitted");
+    write(&store, splice(&store, "b", 6, "!"));
+    write(&store, splice(&store, "b", 7, "!"));
     let later = frames(&snapshot(&store, "b", &[]));
     refused(&store, "a", joined(&later[2..]), "unadmitted");
 }
@@ -264,11 +260,11 @@ fn another_epochs_context_is_refused() {
 fn a_snapshot_of_a_restored_epoch_restores_against_its_checkpoint() {
     let (store, saved) = history("restore_restored_epoch.db");
     restore(&store, "a", saved).unwrap();
-    write(&store, splice("a", 5, "!"));
+    write(&store, splice(&store, "a", 5, "!"));
     let restored = snapshot(&store, "a", &[]);
     restore(&store, "a", Vec::new()).unwrap();
     assert_eq!(body(&store, "a"), "");
-    write(&store, splice("a", 0, "x"));
+    write(&store, splice(&store, "a", 0, "x"));
     let emptied = snapshot(&store, "a", &[]);
     restore(&store, "a", restored).unwrap();
     assert_eq!(body(&store, "a"), "hello!");

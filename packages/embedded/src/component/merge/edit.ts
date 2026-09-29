@@ -1,8 +1,10 @@
 import { unbase64 } from "../../lib/base64";
 import { hostedError } from "../../lib/error";
 import { record } from "../../lib/record";
+import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
 import { compareBytes, concat } from "../../merge/identity";
 import { CONTAINER_KINDS, type AuthoredOperation, type ContainerKind } from "../../merge/operation";
+import { Token, type Scope, type TokenKind } from "../../merge/token";
 import type { MergeValue } from "../../merge/value";
 
 type Wire = Record<string, unknown>;
@@ -14,43 +16,76 @@ type Produced =
   | { readonly type: "placement"; readonly id: Uint8Array }
   | { readonly type: "operation" };
 
+type Family = "text" | "sequence" | "tree";
+
+/**
+ * Where the field's containers end and what precedes an item in them, as the field's order walks
+ * them, rendered or not: a container is `ROOT` or its operation text, a scalar `op/offset`.
+ */
+export interface Anchors {
+  last(container: string): Promise<string | null>;
+  preceding(container: string, anchor: string, text: boolean): Promise<string | null>;
+}
+
 const encoder = new TextEncoder();
 
 /**
  * A mutation's plan for one field, compiled into the operations a hosted group carries: what
- * `ctx.db.field` edits author on the deployment when no device authored them.
- *
- * A hosted job holds no identity a read handed out, so a plan compiles only what it can name
- * itself: the root and the containers, writes and placements it creates, at the start of a
- * container, after an item it wrote, or at the end of one whose end it knows (a container it
- * created, or the root text, whose last rendered scalar `end` reads). Everything else (an identity
- * from a read, a requirement, a basis, a retraction of text, a mark, a move) is
- * `EMBEDDED_UNSUPPORTED`: only a device authors it.
+ * `ctx.db.field` edits author on the deployment when no device authored them. Every identity the
+ * plan names is checked against the field and epoch it edits, and an insertion's anchor resolves
+ * as the device engine resolves it: a container's end and the unit before another are read from
+ * the field's order.
  */
 export class Edit {
   readonly #slots: Produced[] = [];
   readonly #operations: AuthoredOperation[] = [];
-  /** The last item of each container and parent this plan wrote into, where it is known. */
+  /** The last unit of each container and parent this plan wrote into, once known. */
   readonly #ends = new Map<string, Uint8Array | null>();
+  #requirements = false;
 
   private constructor(
     private readonly group: Uint8Array,
     private readonly root: ContainerKind,
-    private readonly end: () => Promise<Uint8Array | null>,
+    private readonly scope: Scope,
+    private readonly anchors: Anchors,
   ) {}
 
-  /** The operations `plan` authors as the group `group`, its root a `root`. */
+  /** The operations `plan` authors as the group `group`, its root a `root`, in `scope`. */
   static async compile(
     plan: string,
     group: Uint8Array,
     root: ContainerKind,
-    end: () => Promise<Uint8Array | null>,
+    scope: Scope,
+    anchors: Anchors,
   ): Promise<AuthoredOperation[]> {
-    const commands = record(JSON.parse(plan))?.commands;
+    const parsed = record(JSON.parse(plan));
+    const commands = parsed?.commands;
     if (!Array.isArray(commands)) throw invalid("An edit's plan holds its commands.");
-    const edit = new Edit(group, root, end);
+    const edit = new Edit(group, root, scope, anchors);
+    const visibility = parsed?.visibility;
+    if (visibility !== undefined) {
+      if (commands.length > 0) throw invalid("A visibility edit is a group of its own.");
+      edit.#visibility(record(visibility) ?? {});
+    }
     for (const command of commands) await edit.#command(record(command) ?? {});
+    if (edit.#requirements) throw unsupported("a requirement");
     return edit.#operations;
+  }
+
+  #visibility(command: Wire): void {
+    const target = record(command.target);
+    const decoded = Token.decodeGroup({
+      bytes: this.#bytes(target?.bytes),
+      key: this.#text(target?.key),
+    });
+    if (decoded === undefined) throw invalid("A visibility target is a group token.");
+    this.#scoped(decoded.scope);
+    if (typeof command.visible !== "boolean") throw invalid("Visibility is a boolean.");
+    this.#operate({
+      type: "groupVisibilityAssign",
+      groupId: decoded.raw,
+      visible: command.visible,
+    });
   }
 
   async #command(command: Wire): Promise<void> {
@@ -60,20 +95,19 @@ export class Edit {
         if (kind === undefined) throw invalid("A created container names its kind.");
         const id = this.#push({ type: "containerCreate", kind: CONTAINER_KINDS.indexOf(kind) });
         this.#slots.push({ type: "container", id, kind });
+        this.#ends.set(key(id, null), null);
         return;
       }
       case "cellAssign":
       case "mapAssign": {
         if (command.basis !== undefined) throw unsupported("a resolution naming a basis");
-        const address = this.#target(
-          command.target,
-          command.type === "cellAssign" ? "cell" : "map",
-        );
+        const cell = command.type === "cellAssign";
+        const address = this.#target(command.target, cell ? "cell" : "map");
         const value = this.#value(command.value);
         this.#operate(
-          command.type === "cellAssign"
+          cell
             ? { type: "cellAssign", address, value }
-            : { type: "mapAssign", address, key: encoder.encode(this.#key(command.key)), value },
+            : { type: "mapAssign", address, key: encoder.encode(this.#text(command.key)), value },
         );
         return;
       }
@@ -81,10 +115,10 @@ export class Edit {
         this.#operate({
           type: "mapRetract",
           address: this.#target(command.target, "map"),
-          key: encoder.encode(this.#key(command.key)),
+          key: encoder.encode(this.#text(command.key)),
         });
         return;
-      case "countAdd": {
+      case "countAdd":
         if (typeof command.delta !== "string") throw invalid("A count delta is an integer.");
         this.#operate({
           type: "countAdd",
@@ -92,7 +126,6 @@ export class Edit {
           delta: BigInt(command.delta),
         });
         return;
-      }
       case "setAdd":
       case "setRetract":
         this.#operate({
@@ -104,9 +137,9 @@ export class Edit {
       case "textInsert": {
         if (typeof command.text !== "string" || command.text.length === 0)
           throw invalid("Text insertion is empty.");
-        const key = this.#key(this.#targetKey(command.target));
         const address = this.#target(command.target, "text");
-        const after = await this.#anchor(key, command.anchor, "scalar", address === null);
+        const at = key(address, null);
+        const after = await this.#anchor(at, address, command.anchor, "text");
         const id = this.#push({
           type: "textInsert",
           address,
@@ -115,13 +148,20 @@ export class Edit {
         });
         const scalars = Array.from(command.text).length;
         this.#slots.push({ type: "text", id, scalars });
-        this.#placed(key, after, scalar(id, scalars - 1));
+        this.#placed(at, after, scalar(id, scalars - 1));
         return;
       }
+      case "textRetract":
+        this.#operate({
+          type: "textRetract",
+          address: this.#target(command.target, "text"),
+          scalarIds: this.#runs(command.scalars).sort(compareBytes),
+        });
+        return;
       case "sequenceInsert": {
-        const key = this.#key(this.#targetKey(command.target));
         const address = this.#target(command.target, "sequence");
-        const after = await this.#anchor(key, command.anchor, "position", false);
+        const at = key(address, null);
+        const after = await this.#anchor(at, address, command.anchor, "sequence");
         const id = this.#push({
           type: "sequenceInsert",
           address,
@@ -129,14 +169,21 @@ export class Edit {
           value: this.#value(command.value),
         });
         this.#slots.push({ type: "placement", id });
-        this.#placed(key, after, id);
+        this.#placed(at, after, id);
         return;
       }
+      case "sequenceRetract":
+        this.#operate({
+          type: "sequenceRetract",
+          address: this.#target(command.target, "sequence"),
+          elementId: this.#ref(command.element, "element"),
+        });
+        return;
       case "treeInsert": {
         const address = this.#target(command.target, "tree");
-        const parent = command.parent === null ? null : this.#node(command.parent);
-        const key = `${this.#key(this.#targetKey(command.target))}/${parent === null ? "" : String(parent)}`;
-        const after = await this.#anchor(key, command.anchor, "position", false);
+        const parent = command.parent === null ? null : this.#ref(command.parent, "node");
+        const at = key(address, parent);
+        const after = await this.#anchor(at, address, command.anchor, "tree");
         const id = this.#push({
           type: "treeInsert",
           address,
@@ -145,11 +192,29 @@ export class Edit {
           value: this.#value(command.value),
         });
         this.#slots.push({ type: "placement", id });
-        this.#placed(key, after, id);
+        this.#placed(at, after, id);
         return;
       }
+      case "treeRetract":
+        this.#operate({
+          type: "treeRetract",
+          address: this.#target(command.target, "tree"),
+          nodeId: this.#ref(command.node, "node"),
+        });
+        return;
+      case "textMarkAssign":
+      case "textMarkRetract":
+        throw unsupported("a mark");
+      case "sequenceMove":
+      case "treeMove":
+        throw unsupported("a move");
       default:
-        throw unsupported(`a ${String(command.type)} command`);
+        if (typeof command.type === "string" && command.type.endsWith("Require")) {
+          this.#requirements = true;
+          this.#slots.push({ type: "operation" });
+          return;
+        }
+        throw invalid(`An edit's plan names no command ${String(command.type)}.`);
     }
   }
 
@@ -165,81 +230,170 @@ export class Edit {
     this.#slots.push({ type: "operation" });
   }
 
-  #slot(wire: unknown): Produced {
-    const ref = record(wire);
-    if (ref?.type === "external" || ref?.type === "externalScalar")
-      throw unsupported("an identity a read handed out");
-    const slot = ref?.slot;
+  #slot(wire: Wire | undefined): Produced {
+    const slot = wire?.slot;
     const produced = typeof slot === "number" ? this.#slots[slot] : undefined;
-    if (ref?.type !== "slot" || produced === undefined)
+    if (wire?.type !== "slot" || produced === undefined)
       throw invalid("A plan reference names an earlier command.");
     return produced;
   }
 
+  /** An identity token the plan names: of `kind`, in the field and epoch this edit writes. */
+  #token(wire: unknown, kind: TokenKind): Uint8Array {
+    const token = record(wire);
+    const named = Token.decode({ bytes: this.#bytes(token?.bytes), key: this.#text(token?.key) });
+    if (named === undefined) throw invalid("An edit names a forged identity.");
+    this.#scoped(named.scope);
+    if (named.kind !== kind) throw invalid(`An edit's identity is not a ${kind}.`);
+    return named.raw;
+  }
+
+  #scoped(scope: Scope): void {
+    if (compareBytes(scope.lineage, this.scope.lineage) !== 0)
+      throw invalid("An edit names an identity of another field: scopeMismatch.");
+    if (scope.epoch !== this.scope.epoch)
+      throw invalid("An edit names an identity of another epoch: staleEpoch.");
+  }
+
   /** The container a command addresses: `null` for the root. */
   #target(wire: unknown, kind: ContainerKind): Uint8Array | null {
-    if (record(wire)?.type === "root") {
+    const target = record(wire);
+    if (target?.type === "root") {
       if (this.root !== kind) throw invalid(`The root is a ${this.root}, not a ${kind}.`);
       return null;
     }
-    const produced = this.#slot(wire);
+    if (target?.type === "external") return this.#token(target.token, "container");
+    const produced = this.#slot(target);
     if (produced.type !== "container" || produced.kind !== kind)
       throw invalid(`A plan reference is not a ${kind} container.`);
     return produced.id;
   }
 
-  #targetKey(wire: unknown): string {
-    const target = record(wire);
-    return target?.type === "root" ? "root" : `slot:${String(target?.slot)}`;
-  }
-
-  #node(wire: unknown): Uint8Array {
-    const produced = this.#slot(wire);
-    if (produced.type !== "placement") throw invalid("A tree parent is a node.");
+  /** An element or node the plan names: one it placed, or one a token names. */
+  #ref(wire: unknown, kind: "element" | "node"): Uint8Array {
+    const ref = record(wire);
+    if (ref?.type === "external") return this.#token(ref.token, kind);
+    const produced = this.#slot(ref);
+    if (produced.type !== "placement") throw invalid(`A plan reference is not a ${kind}.`);
     return produced.id;
   }
 
-  /**
-   * The item an insertion lands after: `null` for the start, the container's last item for its
-   * end, or an item this plan wrote. A text insertion anchors on a scalar; a placement on the
-   * placement it follows.
-   */
-  async #anchor(
-    key: string,
-    wire: unknown,
-    output: "scalar" | "position",
-    root: boolean,
-  ): Promise<Uint8Array | null> {
-    const anchor = record(wire);
-    if (!this.#ends.has(key)) this.#ends.set(key, root ? await this.end() : null);
-    if (anchor?.type === "start") return null;
-    if (anchor?.type === "end") return this.#ends.get(key) ?? null;
-    if (anchor?.type !== "after") throw unsupported("an insertion before an item");
-    const ref = record(anchor.ref);
+  /** A text selection's scalars: runs of writes this plan made, or of writes a token names. */
+  #runs(wire: unknown): Uint8Array[] {
+    if (!Array.isArray(wire) || wire.length === 0) throw invalid("A text selection is empty.");
+    return wire.flatMap((entry) => {
+      const run = record(entry);
+      const count = run?.count;
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
+        throw invalid("A scalar run counts its scalars.");
+      const first = this.#scalar(run?.ref);
+      const offset = offsetOf(first);
+      return Array.from({ length: count }, (_, at) => scalar(first, offset + at));
+    });
+  }
+
+  /** One scalar the plan names: of a write it made, or of one a token names. */
+  #scalar(wire: unknown): Uint8Array {
+    const ref = record(wire);
+    const selector = ref?.type === "externalScalar" ? record(ref.selector) : ref;
+    const offset = selector?.scalarOffset;
+    if (
+      typeof offset !== "number" ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > 32_767
+    )
+      throw invalid("A scalar selector names its offset.");
+    if (ref?.type === "externalScalar")
+      return scalar(this.#token(selector?.operationId, "operation"), offset);
     const produced = this.#slot(ref);
-    if (output === "scalar") {
-      const offset = ref?.scalarOffset;
-      if (produced.type !== "text" || typeof offset !== "number" || offset >= produced.scalars)
-        throw invalid("A text anchor is a scalar this plan wrote.");
-      return scalar(produced.id, offset);
-    }
+    if (produced.type !== "text" || offset >= produced.scalars)
+      throw invalid("A text anchor is a scalar a write holds.");
+    return scalar(produced.id, offset);
+  }
+
+  /** A placement an anchor names: one this plan made, or one a position token names. */
+  #placement(wire: unknown): Uint8Array {
+    const ref = record(wire);
+    if (ref?.type === "external") return this.#token(ref.token, "position");
+    const produced = this.#slot(ref);
     if (produced.type !== "placement") throw invalid("A placement anchor is a placement.");
     return produced.id;
   }
 
   /**
-   * Records `last` as the container's last item when it lands after the one that was: an item
-   * placed after any other stands before that one's successors, so the end moves only then.
+   * The unit an insertion lands after: `null` for the start, the container's last unit for its
+   * end, a named unit for `after`, and the unit walked just before a named one for `before`.
    */
-  #placed(key: string, after: Uint8Array | null, last: Uint8Array): void {
-    const known = this.#ends.get(key) ?? null;
-    if (known === null ? after === null : after !== null && compareBytes(known, after) === 0)
-      this.#ends.set(key, last);
+  async #anchor(
+    at: string,
+    address: Uint8Array | null,
+    wire: unknown,
+    family: Family,
+  ): Promise<Uint8Array | null> {
+    const anchor = record(wire);
+    const container = address === null ? ROOT : operationText(address);
+    const end = await this.#end(at, container, family, anchor?.type === "end");
+    if (anchor?.type === "start") return null;
+    if (anchor?.type === "end") return end;
+    const text = family === "text";
+    const named = text ? this.#scalar(anchor?.ref) : this.#placement(anchor?.ref);
+    if (anchor?.type === "after") return named;
+    if (anchor?.type !== "before") throw invalid("An anchor is start, end, before or after.");
+    if (family === "tree") throw unsupported("an insertion before a tree node");
+    if (compareBytes(named.subarray(0, 24), this.group) === 0) {
+      if (text && offsetOf(named) > 0) return scalar(named, offsetOf(named) - 1);
+      throw unsupported("an insertion before an item the same edit placed");
+    }
+    const spelled = text
+      ? `${operationText(named.subarray(0, 25))}/${offsetOf(named)}`
+      : operationText(named);
+    const found = await this.anchors.preceding(container, spelled, text);
+    return found === null ? null : unit(found, text);
   }
 
-  #key(value: unknown): string {
-    if (typeof value !== "string") throw invalid("A map key is a string.");
+  /**
+   * The container's last unit, read from the field's order the first time an insertion lands in
+   * it and kept as the plan writes. A tree's is read only for an insertion at its end.
+   */
+  async #end(
+    at: string,
+    container: string,
+    family: Family,
+    needed: boolean,
+  ): Promise<Uint8Array | null> {
+    if (!this.#ends.has(at)) {
+      if (family === "tree") {
+        if (needed) throw unsupported("the end of a tree the edit did not create");
+        return null;
+      }
+      const last = await this.anchors.last(container);
+      this.#ends.set(at, last === null ? null : unit(last, family === "text"));
+    }
+    return this.#ends.get(at) ?? null;
+  }
+
+  /**
+   * Records `last` as the container's last unit when it lands after the one that was: an item
+   * placed after any other stands before that one's successors, so the end moves only then.
+   */
+  #placed(at: string, after: Uint8Array | null, last: Uint8Array): void {
+    if (!this.#ends.has(at)) return;
+    const known = this.#ends.get(at) ?? null;
+    if (known === null ? after === null : after !== null && compareBytes(known, after) === 0)
+      this.#ends.set(at, last);
+  }
+
+  #text(value: unknown): string {
+    if (typeof value !== "string") throw invalid("A key is a string.");
     return value;
+  }
+
+  #bytes(value: unknown): ArrayBuffer {
+    if (typeof value === "string") return unbase64(value).buffer;
+    if (Array.isArray(value) && value.every((byte) => typeof byte === "number"))
+      return Uint8Array.from(value).buffer;
+    throw invalid("An identity's bytes are bytes.");
   }
 
   #value(wire: unknown): MergeValue {
@@ -269,7 +423,7 @@ export class Edit {
         if (!Array.isArray(value.entries)) break;
         const entries = value.entries.map((entry) => {
           const fields = record(entry) ?? {};
-          return { key: this.#key(fields.key), value: this.#value(fields.value) };
+          return { key: this.#text(fields.key), value: this.#value(fields.value) };
         });
         entries.sort((left, right) =>
           compareBytes(encoder.encode(left.key), encoder.encode(right.key)),
@@ -277,27 +431,42 @@ export class Edit {
         return { kind: "object", entries };
       }
       case "container": {
-        const produced = this.#slot(value.ref);
+        const ref = record(value.ref);
+        if (ref?.type === "external")
+          return { kind: "container", operationId: this.#token(ref.token, "container") };
+        const produced = this.#slot(ref);
         if (produced.type !== "container") break;
         return { kind: "container", operationId: produced.id };
       }
-      case "external":
-        throw unsupported("an identity a read handed out");
     }
     throw invalid("An edit's value is not a plan value.");
   }
 }
 
-/** The scalar `offset` of the text write `operation`. */
+/** The order key of a container and, for a tree, a parent. */
+function key(container: Uint8Array | null, parent: Uint8Array | null): string {
+  const named = container === null ? ROOT : operationText(container);
+  return `${named}|${parent === null ? "" : operationText(parent)}`;
+}
+
+/** The scalar `offset` of the write `operation` (the write's own id, or one of its scalars). */
 function scalar(operation: Uint8Array, offset: number): Uint8Array {
-  return concat(operation, Uint8Array.of(offset >> 8, offset & 0xff));
+  return concat(operation.subarray(0, 25), Uint8Array.of(offset >> 8, offset & 0xff));
+}
+
+function offsetOf(scalar: Uint8Array): number {
+  return new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+}
+
+/** A unit the order spells: a scalar `op/offset`, or a placement's operation text. */
+function unit(spelled: string, text: boolean): Uint8Array {
+  const bytes = decodeScalarText(text ? spelled : `${spelled}/0`);
+  if (bytes === undefined) throw hostedError("EMBEDDED_INVARIANT", `The order holds ${spelled}.`);
+  return text ? bytes : bytes.subarray(0, 25);
 }
 
 function unsupported(what: string) {
-  return hostedError(
-    "EMBEDDED_UNSUPPORTED",
-    `A mutation no device ran cannot edit ${what}: only a device authors it.`,
-  );
+  return hostedError("EMBEDDED_UNSUPPORTED", `A mutation no device ran cannot edit ${what}.`);
 }
 
 function invalid(message: string) {

@@ -1,4 +1,6 @@
 import * as hegel from "@hegeldev/hegel";
+import type { CommitResult } from "../../src/storage/types";
+import { opened } from "../testkit/field";
 import { EmbeddedError } from "../../src/lib/error";
 import type { Value } from "convex/values";
 import { commitTsPlaceholder } from "../../src/runtime/value";
@@ -7,9 +9,6 @@ import { temporaryPath as tmp, until } from "../testkit/runtime";
 
 import { describe, expect, test } from "vitest";
 
-import { tables, Writer } from "../../src/runtime/database";
-import { Staged } from "../../src/runtime/transaction";
-import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
 import type { PlanValue } from "../../src/merge/plan";
 import type { ContainerRef, PointObservation } from "../../src/merge/binding";
@@ -25,19 +24,16 @@ import { getTimerTime } from "../../src/lib/time";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { Page } from "../../src/storage/call";
-import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
+import { adapter, native, nativeModule, openNativeStore, land } from "../testkit/native";
 import { rowPage } from "../testkit/rows";
-import { branded } from "../testkit/id";
+
 import { ref } from "../testkit/merge/container";
 import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merge/requirement";
 import { delivery, FORGERIES, forge, history, settings } from "../testkit/merge/history";
 import * as gs from "@hegeldev/hegel/generators";
-import { emptyMergeValue } from "../../src/schema/field";
 import {
-  carried,
   code as refusalCode,
   hostedPaths,
-  update as joined,
   type Outcome,
   type Path,
 } from "../testkit/merge/verdict";
@@ -244,11 +240,12 @@ describe("native storage details", () => {
       store.merge.manifest.read({ table: "roots", rowId, field: "doc" }),
     ).resolves.toBeUndefined();
 
-    const field = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async () => undefined,
-    );
+    const field = await Field.open<unknown, "map">(native(store), {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     await expect(field.root.get({ key: "title" })).resolves.toBeNull();
     await expect(
       store.merge.manifest.read({ table: "roots", rowId, field: "doc" }),
@@ -272,15 +269,11 @@ describe("native storage details", () => {
     ) => {
       const published: ArrayBuffer[] = [];
       const committed: Array<{ kind: string; payload: string }> = [];
-      const handle = await Field.open<unknown, K>(
-        native(store),
+      const handle = await opened<unknown, K>(
+        store,
         { table: "roots", rowId, field, kind },
-        async (update) => {
+        async (update: ArrayBuffer, result: CommitResult) => {
           published.push(update.slice(0));
-          const staged = new Staged();
-          const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-          await writer.field.merge("roots", branded("roots", rowId), field, { update });
-          const result = await store.commit(staged.batch());
           committed.push(
             ...(result.mergeOps ?? []).map((operation) => ({
               kind: operation.kind,
@@ -344,21 +337,17 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("a plan that throws or answers a promise authors nothing and spends no counter", async () => {
+  test("a plan that throws authors nothing and spends no counter", async () => {
     const store = await open(tmp("native_planned.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000031";
     await commitRoot(store, rowId, "roots:planned");
     const published: Uint8Array[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(new Uint8Array(update.slice(0)));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
 
@@ -367,12 +356,6 @@ describe("native storage details", () => {
         throw new Error("plan refused");
       }),
     ).rejects.toThrow("plan refused");
-    await expect(
-      doc.author((group) => {
-        group.map.assign({ target: group.root, key: "k", value: "v" });
-        return forged<null>(Promise.resolve(null));
-      }),
-    ).rejects.toThrow(/synchronous/);
     expect(published).toHaveLength(0);
 
     await doc.author((group) => {
@@ -392,15 +375,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000003";
     await commitRoot(store, rowId, "roots:requirement");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
 
@@ -420,11 +399,15 @@ describe("native storage details", () => {
       group.map.assign({ target: group.root, key: "fill", value: "red" });
       return null;
     });
-    await doc.author((group) => {
-      group.require(fill, "operation");
-      group.map.assign({ target: group.root, key: "fill", value: "blue" });
-      return null;
-    });
+    // The same value assigned again is another contribution: the device refuses the edit that
+    // requires the one it replaced, and lands nothing.
+    await expect(
+      doc.author((group) => {
+        group.require(fill, "operation");
+        group.map.assign({ target: group.root, key: "fill", value: "blue" });
+        return null;
+      }),
+    ).rejects.toMatchObject({ data: { refusal: "requirementNotHeld" } });
     await doc.author((group) => {
       group.require(stroke, "operation");
       group.require(absent, "operation");
@@ -432,19 +415,12 @@ describe("native storage details", () => {
       return null;
     });
 
-    const [, , stale, unrelated] = published.map(
-      (bytes) => Update.decode(new Uint8Array(bytes)).frames,
-    );
-    expect(first(stale).requirements).toHaveLength(1);
+    const [, , unrelated] = published.map((bytes) => Update.decode(new Uint8Array(bytes)).frames);
     expect(first(unrelated).requirements).toHaveLength(2);
     const component = hostedOf(published);
     component.replay(first(published));
-    // The stale group stands on the reassignment, so it waits for it rather than being judged.
-    expect(component.admit("doc", stale)).toEqual({ deferred: true });
     component.replay(last(published.slice(0, 2)));
     expect(component.materialize("doc")).toEqual({ fill: "red", stroke: "black" });
-    expect(holds(component, "doc", stale)).toBe(false);
-    component.replay(last(published.slice(0, 3)));
     expect(holds(component, "doc", unrelated)).toBe(true);
 
     await doc.close();
@@ -463,15 +439,11 @@ describe("native storage details", () => {
     for (const rowId of rows) {
       await commitRoot(store, rowId, `roots:${rowId}`);
       sets.push(
-        await Field.open<unknown, "set", Value>(
-          native(store),
+        await opened<unknown, "set", Value>(
+          store,
           { table: "roots", rowId, field: "set", kind: "set" },
-          async (update) => {
+          async (update: ArrayBuffer, _committed: CommitResult) => {
             if (rowId === rows[0]) published.push(update.slice(0));
-            const staged = new Staged();
-            const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-            await writer.field.merge("roots", branded("roots", rowId), "set", { update });
-            await store.commit(staged.batch());
           },
         ),
       );
@@ -495,47 +467,42 @@ describe("native storage details", () => {
       group.set.add({ target: group.root, value: "a" });
       return null;
     });
-    await set.author((group) => {
-      group.require(seen, "operation");
-      group.set.add({ target: group.root, value: "z" });
-      return null;
-    });
+    // A member retracted and added again is held by another add: the requirement on the one
+    // observed no longer holds, and the device refuses the edit.
+    await expect(
+      set.author((group) => {
+        group.require(seen, "operation");
+        group.set.add({ target: group.root, value: "z" });
+        return null;
+      }),
+    ).rejects.toMatchObject({ data: { refusal: "requirementNotHeld" } });
     await set.author((group) => {
       group.require(absent, "operation");
       group.set.add({ target: group.root, value: "y" });
       return null;
     });
     const frames = published.map((bytes) => Update.decode(new Uint8Array(bytes)).frames);
-    const [, , , stale, unrelated] = frames;
-    if (stale === undefined || unrelated === undefined) throw new Error("five groups published");
+    const [, , , unrelated] = frames;
+    if (unrelated === undefined) throw new Error("four groups published");
     const [firstAdd, secondAdd, reAdded] = published;
     if (!firstAdd || !secondAdd || !reAdded) throw new Error("adds published");
     const component = hostedOf([firstAdd]);
     component.replay(firstAdd);
     component.replay(secondAdd);
-    expect(component.admit("set", stale)).toEqual({ deferred: true });
     component.replay(reAdded);
     expect(component.materialize("set")).toEqual(["a"]);
-    expect(holds(component, "set", stale)).toBe(false);
-    const staleBytes = published[3];
-    if (staleBytes === undefined) throw new Error("the stale group was published");
-    component.replay(staleBytes);
     expect(holds(component, "set", unrelated)).toBe(true);
 
     await expect(
       other.author((group) => group.set.add({ target: group.root, value: { b: 1, a: 2 } })),
     ).rejects.toThrow(/memberSchemaMismatch/);
     expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(false);
-    const bag = await Field.open<unknown, "set", Value>(
-      native(store),
-      { table: "roots", rowId: rows[1] ?? "", field: "bag", kind: "set" },
-      async (update) => {
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rows[1] ?? ""), "bag", { update });
-        await store.commit(staged.batch());
-      },
-    );
+    const bag = await opened<unknown, "set", Value>(store, {
+      table: "roots",
+      rowId: rows[1] ?? "",
+      field: "bag",
+      kind: "set",
+    });
     const spelled = await bag.author((group) =>
       group.set.add({ target: group.root, value: { b: 1, a: 2 } }),
     );
@@ -572,16 +539,7 @@ describe("native storage details", () => {
     for (const rowId of rows) {
       await commitRoot(store, rowId, `roots:${rowId}`);
       docs.push(
-        await Field.open<unknown, "map">(
-          native(store),
-          { table: "roots", rowId, field: "doc", kind: "doc" },
-          async (update) => {
-            const staged = new Staged();
-            const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-            await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-            await store.commit(staged.batch());
-          },
-        ),
+        await opened<unknown, "map">(store, { table: "roots", rowId, field: "doc", kind: "doc" }),
       );
     }
     const [mine, theirs] = docs;
@@ -622,15 +580,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000006";
     await commitRoot(store, rowId, "roots:requirement-sequence");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
 
@@ -676,15 +630,13 @@ describe("native storage details", () => {
         group.map.assign({ target: group.root, key: "stroke", value: "blue" });
         return null;
       });
-    await guarded(seen);
+    await expect(guarded(seen)).rejects.toMatchObject({
+      data: { refusal: "requirementNotHeld" },
+    });
     await guarded(fresh);
-    const [, , , stale, current] = published.map(
-      (bytes) => Update.decode(new Uint8Array(bytes)).frames,
-    );
+    const [, , , current] = published.map((bytes) => Update.decode(new Uint8Array(bytes)).frames);
     const component = hostedOf(published);
     for (const update of published.slice(0, 3)) component.replay(update);
-    expect(holds(component, "doc", stale)).toBe(false);
-    component.replay(last(published.slice(0, 4)));
     expect(holds(component, "doc", current)).toBe(true);
 
     await doc.author((group) => {
@@ -713,15 +665,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000009";
     await commitRoot(store, rowId, "roots:requirement-range");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
     const { result: placed } = await doc.author((group) => {
@@ -777,10 +725,17 @@ describe("native storage details", () => {
         group.map.assign({ target: group.root, key: "stroke", value: "blue" });
         return null;
       });
-    /** A group requiring `observation`, judged against exactly the history it was authored on. */
+    /**
+     * A group requiring `observation`: refused by the device when it no longer holds, else judged
+     * by the component against exactly the history it was authored on.
+     */
     const judged = async (observation: typeof seen | typeof letters) => {
       const before = published.length;
-      await guarded(observation);
+      const refused = await guarded(observation).then(
+        () => false,
+        (error: unknown) => refusalCode(error) === "requirementNotHeld",
+      );
+      if (refused) return false;
       const component = hostedOf(published);
       for (const update of published.slice(0, before)) component.replay(update);
       const candidate = published[before];
@@ -842,15 +797,11 @@ describe("native storage details", () => {
     const rowId = "roots|0000000000004000800000000000000a";
     await commitRoot(store, rowId, "roots:superseded-anchor");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
     const { result: seeded } = await doc.author((group) => {
@@ -976,15 +927,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000007";
     await commitRoot(store, rowId, "roots:requirement-sequence-parity");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
     const { result: seeded } = await doc.author((group) => {
@@ -1067,15 +1014,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000008";
     await commitRoot(store, rowId, "roots:requirement-sequence-foreign");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
     const { result: foreign } = await doc.author((group) => {
@@ -1117,15 +1060,11 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000006";
     await commitRoot(store, rowId, "roots:tree-requirement");
     const published: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
       },
     );
     const component = new FieldEngine(
@@ -1137,11 +1076,18 @@ describe("native storage details", () => {
     };
     const held = async (observation: PointObservation<unknown>) => {
       admitted();
-      await doc.author((group) => {
-        group.require(observation, "operation");
-        group.map.assign({ target: group.root, key: "x", value: "1" });
-        return null;
-      });
+      const refused = await doc
+        .author((group) => {
+          group.require(observation, "operation");
+          group.map.assign({ target: group.root, key: "x", value: "1" });
+          return null;
+        })
+        .then(
+          () => false,
+          (error: unknown) => refusalCode(error) === "requirementNotHeld",
+        );
+      // The device refuses what the component would: an edit whose requirement no longer holds.
+      if (refused) return false;
       const [candidate] = published.splice(0);
       if (candidate === undefined) throw new Error("the requiring group was published");
       const verdict = holds(component, "doc", Update.decode(new Uint8Array(candidate)).frames);
@@ -1252,12 +1198,12 @@ describe("native storage details", () => {
     await commitRoot(store, rowId, "roots:inert");
     const lineage = await finalLineage("roots", "roots:inert", "doc");
     const merge = async (update: Uint8Array) => {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), "doc", {
-        update: relineage(update, lineage).buffer,
-      });
-      await store.commit(staged.batch());
+      land(
+        store,
+        { table: "roots", rowId: rowId, field: "doc" },
+        "doc",
+        relineage(update, lineage).buffer,
+      );
     };
     const list = operationId(ACTOR, 0n, 0);
     const reference = { kind: "container", operationId: list } as const;
@@ -1320,11 +1266,12 @@ describe("native storage details", () => {
         push: { json: JSON.stringify({ mutationId, merge: [] }), nowMs: 1 },
       },
     );
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async () => undefined,
-    );
+    const doc = await Field.open<unknown, "map">(native(store), {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     await expect(doc.root.get({ key: "missing" })).resolves.toBeNull();
     await doc.close();
     await store.close();
@@ -1367,19 +1314,21 @@ describe("native storage details", () => {
     ] as const;
     for (const row of [rowId, mapped]) {
       for (const [field, value] of empty) {
-        const opened = await Field.open(
-          native(store),
-          { table: "roots", rowId: row, field, kind: field },
-          async () => undefined,
-        );
+        const opened = await Field.open(native(store), {
+          table: "roots",
+          rowId: row,
+          field,
+          kind: field,
+        });
         expect(await store.merge.value.read({ table: "roots", rowId: row, field })).toEqual(value);
         await opened.close();
       }
-      const doc = await Field.open<unknown, "map">(
-        native(store),
-        { table: "roots", rowId: row, field: "doc", kind: "doc" },
-        async () => undefined,
-      );
+      const doc = await Field.open<unknown, "map">(native(store), {
+        table: "roots",
+        rowId: row,
+        field: "doc",
+        kind: "doc",
+      });
       await expect(doc.root.get({ key: "title" })).resolves.toBeNull();
       await doc.close();
     }
@@ -1395,10 +1344,10 @@ describe("native storage details", () => {
       await commitRoot(store, rowId, "roots:foreign-merge");
     }
     const updates: ArrayBuffer[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(author),
+    const doc = await opened<unknown, "map">(
+      author,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, _committed: CommitResult) => {
         updates.push(update.slice(0));
       },
     );
@@ -1408,16 +1357,14 @@ describe("native storage details", () => {
     });
     const [update] = updates;
     if (update === undefined) throw new Error("the group was published");
-    const staged = new Staged();
-    const writer = new Writer(reader, tables(rootSchema), new Ids(), staged);
-    await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-    await reader.commit(staged.batch());
+    land(reader, { table: "roots", rowId: rowId, field: "doc" }, "doc", update);
 
-    const merged = await Field.open<unknown, "map">(
-      native(reader),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async () => undefined,
-    );
+    const merged = await Field.open<unknown, "map">(native(reader), {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     expect((await merged.root.get({ key: "title" }))?.value).toBe("shipped");
     expect(await reader.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual({
       title: "shipped",
@@ -1428,61 +1375,18 @@ describe("native storage details", () => {
     await reader.close();
   });
 
-  test("the component re-derives a device's text seed longer than one insertion", async () => {
-    const store = await open(tmp("native_long_text_seed.db"));
-    await store.setup(rootSchema);
-    const rowId = "roots|00000000000040008000000000000012";
-    await commitRoot(store, rowId, "roots:long-seed");
-    const seed = "é".repeat(70_000) + "end";
-    const result = await store.commit({
-      deletes: [],
-      docWrites: [],
-      mergeOps: [
-        {
-          table: "roots",
-          id: rowId,
-          field: "text",
-          seed,
-          kind: "text.splice",
-          index: 0,
-          delete: 0,
-          insert: "x",
-        },
-      ],
-    });
-    const [effect] = result.mergeOps ?? [];
-    if (effect === undefined) throw new Error("the splice wrote no merge effect");
-    const engine = new FieldEngine(0n, await finalLineage("roots", "roots:long-seed", "text"));
-    await expect(
-      engine.verify(
-        {
-          kind: "text",
-          actorId: effect.actorId,
-          intent: { ...JSON.parse(effect.intentJson), seed },
-        },
-        Uint8Array.from(Buffer.from(effect.payload, "base64")).buffer,
-      ),
-    ).resolves.toBe("admitted");
-    await store.close();
-  });
-
   test("native field observation and empty recovery survive flush, close, and reopen", async () => {
     const store = await open(tmp("native_field_observation_reopen.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000004";
     await commitRoot(store, rowId, "roots:observation");
 
-    const apply = async (update: ArrayBuffer) => {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(staged.batch());
-    };
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      apply,
-    );
+    const doc = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const changes: number[] = [];
     const statuses: Array<{ lifecycle: string; draft: boolean }> = [];
     const stopChanges = doc.change.subscribe({ listener: () => changes.push(changes.length) });
@@ -1493,7 +1397,7 @@ describe("native storage details", () => {
       return null;
     });
     await doc.flush();
-    await until(() => changes.length > 0);
+    await until(() => changes.length > 0 && doc.status.get().draft);
     expect(changes).toEqual([0]);
     expect(doc.status.get()).toEqual({ lifecycle: "ready", draft: true, error: null });
     expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null });
@@ -1516,11 +1420,12 @@ describe("native storage details", () => {
     stopChanges();
     stopStatuses();
 
-    const reopened = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      apply,
-    );
+    const reopened = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     await expect(reopened.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });
     await reopened.close();
     await store.close();
@@ -1537,15 +1442,11 @@ describe("native storage details", () => {
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
+      async (update: ArrayBuffer, result: CommitResult) => {
         published.push(update.slice(0));
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        const result = await store.commit(staged.batch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
@@ -1625,16 +1526,12 @@ describe("native storage details", () => {
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000011";
     await commitRoot(store, rowId, "roots:result");
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
-      },
-    );
+    const doc = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const { result } = await doc.author((group) => {
       const text = group.text();
       group.map.assign({ target: group.root, key: "text", value: text });
@@ -1679,18 +1576,13 @@ describe("native storage details", () => {
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
-    const apply = async (update: ArrayBuffer) => {
-      published.push(update.slice(0));
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-      const result = await store.commit(staged.batch());
-      committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
-    };
-    const doc = await Field.open<unknown, "map">(
-      native(store),
+    const doc = await opened<unknown, "map">(
+      store,
       { table: "roots", rowId, field: "doc", kind: "doc" },
-      apply,
+      (update, result) => {
+        published.push(update.slice(0));
+        committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
+      },
     );
 
     await doc.author((group) => {
@@ -1813,11 +1705,12 @@ describe("native storage details", () => {
 
     store = await open(path);
     await store.setup(rootSchema);
-    const reopened = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async () => undefined,
-    );
+    const reopened = await Field.open<unknown, "map">(native(store), {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const active = async <
       Kind extends "cell" | "count" | "set" | "map" | "sequence" | "text" | "tree",
     >(
@@ -2711,16 +2604,9 @@ const deviceField = async <K extends "map" | "text" = "map">(name: string, kind:
     ],
   });
   const merge = async (update: ArrayBuffer) => {
-    const staged = new Staged();
-    const writer = new Writer(store, tables(protocolSchema), new Ids(), staged);
-    await writer.field.merge("roots", branded("roots", rowId), kind, { update });
-    await store.commit(staged.batch());
+    land(store, { table: "roots", rowId: rowId, field: kind }, kind, update);
   };
-  const handle = await Field.open<unknown, K>(
-    native(store),
-    { table: "roots", rowId, field: kind, kind },
-    merge,
-  );
+  const handle = await opened<unknown, K>(store, { table: "roots", rowId, field: kind, kind });
   await handle.inert.list({ paginationOpts: { numItems: 1, cursor: null } });
   return { store, handle, merge, rowId };
 };
@@ -2804,43 +2690,10 @@ describe("device and component parity", () => {
 });
 
 /**
- * The device's ingest paths: the structural merge an application forwards
- * (`field.merge`), and pull, checkpoint and hydrate admission, which the native artifact reaches
- * through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
+ * The device's ingest paths: pull, checkpoint and hydrate admission, which the native artifact
+ * reaches through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
  */
 const devicePaths: readonly Path[] = [
-  {
-    name: "device merge",
-    async run(production) {
-      const name = `verdict_${Math.random().toString(36).slice(2)}`;
-      const { accepted, attempt } = carried(
-        production,
-        await deviceLineage(name, production.field),
-      );
-      const { store, handle, merge, rowId } = await deviceField(name, production.field);
-      const read = async () =>
-        ((await store.doc.read("roots", rowId)) as Record<string, unknown>)[production.field] ??
-        emptyMergeValue(production.field);
-      try {
-        for (const frame of accepted) await merge(frame.slice().buffer);
-      } catch (error) {
-        return `accepted prefix refused: ${String(error)}`;
-      }
-      const before = await read();
-      let refusal: string | undefined;
-      const admission = await merge(joined(attempt)).then(
-        () => "admitted" as const,
-        (error: unknown) => {
-          refusal = refusalCode(error);
-          return "refused" as const;
-        },
-      );
-      const after = await read();
-      await handle.close();
-      await store.close();
-      return { admission, before, after, code: refusal } satisfies Outcome;
-    },
-  },
   ...(["pull", "checkpoint", "hydrate"] as const).map((name): Path => ({
     name: `device ${name}`,
     async run(production) {
@@ -3198,16 +3051,12 @@ describe("operation provenance", () => {
     const store = await open(tmp(`native_operation_${name}.db`));
     await store.setup(rootSchema);
     await commitRoot(store, rowId, `roots:${name}`);
-    const handle = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      async (update) => {
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-        await store.commit(staged.batch());
-      },
-    );
+    const handle = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const title = (value: string) =>
       handle.author((group) => {
         group.map.assign({ target: group.root, key: "title", value });
@@ -3445,16 +3294,12 @@ describe("operation provenance", () => {
     await store.setup(rootSchema);
     const rowId = "roots|000000000000400080000000000000c7";
     await commitRoot(store, rowId, "roots:marks");
-    const handle = await Field.open<unknown, "text">(
-      native(store),
-      { table: "roots", rowId, field: "text", kind: "text" },
-      async (update) => {
-        const staged = new Staged();
-        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-        await writer.field.merge("roots", branded("roots", rowId), "text", { update });
-        await store.commit(staged.batch());
-      },
-    );
+    const handle = await opened<unknown, "text">(store, {
+      table: "roots",
+      rowId,
+      field: "text",
+      kind: "text",
+    });
     const affinity = { start: "fixed", end: "fixed" } as const;
     const { result: write } = await handle.author(
       (group) => group.text.insert({ target: group.root, at: { type: "start" }, text: "abcd" }).id,

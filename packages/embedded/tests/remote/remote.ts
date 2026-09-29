@@ -559,11 +559,15 @@ describe("current real Convex vertical slice", () => {
       await Promise.all([
         clients[0]!.mutation(api.documents.retitle, {
           id: local[0]!._id,
-          splices: [{ index: 1, delete: 0, insert: "A" }],
+          index: 1,
+          delete: 0,
+          insert: "A",
         }),
         clients[1]!.mutation(api.documents.retitle, {
           id: local[1]!._id,
-          splices: [{ index: 1, delete: 0, insert: "B" }],
+          index: 1,
+          delete: 0,
+          insert: "B",
         }),
       ]);
       const deadline = getTimerTime() + 15_000;
@@ -966,7 +970,7 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
-  test("a scheduled run authors a merge group as the hosted writer", async () => {
+  test("a scheduled run edits a field as the hosted writer", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `schedule-author-${crypto.randomUUID()}`;
     const created = await seedDocument({ slug, title: slug, updatedAt: readTime() });
@@ -976,7 +980,7 @@ describe("current real Convex vertical slice", () => {
     const stop = watch.onUpdate(() => undefined);
     try {
       const local = await waitForLocalDocument(client, slug, "scheduled author document");
-      await client.mutation(api.schedule.retitle, { id: local._id, action: slug });
+      await client.mutation(api.schedule.retitle, { id: local._id });
 
       const remote = await waitUntil(
         () => hosted.query(api.documents.read, { id: created._id }).then((rows) => rows[0]),

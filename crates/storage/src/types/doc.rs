@@ -827,13 +827,9 @@ impl<'de> Deserialize<'de> for MergeOp {
             field: String,
             seed_json: Option<String>,
             kind: String,
-            delta: Option<f64>,
             update: Option<Vec<u8>>,
-            value_json: Option<String>,
-            index: Option<i64>,
-            delete: Option<i64>,
-            insert: Option<String>,
             plan: Option<String>,
+            group: Option<Vec<u8>>,
         }
 
         fn required<T, E: de::Error>(value: Option<T>, missing: &str) -> Result<T, E> {
@@ -842,25 +838,12 @@ impl<'de> Deserialize<'de> for MergeOp {
 
         let wire = Wire::deserialize(deserializer)?;
         let operation = match wire.kind.as_str() {
-            "count.add" => MergeOperation::CountAdd {
-                delta: required(wire.delta, "count.add missing delta")?,
-            },
             "field.merge" => MergeOperation::FieldMerge {
                 update: required(wire.update, "field.merge missing update")?,
             },
             "field.plan" => MergeOperation::Plan {
                 plan: required(wire.plan, "field.plan missing plan")?,
-            },
-            "set.add" => MergeOperation::SetAdd {
-                value_json: required(wire.value_json, "set.add missing valueJson")?,
-            },
-            "set.delete" => MergeOperation::SetDelete {
-                value_json: required(wire.value_json, "set.delete missing valueJson")?,
-            },
-            "text.splice" => MergeOperation::TextSplice {
-                index: required(wire.index, "text.splice missing index")?,
-                delete: required(wire.delete, "text.splice missing delete")?,
-                insert: required(wire.insert, "text.splice missing insert")?,
+                group: wire.group,
             },
             other => {
                 return Err(de::Error::custom(format!("invalid merge op kind {other}")));
@@ -881,27 +864,13 @@ impl<'de> Deserialize<'de> for MergeOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeOperation {
-    CountAdd {
-        delta: f64,
-    },
-    FieldMerge {
-        update: Vec<u8>,
-    },
+    /// An update authored elsewhere, admitted as it stands.
+    FieldMerge { update: Vec<u8> },
     /// The edits a mutation made to the field, as a plan the commit authors into one group under
-    /// the field's writer.
+    /// the field's writer: the group `group` names, when the mutation named its identities.
     Plan {
         plan: String,
-    },
-    SetAdd {
-        value_json: String,
-    },
-    SetDelete {
-        value_json: String,
-    },
-    TextSplice {
-        index: i64,
-        delete: i64,
-        insert: String,
+        group: Option<Vec<u8>>,
     },
 }
 

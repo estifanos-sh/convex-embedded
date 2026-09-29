@@ -15,8 +15,9 @@ import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type MergeEffect } from "../testkit/hosted";
+import { opened, type Opened } from "../testkit/field";
 import { branded } from "../testkit/id";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { land, native, nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 
 /**
@@ -66,7 +67,7 @@ class World {
 
 class Device {
   #delivered = 0;
-  readonly fields = new Map<string, Field<unknown, "map">>();
+  readonly fields = new Map<string, Opened<unknown, "map", FieldValue<unknown>>>();
 
   private constructor(
     readonly store: Store<NativeStore>,
@@ -99,12 +100,11 @@ class Device {
     for (const id of ids) {
       device.fields.set(
         id,
-        await Field.open<unknown, "map">(
-          native(store),
+        await opened<unknown, "map">(
+          store,
           { table: "nodes", rowId: local(id), field: "links", kind: "doc" },
-          async (update) => {
+          async (update: ArrayBuffer) => {
             await world.publish(device, id, update);
-            await device.land(id, update);
           },
         ),
       );
@@ -112,17 +112,14 @@ class Device {
     return device;
   }
 
-  field(id: string): Field<unknown, "map"> {
+  field(id: string): Opened<unknown, "map", FieldValue<unknown>> {
     const held = this.fields.get(id);
     if (held === undefined) throw new Error(`no field for ${id}`);
     return held;
   }
 
   async land(id: string, update: ArrayBuffer): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
-    await writer.field.merge("nodes", branded("nodes", local(id)), "links", { update });
-    await this.store.commit(staged.batch());
+    land(this.store, { table: "nodes", rowId: local(id), field: "links" }, "doc", update);
   }
 
   async remove(id: string): Promise<void> {
@@ -210,16 +207,25 @@ describe("multi-row graph: row deletion against live references", () => {
     for (const device of [a, b]) await device.close();
   });
 
-  test("a deleted row's merge state is unreachable on the device: merging into it refuses, and nothing restores the row", async () => {
+  test("a deleted row's merge state is unreachable on the device: editing it refuses, and nothing restores the row", async () => {
     const world = new World();
     const a = await Device.open("unreachable_a", world, ["n1"]);
     await a.field("n1").author(linkTo("n2"));
     const [entry] = world.log;
     if (entry === undefined) throw new Error("nothing was acknowledged");
     await a.remove("n1");
-    await expect(a.land("n1", entry.update)).rejects.toThrow(
-      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-    );
+    const staged = new Staged();
+    const writer = new Writer(a.store, tables(schema), new Ids(), staged);
+    await expect(
+      (async () => {
+        await writer.field("nodes", branded("nodes", local("n1")), "links").assign({
+          key: "n3",
+          value: "edge",
+        });
+        await writer.settle();
+      })(),
+    ).rejects.toSatisfy(targetNotLive);
+    await a.land("n1", entry.update);
     await a.sync();
     expect(await a.row("n1")).toBeNull();
     // Retained, like the deployment's detached history: the field's manifest outlives its row.
@@ -239,11 +245,12 @@ describe("field reads: a row the device does not hold answers targetNotLive", ()
   test("a field opened on a row this device never held refuses every read", async () => {
     const world = new World();
     const a = await Device.open("unheld_a", world, ["n1"]);
-    const unheld = await Field.open<unknown, "map">(
-      native(a.store),
-      { table: "nodes", rowId: local("n9"), field: "links", kind: "doc" },
-      async () => undefined,
-    );
+    const unheld = await Field.open<unknown, "map">(native(a.store), {
+      table: "nodes",
+      rowId: local("n9"),
+      field: "links",
+      kind: "doc",
+    });
     await expect(unheld.root.get({ key: "n1" })).rejects.toSatisfy(targetNotLive);
     await expect(
       unheld.root.list({ paginationOpts: { numItems: 8, cursor: null } }),

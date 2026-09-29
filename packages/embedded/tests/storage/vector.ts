@@ -1,4 +1,3 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, onTestFinished, test } from "vitest";
 
@@ -8,20 +7,14 @@ import type { FieldValue, GroupId, SequenceEntry, TreeEntry } from "../../src/me
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
-import { branded } from "../testkit/id";
+import { delivered, Edits, type Authored, type Opened } from "../testkit/field";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore, seedActors } from "../testkit/native";
+import { land, nativeModule, openNativeStore, seedActors } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
-import { forged } from "../testkit/value";
 
 /**
  * The vector-editor workload, built only from general containers. The `canvas` field holds each
@@ -30,7 +23,7 @@ import { forged } from "../testkit/value";
  * the tree's roots. Shapes are sharded over layers, frames, and maps so every projected array and
  * object stays under Convex's bounds.
  *
- * A selection edit moves and restyles its shapes across both fields as one transaction. Undo hides
+ * A selection edit moves and restyles its shapes across both fields as one mutation. Undo hides
  * the group it undoes, so the value it restores is exactly the one the group replaced.
  */
 const schema: StoreSchema = {
@@ -52,7 +45,6 @@ const FIELDS = ["canvas", "style"] as const;
 type FieldName = (typeof FIELDS)[number];
 const rowId = "drawings|00000000000040008000000000000001";
 const hosted = "drawings:d1";
-const row = branded("drawings", rowId);
 /** Shapes per seed group: eight operations each, under the 256-operation group bound. */
 const CHUNK = 25;
 const LAYERS = 16;
@@ -65,7 +57,6 @@ const shard = (id: string) => `s${indexOf(id) % SHARDS}`;
 const styleShard = (id: string) => `t${indexOf(id) % SHARDS}`;
 type Group = PlanGroup<"map", FieldValue<unknown>>;
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
-const select = makeFunctionReference<"mutation", Forwarded, null>("drawings:select");
 
 /** An editor may change anything; a viewer nothing. The rule authorizes each whole field update. */
 type Role = "editor" | "viewer";
@@ -77,23 +68,20 @@ function authorize(role: Role, updates: Forwarded): void {
   }
 }
 
-class Mutations implements TransactionClient {
-  constructor(
-    private readonly device: Device,
-    private readonly role: Role = "editor",
-  ) {}
-
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    expect(getFunctionName(mutation)).toBe(getFunctionName(select));
-    const updates = forged<Forwarded>(args);
-    authorize(this.role, updates);
-    await this.device.world.publish(this.device, updates);
-    await this.device.land(updates);
-    return forged<Result>(null);
+/** The application mutation: every edited field is authorized, then all land or none does. */
+async function mutate(
+  device: Device,
+  role: Role,
+  edits: Partial<Record<FieldName, Authored<unknown>>>,
+) {
+  const updates: Forwarded = {};
+  for (const field of FIELDS) {
+    const edit = edits[field];
+    if (edit !== undefined) updates[field] = edit.update;
   }
+  authorize(role, updates);
+  await device.world.publish(device, updates);
+  await device.land(updates);
 }
 
 class World {
@@ -156,9 +144,14 @@ class Device {
   private constructor(
     readonly store: Store<NativeStore>,
     readonly world: World,
-    readonly canvas: Field<unknown, "map">,
-    readonly style: Field<unknown, "map">,
+    readonly canvas: Opened<unknown, "map", FieldValue<unknown>>,
+    readonly style: Opened<unknown, "map", FieldValue<unknown>>,
   ) {}
+
+  /** A field's edits drafted apart from its handle, for a mutation that edits several fields. */
+  edits(field: FieldName): Edits<"doc"> {
+    return new Edits(this.store, { table: "drawings", rowId, field }, "doc");
+  }
 
   static async open(name: string, world: World): Promise<Device> {
     const store = await openNativeStore(nativeModule().Store, tmp(`vector_${name}.db`));
@@ -188,13 +181,12 @@ class Device {
     });
     const holder: { device?: Device } = {};
     const open = (field: FieldName) =>
-      Field.open<unknown, "map">(
-        native(store),
+      delivered<unknown, "map">(
+        store,
         { table: "drawings", rowId, field, kind: "doc" },
         async (update) => {
           const device = holder.device ?? fail();
           await world.publish(device, { [field]: update });
-          await device.land({ [field]: update });
         },
       );
     const device = new Device(store, world, await open("canvas"), await open("style"));
@@ -203,13 +195,11 @@ class Device {
   }
 
   async land(updates: Forwarded): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
     for (const field of FIELDS) {
       const update = updates[field];
-      if (update !== undefined) await writer.field.merge("drawings", row, field, { update });
+      if (update !== undefined)
+        land(this.store, { table: "drawings", rowId, field }, "doc", update);
     }
-    await this.store.commit(staged.batch());
   }
 
   async sync(): Promise<void> {
@@ -227,7 +217,7 @@ class Device {
     };
   }
 
-  async map(field: Field<unknown, "map">, key: string) {
+  async map(field: Opened<unknown, "map", FieldValue<unknown>>, key: string) {
     const target = ref((await field.root.get({ key }))?.value, "map");
     const held = await field.container.get({ ref: target });
     if (!held || held.state !== "active") throw new Error(`${key} is not active`);
@@ -452,7 +442,7 @@ async function align(device: Device, anchor: string, moved: string) {
   };
 }
 
-/** Move and restyle a selection as one transaction across both fields. */
+/** Move and restyle a selection as one mutation across both fields. */
 async function selection(device: Device, ids: string[], dx: number, fill: string) {
   const moves = await Promise.all(
     ids.map(async (id) => ({
@@ -473,13 +463,12 @@ async function selection(device: Device, ids: string[], dx: number, fill: string
       };
     }),
   );
-  const transaction = new Transaction(new Mutations(device));
-  const canvas = await transaction.stage(device.canvas, (group: Group) => {
+  const canvas = await device.edits("canvas").draft((group: Group) => {
     for (const { geometry, x } of moves)
       group.map.assign({ target: geometry.target.id, key: "x", value: x + dx });
     return null;
   });
-  const style = await transaction.stage(device.style, (group: Group) => {
+  const style = await device.edits("style").draft((group: Group) => {
     for (const { id, shard: into, map } of styles) {
       const target = map?.id ?? group.map();
       if (map === undefined) group.map.assign({ target: into.id, key: id, value: target });
@@ -487,11 +476,14 @@ async function selection(device: Device, ids: string[], dx: number, fill: string
     }
     return null;
   });
-  await transaction.commit(select, { canvas: canvas.update, style: style.update });
+  await mutate(device, "editor", { canvas, style });
   return { canvas: canvas.id, style: style.id };
 }
 
-async function undo(field: Field<unknown, "map">, targetGroupId: GroupId<unknown>) {
+async function undo(
+  field: Opened<unknown, "map", FieldValue<unknown>>,
+  targetGroupId: GroupId<unknown>,
+) {
   await field.group.visibility.assign({ targetGroupId, visible: false });
 }
 
@@ -649,9 +641,8 @@ describe("vector-editor workload", () => {
     const device = await Device.open("authorize", world);
     await seed(device, 4, 2);
     const attempt = async (role: Role) => {
-      const transaction = new Transaction(new Mutations(device, role));
-      const canvas = await transaction.stage(device.canvas, await nudge(device, "p1", 3));
-      return () => transaction.commit(select, { canvas: canvas.update });
+      const canvas = await device.edits("canvas").draft(await nudge(device, "p1", 3));
+      return () => mutate(device, role, { canvas });
     };
     const groups = await world.groups();
     const before = await device.values();
@@ -674,15 +665,14 @@ describe("vector-editor workload", () => {
     const both = async (device: Device) => {
       const aligned = await align(device, "p1", "p2");
       const shardRef = (await device.map(device.style, styleShard("p2"))).target;
-      const transaction = new Transaction(new Mutations(device));
-      const canvas = await transaction.stage(device.canvas, aligned);
-      const style = await transaction.stage(device.style, (group: Group) => {
+      const canvas = await device.edits("canvas").draft(aligned);
+      const style = await device.edits("style").draft((group: Group) => {
         const map = group.map();
         group.map.assign({ target: shardRef.id, key: "p2", value: map });
         group.map.assign({ target: map, key: "fill", value: "aligned" });
         return null;
       });
-      return () => transaction.commit(select, { canvas: canvas.update, style: style.update });
+      return () => mutate(device, "editor", { canvas, style });
     };
     const stale = await both(a);
     await b.canvas.author(await nudge(b, "p1", 9));

@@ -195,7 +195,9 @@ test("typed editor text survives close and reopening the same field", async () =
 
 test("reopens malformed causal state without rendering a block identity twice", async () => {
   const model = createEditorField();
-  (await model.bind()).author((group) => {
+  await (
+    await model.bind()
+  ).author((group) => {
     initializeEditor(group as never, [initial[0], initial[0]]);
     return null;
   });
@@ -446,7 +448,9 @@ test("committed remote invalidation rereads native state without writing it back
   const binding = await openEditorBinding(await model.bind(), target, initial);
   const snapshot = await readEditor(model.field);
   const text = snapshot.state.texts.get("p")!;
-  (await model.bind()).author((group: any) => {
+  await (
+    await model.bind()
+  ).author((group: any) => {
     group.text.insert({
       target: text.ref,
       at: { type: "after", anchor: text.scalars[0] },

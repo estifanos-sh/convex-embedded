@@ -1,6 +1,11 @@
 import { docField } from "@estifanos-sh/convex-embedded/server";
 import { v } from "convex/values";
 
+import {
+  editResultValidator,
+  editValidator,
+  Script,
+} from "../../../../../../demos/app/convex/lib/edits";
 import { replicated } from "./embedded";
 const capability = v.object({
   kind: v.literal("docField"),
@@ -39,22 +44,21 @@ export const body = replicated.query({
   handler: (_ctx, { id }) => docField("documents", id, "body"),
 });
 
-export const updateBody = replicated.mutation({
+/** Runs one script of body edits as one group, and returns what each edit returned. */
+export const editBody = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
-  returns: v.null(),
-  handler: async (ctx, { id, update }) => {
-    await ctx.db.field.merge("documents", id, "body", { update });
-    return null;
-  },
+  args: { id: v.id("documents"), edits: v.array(editValidator) },
+  returns: v.array(editResultValidator),
+  handler: async (ctx, { id, edits }) =>
+    await new Script(ctx.db.field("documents", id, "body")).run(edits),
 });
 
 export const bodyRefuse = replicated.mutation({
   merge: { documents: [] },
-  args: { id: v.id("documents"), update: v.bytes() },
+  args: { id: v.id("documents"), edits: v.array(editValidator) },
   returns: v.null(),
-  handler: async (ctx, { id, update }) => {
-    await ctx.db.field.merge("documents", id, "body", { update });
+  handler: async (ctx, { id, edits }) => {
+    await new Script(ctx.db.field("documents", id, "body")).run(edits);
     throw new Error("paged rollback probe");
   },
 });

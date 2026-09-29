@@ -1,14 +1,10 @@
 import { describe, expect, test } from "vitest";
 
 import type { FieldValue } from "../../src/merge/binding";
-import type { PlanGroup } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Staged } from "../../src/runtime/transaction";
+import { Plan, type PlanGroup } from "../../src/merge/plan";
 import type { StoreSchema } from "../../src/storage/types";
-import { branded } from "../testkit/id";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { opened } from "../testkit/field";
+import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 
 const schema: StoreSchema = {
@@ -29,7 +25,7 @@ const key = (name: string) => (group: PlanGroup<"map", FieldValue<unknown>>) => 
   return null;
 };
 
-describe("a group whose apply is refused authors nothing", () => {
+describe("a commit that is refused authors nothing", () => {
   test("the field's next group still authors and applies", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("author_refused.db"));
     await store.setup(schema);
@@ -50,24 +46,28 @@ describe("a group whose apply is refused authors nothing", () => {
         },
       ],
     });
-    let refuse = true;
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "documents", rowId, field: "outline", kind: "doc" },
-      async (update) => {
-        if (refuse) throw new Error("authorize refused");
-        const staged = new Staged();
-        const writer = new Writer(store, tables(schema), new Ids(), staged);
-        await writer.field.merge("documents", branded("documents", rowId), "outline", { update });
-        await store.commit(staged.batch());
-      },
-    );
-    await expect(doc.author(key("refused"))).rejects.toThrow("authorize refused");
-    refuse = false;
+    const at = { table: "documents", rowId, field: "outline" };
+    const before = await store.merge.writer.read(at, "doc");
+    const plan = new Plan<"map", FieldValue<unknown>>("map");
+    key("refused")(plan.group);
+    await expect(
+      store.commit({
+        deletes: [],
+        docWrites: [{ table: "missing", id: rowId, data: {}, cols: {}, creationTime: 2 }],
+        mergeOps: [
+          {
+            ...{ table: at.table, id: rowId, field: at.field },
+            seed: {},
+            plan: JSON.stringify(plan.commands(null)),
+            group: before.group,
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect(await store.merge.writer.read(at, "doc")).toEqual(before);
+    const doc = await opened<unknown, "map">(store, { ...at, kind: "doc" });
     await doc.author(key("kept"));
-    expect(await store.merge.value.read({ table: "documents", rowId, field: "outline" })).toEqual({
-      kept: "kept",
-    });
+    expect(await store.merge.value.read(at)).toEqual({ kept: "kept" });
     await doc.close();
     await store.close();
   });

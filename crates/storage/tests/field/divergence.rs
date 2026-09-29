@@ -62,7 +62,7 @@ fn store(name: &str) -> EmbeddedStore {
     store
 }
 
-fn splice(row: &str, index: i64, delete: i64, insert: &str) -> MergeOp {
+fn splice(store: &EmbeddedStore, row: &str, index: i64, delete: i64, insert: &str) -> MergeOp {
     MergeOp {
         row: RowKey {
             table: "issues".into(),
@@ -70,11 +70,13 @@ fn splice(row: &str, index: i64, delete: i64, insert: &str) -> MergeOp {
         },
         field: "body".into(),
         seed: None,
-        operation: MergeOperation::TextSplice {
+        operation: support::splice(
+            store,
+            &FieldAt::new("issues", row, "body"),
             index,
             delete,
-            insert: insert.into(),
-        },
+            insert,
+        ),
     }
 }
 
@@ -161,7 +163,7 @@ fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
                     cols: vec![],
                     creation_time: origin.clock().read().unwrap(),
                 }],
-                merge_ops: vec![splice("o", 0, 0, "base")],
+                merge_ops: vec![splice(&origin, "o", 0, 0, "base")],
                 ..WriteBatch::default()
             },
             &CommitOptions::default(),
@@ -442,6 +444,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
                 .commit(
                     WriteBatch {
                         merge_ops: vec![splice(
+                            store,
                             &row,
                             index,
                             delete,
@@ -690,7 +693,7 @@ fn import_cost(size: usize) -> (u64, u64) {
             .doc()
             .commit(
                 WriteBatch {
-                    merge_ops: vec![splice(&row, 0, 0, "x")],
+                    merge_ops: vec![splice(&source, &row, 0, 0, "x")],
                     ..WriteBatch::default()
                 },
                 &CommitOptions::default(),

@@ -135,6 +135,11 @@ const MAX_RUN_SCALARS: usize = 32_768;
 pub struct MergeAuthorPlan {
     commands: Vec<MergeAuthorCommand>,
     result: MergeAuthorProjection,
+    /// A visibility plan's one assignment, `{ target, visible }`: read from the JSON value the
+    /// commands' values already parse as, since a derived struct here costs the shipped binary a
+    /// deserializer of its own.
+    #[serde(default)]
+    visibility: Option<serde_json::Value>,
 }
 
 /// A resolving assignment's basis, checked against the field before the group is authored.
@@ -241,6 +246,49 @@ impl MergeAuthorPlan {
             );
         }
         Ok(scalars)
+    }
+
+    /// The group a visibility plan names at `scope` and whether it renders; `None` for any other
+    /// plan. A visibility assignment is a group of its own.
+    pub(crate) fn visibility(
+        &self,
+        scope: CausalScope,
+    ) -> Result<Option<(merge::GroupId, bool)>, StorageError> {
+        let Some(visibility) = &self.visibility else {
+            return Ok(None);
+        };
+        if !self.commands.is_empty() {
+            return Err(author_error("a visibility edit is a group of its own"));
+        }
+        let malformed = || author_error("a visibility edit names a group token and a boolean");
+        let target = &visibility["target"];
+        let (Some(key), Some(visible)) = (target["key"].as_str(), visibility["visible"].as_bool())
+        else {
+            return Err(malformed());
+        };
+        // Spelled as `token_bytes` reads identity bytes: base64 text, or an array of bytes.
+        let bytes = match &target["bytes"] {
+            serde_json::Value::String(text) => {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text)
+                    .map_err(|_| malformed())?
+            }
+            serde_json::Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(malformed)?,
+            _ => return Err(malformed()),
+        };
+        let token = MergeToken {
+            bytes,
+            key: key.to_owned(),
+        };
+        let group = token
+            .group(scope)
+            .map_err(author_error)?
+            .group_id()
+            .map_err(author_error)?;
+        Ok(Some((group, visible)))
     }
 
     pub fn from_json(json: &str) -> Result<Self, StorageError> {

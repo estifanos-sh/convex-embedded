@@ -33,7 +33,7 @@ class Adder {
     readonly kind: "count" | "set",
   ) {}
 
-  async add(as: "intent" | "merge") {
+  async add() {
     const value = `m${this.#counter}`;
     const operation: AuthoredOperation =
       this.kind === "count"
@@ -59,12 +59,7 @@ class Adder {
       paged: false,
       payload,
       hash,
-      intent:
-        as === "merge"
-          ? { op: "merge", updateHash: hash }
-          : this.kind === "count"
-            ? { op: "add", delta: 1 }
-            : { op: "add", value },
+      intent: { op: "merge", updateHash: hash },
     };
     const commit = () => {
       this.#clock.advance(frame.group, frame.root, frame.context);
@@ -91,13 +86,11 @@ test("hosted cost by retained history", async () => {
     );
     record("fold.read.skipped", height, skipped);
 
-    for (const as of ["splice", "merge"] as const) {
-      const step = await typist.splice(typist.length, 0, "x", as);
-      const pushed = await host.push([step.effect]);
-      expect(pushed.result.outcome).toBe("applied");
-      step.commit();
-      record(`push.${as}`, height, pushed);
-    }
+    const step = await typist.splice(typist.length, 0, "x");
+    const pushed = await host.push([step.effect]);
+    expect(pushed.result.outcome).toBe("applied");
+    step.commit();
+    record("push.merge", height, pushed);
 
     const materialized = await host.measure((ctx) =>
       ctx.runQuery(api.protocol.materialize, {
@@ -153,11 +146,11 @@ test("a merge witness reads what the log names, never its payloads", async () =>
     await grow(host, typist, 1);
     const cursor = await host.first(at);
     for (let pushed = 0; pushed < 32; pushed += 1) {
-      const step = await typist.splice(typist.length, 0, "b".repeat(length), "merge");
+      const step = await typist.splice(typist.length, 0, "b".repeat(length));
       expect((await host.push([step.effect])).result.outcome).toBe("applied");
       step.commit();
     }
-    const step = await typist.splice(typist.length, 0, "x", "merge");
+    const step = await typist.splice(typist.length, 0, "x");
     const witnessed = await host.push([step.effect], [{ ...at, epoch: 0, cursor, genesis: false }]);
     expect(witnessed.result.outcome).toBe("applied");
     reads.push(witnessed.cost.bytesRead);
@@ -174,10 +167,10 @@ test("a keystroke anchored in a paste reads what the paste names, never its text
     const host = new Host();
     const typist = new Typist(at);
     await grow(host, typist, 1);
-    const paste = await typist.splice(typist.length, 0, "p".repeat(length), "merge");
+    const paste = await typist.splice(typist.length, 0, "p".repeat(length));
     expect((await host.push([paste.effect])).result.outcome).toBe("applied");
     paste.commit();
-    const step = await typist.splice(typist.length, 0, "x", "merge");
+    const step = await typist.splice(typist.length, 0, "x");
     const typed = await host.push([step.effect]);
     expect(typed.result.outcome).toBe("applied");
     reads.push(typed.cost.bytesRead);
@@ -198,7 +191,7 @@ test("materializing a text costs its visible text, not ten times the history beh
     const typist = new Typist(at);
     await grow(host, typist, history);
     for (let left = typist.length; left > 64; left = typist.length) {
-      const step = await typist.splice(0, Math.min(left - 64, 1_024), "", "merge");
+      const step = await typist.splice(0, Math.min(left - 64, 1_024), "");
       expect((await host.push([step.effect])).result.outcome).toBe("applied");
       step.commit();
     }
@@ -321,7 +314,7 @@ afterAll(() => {
 });
 
 test.each(["count", "set"] as const)(
-  "a %s intent push reads what it names, not the field's history",
+  "a %s push reads what it names, not the field's history",
   async (kind) => {
     const at: Address = { table: "documents", rowId: `documents:${kind}`, field: kind };
     const reads: number[] = [];
@@ -331,14 +324,14 @@ test.each(["count", "set"] as const)(
       for (let remaining = height; remaining > 0; remaining -= 16) {
         const effects: MergeEffect[] = [];
         for (let index = 0; index < Math.min(16, remaining); index += 1) {
-          const step = await adder.add("merge");
+          const step = await adder.add();
           effects.push(step.effect);
           step.commit();
         }
         expect((await host.push(effects)).result.outcome).toBe("applied");
         await host.folds();
       }
-      const step = await adder.add("intent");
+      const step = await adder.add();
       const pushed = await host.push([step.effect]);
       expect(pushed.result.outcome).toBe("applied");
       reads.push(pushed.cost.bytesRead);
@@ -349,7 +342,7 @@ test.each(["count", "set"] as const)(
   },
 );
 
-test("a text splice intent push reads what it names, flat within a log factor at 1x and 10x history and text", async () => {
+test("a device's text splice push reads what it names, flat within a log factor at 1x and 10x history and text", async () => {
   const at: Address = { table: "documents", rowId: "documents:splice", field: "body" };
   const costs: Cost[] = [];
   for (const history of [480, 4_800]) {
@@ -357,7 +350,7 @@ test("a text splice intent push reads what it names, flat within a log factor at
     const typist = new Typist(at);
     // Past the last fold due, 24 groups stay in the unfolded tail at both sizes.
     await grow(host, typist, history + 24);
-    const step = await typist.splice(Math.floor(typist.length / 2), 2, "yz", "splice");
+    const step = await typist.splice(Math.floor(typist.length / 2), 2, "yz");
     const pushed = await host.push([step.effect]);
     expect(pushed.result.outcome).toBe("applied");
     step.commit();

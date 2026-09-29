@@ -35,7 +35,7 @@ pub fn contract_id() -> String {
 
 #[napi]
 pub struct Store {
-    lane: Lane,
+    pub(crate) lane: Lane,
 }
 
 #[napi]

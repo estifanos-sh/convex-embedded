@@ -92,7 +92,6 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => {
   return {
     ...original,
     FieldEngine: Object.assign(engines.FieldEngine, {
-      stateless: original.FieldEngine.stateless,
       carries: original.FieldEngine.carries,
     }),
   };
@@ -1045,6 +1044,7 @@ async function commitEffect(input: {
   paged?: boolean;
 }): Promise<CommitEffect> {
   const payload = new Uint8Array([1, 2, 3, 4]).buffer;
+  const hash = await bytesHash(payload);
   return {
     effectId: input.effectId,
     actorId: input.actorId,
@@ -1054,8 +1054,8 @@ async function commitEffect(input: {
     kind: input.kind,
     paged: input.paged ?? false,
     payload,
-    hash: await bytesHash(payload),
-    intent: input.intent,
+    hash,
+    intent: input.intent === "merge" ? { op: "merge", updateHash: hash } : input.intent,
   };
 }
 
@@ -1328,7 +1328,7 @@ describe("merge verification engine", () => {
             field: "body",
             kind: "text",
             actorId,
-            intent: { op: "splice", index: 0, delete: 0, insert: "x" },
+            intent: "merge",
           }),
         ]),
       ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
@@ -1740,9 +1740,9 @@ describe("merge verification engine", () => {
       await commitEffect({
         effectId: "effect:1",
         field: "body",
-        kind: "text",
+        kind: "doc",
         actorId: SEED_ACTOR,
-        intent: { op: "initialize", value: "" },
+        intent: { op: "initialize", value: { seed: "s" } },
       }),
     );
 
@@ -1750,12 +1750,11 @@ describe("merge verification engine", () => {
     const spliced = await commitOne(
       "00000000000000000000000000000001",
       "replay:2",
-      await commitEffect({
+      await structuralEffect({
         effectId: "effect:2",
-        field: "body",
-        kind: "text",
         actorId: "00000000000000000000000000000042",
-        intent: { op: "splice", index: 0, delete: 0, insert: "x" },
+        counter: 0n,
+        context: [],
       }),
       genesis,
     );
@@ -1765,12 +1764,11 @@ describe("merge verification engine", () => {
     const again = await commitOne(
       "00000000000000000000000000000001",
       "replay:3",
-      await commitEffect({
+      await structuralEffect({
         effectId: "effect:3",
-        field: "body",
-        kind: "text",
         actorId: "00000000000000000000000000000042",
-        intent: { op: "splice", index: 0, delete: 0, insert: "y" },
+        counter: 1n,
+        context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 1n }],
       }),
       genesis,
     );
@@ -1780,24 +1778,22 @@ describe("merge verification engine", () => {
     await commitOne(
       "00000000000000000000000000000002",
       "replay:4",
-      await commitEffect({
+      await structuralEffect({
         effectId: "effect:4",
-        field: "body",
-        kind: "text",
         actorId: "00000000000000000000000000000043",
-        intent: { op: "splice", index: 0, delete: 0, insert: "z" },
+        counter: 0n,
+        context: [],
       }),
     );
     await expect(
       commitOne(
         "00000000000000000000000000000001",
         "replay:5",
-        await commitEffect({
+        await structuralEffect({
           effectId: "effect:5",
-          field: "body",
-          kind: "text",
           actorId: "00000000000000000000000000000042",
-          intent: { op: "splice", index: 0, delete: 0, insert: "w" },
+          counter: 2n,
+          context: [{ actorId: "00000000000000000000000000000042", counter: 1n, height: 2n }],
         }),
         genesis,
       ),

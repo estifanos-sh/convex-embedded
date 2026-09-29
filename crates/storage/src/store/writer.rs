@@ -165,7 +165,17 @@ impl Txn<'_> {
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
         let manifest = self.ensure_merge_manifest_for(at, kind)?;
-        let state = if let Some(state) = self.merge_writer_state_read(at, manifest.epoch)? {
+        self.merge_writer_reserve_at(at, manifest.epoch)
+    }
+
+    /// The writer's next group at `epoch`, without writing the field's manifest: a field whose
+    /// row holds a plain value keeps it unseeded until its first edit commits.
+    pub(super) fn merge_writer_reserve_at(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+    ) -> Result<MergeWriterReservation, StorageError> {
+        let state = if let Some(state) = self.merge_writer_state_read(at, epoch)? {
             state
         } else {
             let state = MergeWriterState {
@@ -173,7 +183,7 @@ impl Txn<'_> {
                 next_counter: Some(0),
             };
             self.merge_writer_state_stage(
-                MergeWriterState::key(&self.identity_key.read(), at, manifest.epoch),
+                MergeWriterState::key(&self.identity_key.read(), at, epoch),
                 state.clone(),
             );
             state
@@ -185,7 +195,7 @@ impl Txn<'_> {
         Ok(MergeWriterReservation {
             actor_id,
             counter,
-            epoch: manifest.epoch,
+            epoch,
         })
     }
 

@@ -22,6 +22,7 @@ import {
   type EditorField,
   type EditorProjection,
 } from "../../../../demos/browser/vite/src/lib/editor";
+import { Script } from "../../../../demos/browser/vite/src/lib/script";
 
 const remoteUrl = fixtureRemoteUrl();
 const initial = [{ id: "p", type: "paragraph" as const, content: "seed" }];
@@ -98,26 +99,21 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
     );
     if (!leftDocument || !rightDocument) throw new Error("Missing replicated editor document");
 
-    const leftField: EditorField = await left.doc<{ id: Id<"documents"> }, EditorProjection, null>({
-      mutation: api.documents.updateBody,
+    const leftField: EditorField = await left.doc<{ id: Id<"documents"> }, EditorProjection>({
       args: { id: leftDocument._id },
       query: api.documents.body,
     });
-    const rightField: EditorField = await right.doc<
-      { id: Id<"documents"> },
-      EditorProjection,
-      null
-    >({
-      mutation: api.documents.updateBody,
+    const rightField: EditorField = await right.doc<{ id: Id<"documents"> }, EditorProjection>({
       args: { id: rightDocument._id },
       query: api.documents.body,
     });
+    const edit = (client: ConvexEmbeddedClient, id: Id<"documents">, script: Script) =>
+      client.mutation(api.documents.editBody, { id, edits: script.edits });
     try {
       const leftEditor = BlockNoteEditor.create({ initialContent: initial });
-      await leftField.author((group) => {
-        initializeEditor(group, leftEditor.document);
-        return null;
-      });
+      const initialized = new Script();
+      initializeEditor(initialized, leftEditor.document);
+      await edit(left, leftDocument._id, initialized);
       await leftField.flush();
       const rightBody = await readBody(rightField);
       if (!rightBody) throw new Error("Missing initial editor body on the second client");
@@ -131,15 +127,13 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
       const [leftBefore, leftAfter] = editorTransactionBlocks(leftTransaction);
       const [rightBefore, rightAfter] = editorTransactionBlocks(rightTransaction);
 
+      const leftScript = new Script();
+      authorEditorTransaction(leftScript, leftState, leftTransaction, leftBefore, leftAfter);
+      const rightScript = new Script();
+      authorEditorTransaction(rightScript, rightState, rightTransaction, rightBefore, rightAfter);
       await Promise.all([
-        leftField.author((group) => {
-          authorEditorTransaction(group, leftState, leftTransaction, leftBefore, leftAfter);
-          return null;
-        }),
-        rightField.author((group) => {
-          authorEditorTransaction(group, rightState, rightTransaction, rightBefore, rightAfter);
-          return null;
-        }),
+        edit(left, leftDocument._id, leftScript),
+        edit(right, rightDocument._id, rightScript),
       ]);
       await Promise.all([leftField.flush(), rightField.flush()]);
 

@@ -1,5 +1,3 @@
-import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
-
 import { describe, expect, test } from "vitest";
 
 import { hostedOf } from "../testkit/merge/lineage";
@@ -8,18 +6,13 @@ import type { ContainerRef, FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { tables, Writer } from "../../src/runtime/database";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
-import { Transaction, type TransactionClient } from "../../src/runtime/transact";
-import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
-import { branded } from "../testkit/id";
+import { delivered, Edits, type Authored, type Opened } from "../testkit/field";
 import { ref } from "../testkit/merge/container";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { land, nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { forged } from "../testkit/value";
 
@@ -29,7 +22,7 @@ import { forged } from "../testkit/value";
  * links to, sharded into bucket maps. A node is deleted by retiring its edge set and retracting its
  * tree node, so a concurrent link into it and a concurrent move of it meet the reference laws:
  * `targetNotLive`, the dangling law, and the tree cycle law. Devices edit concurrently; a job moves
- * a subtree and relinks it as one transaction across both fields.
+ * a subtree and relinks it as one mutation across both fields.
  */
 const schema: StoreSchema = {
   hash: "d".repeat(64),
@@ -50,7 +43,6 @@ const FIELDS = ["hierarchy", "edges"] as const;
 type FieldName = (typeof FIELDS)[number];
 const rowId = "graphs|00000000000040008000000000000001";
 const hosted = "graphs:g1";
-const row = branded("graphs", rowId);
 /** Nodes per seed group: two plan commands each, under the 256-command plan bound. */
 const CHUNK = 100;
 /** Buckets keep every projected object and array under Convex's value bounds at 10k nodes. */
@@ -58,24 +50,19 @@ const BUCKETS = 64;
 
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
 type MapGroup = PlanGroup<"map", FieldValue<unknown>>;
-const relink = makeFunctionReference<"mutation", Forwarded, null>("graphs:relink");
 
 const node = (index: number) => `n${index}`;
 const bucket = (id: string) => `b${Number(id.slice(1)) % BUCKETS}`;
 
-class Mutations implements TransactionClient {
-  constructor(private readonly device: Device) {}
-
-  async mutation<Args extends Record<string, unknown>, Result>(
-    mutation: FunctionReference<"mutation", "public", Args, Result>,
-    args: Args,
-  ): Promise<Result> {
-    expect(getFunctionName(mutation)).toBe(getFunctionName(relink));
-    const updates = forged<Forwarded>(args);
-    await this.device.world.publish(this.device, updates);
-    await this.device.land(updates);
-    return forged<Result>(null);
+/** The application mutation that relinks: every edited field reaches the deployment and lands, or none does. */
+async function mutate(device: Device, edits: Partial<Record<FieldName, Authored<unknown>>>) {
+  const updates: Forwarded = {};
+  for (const field of FIELDS) {
+    const edit = edits[field];
+    if (edit !== undefined) updates[field] = edit.update;
   }
+  await device.world.publish(device, updates);
+  await device.land(updates);
 }
 
 class World {
@@ -118,8 +105,16 @@ class Device {
   private constructor(
     readonly store: Store<NativeStore>,
     readonly world: World,
-    readonly fields: { hierarchy: Field<unknown, "map">; edges: Field<unknown, "map"> },
+    readonly fields: {
+      hierarchy: Opened<unknown, "map", FieldValue<unknown>>;
+      edges: Opened<unknown, "map", FieldValue<unknown>>;
+    },
   ) {}
+
+  /** A field's edits drafted apart from its handle, for a mutation that edits both fields. */
+  edits(field: FieldName): Edits<"doc"> {
+    return new Edits(this.store, { table: "graphs", rowId, field }, "doc");
+  }
 
   static async open(name: string, world: World): Promise<Device> {
     const store = await openNativeStore(nativeModule().Store, tmp(`graph_${name}.db`));
@@ -152,11 +147,10 @@ class Device {
       const device = holder.device;
       if (device === undefined) throw new Error("device is not open");
       await world.publish(device, { [field]: update });
-      await device.land({ [field]: update });
     };
     const open = (field: FieldName) =>
-      Field.open<unknown, "map">(
-        native(store),
+      delivered<unknown, "map">(
+        store,
         { table: "graphs", rowId, field, kind: "doc" },
         apply(field),
       );
@@ -169,13 +163,10 @@ class Device {
   }
 
   async land(updates: Forwarded): Promise<void> {
-    const staged = new Staged();
-    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
     for (const field of FIELDS) {
       const update = updates[field];
-      if (update !== undefined) await writer.field.merge("graphs", row, field, { update });
+      if (update !== undefined) land(this.store, { table: "graphs", rowId, field }, "doc", update);
     }
-    await this.store.commit(staged.batch());
   }
 
   async sync(): Promise<void> {
@@ -313,31 +304,29 @@ async function place(device: Device, id: string, under: string) {
   };
 }
 
-/** Delete a node: retire its edge set and retract its tree node, as one transaction. */
+/** Delete a node: retire its edge set and retract its tree node, as one mutation. */
 async function remove(device: Device, id: string) {
   const shard = ref((await device.fields.edges.root.get({ key: bucket(id) }))?.value, "map");
   const tree = await device.tree();
   const target = (await device.nodes()).get(id)?.id ?? fail();
-  const transaction = new Transaction(new Mutations(device));
-  const edges = await transaction.stage(device.fields.edges, (group: MapGroup) => {
+  const edges = await device.edits("edges").draft((group: MapGroup) => {
     group.map.retract({ target: shard.id, key: id });
     return null;
   });
-  const hierarchy = await transaction.stage(device.fields.hierarchy, (group: MapGroup) => {
+  const hierarchy = await device.edits("hierarchy").draft((group: MapGroup) => {
     group.tree.retract({ target: tree.id, node: forged(target) });
     return null;
   });
-  return () => transaction.commit(relink, { edges: edges.update, hierarchy: hierarchy.update });
+  return () => mutate(device, { edges, hierarchy });
 }
 
-/** The job's subtree move with its relink, as one transaction across both fields. */
+/** The job's subtree move with its relink, as one mutation across both fields. */
 async function adopt(device: Device, id: string, under: string) {
   const moved = await place(device, id, under);
   const linked = await link(device, under, id);
-  const transaction = new Transaction(new Mutations(device));
-  const hierarchy = await transaction.stage(device.fields.hierarchy, moved);
-  const edges = await transaction.stage(device.fields.edges, linked);
-  return () => transaction.commit(relink, { hierarchy: hierarchy.update, edges: edges.update });
+  const hierarchy = await device.edits("hierarchy").draft(moved);
+  const edges = await device.edits("edges").draft(linked);
+  return () => mutate(device, { hierarchy, edges });
 }
 
 const linksOf = (value: unknown, id: string): unknown =>

@@ -46,9 +46,10 @@ function createBodySession(
     open: () =>
       client.doc({
         query: api.documents.body,
-        mutation: api.documents.updateBody,
         args: { id: documentId },
       }),
+    write: (edits) =>
+      client.mutation(api.documents.editBody, { id: documentId, edits: [...edits] }),
     current: () => {
       const mounted = view.read();
       if (mounted === null) throw new Error("Body editor view is not mounted.");

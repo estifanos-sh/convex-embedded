@@ -15,6 +15,7 @@ import schema from "../../src/component/schema";
 import type { DataModel } from "../../src/component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash, hashValue } from "../../src/lib/hash";
+import { Editor, type FieldKind } from "../../src/merge/editor";
 import { finalLineage, relineage } from "./merge/lineage";
 
 export type Request = Infer<typeof commitRequestValidator>;
@@ -118,6 +119,30 @@ export class Host {
   async push(effects: readonly MergeEffect[], witnesses: Witnesses = []) {
     const request = await this.request(effects, witnesses);
     return await this.measure((ctx) => ctx.runMutation(api.protocol.commit, { request }));
+  }
+
+  /**
+   * One edit of a field as a mutation no device ran makes it, on the component alone: its hosted
+   * writer names the group, the editor builds the plan, and `edit` authors it.
+   */
+  async edit(at: Address, kind: FieldKind, build: (editor: Editor) => Promise<unknown>) {
+    return await this.convex.run(async (ctx) => {
+      const request = { ...at, kind };
+      const writer = await ctx.runQuery(api.protocol.writer, request);
+      const editor = new Editor(kind, {
+        open: async () => ({
+          group: new Uint8Array(writer.group),
+          scope: { lineage: new Uint8Array(writer.lineage), epoch: BigInt(writer.epoch) },
+        }),
+        read: () => Promise.reject(new Error("this edit reads nothing")),
+      });
+      await build(editor);
+      return await ctx.runMutation(api.protocol.edit, {
+        ...request,
+        plan: editor.plan(),
+        group: writer.group,
+      });
+    });
   }
 
   async folds() {

@@ -10,12 +10,11 @@ import type {
   DocContainerHandle,
   DocHandle,
   DocStatus,
-  PlanGroup,
-  PlanScalar,
-  PlanScalarRun,
-  PlanTarget,
   PlanToken,
 } from "@estifanos-sh/convex-embedded/browser";
+
+import type { EditIdentity, EditRef, EditTarget } from "../../../../app/convex/lib/edits";
+import type { Script } from "./script";
 
 export type EditorProjection = Record<string, import("convex/values").Value>;
 export type EditorField = DocHandle<EditorProjection>;
@@ -37,16 +36,16 @@ type Scalar = { operationId: Token; scalarOffset: number };
 export type Inline = Exclude<Block["content"], undefined | { type: "tableContent" }>;
 type TableContent = Extract<NonNullable<Block["content"]>, { type: "tableContent" }>;
 type Cell = TableContent["rows"][number]["cells"][number];
-type Target<K extends "map" | "text" | "tree"> = PlanTarget<K>;
-type NodeTarget = Token | ReturnType<PlanGroup["tree"]["insert"]>["id"];
-type Placement = Token | ReturnType<PlanGroup["tree"]["insert"]>["positionId"];
-type MapPlanGroup<RootSetMember> = PlanGroup<"map", RootSetMember>;
+type NodeTarget = EditIdentity;
+type Placement = EditIdentity;
+type PlanScalar = { readonly operationId: EditIdentity; readonly scalarOffset: number };
+type PlanScalarRun = PlanScalar & { readonly count: number };
 
 type TextBinding = { ref: Token; scalars: Scalar[] };
 /**
- * What one group wrote into one text, as the plan reports it: the scalars it retracted at
- * `prefix` and the write whose `count` scalars replaced them. `write` is a plan symbol while the
- * plan is built and the write's operation token once the group is authored.
+ * What one group wrote into one text, as the script reports it: the scalars it retracted at
+ * `prefix` and the write whose `count` scalars replaced them. `write` is a ref while the script
+ * is built and the write's operation token once `documents.editBody` returned it.
  */
 export type TextWrite<Write = Token> = {
   readonly key: string;
@@ -55,7 +54,7 @@ export type TextWrite<Write = Token> = {
   readonly count: number;
   readonly write: Write | null;
 };
-type PlannedTextWrite = TextWrite<ReturnType<MapPlanGroup<unknown>["text"]["insert"]>["id"]>;
+type PlannedTextWrite = TextWrite<EditRef>;
 /** The result an editor group resolves to: the text it wrote, by binding key. */
 export type EditorGroupResult<Write = Token> = { readonly texts: readonly TextWrite<Write>[] };
 type BlockBinding = {
@@ -203,11 +202,7 @@ function expandScalars(run: { operationId: Token; scalarOffset: number; count: n
   }));
 }
 
-function writeInline<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  target: Target<"text">,
-  content: Inline,
-) {
+function writeInline(group: Script, target: EditTarget, content: Inline) {
   for (const inline of content) {
     const runs = inline.type === "link" ? inline.content : [inline];
     for (const run of runs) {
@@ -224,9 +219,9 @@ function writeInline<RootSetMember>(
   }
 }
 
-function writeCell<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  cells: Target<"tree">,
+function writeCell(
+  group: Script,
+  cells: EditTarget,
   at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
   cell: Cell,
 ) {
@@ -242,11 +237,7 @@ function writeCell<RootSetMember>(
   return node;
 }
 
-function writeTable<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  map: Target<"map">,
-  content: TableContent,
-) {
+function writeTable(group: Script, map: EditTarget, content: TableContent) {
   group.map.assign({
     target: map,
     key: "columnWidths",
@@ -267,9 +258,9 @@ function writeTable<RootSetMember>(
   }
 }
 
-function writeBlock<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  tree: Target<"tree">,
+function writeBlock(
+  group: Script,
+  tree: EditTarget,
   parent: NodeTarget | null,
   at: { type: "start" | "end" } | { type: "after"; anchor: Placement },
   block: Block,
@@ -294,10 +285,7 @@ function writeBlock<RootSetMember>(
   return node;
 }
 
-export function initializeEditor<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  blocks: readonly Block[],
-) {
+export function initializeEditor(group: Script, blocks: readonly Block[]) {
   const tree = group.tree();
   group.map.assign({ target: group.root, key: "blocks", value: tree });
   for (const block of blocks) writeBlock(group, tree, null, { type: "end" }, block);
@@ -753,8 +741,8 @@ export async function readEditorTexts(
   return { contents, structural };
 }
 
-function updateText<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
+function updateText(
+  group: Script,
   key: string,
   target: TextBinding,
   before: Inline | undefined,
@@ -836,11 +824,7 @@ function updateText<RootSetMember>(
   }
 }
 
-function replaceContent<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  map: Token,
-  block: Block,
-) {
+function replaceContent(group: Script, map: Token, block: Block) {
   if (Array.isArray(block.content)) {
     const text = group.text();
     group.map.assign({ target: map, key: "content", value: text });
@@ -853,8 +837,8 @@ function inlineCell(cell: Cell) {
   return Array.isArray(cell) ? cell : cell.content;
 }
 
-function appendRow<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
+function appendRow(
+  group: Script,
   target: Token,
   at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
   row: TableContent["rows"][number],
@@ -894,8 +878,8 @@ function tableOrigins<T>(before: readonly T[], after: readonly T[], name: string
   return after.map((_, index) => index);
 }
 
-function moveTableEntries<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
+function moveTableEntries(
+  group: Script,
   target: Token,
   entries: readonly { id: Token; positionId: Token }[],
   origins: readonly (number | null)[],
@@ -921,8 +905,8 @@ function moveTableEntries<RootSetMember>(
   }
 }
 
-function updateTable<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
+function updateTable(
+  group: Script,
   state: EditorState,
   id: string,
   before: TableContent,
@@ -1055,8 +1039,8 @@ function siblingOrders(blocks: EditorDocumentBlocks) {
   return siblings;
 }
 
-export function authorEditorTransaction<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
+export function authorEditorTransaction(
+  group: Script,
   state: EditorState,
   transaction: EditorTransaction,
   before: EditorDocumentBlocks,

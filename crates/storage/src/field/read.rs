@@ -291,6 +291,12 @@ struct PositionCaptureArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LocateArgs {
+    index: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TextIdentityArgs {
     id: MergeReadScalarId,
 }
@@ -557,6 +563,14 @@ impl<'a> MergeMaterializedReader<'a> {
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
             ) => MergeMaterializedReadResult::encode(&self.position_capture(address, args, kind)?),
+            (ContainerKind::Sequence, "locate") => {
+                let index = locate_index(args)?;
+                MergeMaterializedReadResult::encode(&self.sequence_locate(address, index)?)
+            }
+            (ContainerKind::Text, "locate") => {
+                let index = locate_index(args)?;
+                MergeMaterializedReadResult::encode(&self.text_locate(address, index)?)
+            }
             (ContainerKind::Sequence, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.sequence_get(address, &args.id)?)
@@ -1247,6 +1261,47 @@ impl<'a> MergeMaterializedReader<'a> {
                 tree.list(parent_name.as_deref(), start.saturating_add(offset))
                     .map(|entry| self.tree_entry(engine, entry.into_owned())),
             )
+        })
+    }
+
+    /// The scalar the text renders at `index`: what an edit anchors before or after to write
+    /// there, whatever its indexes read by the time it lands.
+    fn text_locate(
+        &self,
+        address: &MergeReadContainer,
+        index: usize,
+    ) -> Result<Option<MergeReadTextScalar>, StorageError> {
+        let scalar = match self.pages {
+            Some((root, store)) => root.scalars(store, index).next().transpose()?,
+            None => self.with_engine(|engine| {
+                let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+                engine
+                    .materialized()
+                    .text_scalar_at(container, index)
+                    .ok_or_else(|| read_error("text is not active"))
+            })?,
+        };
+        scalar
+            .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
+            .transpose()
+    }
+
+    /// The element the sequence renders at `index`, with the placement it renders at.
+    fn sequence_locate(
+        &self,
+        address: &MergeReadContainer,
+        index: usize,
+    ) -> Result<Option<MergeReadSequenceEntry>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
+            let (_, page) = engine
+                .materialized()
+                .sequence_page(container, index, 1)
+                .ok_or_else(|| read_error("sequence is not active"))?;
+            page.into_iter()
+                .next()
+                .map(|entry| self.sequence_entry(engine, entry).and_then(checked_result))
+                .transpose()
         })
     }
 
@@ -2384,6 +2439,12 @@ fn decode_args<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> Result
 
 fn required<T>(value: Option<T>, raw: &str) -> Result<T, StorageError> {
     value.ok_or_else(|| read_error(format!("missing production identity {raw}")))
+}
+
+/// The index a `locate` reads at: a nonnegative integer, spelled as the bigint's text.
+fn locate_index(args: serde_json::Value) -> Result<usize, StorageError> {
+    let args = decode_args::<LocateArgs>(args)?;
+    usize::try_from(capture_index(&args.index)?).map_err(|_| read_error("locate index is invalid"))
 }
 
 fn capture_index(value: &str) -> Result<u64, StorageError> {

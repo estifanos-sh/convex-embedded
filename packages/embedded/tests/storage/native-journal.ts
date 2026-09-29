@@ -1,14 +1,11 @@
+import { opened } from "../testkit/field";
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
-import { tables, Writer } from "../../src/runtime/database";
-import { Staged } from "../../src/runtime/transaction";
-import { Ids } from "../../src/runtime/doc";
-import { Field } from "../../src/runtime/field";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-import { native, nativeModule, openNativeStore } from "../testkit/native";
-import { branded } from "../testkit/id";
+import { nativeModule, openNativeStore } from "../testkit/native";
+
 import { first as head } from "../testkit/value";
 
 const rootSchema: StoreSchema = {
@@ -46,17 +43,12 @@ describe("native change journal", () => {
         },
       ],
     });
-    const apply = async (update: ArrayBuffer) => {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(staged.batch());
-    };
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      apply,
-    );
+    const doc = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const { result: text } = await doc.author((author) => {
       const tree = author.tree();
       author.map.assign({ target: author.root, key: "blocks", value: tree });
@@ -119,17 +111,12 @@ describe("native change journal", () => {
         },
       ],
     });
-    const apply = async (update: ArrayBuffer) => {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(staged.batch());
-    };
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "roots", rowId, field: "doc", kind: "doc" },
-      apply,
-    );
+    const doc = await opened<unknown, "map">(store, {
+      table: "roots",
+      rowId,
+      field: "doc",
+      kind: "doc",
+    });
     const { result: text } = await doc.author((author) => {
       const text = author.text();
       author.map.assign({ target: author.root, key: "content", value: text });

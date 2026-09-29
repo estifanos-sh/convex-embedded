@@ -19,6 +19,7 @@ type Empty = Record<never, never>;
 type Paged = { paginationOpts: binding.PaginationOpts };
 type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: binding.Position<S, K> };
 type Capture = { index: bigint; affinity: "left" | "right" };
+type Locate = { index: bigint };
 type Range<S, K extends "sequence" | "text"> = {
   from: binding.Position<S, K>;
   to: binding.Position<S, K>;
@@ -62,6 +63,7 @@ interface Kinds<S> {
     >;
     list: Read<Paged & Placed<S, "sequence">, binding.Page<binding.SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, binding.Position<S, "sequence">>;
+    locate: Read<Locate, binding.SequenceEntry<S, Value<S>> | null>;
     range: Read<Range<S, "sequence">, readonly binding.Identity<S, "position:sequence">[]>;
   };
   tree: {
@@ -83,6 +85,7 @@ interface Kinds<S> {
     get: Read<{ id: binding.ScalarId<S> }, TextScalar<S> | null>;
     list: Read<Paged & Placed<S, "text">, binding.Page<TextRun<S>>>;
     "position.capture": Read<Capture, binding.Position<S, "text">>;
+    locate: Read<Locate, TextScalar<S> | null>;
     "mark.list": Read<{ scalarId: binding.ScalarSelector<S> } & Paged, binding.Page<TextMark<S>>>;
     "operation.list": Read<
       binding.ContributionListArgs & { scalarId: binding.ScalarSelector<S>; key: string },
@@ -606,6 +609,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       get: nullable(sequenceEntry<S>),
       "operation.list": contributions<S>,
       list: page(sequenceEntry<S>),
+      locate: nullable(sequenceEntry<S>),
       range: list((input) => decodeIdentity<S, "position:sequence">(input), "range members"),
       ...position,
       ...shared,
@@ -619,6 +623,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     },
     text: {
       get: nullable(textScalar<S>),
+      locate: nullable(textScalar<S>),
       list: page(textRun<S>),
       ...position,
       "mark.list": page(textMark<S>),
