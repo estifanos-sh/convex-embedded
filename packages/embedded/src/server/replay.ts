@@ -190,10 +190,11 @@ export function assertExpectedInserts(
         insert.table !== actual[index]?.table,
     )
   ) {
-    throw new ConvexError({
-      code: "EMBEDDED_INSERT_REF",
-      message: "Carried insert references do not match authoritative insert order.",
-    });
+    throw replayFailure(
+      "EMBEDDED_DIVERGENCE",
+      [],
+      "The authoritative run's inserts do not match the insert references the replay carried.",
+    );
   }
 }
 

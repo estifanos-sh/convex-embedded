@@ -16,7 +16,7 @@ use crate::{
     codec, protocol,
     push::{PushEnvelope, PushOutcome, PushResponse},
     sync::{FunctionResult, SessionRequestSeqNumber, Value},
-    RemoteError, RemoteResult, RemoteTick,
+    RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
 /// What the replay lane is holding: how the hosted push window must be treated, and whether a
@@ -380,11 +380,27 @@ impl PushLane {
             Err(error) => return Err(error),
         }
         for envelope in ready {
-            let Some(envelope) = session
+            let envelope = match session
                 .store
                 .read(move |store| prepare_envelope(store, envelope))?
-            else {
-                break;
+            {
+                Prepared::Ready(envelope) => envelope,
+                // At the queue front every earlier replay has settled, so a row the envelope
+                // names that none of them mapped is one no replay will ever map: its insert was
+                // rejected, or never replicated. The replay cannot run on the deployment, and
+                // holding it would hold every write queued behind it.
+                Prepared::Unresolved(envelope) if self.inflight.is_empty() => {
+                    let cause = RemoteMutationCause::new(None, UNRESOLVED);
+                    tick.merge(Self::reject(
+                        session,
+                        &envelope,
+                        Some(&cause),
+                        RemoteTick::default(),
+                        0,
+                    )?);
+                    break;
+                }
+                Prepared::Unresolved(_) => break,
             };
             let sent = send(session, envelope, true, consumed_seq)?;
             self.inflight.push_back(sent);
@@ -485,15 +501,22 @@ impl PushLane {
     }
 }
 
-/// Bind a queued envelope to the hosted ids the store has learned since it was authored, or
-/// `None` while a local id it names has no hosted mapping yet.
-fn prepare_envelope(
-    store: &EmbeddedStore,
-    mut envelope: PushEnvelope,
-) -> RemoteResult<Option<PushEnvelope>> {
+const UNRESOLVED: &str =
+    "The mutation names a row no earlier replay inserted on the deployment, so it cannot run there.";
+
+/// A queued envelope bound to the hosted ids the store holds, or left as it was while a local id
+/// it names has no hosted mapping.
+enum Prepared {
+    Ready(PushEnvelope),
+    Unresolved(PushEnvelope),
+}
+
+/// Bind a queued envelope to the hosted ids the store has learned since it was authored.
+fn prepare_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteResult<Prepared> {
     if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
-        return Ok(None);
+        return Ok(Prepared::Unresolved(envelope));
     }
+    let mut unresolved = false;
     for base in &mut envelope.read_set {
         match base {
             crate::push::BaseVersion::Point {
@@ -523,7 +546,7 @@ fn prepare_envelope(
                     if let Some(hosted) = hosted_id_of(store, member)? {
                         *member = hosted;
                     } else if is_unresolved_local_id(member) {
-                        return Ok(None);
+                        unresolved = true;
                     }
                 }
                 if range.members.len() != range.member_hashes.len() {
@@ -539,6 +562,9 @@ fn prepare_envelope(
             }
         }
     }
+    if unresolved {
+        return Ok(Prepared::Unresolved(envelope));
+    }
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
         if codec::sha256_hex(&effect.payload) != effect.hash {
@@ -551,7 +577,8 @@ fn prepare_envelope(
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
             if !map_id_paths_to_hosted(store, revision, &checkpoint.id_paths)? {
-                return Ok(None);
+                unresolved = true;
+                continue;
             }
         } else {
             let snapshots =
@@ -568,6 +595,9 @@ fn prepare_envelope(
             checkpoint.row_id = hosted;
         }
     }
+    if unresolved {
+        return Ok(Prepared::Unresolved(envelope));
+    }
     let mut after_images = Vec::with_capacity(envelope.after_images.len());
     for mut candidate in envelope.after_images.drain(..) {
         if let Some(hosted) = hosted_id_of(store, &candidate.row_id)? {
@@ -578,7 +608,7 @@ fn prepare_envelope(
         after_images.push(candidate);
     }
     envelope.after_images = after_images;
-    Ok(Some(envelope))
+    Ok(Prepared::Ready(envelope))
 }
 
 /// Re-witness a point read's merge fields from the local manifest at dispatch.

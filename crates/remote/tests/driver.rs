@@ -73,6 +73,8 @@ mod merge;
 mod push;
 #[path = "driver/reconnect.rs"]
 mod reconnect;
+#[path = "driver/refusal.rs"]
+mod refusal;
 #[path = "driver/replay.rs"]
 mod replay;
 #[path = "driver/result.rs"]
