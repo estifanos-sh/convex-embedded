@@ -38,7 +38,7 @@ import { Codec } from "../../src/storage/call";
 import { NativeStore } from "../../src/storage/native";
 import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
 import { scheduler } from "../testkit/context";
-import { at, fields, method } from "../testkit/value";
+import { at, fields, forged, method } from "../testkit/value";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { Scratch } from "../testkit/scratch";
 
@@ -62,6 +62,10 @@ const modules = {
   identity: query({
     args: {},
     handler: async (ctx) => (await ctx.auth.getUserIdentity())?.tokenIdentifier ?? null,
+  }),
+  count: mutation({
+    args: { by: v.int64() },
+    handler: (_ctx, args) => args.by + 1n,
   }),
   scheduleLater: mutation({
     args: { delayMs: v.number() },
@@ -430,6 +434,28 @@ describe("current embedded client", () => {
     await client.close();
     await expect(client.devtools.rows("messages", null)).rejects.toThrow("closed");
   });
+  test("an int64 argument is a bigint: a fraction, an integral float and NaN are refused", async () => {
+    const path = Scratch.path(`convex-embedded-int64-${crypto.randomUUID()}.sqlite3`);
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
+      native: nativeModule(),
+    });
+    const count = makeFunctionReference<"mutation", { by: bigint }, bigint>("messages:count");
+    try {
+      await client.open();
+      expect(await client.mutation(count, { by: 2n })).toBe(3n);
+      for (const by of [2.5, 3, Number.NaN])
+        await expect(client.mutation(count, { by: forged<bigint>(by) })).rejects.toMatchObject({
+          code: "EMBEDDED_INVALID_ARGUMENT",
+        });
+    } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
     const path = Scratch.path(`convex-embedded-not-open-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({

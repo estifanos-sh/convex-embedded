@@ -1859,6 +1859,11 @@ describe("runtime", () => {
       expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
       await r.mutation("docs:add", { id, delta: 2n });
       expect(await r.query("docs:get", { id })).toMatchObject({ votes: 7 });
+      for (const delta of [2.5, 3, Number.NaN])
+        await expect(r.mutation("docs:add", { id, delta: forged<bigint>(delta) })).rejects.toThrow(
+          "must be an int64",
+        );
+      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 7 });
 
       // The count is an exact integer, not a float. That is a convergence requirement rather than
       // a limitation: f64 addition is not associative, so two replicas applying the same concurrent
