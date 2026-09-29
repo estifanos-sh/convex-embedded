@@ -1,3 +1,5 @@
+use hegel::generators as gs;
+
 use super::deployment::*;
 use super::*;
 
@@ -492,4 +494,250 @@ async fn prefetch(
             &page.merge,
         )
         .await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
+enum TransferFlaw {
+    None,
+    /// The manifest names one byte more than the chunks hold, under their true hash.
+    ManifestLength,
+    /// The manifest names the chunks' length under another hash.
+    ManifestHash,
+    /// A chunk arrives under the next chunk's ordinal, with its own hash.
+    ChunkOrdinal,
+    /// A chunk arrives under its ordinal with another chunk's hash.
+    ChunkHash,
+    /// An incomplete page after the first omits its continuation cursor.
+    OmittedCursor,
+    /// An incomplete page after the first repeats the cursor it resumed from.
+    RepeatedCursor,
+    /// The completing page still names a continuation cursor.
+    FinalCursor,
+}
+
+/// One chunk per byte, the one at `flawed_chunk` carrying `flaw` when it is a chunk's.
+fn transfer_chunks(
+    bytes: &[u8],
+    flaw: TransferFlaw,
+    flawed_chunk: usize,
+) -> Vec<serde_json::Value> {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(ordinal, byte)| {
+            let wrong = ordinal == flawed_chunk;
+            serde_json::json!({
+                "ordinal": ordinal + usize::from(wrong && flaw == TransferFlaw::ChunkOrdinal),
+                "bytes": serde_json::Value::from(Value::Bytes(vec![*byte])),
+                "hash": if wrong && flaw == TransferFlaw::ChunkHash {
+                    remote::codec::sha256_hex(&[byte.wrapping_add(1)])
+                } else {
+                    remote::codec::sha256_hex(&[*byte])
+                },
+            })
+        })
+        .collect()
+}
+
+/// A checkpoint transfer assembles exactly the manifest's bytes: it completes on its last page
+/// only when every chunk arrives in order under its own hash, every incomplete page names a new
+/// continuation cursor and the last names none, and the assembled bytes have the manifest's
+/// length and hash. Any one flaw is refused before the transfer completes.
+#[test]
+fn a_checkpoint_transfer_completes_exactly_when_every_page_and_chunk_is_whole() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let bytes = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(3).max_size(10));
+        let pages = tc.draw(gs::integers::<usize>().min_value(3).max_value(bytes.len()));
+        let flaw = tc.draw(gs::sampled_from(vec![
+            TransferFlaw::None,
+            TransferFlaw::ManifestLength,
+            TransferFlaw::ManifestHash,
+            TransferFlaw::ChunkOrdinal,
+            TransferFlaw::ChunkHash,
+            TransferFlaw::OmittedCursor,
+            TransferFlaw::RepeatedCursor,
+            TransferFlaw::FinalCursor,
+        ]));
+        let flawed_chunk = tc.draw(gs::integers::<usize>().max_value(bytes.len() - 1));
+        let flawed_page = tc.draw(gs::integers::<usize>().min_value(1).max_value(pages - 2));
+        let manifest = serde_json::json!({
+            "id": "checkpoint",
+            "epoch": 0,
+            "throughCursor": null,
+            "bytes": bytes.len() + usize::from(flaw == TransferFlaw::ManifestLength),
+            "hash": if flaw == TransferFlaw::ManifestHash {
+                remote::codec::sha256_hex(b"another")
+            } else {
+                remote::codec::sha256_hex(&bytes)
+            },
+        });
+        let chunks = transfer_chunks(&bytes, flaw, flawed_chunk);
+        let groups = (0..pages)
+            .map(|page| &chunks[page * chunks.len() / pages..(page + 1) * chunks.len() / pages])
+            .collect::<Vec<_>>();
+        let mut fetch = remote::driver::history::MergeFetch {
+            accepted_matches_latest: false,
+            checkpoint: Some(serde_json::from_value(manifest.clone()).unwrap()),
+            cursor: None,
+            bytes: Vec::new(),
+            chunk_count: 0,
+            ordinal: 0,
+            effects: Vec::new(),
+        };
+        let last = groups.len() - 1;
+        let mut outcome = Ok(false);
+        for (index, group) in groups.iter().enumerate() {
+            let cursor = if index == last {
+                (flaw == TransferFlaw::FinalCursor).then(|| "after".to_owned())
+            } else if index == flawed_page && flaw == TransferFlaw::OmittedCursor {
+                None
+            } else if index == flawed_page && flaw == TransferFlaw::RepeatedCursor {
+                Some(format!("cursor-{}", index - 1))
+            } else {
+                Some(format!("cursor-{index}"))
+            };
+            let page = Value::try_from(serde_json::json!({
+                "checkpoint": manifest,
+                "chunks": group,
+                "effects": [],
+                "continueCursor": cursor,
+                "isDone": index == last,
+            }))
+            .unwrap();
+            outcome = remote::driver::history::apply_merge_history_page(
+                &mut fetch,
+                None,
+                FunctionResult::Value(page),
+            );
+            match &outcome {
+                Ok(false) => assert!(index < last, "only the last page completes"),
+                Ok(true) => assert_eq!(index, last, "the transfer completes on its last page"),
+                Err(_) => break,
+            }
+        }
+        if flaw == TransferFlaw::None {
+            assert!(matches!(outcome, Ok(true)), "a whole transfer completes");
+            assert_eq!(fetch.bytes, bytes);
+        } else {
+            assert!(
+                matches!(outcome, Err(RemoteError::Protocol(_))),
+                "{flaw:?} is refused, not {outcome:?}"
+            );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// A replica installs a hosted checkpoint only up to the compaction maximum the deployment folds
+/// to: one byte past it is refused, and any checkpoint within it is planned.
+#[test]
+fn a_checkpoint_past_the_compaction_maximum_is_refused_and_any_other_is_planned() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let bytes =
+            storage::WIRE_CHECKPOINT_MAX_BYTES - 2 + tc.draw(gs::integers::<usize>().max_value(4));
+        let merge = remote::pull::PullMerge {
+            table: "documents".to_owned(),
+            id: "srv1".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::MergeFieldKind::Text,
+            epoch: 0,
+            lineage: canonical("srv1"),
+            lazy: false,
+            checkpoint: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": "checkpoint",
+                    "epoch": 0,
+                    "throughCursor": "cursor-1",
+                    "bytes": bytes,
+                    "hash": remote::codec::sha256_hex(b"checkpoint"),
+                }))
+                .unwrap(),
+            ),
+            latest_cursor: Some("cursor-1".to_owned()),
+            recent: None,
+        };
+        let planned = remote::driver::history::plan(&merge, None);
+        assert_eq!(
+            planned.is_err(),
+            bytes > storage::WIRE_CHECKPOINT_MAX_BYTES,
+            "a checkpoint of {bytes} bytes"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(20)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
+enum HistoryFailure {
+    /// An incomplete causal page with no continuation cursor.
+    OmittedCursor,
+    /// A complete causal page that still names a continuation cursor.
+    FinalCursor,
+}
+
+/// A page whose re-run brings history the replica cannot take is held as failed: the entry is
+/// refused on its query once, and no page of it is opened again while it stays in the scope,
+/// whatever the deployment writes to its rows afterwards.
+#[test]
+fn a_page_whose_re_run_history_fails_is_held_and_never_opened_again() {
+    let payload = minted_initial("remote-held-failed-mint.db");
+    hegel::Hegel::new(move |tc: hegel::TestCase| {
+        let failure = tc.draw(gs::sampled_from(vec![
+            HistoryFailure::OmittedCursor,
+            HistoryFailure::FinalCursor,
+        ]));
+        let writes = tc.draw(gs::integers::<usize>().max_value(3));
+        let mut model = documents_model(&["srv1"]);
+        model.merge.insert(
+            "srv1".to_owned(),
+            VecDeque::from([
+                causal_manifest("srv1", "cursor-1"),
+                causal_manifest("srv1", "cursor-2"),
+            ]),
+        );
+        model.history = VecDeque::from([
+            effects_page(&[("remote:initial", "cursor-1", &payload)]),
+            match failure {
+                HistoryFailure::OmittedCursor => causal_page(None, false),
+                HistoryFailure::FinalCursor => causal_page(Some("cursor-3"), true),
+            },
+        ]);
+        let mut device =
+            Device::with_schema("remote-held-failed.db", documents_merge_schema(), model);
+        let opened = device.watch(prefetch_descriptor());
+        assert!(opened.refusals.is_empty(), "the first page lands");
+        device.model().write("srv1", Some(Row::new(0, "1")));
+        let mut refusals = device.settle().refusals.len();
+        for write in 0..writes {
+            device
+                .model()
+                .write("srv1", Some(Row::new(0, &format!("{}", write + 2))));
+            refusals += device.settle().refusals.len();
+        }
+        assert_eq!(refusals, 1, "the failure is refused on its query once");
+        assert_eq!(
+            device.model().counters.opens,
+            1,
+            "a failed entry opens no page again"
+        );
+        assert_eq!(device.driver().read_pending().unwrap().refused, 1);
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(12)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }

@@ -57,6 +57,8 @@ use task::Notify;
 
 #[path = "driver/actor.rs"]
 mod actor;
+#[path = "driver/count.rs"]
+mod count;
 #[path = "driver/exit.rs"]
 mod exit;
 #[path = "driver/history.rs"]
@@ -65,6 +67,8 @@ mod history;
 mod lane;
 #[path = "driver/loss.rs"]
 mod loss;
+#[path = "driver/malformed.rs"]
+mod malformed;
 #[path = "driver/manifest.rs"]
 mod manifest;
 #[path = "driver/merge.rs"]
