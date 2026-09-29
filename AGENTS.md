@@ -175,7 +175,12 @@ first operations of the carried group placed on it. A row the mutation itself in
 mutation (`EMBEDDED_INVALID_ARGUMENT`). The group is carried with the replayed mutation as an effect
 `{ op: "merge", updateHash }` in the order the mutation first took each editor; the deployment's
 replay of the same handler consumes it for each edited field and admits its bytes as they are,
-never authoring it again, so its identities and counters are the device's. A replay whose handler
+never authoring it again, so its identities and counters are the device's. It admits them only as
+the group the handler's verbs author: each operation the deployment can compile from the plan is
+the carried one byte for byte, in order, and the plan's requirements are the frame's in number;
+what the device read from its own order (a container's end, the unit before another) and the
+marks and moves it placed are taken as carried. Any other group is refused
+`EMBEDDED_MERGE_EFFECT`. A replay whose handler
 edits a field no carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan
 names outside the field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`. A `locate` records the
 field as a read of the mutation, so a replay whose field moved since is `EMBEDDED_REBASE`.

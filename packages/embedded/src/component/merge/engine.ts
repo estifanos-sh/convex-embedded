@@ -120,7 +120,10 @@ const exact = (value: MergeValue): MergeValue => {
 };
 
 /** Whether the candidate is the derived operation, up to the integral-float latitude of `exact`. */
-const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperation): boolean => {
+export const operationAdmits = (
+  derived: AuthoredOperation,
+  candidate: AuthoredOperation,
+): boolean => {
   const canonical = (operation: AuthoredOperation): Uint8Array =>
     encodeAuthored(
       "value" in operation ? { ...operation, value: exact(operation.value) } : operation,

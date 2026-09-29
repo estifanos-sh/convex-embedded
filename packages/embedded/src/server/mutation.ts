@@ -186,7 +186,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       }
       await effects.initializers(capture.initializers());
-      effects.finish();
+      await effects.finish();
       schedules.finish();
       uploads.finish();
       await revisions.finish();

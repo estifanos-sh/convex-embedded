@@ -14,6 +14,8 @@ import type { Embedded, MergeFields } from "./define";
 import type { MergeField } from "../schema/define";
 import { Frame } from "../merge/frame";
 import { HostedField } from "./edits";
+import { Edit } from "../component/merge/edit";
+import { rootKind } from "../component/merge/engine";
 import type { MergeIntentWriter } from "../schema/field";
 
 function refused(message: string): ConvexError<{ code: string; message: string }> {
@@ -31,6 +33,8 @@ export class EffectCursor {
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
   private readonly edits = new Map<string, Editor>();
+  /** Each edited field's carried group, with the editor whose verbs must compile to it. */
+  readonly #carried: { editor: Editor; frame: Frame; kind: MergeField["kind"] }[] = [];
   private readonly mergeFields: MergeFields;
   /** The first carried effect an editor found wrong: the replay fails on it, whatever the handler did. */
   #fault: ConvexError<{ code: string; message: string }> | undefined;
@@ -104,13 +108,22 @@ export class EffectCursor {
     if (this.#fault !== undefined) throw this.#fault;
   }
 
-  finish(): void {
+  /**
+   * Every carried effect consumed, and each carried group exactly what the handler's verbs
+   * compile to: a device carries the group its own run of the same handler authored, never one
+   * the application did not ask for.
+   */
+  async finish(): Promise<void> {
     this.faulted();
     if (
       this.index !== this.intentEffects.length ||
       this.initialized !== this.initializerEffects.length
     ) {
       throw refused("Mutation did not consume every carried merge effect.");
+    }
+    for (const { editor, frame, kind } of this.#carried) {
+      if (!(await Edit.verify(editor.plan(), frame, rootKind(kind))))
+        throw refused("A carried merge group is not the one the mutation's edits author.");
     }
   }
 
@@ -222,6 +235,7 @@ export class EffectCursor {
       throw replayFailure("EMBEDDED_INADMISSIBLE", [{ table, rowId: id }], undefined, error.code);
     }
     this.operated.add(`${table}\u0000${id}\u0000${effect.field}`);
+    this.#carried.push({ editor, frame, kind: declared.kind });
     const at = { table, rowId: id, field: effect.field, kind: declared.kind };
     const payload = effect.payload;
     this.capture.preview(table, id, effect.field, async () =>

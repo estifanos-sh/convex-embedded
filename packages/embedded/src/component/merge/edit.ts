@@ -1,7 +1,10 @@
 import { unbase64 } from "../../lib/base64";
+import { ConvexError } from "convex/values";
+
 import { hostedError } from "../../lib/error";
 import { record } from "../../lib/record";
-import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
+import { ROOT, decodeScalarText, operationText, type Frame } from "../../merge/frame";
+import { operationAdmits } from "./engine";
 import { compareBytes, concat } from "../../merge/identity";
 import { CONTAINER_KINDS, type AuthoredOperation, type ContainerKind } from "../../merge/operation";
 import { Token, type Scope, type TokenKind } from "../../merge/token";
@@ -41,14 +44,54 @@ export class Edit {
   readonly #operations: AuthoredOperation[] = [];
   /** The last unit of each container and parent this plan wrote into, once known. */
   readonly #ends = new Map<string, Uint8Array | null>();
-  #requirements = false;
+  #requirements = 0;
 
   private constructor(
     private readonly group: Uint8Array,
     private readonly root: ContainerKind,
     private readonly scope: Scope,
     private readonly anchors: Anchors,
+    /**
+     * The operations a device authored from the same plan, when this edit checks them: an anchor
+     * the device read from its own order (a container's end, the unit before another) is taken
+     * from them, and a mark or a move, which the deployment cannot compile, stands as carried.
+     */
+    private readonly carried?: readonly AuthoredOperation[],
   ) {}
+
+  /**
+   * Whether `frame` is the group `plan` authors: every operation the deployment can compile is
+   * compiled from the plan and must be the carried one byte for byte, in order, and the plan's
+   * requirements are the frame's in number. What the device read from its own order (a
+   * container's end, the unit before another) and the marks and moves it placed are taken as
+   * carried; everything else a verb names — targets, values, keys, texts, explicit anchors,
+   * retractions — is the plan's.
+   */
+  static async verify(plan: string, frame: Frame, root: ContainerKind): Promise<boolean> {
+    const carried = frame.operations;
+    const scope = { lineage: frame.lineage, epoch: frame.epoch };
+    const unread: Anchors = {
+      last: () =>
+        Promise.reject(hostedError("EMBEDDED_INVARIANT", "A checked edit reads no order.")),
+      preceding: () =>
+        Promise.reject(hostedError("EMBEDDED_INVARIANT", "A checked edit reads no order.")),
+    };
+    const edit = new Edit(frame.groupId, root, scope, unread, carried);
+    try {
+      await edit.#run(plan);
+    } catch (error) {
+      if (error instanceof ConvexError) return false;
+      throw error;
+    }
+    return (
+      edit.#requirements === frame.requirements.length &&
+      edit.#operations.length === carried.length &&
+      edit.#operations.every((operation, index) => {
+        const arrived = carried[index];
+        return arrived !== undefined && operationAdmits(operation, arrived);
+      })
+    );
+  }
 
   /** The operations `plan` authors as the group `group`, its root a `root`, in `scope`. */
   static async compile(
@@ -58,18 +101,43 @@ export class Edit {
     scope: Scope,
     anchors: Anchors,
   ): Promise<AuthoredOperation[]> {
+    const edit = new Edit(group, root, scope, anchors);
+    await edit.#run(plan);
+    if (edit.#requirements > 0) throw unsupported("a requirement");
+    return edit.#operations;
+  }
+
+  async #run(plan: string): Promise<void> {
     const parsed = record(JSON.parse(plan));
     const commands = parsed?.commands;
     if (!Array.isArray(commands)) throw invalid("An edit's plan holds its commands.");
-    const edit = new Edit(group, root, scope, anchors);
     const visibility = parsed?.visibility;
     if (visibility !== undefined) {
       if (commands.length > 0) throw invalid("A visibility edit is a group of its own.");
-      edit.#visibility(record(visibility) ?? {});
+      this.#visibility(record(visibility) ?? {});
     }
-    for (const command of commands) await edit.#command(record(command) ?? {});
-    if (edit.#requirements) throw unsupported("a requirement");
-    return edit.#operations;
+    for (const command of commands) await this.#command(record(command) ?? {});
+  }
+
+  /** The carried operation this edit places next, when it checks a device's group. */
+  #next(): AuthoredOperation | undefined {
+    return this.carried?.[this.#operations.length];
+  }
+
+  /** The anchor the device read for the insertion this edit places next. */
+  #read(): Uint8Array | null {
+    const next = this.#next();
+    if (next === undefined || !("after" in next))
+      throw invalid("The carried group places no insertion here.");
+    return next.after;
+  }
+
+  /** A mark or a move as the device placed it: the deployment cannot compile one. */
+  #stood(type: AuthoredOperation["type"], what: string): Uint8Array {
+    const next = this.#next();
+    if (this.carried === undefined) throw unsupported(what);
+    if (next?.type !== type) throw invalid("The carried group places another operation here.");
+    return this.#push(next);
   }
 
   #visibility(command: Wire): void {
@@ -100,7 +168,8 @@ export class Edit {
       }
       case "cellAssign":
       case "mapAssign": {
-        if (command.basis !== undefined) throw unsupported("a resolution naming a basis");
+        if (command.basis !== undefined && this.carried === undefined)
+          throw unsupported("a resolution naming a basis");
         const cell = command.type === "cellAssign";
         const address = this.#target(command.target, cell ? "cell" : "map");
         const value = this.#value(command.value);
@@ -204,13 +273,16 @@ export class Edit {
         return;
       case "textMarkAssign":
       case "textMarkRetract":
-        throw unsupported("a mark");
+        this.#stood(command.type, "a mark");
+        this.#slots.push({ type: "operation" });
+        return;
       case "sequenceMove":
       case "treeMove":
-        throw unsupported("a move");
+        this.#slots.push({ type: "placement", id: this.#stood(command.type, "a move") });
+        return;
       default:
         if (typeof command.type === "string" && command.type.endsWith("Require")) {
-          this.#requirements = true;
+          this.#requirements += 1;
           this.#slots.push({ type: "operation" });
           return;
         }
@@ -340,6 +412,7 @@ export class Edit {
     const named = text ? this.#scalar(anchor?.ref) : this.#placement(anchor?.ref);
     if (anchor?.type === "after") return named;
     if (anchor?.type !== "before") throw invalid("An anchor is start, end, before or after.");
+    if (this.carried !== undefined) return this.#read();
     if (family === "tree") throw unsupported("an insertion before a tree node");
     if (compareBytes(named.subarray(0, 24), this.group) === 0) {
       if (text && offsetOf(named) > 0) return scalar(named, offsetOf(named) - 1);
@@ -363,6 +436,11 @@ export class Edit {
     needed: boolean,
   ): Promise<Uint8Array | null> {
     if (!this.#ends.has(at)) {
+      if (this.carried !== undefined) {
+        if (!needed) return null;
+        this.#ends.set(at, this.#read());
+        return this.#ends.get(at) ?? null;
+      }
       if (family === "tree") {
         if (needed) throw unsupported("the end of a tree the edit did not create");
         return null;

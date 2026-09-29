@@ -1656,6 +1656,61 @@ describe("server surface", () => {
     );
   });
 
+  test("a carried group must be the one the handler's verbs author: any other is refused, typed", async () => {
+    const rowId = "documents:1";
+    const encoder = new TextEncoder();
+    const insert = (text: string) => ({
+      type: "textInsert" as const,
+      address: null,
+      after: null,
+      text: encoder.encode(text),
+    });
+    const edit = async (ctx: ReplayCtx) => {
+      await ctx.db.field("documents", rowId, "body").insert({ at: { type: "start" }, text: "ab" });
+      return null;
+    };
+    const { commits } = await replayHarness(
+      [await groupEffect("documents", rowId, "body", "text", [insert("ab")])],
+      edit,
+      null,
+      [documentRow("")],
+    );
+    expect(commits).toHaveLength(1);
+    for (const operations of [[insert("xy")], [insert("ab"), insert("c")]]) {
+      await expect(
+        replayHarness(
+          [await groupEffect("documents", rowId, "body", "text", operations)],
+          edit,
+          null,
+          [documentRow("")],
+        ),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof ConvexError &&
+          error.data.code === "EMBEDDED_MERGE_EFFECT" &&
+          /not the one the mutation's edits author/.test(String(error.data.message)),
+      );
+    }
+  });
+
+  test("an anchor the device read from its own order is the device's: an end it saw stands", async () => {
+    const rowId = "documents:1";
+    const encoder = new TextEncoder();
+    const effect = await groupEffect("documents", rowId, "body", "text", [
+      { type: "textInsert", address: null, after: null, text: encoder.encode("ab") },
+    ]);
+    const { commits } = await replayHarness(
+      [effect],
+      async (ctx) => {
+        await ctx.db.field("documents", rowId, "body").insert({ at: { type: "end" }, text: "ab" });
+        return null;
+      },
+      null,
+      [documentRow("")],
+    );
+    expect(commits).toHaveLength(1);
+  });
+
   test("materializes one row once for every read in a mutation transaction", async () => {
     const rowId = "counters:1";
     const { materializes } = await replayHarness([await countEffect(rowId, 1)], async (ctx) => {
