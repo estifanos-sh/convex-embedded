@@ -342,13 +342,24 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
 
 /// Commits `title` over `row` as the queued push `mutation_id`, its after-image in the envelope.
 fn queued_title(store: &EmbeddedStore, mutation_id: &str, row: &str, title: &str) -> i64 {
+    queued_title_at(store, mutation_id, row, title, None)
+}
+
+/// `queued_title` whose envelope says when the device ran the write, when `mutation_time` does.
+fn queued_title_at(
+    store: &EmbeddedStore,
+    mutation_id: &str,
+    row: &str,
+    title: &str,
+    mutation_time: Option<u32>,
+) -> i64 {
     let call = MutationCall {
         args: "{}".into(),
         mutation_id: mutation_id.into(),
         name: "issues:write".into(),
     };
     store.mutation().cache().read(&call).unwrap();
-    let envelope = serde_json::json!({
+    let mut envelope = serde_json::json!({
         "mutationId": mutation_id,
         "commitSeq": 0,
         "merge": [],
@@ -367,6 +378,9 @@ fn queued_title(store: &EmbeddedStore, mutation_id: &str, row: &str, title: &str
             },
         ],
     });
+    if let Some(time) = mutation_time {
+        envelope["mutationTime"] = time.into();
+    }
     store
         .doc()
         .commit(
@@ -519,7 +533,10 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
                 schema()
             })
             .unwrap();
-        let seq = queued_title(&store, "first", "row", &title);
+        let ran = tc
+            .draw(hegel::generators::booleans())
+            .then(|| tc.draw(hegel::generators::integers::<u32>()));
+        let seq = queued_title_at(&store, "first", "row", &title, ran);
         if later {
             queued_title(&store, "second", "row", "later");
         }
@@ -563,30 +580,38 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
             .changed_tables
             .iter()
             .any(|table| table == "__e_revisions")));
-        let [revision] = listed(&store).try_into().unwrap_or_else(|rows: Vec<_>| {
-            panic!("one listed revision for one refused row: {rows:?}")
-        });
-        let origin = if rejection == Rejection::Conflict {
-            "conflict"
-        } else {
-            "rejected"
-        };
-        assert_eq!(
-            revision["revId"],
-            server_rev_id
-                .unwrap_or_else(|| reroot.archived_rev_id.clone())
-                .as_str()
-        );
-        assert_eq!(revision["groupId"], "first");
-        assert_eq!(revision["table"], "issues");
-        assert_eq!(revision["rowId"], "row");
-        assert_eq!(revision["origin"], origin);
-        assert_eq!(revision["status"], "retained");
-        assert_eq!(revision["deleted"], false);
-        assert_eq!(revision["value"], serde_json::json!({ "title": title }));
-        assert_eq!(revision["createdAt"], f64::from(now));
-        assert_eq!(revision["groups"], serde_json::json!([]));
+        let rev_id = server_rev_id.unwrap_or_else(|| reroot.archived_rev_id.clone());
+        let created = f64::from(ran.unwrap_or(now));
+        assert_listed(&store, rejection, &rev_id, &title, created);
     })
     .settings(settings(50))
     .run();
+}
+
+/// The one revision `store` lists: the refused write of `title`, as it settled.
+fn assert_listed(
+    store: &EmbeddedStore,
+    rejection: Rejection,
+    rev_id: &str,
+    title: &str,
+    created: f64,
+) {
+    let [revision] = listed(store)
+        .try_into()
+        .unwrap_or_else(|rows: Vec<_>| panic!("one listed revision for one refused row: {rows:?}"));
+    let origin = if rejection == Rejection::Conflict {
+        "conflict"
+    } else {
+        "rejected"
+    };
+    assert_eq!(revision["revId"], rev_id);
+    assert_eq!(revision["groupId"], "first");
+    assert_eq!(revision["table"], "issues");
+    assert_eq!(revision["rowId"], "row");
+    assert_eq!(revision["origin"], origin);
+    assert_eq!(revision["status"], "retained");
+    assert_eq!(revision["deleted"], false);
+    assert_eq!(revision["value"], serde_json::json!({ "title": title }));
+    assert_eq!(revision["createdAt"], created);
+    assert_eq!(revision["groups"], serde_json::json!([]));
 }

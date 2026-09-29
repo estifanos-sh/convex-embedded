@@ -15,10 +15,11 @@ import * as fn from "../testkit/registered";
 import { at, fields } from "../testkit/value";
 
 /**
- * A refused replay keeps the device's version on the deployment: for every row it wrote or whose
- * field it edited, one revision holding the row's after-image and the bytes of each group it
- * authored there, whether it was a conflict, the application's rejection, an admission refusal or a
- * divergence; a conflict keeps no version the deployment's row already holds.
+ * A refused replay keeps the device's version on the deployment: for every row the deployment's own
+ * run of the handler wrote or whose field it edited, one revision holding the row's after-image and
+ * the bytes of each group it authored there, whether it was a conflict, an admission refusal or a
+ * divergence. A conflict keeps no version the deployment's row already holds, and a write the
+ * application's handler refused keeps nothing there: the handler may be denying access.
  */
 
 const schema = defineEmbeddedSchema({
@@ -65,7 +66,8 @@ type Row = {
   held: "missing" | "same" | "other";
 };
 
-function failure(tc: hegel.TestCase) {
+/** A drawn refusal naming `written`, the rows the deployment's own run of the handler wrote. */
+function failure(tc: hegel.TestCase, written: readonly string[]) {
   const kind = tc.draw(
     gs.sampledFrom(["conflict", "rejected", "inadmissible", "divergence"] as const),
   );
@@ -81,16 +83,19 @@ function failure(tc: hegel.TestCase) {
                 ? "EMBEDDED_DIVERGENCE"
                 : "EMBEDDED_INADMISSIBLE",
           message: "refused",
-          targets: [{ table: "docs", rowId: "docs:r0" }],
+          targets: written.map((rowId) => ({ table: "docs", rowId })),
           ...(kind === "inadmissible" ? { refusal: tc.draw(gs.sampledFrom(REFUSALS)) } : {}),
         });
-  return { conflict: kind === "conflict", error };
+  return {
+    conflict: kind === "conflict",
+    error,
+    wrote: new Set(kind === "rejected" ? [] : written),
+  };
 }
 
 describe("a refused replay keeps the device's version on the deployment", () => {
-  test("every row it wrote keeps its after-image and every group it authored; a conflict keeps no version the deployment already holds", async () => {
+  test("every row the deployment's run wrote keeps its after-image and every group; a denial keeps nothing, a conflict no version the deployment holds", async () => {
     await hegel.testAsync(async (tc) => {
-      const { conflict, error } = failure(tc);
       const rows: Row[] = [];
       const count = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
       for (let index = 0; index < count; index += 1) {
@@ -107,6 +112,10 @@ describe("a refused replay keeps the device's version on the deployment", () => 
         const held = tc.draw(gs.sampledFrom(["missing", "same", "other"] as const));
         rows.push({ rowId: `docs:r${index}`, image, fields, held });
       }
+      const { conflict, error, wrote } = failure(
+        tc,
+        rows.filter(() => tc.draw(gs.booleans())).map((row) => row.rowId),
+      );
       const effects: Array<Awaited<ReturnType<typeof effect>>> = [];
       let counter = 0n;
       for (const row of rows)
@@ -173,9 +182,10 @@ describe("a refused replay keeps the device's version on the deployment", () => 
       const request = fields(at(committed, "request"));
       expect(request.kind).toBe("failure");
       const kept = (row: Row) =>
-        !conflict ||
-        row.fields.length > 0 ||
-        (row.image === "deleted" ? row.held !== "missing" : row.held !== "same");
+        wrote.has(row.rowId) &&
+        (!conflict ||
+          row.fields.length > 0 ||
+          (row.image === "deleted" ? row.held !== "missing" : row.held !== "same"));
       expect(request.revisions).toEqual([
         ...rows
           .filter((row) => row.image !== "none" && kept(row))
@@ -191,7 +201,7 @@ describe("a refused replay keeps the device's version on the deployment", () => 
                 },
           ),
         ...rows
-          .filter((row) => row.image === "none")
+          .filter((row) => row.image === "none" && wrote.has(row.rowId))
           .map((row) => ({
             content: "fields",
             table: "docs",

@@ -149,15 +149,17 @@ export class Push {
         );
       }
       const changes = await this.changes(ctx, targets);
+      // Only rows the deployment's own run of the handler wrote are kept: a refusal the handler
+      // raised names none, so a write the application denied leaves nothing on the deployment.
+      const written = uniqueTargets(failure.targets);
       const revisions =
-        outcome === "rebase" || !offered(replay.afterImages, placements)
+        outcome === "rebase" || written.length === 0 || !offered(replay.afterImages, placements)
           ? []
           : await retainedCandidates(
+              written,
               args.afterImages,
               replay.merge,
-              outcome === "conflict"
-                ? await this.changes(ctx, uniqueTargets(args.afterImages))
-                : undefined,
+              failure.code === "EMBEDDED_CONFLICT" ? await this.changes(ctx, written) : undefined,
               this.installation.mergeFields,
             );
       const settlement = failureSettlement(
@@ -182,6 +184,7 @@ export class Push {
             settlement,
             changes,
             revisions,
+            mutationTime: replay.mutationTime,
           },
         });
       } catch (error) {
@@ -302,18 +305,22 @@ function offered(afterImages: RevisionCandidate[], placements: EmbeddedSchemaPla
 }
 
 /**
- * The versions a refused replay keeps, one per row it wrote or whose field it edited: the row's
- * after-image, beside the bytes of every group it authored there. A conflict keeps an after-image
+ * The versions a refused replay keeps, one per row the deployment's run of it wrote or whose field
+ * it edited: the row's after-image, beside the bytes of every group it authored there. A conflict keeps an after-image
  * only where it differs from the row the deployment holds, since the rest was not lost; any other
  * refusal keeps every one. A row whose fields alone were edited carries no value.
  */
 async function retainedCandidates(
-  afterImages: RevisionCandidate[],
-  effects: ReplayRequest["merge"],
+  written: Array<{ table: string; rowId: string }>,
+  offeredImages: RevisionCandidate[],
+  offeredEffects: ReplayRequest["merge"],
   current: Change[] | undefined,
   mergeFields: Embedded["mergeFields"],
 ): Promise<RetainedCandidate[]> {
   const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
+  const wrote = new Set(written.map(({ table, rowId }) => key(table, rowId)));
+  const afterImages = offeredImages.filter((image) => wrote.has(key(image.table, image.rowId)));
+  const effects = offeredEffects.filter((effect) => wrote.has(key(effect.table, effect.rowId)));
   const held = new Map(current?.map((change) => [key(change.table, change.rowId), change]));
   const snapshots = new Map<string, Snapshot[]>();
   for (const effect of effects) {

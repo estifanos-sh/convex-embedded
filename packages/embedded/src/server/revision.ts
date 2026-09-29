@@ -37,7 +37,6 @@ export class RevisionCapture {
   private readonly expectations: RevisionExpectation[] = [];
   private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
-  private nextOrdinal = 0;
 
   constructor(
     private readonly capture: Capture,
@@ -89,20 +88,19 @@ export class RevisionCapture {
           "rev.create must match the document visible in the current transaction.",
         );
       }
-      const ordinal = this.nextOrdinal++;
-      const replay =
-        this.replay && operation === "create"
-          ? { createdAt: this.replay.mutationTime, mutationId: this.replay.mutationId, ordinal }
-          : undefined;
+      const replay = this.replayed();
       const snapshots = this.captured(operation, requested);
       const { value: _value, ...rest } = args;
       return this.project(
-        await this.invoked(replay ? this.installation.component.rev.create : ref, {
-          ...rest,
-          ...requested,
-          ...(replay ? { replay } : {}),
-          ...(snapshots === undefined ? {} : { snapshots }),
-        }),
+        await this.invoked(
+          replay && operation === "create" ? this.installation.component.rev.create : ref,
+          {
+            ...rest,
+            ...requested,
+            ...(replay ? { replay } : {}),
+            ...(snapshots === undefined ? {} : { snapshots }),
+          },
+        ),
       );
     }
     if (operation !== "restore") return await this.invoked(ref, args);
@@ -114,10 +112,12 @@ export class RevisionCapture {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     const target = this.expectation(selected);
     if (!same(displaced, target)) {
+      const replay = this.replayed();
       const snapshots = this.captured("retain", displaced);
       await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
+        ...(replay ? { replay } : {}),
         ...(snapshots === undefined ? {} : { snapshots }),
       });
     }
@@ -190,6 +190,20 @@ export class RevisionCapture {
     if (current === null) return { table, rowId, deleted: true };
     const { _id, _creationTime, ...value } = current;
     return this.projected({ table, rowId, deleted: false, value });
+  }
+
+  /**
+   * The identity the replay gives its next revision: the device named it by the mutation and the
+   * checkpoint's ordinal, so both sides hold one revision under one id.
+   */
+  private replayed(): { createdAt: number; mutationId: string; ordinal: number } | undefined {
+    return this.replay
+      ? {
+          createdAt: this.replay.mutationTime,
+          mutationId: this.replay.mutationId,
+          ordinal: this.nextCheckpointOrdinal,
+        }
+      : undefined;
   }
 
   /** The merge snapshots the replay carried for its next revision checkpoint, in order. */

@@ -269,7 +269,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         .catch(async (error: unknown) => {
           const failure = replayFailureOf(error, false);
           if (!failure) throw error;
-          throw replayFailure(failure.code, failure.targets, failure.reason, failure.refusal);
+          throw replayFailure(
+            failure.code,
+            failure.targets.length > 0 ? failure.targets : changedTargets,
+            failure.reason,
+            failure.refusal,
+          );
         });
       // A group the handler's verbs no longer author is judged after the commit's own witnesses,
       // and throwing here rolls that commit back: a replay whose reads moved settles as the

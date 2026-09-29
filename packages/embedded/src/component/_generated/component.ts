@@ -206,6 +206,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 identity?: string;
                 kind: "failure";
                 logicalFingerprint: string;
+                mutationTime?: number;
                 replayId: string;
                 replicaId: string;
                 revisions: Array<
@@ -814,6 +815,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           origin:
             "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          replay?: { createdAt: number; mutationId: string; ordinal: number };
           rowId: string;
           snapshots?: Array<{
             bytes: ArrayBuffer;

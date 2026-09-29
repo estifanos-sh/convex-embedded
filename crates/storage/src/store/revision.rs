@@ -101,7 +101,12 @@ impl Txn<'_> {
             "fingerprint".to_owned(),
             revision.archived_rev_id.clone().into(),
         );
-        row.insert("createdAt".to_owned(), json!(crate::clock::float(now_ms)));
+        // The deployment dates its copy by when the device ran the write; so does this one.
+        let created = envelope.get("mutationTime").and_then(Value::as_f64);
+        row.insert(
+            "createdAt".to_owned(),
+            json!(created.unwrap_or_else(|| crate::clock::float(now_ms))),
+        );
         let image = list("afterImages").find(addresses);
         let deleted = image
             .and_then(|image| image.get("content"))

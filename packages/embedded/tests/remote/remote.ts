@@ -775,15 +775,21 @@ describe("current real Convex vertical slice", () => {
       expect(remoteErrors).toEqual([]);
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // rev.create and rev.restore are hosted mutations: the deployment takes the savepoint from
-      // the field it holds, so neither travels the device's push queue.
+      // rev.create is replicated: the device takes the savepoint and the deployment's replay
+      // holds the same revision under the same id.
       await waitForHostedTitle(hosted, created._id, "seed saved");
       const revision = await client.mutation(api.rev.create, { id: local._id });
       expect(remoteErrors).toEqual([]);
       expect(
-        await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
+        await waitUntil(
+          () => hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
+          (held) => held !== null,
+          "the savepoint replayed on the deployment",
+          15_000,
+        ),
       ).toMatchObject({
-        merge: [{ field: "title", kind: "text" }],
+        // A device's savepoint snapshots every declared field, an empty one as empty.
+        merge: expect.arrayContaining([expect.objectContaining({ field: "title", kind: "text" })]),
         rowId: created._id,
         value: { slug },
       });
@@ -886,9 +892,9 @@ describe("current real Convex vertical slice", () => {
           revId: revision.revId,
         });
       }
-      expect(hostedRevision?.merge).toEqual([
-        expect.objectContaining({ field: "title", kind: "text" }),
-      ]);
+      expect(hostedRevision?.merge).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field: "title", kind: "text" })]),
+      );
       await first.mutation(api.documents.del, { id: local._id });
       removed = true;
       deadline = getTimerTime() + 15_000;
@@ -1810,14 +1816,18 @@ describe("current real Convex vertical slice", () => {
         expect(removal.deleted).toBeLessThanOrEqual(1);
       }
       expect(removal.isDone).toBe(true);
+      // Each restore kept the version it displaced; only `second` was kept any other way.
+      const kept = (
+        await client.query(api.rev.list, {
+          where: { id: document._id },
+          paginationOpts: { cursor: null, numItems: 10 },
+        })
+      ).page;
+      expect(kept.map((revision) => revision.revId)).toContain(second.revId);
+      expect(kept.map((revision) => revision.revId)).not.toContain(first.revId);
       expect(
-        (
-          await client.query(api.rev.list, {
-            where: { id: document._id },
-            paginationOpts: { cursor: null, numItems: 10 },
-          })
-        ).page.map((revision) => revision.revId),
-      ).toEqual([second.revId]);
+        kept.filter((revision) => revision.revId !== second.revId).map(({ origin }) => origin),
+      ).toEqual(kept.filter((revision) => revision.revId !== second.revId).map(() => "displaced"));
     } finally {
       stopWatch();
       await device.close();

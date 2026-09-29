@@ -146,40 +146,56 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   revisions<Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>>(table: Table) {
     const { query, mutation } = this.replicated;
     const { rev } = this.component;
+    // A revision names its row by the table's id, so a device's result and the deployment's
+    // replay of it name one row.
+    const revision = v.object({ ...revisionValidator.fields, rowId: v.id(table) });
+    const page = v.object({ ...revisionPageValidator.fields, page: v.array(revision) });
+    const merged = this.mergeFields.get(table);
     return {
       create: mutation({
         args: { id: v.id(table) },
-        returns: revisionValidator,
+        returns: revision,
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
           if (!document) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          const { _id, _creationTime, ...value } = document;
-          return await ctx.runMutation(rev.create, {
+          // A savepoint's value is the row's plain fields; its collaborative ones are snapshots.
+          const value = Object.fromEntries(
+            Object.entries(document).filter(([key]) => !key.startsWith("_") && !merged?.has(key)),
+          );
+          const created = await ctx.runMutation(rev.create, {
             table,
             rowId: args.id,
             value,
             deleted: false,
           });
+          return { ...created, rowId: args.id };
         },
       }),
       get: query({
         args: { id: v.id(table), revId: v.string() },
-        returns: v.union(revisionValidator, v.null()),
-        handler: async (ctx, args) =>
-          await ctx.runQuery(rev.get, { table, rowId: args.id, revId: args.revId }),
+        returns: v.union(revision, v.null()),
+        handler: async (ctx, args) => {
+          const held = await ctx.runQuery(rev.get, { table, rowId: args.id, revId: args.revId });
+          return held === null ? null : { ...held, rowId: args.id };
+        },
       }),
       list: query({
         args: { where: v.object({ id: v.id(table) }), paginationOpts: paginationOptsValidator },
-        returns: revisionPageValidator,
-        handler: async (ctx, args) =>
-          await ctx.runQuery(rev.list, {
+        returns: page,
+        handler: async (ctx, args) => {
+          const listed = await ctx.runQuery(rev.list, {
             where: { table, rowId: args.where.id },
             paginationOpts: args.paginationOpts,
-          }),
+          });
+          return {
+            ...listed,
+            page: listed.page.map((held) => ({ ...held, rowId: args.where.id })),
+          };
+        },
       }),
       restore: mutation({
         args: { id: v.id(table), revId: v.string() },
-        returns: revisionValidator,
+        returns: revision,
         handler: async (ctx, args) => {
           const current = await ctx.db.get(args.id);
           if (!current) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
@@ -191,10 +207,9 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
             // groups' edits through each field's editor, judged on the field as it stands now.
             // A row with collaborative fields is written by patch: the fields the value leaves
             // out are cleared, and the collaborative ones are the groups' to write.
-            const merged = this.mergeFields.get(table);
             if (kept.deleted) {
               await ctx.db.delete(args.id);
-              return kept;
+              return { ...kept, rowId: args.id };
             }
             if (kept.value !== undefined)
               await ctx.db.patch(args.id, {
@@ -214,7 +229,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
                 );
               await new Recovery(editor).author(group.bytes);
             }
-            return kept;
+            return { ...kept, rowId: args.id };
           }
           const revision = await ctx.runMutation(rev.restore, at);
           if (revision.deleted)
@@ -223,7 +238,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
               "A deleted revision is not restorable here.",
             );
           await ctx.db.replace(args.id, revision.value);
-          return revision;
+          return { ...revision, rowId: args.id };
         },
       }),
       remove: mutation({

@@ -307,20 +307,12 @@ impl World {
                     "authoritative": self.authoritative(row),
                 })
             }
-            Verdict::Rejected => {
-                // The deployment keeps every version a rejection refused, and names it.
-                self.revisions += 1;
-                serde_json::json!({
-                    "mutationId": envelope.mutation_id, "outcome": "rejected",
-                    "error": { "code": "EMBEDDED_REJECTED" },
-                    "inserts": [], "schedules": [], "uploads": [], "merge": [],
-                    "revisions": [{
-                        "table": "documents", "rowId": ROWS[row],
-                        "revId": format!("rev:{}", self.revisions),
-                    }],
-                    "authoritative": [],
-                })
-            }
+            Verdict::Rejected => serde_json::json!({
+                "mutationId": envelope.mutation_id, "outcome": "rejected",
+                "error": { "code": "EMBEDDED_REJECTED" },
+                "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": [],
+                "authoritative": [],
+            }),
         };
         let (send, result) = oneshot::channel();
         self.driver.pushes.inflight.push_back(InflightPush {

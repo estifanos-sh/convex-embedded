@@ -117,13 +117,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         .withIndex("by_table_and_rowid_and_fingerprint", (q) =>
           q.eq("table", args.table).eq("rowId", args.rowId).eq("fingerprint", fingerprint),
         )
-        .unique();
-      if (existing) return await this.#value(existing);
+        .take(1);
+      if (existing[0]) return await this.#value(existing[0]);
     }
-    const revId = crypto.randomUUID();
+    // A replayed revision's id is the one its device minted from the mutation and checkpoint.
+    const revId =
+      args.replay === undefined
+        ? crypto.randomUUID()
+        : (
+            await hashValue({ mutationId: args.replay.mutationId, ordinal: args.replay.ordinal })
+          ).slice(0, 32);
     await this.ctx.db.insert("revisions", {
       revId,
-      groupId: args.groupId ?? crypto.randomUUID(),
+      groupId: args.groupId ?? args.replay?.mutationId ?? crypto.randomUUID(),
       table: args.table,
       rowId: args.rowId,
       origin: args.origin,

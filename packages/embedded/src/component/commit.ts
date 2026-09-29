@@ -182,7 +182,7 @@ export class Commit {
     }
     const revisions =
       request.kind === "failure"
-        ? await this.#revisions(request.settlement, request.revisions)
+        ? await this.#revisions(request.settlement, request.revisions, request.mutationTime)
         : [];
     const settlement: Settlement = {
       ...request.settlement,
@@ -580,8 +580,9 @@ export class Commit {
 
   /** Retain the versions a failed mutation would have written, one revision group per commit. */
   async #revisions(
-    settlement: { outcome: Settlement["outcome"] },
+    settlement: { outcome: Settlement["outcome"]; mutationId: string },
     revisions: Extract<Request, { kind: "failure" }>["revisions"],
+    mutationTime: number | undefined,
   ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
     if (revisions.length === 0) return [];
     if (settlement.outcome !== "conflict" && settlement.outcome !== "rejected") {
@@ -590,10 +591,10 @@ export class Commit {
         "Only conflict or rejection settlements may retain revisions.",
       );
     }
-    const groupId = crypto.randomUUID();
     const retained: Array<{ table: string; rowId: string; revId: string }> = [];
     const store = new Revisions(this.ctx);
-    for (const revision of revisions) {
+    // The device lists its copy under the id and time this names, so both copies read alike.
+    for (const [ordinal, revision] of revisions.entries()) {
       const { revId } = await store.create({
         table: revision.table,
         rowId: revision.rowId,
@@ -601,7 +602,10 @@ export class Commit {
         deleted: revision.content === "deleted",
         origin: settlement.outcome,
         idempotent: true,
-        groupId,
+        groupId: settlement.mutationId,
+        ...(mutationTime === undefined
+          ? {}
+          : { replay: { createdAt: mutationTime, mutationId: settlement.mutationId, ordinal } }),
         snapshots: revision.content === "deleted" ? [] : revision.snapshots,
       });
       retained.push({ table: revision.table, rowId: revision.rowId, revId });

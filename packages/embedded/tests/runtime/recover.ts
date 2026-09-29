@@ -8,20 +8,26 @@ import { describe, expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { unbase64 } from "../../src/lib/base64";
-import { bytesHash, hashValue } from "../../src/lib/hash";
+import { bytesHash } from "../../src/lib/hash";
 import { hex } from "../../src/merge/identity";
 import { extractColEntries } from "../../src/runtime/doc";
+import { resultHash } from "../../src/runtime/push-envelope";
+import type { Runnable } from "../../src/runtime/registry";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
-import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
+import type {
+  CommitMergeWireOp,
+  CommitResult,
+  RuntimeStorageWriter,
+} from "../../src/storage/types";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { nextUpdate, temporaryPath } from "../testkit/runtime";
-import { at, bytes, text } from "../testkit/value";
+import { at, bytes, forged, text } from "../testkit/value";
 
 vi.setConfig({ testTimeout: 600_000 });
 
@@ -229,7 +235,7 @@ async function replay(
   args: Record<string, unknown>,
   effects: readonly unknown[],
   row: Record<string, unknown>,
-  revision: { kept: Record<string, unknown>; snapshots: unknown[] },
+  revision: { kept: Record<string, unknown>; snapshots: unknown[]; store: RuntimeStorageWriter },
 ): Promise<unknown[]> {
   const committed: unknown[] = [];
   const ctx = {
@@ -286,7 +292,20 @@ async function replay(
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "s",
       },
-      resultHash: await hashValue(revision.kept),
+      resultHash: await resultHash(
+        revision.store,
+        forged<Runnable>({
+          argsJson: JSON.parse(forged<{ exportArgs(): string }>(registered).exportArgs()),
+          returnsJson: JSON.parse(forged<{ exportReturns(): string }>(registered).exportReturns()),
+        }),
+        args,
+        revision.kept,
+        "mutation-1",
+        [],
+        [],
+        [],
+        new Map([["docs", new Set(["body", "votes"])]]),
+      ),
       mutationTime: 1,
       randomSeed: "seed",
       reads: [],
@@ -444,7 +463,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
           { id: hosted, revId: refusal.revId },
           effects,
           { _id: hosted, _creationTime: 1, owner: "o", body: base, votes: 0 },
-          { kept, snapshots },
+          { kept, snapshots, store: target.store },
         );
         expect(committed.map((effect) => new Uint8Array(bytes(at(effect, "payload"))))).toEqual(
           effects.map((effect) => new Uint8Array(effect.payload)),

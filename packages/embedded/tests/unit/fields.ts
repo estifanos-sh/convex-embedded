@@ -221,7 +221,7 @@ describe("merge maintenance", () => {
       query: (table: string) => ({
         withIndex: () => ({
           unique: async () => (table === "revisions" ? existing : null),
-          take: async () => (table === "fields" || table === "snapshots" ? [] : []),
+          take: async () => (table === "revisions" ? [existing] : []),
         }),
       }),
       insert: async () => {

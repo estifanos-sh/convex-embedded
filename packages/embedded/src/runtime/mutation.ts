@@ -35,7 +35,6 @@ interface RevisionReplay {
   createdAt: number;
   mutationId: string;
   nextCheckpointOrdinal: number;
-  nextOrdinal: number;
   checkpoints: Array<{
     ordinal: number;
     operation: "create" | "retain";
@@ -136,7 +135,6 @@ export class Mutations {
     const replayMark = replay && {
       checkpointCount: replay.checkpoints.length,
       nextCheckpointOrdinal: replay.nextCheckpointOrdinal,
-      nextOrdinal: replay.nextOrdinal,
     };
     const db = root.writer(resolved.scope);
     const nested = { ...options, scope: core.scope, tx: root, allowInternal: true };
@@ -159,8 +157,8 @@ export class Mutations {
     if (revision === "create" || revision === "retain") {
       const taken = await snapshots(checked);
       if (revision === "create") {
-        const current = await revisionCurrent(root.writer(core.scope), checked);
-        const expected = revisionRestore(checked);
+        const current = await revisionCurrent(root.writer(core.scope), checked, core.scope);
+        const expected = plainRevision(revisionRestore(checked), core.scope);
         if (
           current.deleted !== expected.deleted ||
           (!expected.deleted && !Value.equal(current.value, expected.value))
@@ -170,6 +168,7 @@ export class Mutations {
           );
         }
       }
+      const ordinal = replay?.nextCheckpointOrdinal;
       if (replay) {
         replay.checkpoints.push({
           ordinal: replay.nextCheckpointOrdinal,
@@ -183,18 +182,14 @@ export class Mutations {
       checked = {
         ...checked,
         snapshots: taken,
-        ...(replay && revision === "create"
+        ...(replay && ordinal !== undefined
           ? {
-              replay: {
-                createdAt: replay.createdAt,
-                mutationId: replay.mutationId,
-                ordinal: replay.nextOrdinal++,
-              },
+              replay: { createdAt: replay.createdAt, mutationId: replay.mutationId, ordinal },
             }
           : {}),
       };
     } else if (revision === "restore") {
-      const displaced = await revisionCurrent(root.writer(core.scope), checked);
+      const displaced = await revisionCurrent(root.writer(core.scope), checked, core.scope);
       const target = revisionRestore(
         record(await query.run(embeddedComponentReference("rev/get"), checked, nested)) ?? {},
       );
@@ -254,7 +249,6 @@ export class Mutations {
             createdAt: pushEnvelopeTimeHlc,
             mutationId: options.mutationId,
             nextCheckpointOrdinal: 0,
-            nextOrdinal: 0,
             checkpoints: [],
           }
         : undefined);
@@ -532,7 +526,6 @@ export class Mutations {
       if (mark !== undefined) root.rewind(mark);
       if (replayMark && replay) {
         replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
-        replay.nextOrdinal = replayMark.nextOrdinal;
         replay.checkpoints.length = replayMark.checkpointCount;
       }
       throw storageError(error);
@@ -541,15 +534,32 @@ export class Mutations {
 }
 
 /** The row a revision names as the transaction sees it now: its plain value, or its absence. */
+/** `revision` with its collaborative fields left to its snapshots. */
+function plainRevision(revision: RevisionRestore, scope: RuntimeScope): RevisionRestore {
+  if (revision.deleted || revision.value === undefined) return revision;
+  const merged = new Set(
+    (scope.schema.get(revision.table)?.mergeFields ?? []).map(({ field }) => field),
+  );
+  const value = Object.fromEntries(
+    Object.entries(revision.value).filter(([key]) => !merged.has(key)),
+  );
+  return { ...revision, value };
+}
+
+/** The row as a revision of it holds it: its plain fields, its collaborative ones being snapshots. */
 async function revisionCurrent(
   db: Writer<GenericDataModel>,
   args: Record<string, unknown>,
+  scope: RuntimeScope,
 ): Promise<RevisionRestore> {
   const table = String(args.table);
   const rowId = String(args.rowId);
   const current = await db.get(rowId);
   if (current === null) return { table, rowId, deleted: true };
-  const { _id, _creationTime, ...value } = current;
+  const merged = new Set((scope.schema.get(table)?.mergeFields ?? []).map(({ field }) => field));
+  const value = Object.fromEntries(
+    Object.entries(current).filter(([key]) => !key.startsWith("_") && !merged.has(key)),
+  );
   return { table, rowId, deleted: false, value };
 }
 

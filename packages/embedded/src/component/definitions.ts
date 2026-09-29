@@ -23,7 +23,7 @@ const row = {
 };
 const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
 const created = { ...row, replay: replay.optional() };
-const retained = { ...row, origin: revisionOriginValidator };
+const retained = { ...row, origin: revisionOriginValidator, replay: replay.optional() };
 const listed = {
   where: v.object({ table: v.string(), rowId: v.string() }),
   paginationOpts: paginationOptsValidator,
@@ -46,12 +46,15 @@ export const revisionFunctions = {
       }),
   },
 
-  /** Retain the row a mutation displaced, with why. */
+  /**
+   * Retain the row a mutation displaced, with why. A displaced version a retained revision of the
+   * row already holds is that revision: a restore loses nothing and copies nothing.
+   */
   retain: {
     args: retained,
     returns: revisionValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof retained>) =>
-      new Revisions(ctx).create(args),
+      new Revisions(ctx).create({ ...args, idempotent: args.origin === "displaced" }),
   },
 
   restoreRead: {

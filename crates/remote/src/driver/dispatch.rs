@@ -557,6 +557,10 @@ fn prepare_envelope(
         if !snapshots.is_empty() {
             checkpoint.snapshots = snapshots.into_iter().map(Into::into).collect();
         }
+        let local_id = local_id_of(store, &checkpoint.table, &checkpoint.row_id)?;
+        if let Some(hosted) = hosted_id_of(store, &local_id)? {
+            checkpoint.row_id = hosted;
+        }
     }
     let mut after_images = Vec::with_capacity(envelope.after_images.len());
     for mut candidate in envelope.after_images.drain(..) {

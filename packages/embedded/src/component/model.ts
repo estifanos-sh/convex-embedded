@@ -302,6 +302,8 @@ export const commitRequestValidator = v.union(
     ...commitFields,
     kind: v.literal("failure"),
     settlement: failureSettlementInputValidator,
+    /** When the device ran the refused write: the time its kept revisions carry on both sides. */
+    mutationTime: v.number().optional(),
     /**
      * The device's version of each row the refused replay wrote or whose field it edited: its
      * after-image, or none where it only edited fields, with the bytes of each group it authored.

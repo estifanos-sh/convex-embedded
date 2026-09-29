@@ -21,9 +21,9 @@ vi.setConfig({ testTimeout: 600_000 });
  * No write is lost, and a replay commits only over what its device saw: two devices write rows
  * offline through the device runtime while the deployment's jobs lock rows and set fields, and the
  * devices replay in a drawn interleaving. A replay the application refuses on the deployment is
- * rejected and keeps the device's version as a `rejected` revision; one whose read or written fields
- * moved since its device ran is a conflict that keeps the device's version as a `conflict` revision;
- * any other applies. The rows end as the applied writes and
+ * rejected and keeps nothing on the deployment; one whose read or written fields moved since its
+ * device ran is a conflict that keeps the device's version as a `conflict` revision; any other
+ * applies. The rows end as the applied writes and
  * jobs left them in commit order, and every replica lists the same revisions.
  */
 
@@ -173,15 +173,14 @@ test("every replay commits only over what its device saw, and no write is lost",
         device.user,
       );
       expect(settled.outcome, `${queued.mutationId} set ${queued.field}`).toBe(expected);
-      if (expected === "applied") {
-        server[queued.field] = queued.value;
+      if (expected === "applied") server[queued.field] = queued.value;
+      // A write the application refused keeps nothing on the deployment, which may be denying
+      // access; its device keeps it. A conflict keeps the device's version where it differs.
+      if (expected !== "conflict") {
         expect(settled.revisions).toEqual([]);
         return;
       }
-      // A conflict keeps the device's version when it differs from the row the deployment kept; a
-      // rejection keeps it whatever the row holds.
       if (
-        expected === "conflict" &&
         server.a === queued.after.a &&
         server.b === queued.after.b &&
         server.locked === queued.after.locked
