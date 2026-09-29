@@ -239,6 +239,7 @@ fn pages_serve_every_page_of_a_whole_number_of_rows() {
         pull_args: args,
         result_cache_key: "result".to_owned(),
         cursor,
+        end: None,
     };
     let first = |items: serde_json::Value| {
         entry(

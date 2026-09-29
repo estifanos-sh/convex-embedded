@@ -1193,6 +1193,7 @@ fn local(group: u8, items: usize, row: &str) -> RemoteSubscription {
             path: "/paginationOpts/cursor".to_owned(),
             boundary: serde_json::json!({ "rowId": row, "values": [] }),
         }),
+        end: None,
     }
 }
 
@@ -1381,6 +1382,7 @@ fn a_later_page_waits_unreported_while_its_first_page_is_pending() {
             path: "/paginationOpts/cursor".to_owned(),
             boundary: serde_json::json!({ "rowId": rows[299], "values": [] }),
         }),
+        end: None,
     };
     device.scope.push(first.clone());
     device.scope.push(local.clone());
@@ -1666,6 +1668,105 @@ fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
                 returned.get(id).cloned(),
                 "row {id} is stored only while a held page returns it"
             );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// The first page of `group`, `items` rows long, pinned where `pin` says: past a row, or at the
+/// end of the range (`None` inside).
+fn pinned(group: u8, items: usize, end: Option<remote::RemotePin>) -> RemoteSubscription {
+    RemoteSubscription {
+        end,
+        ..subscription(group, items)
+    }
+}
+
+/// Whatever pins the app moves a held query's page end to, and whatever the deployment writes
+/// meanwhile, the page ends where the device pinned it once settled: its rows are the query's
+/// rows through the pinned row, or through the end of the range. A moved pin reopens the pages in
+/// place: no row both the old and the new page hold ever leaves the store while it does.
+#[test]
+fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let mut device = Device::new("rows-pinned.db", seeded(1, 12));
+        let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+        let mut entry = subscription(0, items);
+        device.watch(entry.clone());
+        let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+        for _ in 0..steps {
+            let rows = group_rows(&device, 0);
+            if tc.draw(gs::booleans()) && !rows.is_empty() {
+                let end = match tc.draw(gs::integers::<u8>().max_value(2)) {
+                    0 => None,
+                    1 => Some(remote::RemotePin { boundary: None }),
+                    _ => Some(remote::RemotePin {
+                        boundary: Some(serde_json::json!({
+                            "rowId": tc.draw(gs::sampled_from(rows.clone())),
+                            "values": [],
+                        })),
+                    }),
+                };
+                let next = pinned(0, items, end);
+                let store = device.driver().db();
+                let kept = retained(&mut device, &entry);
+                device.scope = vec![next.clone()];
+                let subscriptions = device.scope.clone();
+                device
+                    .driver()
+                    .scope(RemoteScope { subscriptions })
+                    .unwrap();
+                loop {
+                    crate::task::block_on(device.driver().pull(|| false)).unwrap();
+                    if device.settled() {
+                        break;
+                    }
+                    for id in &kept {
+                        assert!(
+                            Device::row(&store, id).is_some()
+                                || !device.model().rows.contains_key(id),
+                            "row {id} left the store while its page reopened"
+                        );
+                    }
+                }
+                entry = next;
+            } else {
+                let slot = tc.draw(gs::integers::<u32>().max_value(20));
+                let row = format!("r{:06}", slot * 1_000);
+                let mut model = device.model();
+                if tc.draw(gs::booleans()) {
+                    model.write(&row, Some(Row::new(0, "drawn")));
+                } else {
+                    model.write(&row, None);
+                }
+                drop(model);
+                device.settle();
+            }
+            let rows = group_rows(&device, 0);
+            let expected = match &entry.end {
+                None => rows.iter().take(items).cloned().collect::<Vec<_>>(),
+                Some(pin) => match pin.boundary.as_ref().and_then(|b| b["rowId"].as_str()) {
+                    None => rows.clone(),
+                    Some(row) => rows
+                        .iter()
+                        .filter(|id| id.as_str() <= row)
+                        .cloned()
+                        .collect(),
+                },
+            };
+            if entry.end.is_some() {
+                assert_eq!(
+                    retained(&mut device, &entry),
+                    expected,
+                    "the page ends at its pin"
+                );
+            }
         }
     })
     .settings(

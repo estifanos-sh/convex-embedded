@@ -377,9 +377,15 @@ impl Model {
                     members: Vec::new(),
                     dirty: false,
                 };
-                let window = self.window(&page);
-                if window.len() > items {
-                    page.through = window.get(items - 1).map(|(id, _)| id.clone());
+                match request.get("end") {
+                    Some(JsonValue::Null) => {}
+                    Some(end) => page.through = end["rowId"].as_str().map(str::to_owned),
+                    None => {
+                        let window = self.window(&page);
+                        if window.len() > items {
+                            page.through = window.get(items - 1).map(|(id, _)| id.clone());
+                        }
+                    }
                 }
                 let id = self.page_id();
                 self.pages.insert(id.clone(), page);
@@ -725,6 +731,7 @@ pub(crate) fn subscription(group: u8, items: usize) -> RemoteSubscription {
         pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": null } }),
         result_cache_key: format!("result:{group}:{items}"),
         cursor: None,
+        end: None,
     }
 }
 
@@ -735,6 +742,7 @@ pub(crate) fn later(group: u8, items: usize, cursor: &str) -> RemoteSubscription
         pull_args: json!({ "group": group, "paginationOpts": { "numItems": items, "cursor": cursor } }),
         result_cache_key: format!("result:{group}:{items}:{cursor}"),
         cursor: None,
+        end: None,
     }
 }
 

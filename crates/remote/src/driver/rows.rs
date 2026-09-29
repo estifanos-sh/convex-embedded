@@ -14,7 +14,7 @@ use super::{
     history::{PreparedMerge, Query},
     session::{function_result_error, Session},
     subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
-    RemoteSubscription,
+    RemotePin, RemoteSubscription,
 };
 use crate::{
     page::{Answered, Inbox, PageAnswer, PageRequest, PAGE_BATCH},
@@ -231,6 +231,11 @@ pub struct RowsLane {
     retiring: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
     rebased: bool,
+    /// The end each entry's pages were opened pinned at, by entry: `None` inside for none. An
+    /// entry restored from the store is absent until its pages are checked against its pin.
+    pins: BTreeMap<String, Option<RemotePin>>,
+    /// Entries whose pin moved, or whose restored pages are not yet checked against it.
+    repinning: BTreeSet<String>,
     /// Scope entries and pages the lane has visited, for the gate that a turn costs what it
     /// touches.
     #[cfg(feature = "testkit")]
@@ -371,8 +376,13 @@ impl RowsLane {
             self.opening.remove(&key);
             self.orphans.remove(&key);
             self.stale.remove(&key);
+            self.pins.remove(&key);
+            self.repinning.remove(&key);
         }
         for (key, subscription) in scope {
+            if self.pins.get(key) != Some(&subscription.end) {
+                self.repinning.insert(key.clone());
+            }
             if self.standings.contains_key(key) {
                 continue;
             }
@@ -797,6 +807,7 @@ impl RowsLane {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         self.restore(session, pulls)?;
+        self.repin(pulls);
         self.reopening = false;
         tick.merge(self.retire(session, pushes).await?);
         let leaving = self.plan();
@@ -819,6 +830,65 @@ impl RowsLane {
         }
         self.settle(session, pulls)?;
         Ok(tick)
+    }
+
+    /// Opens again, pinned where the device now pins them, the pages of every entry whose pin
+    /// moved from the one they were opened with. A restored entry, whose pin is not known, keeps
+    /// pages that already end there. The pages it leaves stay in the store until the new ones
+    /// land, as a rebase's do, so no row leaves the device while its query reopens.
+    fn repin(&mut self, pulls: &PullLane) {
+        for key in std::mem::take(&mut self.repinning) {
+            self.visit();
+            let Some(subscription) = pulls.scope.get(&key) else {
+                continue;
+            };
+            let pages = self
+                .entry_pages(&key)
+                .map(|(_, page_id)| page_id.clone())
+                .collect::<Vec<_>>();
+            if pages.is_empty() {
+                continue;
+            }
+            let held = match self.pins.get(&key) {
+                Some(pin) => pin == &subscription.end,
+                None => self.ends_at(&key, subscription.end.as_ref()),
+            };
+            if held {
+                self.pins.insert(key, subscription.end.clone());
+                continue;
+            }
+            self.pins.remove(&key);
+            for page_id in pages {
+                self.forget(&page_id);
+                self.superseded.push(Self::key(&page_id));
+                self.closing.insert(page_id);
+            }
+        }
+    }
+
+    /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,
+    /// or at the end of the range once done. Any end holds for no pin.
+    fn ends_at(&self, key: &str, pin: Option<&RemotePin>) -> bool {
+        let Some(pin) = pin else {
+            return true;
+        };
+        let Some(result) = self.compose(key) else {
+            return false;
+        };
+        let done = result.skeleton.get("isDone") != Some(&JsonValue::Bool(false));
+        let Some(boundary) = &pin.boundary else {
+            return done;
+        };
+        let last = result
+            .rows
+            .iter()
+            .filter_map(|row| match Self::item(&row.path)? {
+                (index, "") => Some((index, row.row_id.as_str())),
+                _ => None,
+            })
+            .max_by_key(|(index, _)| *index)
+            .map(|(_, row)| row);
+        !done && last.is_some() && last == boundary.get("rowId").and_then(JsonValue::as_str)
     }
 
     /// The pages to release.
@@ -975,6 +1045,7 @@ impl RowsLane {
             Start::After { page_id, args } => (Some(page_id), args, None),
             Start::Lone { args, boundary } => (None, args, boundary),
         };
+        self.pins.insert(key.to_owned(), subscription.end.clone());
         let held = HeldPage {
             function: subscription.pull_fn,
             args,
@@ -983,8 +1054,16 @@ impl RowsLane {
             result: None,
         };
         tick.merge(
-            self.open(session, pushes, pulls, held, after, boundary)
-                .await?,
+            self.open(
+                session,
+                pushes,
+                pulls,
+                held,
+                after,
+                boundary,
+                subscription.end,
+            )
+            .await?,
         );
         Ok(())
     }
@@ -1041,6 +1120,7 @@ impl RowsLane {
 
     /// Opens the first page of a scope entry, after the page it continues or past its boundary,
     /// and stages its rows.
+    #[expect(clippy::too_many_arguments, reason = "one open's parts, each owned")]
     fn open<'a>(
         &'a mut self,
         session: &'a mut Session,
@@ -1049,10 +1129,12 @@ impl RowsLane {
         held: HeldPage,
         after: Option<String>,
         boundary: Option<JsonValue>,
+        end: Option<RemotePin>,
     ) -> Step<'a, RemoteTick> {
-        Box::pin(self.opened(session, pushes, pulls, held, after, boundary))
+        Box::pin(self.opened(session, pushes, pulls, held, after, boundary, end))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one open's parts, each owned")]
     async fn opened(
         &mut self,
         session: &mut Session,
@@ -1061,6 +1143,7 @@ impl RowsLane {
         held: HeldPage,
         after: Option<String>,
         boundary: Option<JsonValue>,
+        end: Option<RemotePin>,
     ) -> RemoteResult<RemoteTick> {
         let key = held.scope.clone();
         let key = key.as_str();
@@ -1069,6 +1152,7 @@ impl RowsLane {
             args: held.args.clone(),
             after,
             boundary,
+            end: end.map(Box::new),
         };
         let (answers, mut tick) = self.request(session, pushes, request).await?;
         let mut owned = Vec::with_capacity(answers.len());

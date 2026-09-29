@@ -9,7 +9,7 @@ use crate::{
     pull::{PullMember, PullPage},
     push::RuntimeWireIdentity,
     sync::Value,
-    ConvexArgs, RemoteError, RemoteResult,
+    ConvexArgs, RemoteError, RemotePin, RemoteResult,
 };
 
 /// Pages one re-run mutation takes; the deployment refuses more.
@@ -109,6 +109,8 @@ pub enum PageRequest {
         after: Option<String>,
         /// The row a local cursor stands after, for a later page no held page continues.
         boundary: Option<JsonValue>,
+        /// Where the device pinned the page's end: past a row, or at the end of the range.
+        end: Option<Box<RemotePin>>,
     },
     Rerun {
         page_ids: Vec<String>,
@@ -137,6 +139,7 @@ impl PageRequest {
                 args,
                 after,
                 boundary,
+                end,
             } => {
                 request.insert(
                     "functionName".to_owned(),
@@ -148,6 +151,12 @@ impl PageRequest {
                 }
                 if let Some(boundary) = boundary {
                     request.insert("boundary".to_owned(), boundary.clone());
+                }
+                if let Some(end) = end {
+                    request.insert(
+                        "end".to_owned(),
+                        end.boundary.clone().unwrap_or(JsonValue::Null),
+                    );
                 }
                 "open"
             }

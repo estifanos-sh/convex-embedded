@@ -1200,6 +1200,7 @@ fn prefetch_descriptor() -> RemoteSubscription {
         pull_args: serde_json::json!({}),
         result_cache_key: String::new(),
         cursor: None,
+        end: None,
     }
 }
 
@@ -1234,6 +1235,7 @@ fn result_driver(name: &str) -> TraceDriver {
         pull_args: serde_json::json!({ "owner": "a" }),
         result_cache_key: "ts-authoritative-stats-key".to_owned(),
         cursor: None,
+        end: None,
     }]);
     driver
 }
@@ -1318,6 +1320,7 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
         pull_args: serde_json::json!({ "id": "srv1" }),
         result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
+        end: None,
     };
     let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
     driver.subscriptions.scope = keyed(vec![subscription]);

@@ -174,6 +174,7 @@ fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
             pull_args: serde_json::json!({ "id": "srv1" }),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
+            end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
 
@@ -239,6 +240,7 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
             pull_args: serde_json::json!({ "id": "srv1" }),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
+            end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
         // The device applied a page naming this row, then its store was emptied underneath the
@@ -445,6 +447,7 @@ fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton()
             pull_args: serde_json::json!({ "id": "srv1" }),
             result_cache_key: "documents:read:srv1".to_owned(),
             cursor: None,
+            end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
 
@@ -498,6 +501,7 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
             pull_args: serde_json::json!({ "id": "srv1" }),
             result_cache_key: String::new(),
             cursor: None,
+            end: None,
         };
         driver.subscriptions.scope = keyed(vec![subscription]);
 

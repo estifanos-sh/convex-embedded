@@ -77,7 +77,7 @@ pub use config::{
     AuthTokenFetcher, ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming,
 };
 pub use driver::{
-    RemoteCursor, RemoteDriver, RemoteEnd, RemoteExit, RemoteHandle, RemoteScope,
+    RemoteCursor, RemoteDriver, RemoteEnd, RemoteExit, RemoteHandle, RemotePin, RemoteScope,
     RemoteSubscription,
 };
 pub use error::RemoteError;

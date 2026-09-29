@@ -15,6 +15,7 @@ fn subscription(index: usize) -> RemoteSubscription {
         pull_args: serde_json::json!({ "id": format!("srv{index}") }),
         result_cache_key: format!("documents:read:srv{index}"),
         cursor: None,
+        end: None,
     }
 }
 
