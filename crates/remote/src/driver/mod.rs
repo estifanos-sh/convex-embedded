@@ -415,7 +415,7 @@ impl RemoteDriver {
     pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
-        mut should_yield: F,
+        should_yield: F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -423,6 +423,26 @@ impl RemoteDriver {
         self.require_attempts_resolved()?;
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
+        if let Err(error) = self
+            .ready_turn(&mut tick, local_progress, should_yield)
+            .await
+        {
+            // What the turn settled before it failed is in the store; the host still observes it.
+            self.session.carry_tick(tick);
+            return Err(error);
+        }
+        self.released(tick, store_jobs_before)
+    }
+
+    async fn ready_turn<F>(
+        &mut self,
+        tick: &mut RemoteTick,
+        local_progress: bool,
+        mut should_yield: F,
+    ) -> RemoteResult<()>
+    where
+        F: FnMut() -> bool,
+    {
         tick.sent += self.session.ensure_connected().await?;
 
         if local_progress && !should_yield() && !self.fenced {
@@ -441,7 +461,7 @@ impl RemoteDriver {
         }
         if should_yield() {
             tick.sent += self.session.flush_outbound().await?;
-            return self.released(tick, store_jobs_before);
+            return Ok(());
         }
 
         for _ in 0..RECEIVE_DRAIN_LIMIT {
@@ -457,7 +477,7 @@ impl RemoteDriver {
             // was in flight is only planned here, and a settlement that has just emptied the
             // window is what lets its page write start. A turn that yielded between the two left
             // the result unplanned with nothing left on the wire to wake the next turn.
-            self.settle_dispatch_plan(&mut tick, WriteAdmission::Next)
+            self.settle_dispatch_plan(tick, WriteAdmission::Next)
                 .await?;
             if should_yield() || !received_message {
                 break;
@@ -481,13 +501,13 @@ impl RemoteDriver {
         }
 
         tick.sent += self.session.flush_outbound().await?;
-        self.released(tick, store_jobs_before)
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn pull_interruptible<F>(
         &mut self,
-        mut should_yield: F,
+        should_yield: F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -495,6 +515,18 @@ impl RemoteDriver {
         self.require_attempts_resolved()?;
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
+        if let Err(error) = self.pull_turn(&mut tick, should_yield).await {
+            self.session.carry_tick(tick);
+            return Err(error);
+        }
+        self.released(tick, store_jobs_before)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn pull_turn<F>(&mut self, tick: &mut RemoteTick, mut should_yield: F) -> RemoteResult<()>
+    where
+        F: FnMut() -> bool,
+    {
         tick.sent += self.session.ensure_connected().await?;
         if !should_yield() && !self.fenced {
             tick.merge(
@@ -510,7 +542,7 @@ impl RemoteDriver {
             tick.merge(self.rows_sync().await?);
         }
         if should_yield() {
-            return self.released(tick, store_jobs_before);
+            return Ok(());
         }
         for _ in 0..RECEIVE_DRAIN_LIMIT {
             if should_yield() {
@@ -522,7 +554,7 @@ impl RemoteDriver {
                 .await?;
             let should_drain_more = remote_tick_should_drain_more(&received);
             tick.merge(received);
-            self.settle_dispatch_plan(&mut tick, WriteAdmission::Next)
+            self.settle_dispatch_plan(tick, WriteAdmission::Next)
                 .await?;
             if !should_drain_more || should_yield() {
                 break;
@@ -530,7 +562,7 @@ impl RemoteDriver {
         }
         tick.sent += self.session.flush_outbound().await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
-        self.released(tick, store_jobs_before)
+        Ok(())
     }
 
     /// Resume the push lane once the page write a rebase waited on has committed.
@@ -758,9 +790,15 @@ impl RemoteDriver {
         let mut commands = std::mem::replace(&mut self.commands, claimed);
         // The exit is published when the run loop ends: by returning, or by a panic unwinding out
         // of it. A panic caught inside the actor ends nothing and publishes nothing.
-        let run = std::panic::AssertUnwindSafe(self.drive(&mut commands, observe));
+        let run = std::panic::AssertUnwindSafe(self.drive(&mut commands, &observe));
         match futures_util::FutureExt::catch_unwind(run).await {
             Ok(result) => {
+                // What the failed turn settled before it failed is already in the store: the host
+                // observes it before the exit, so no settlement ends with the actor unseen.
+                let carried = std::mem::take(&mut self.session.carried_tick);
+                if result.is_err() && carried != RemoteTick::default() {
+                    observe(carried);
+                }
                 self.exit
                     .write(result.as_ref().copied().map_err(RemoteExit::from));
                 drop(commands);

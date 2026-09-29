@@ -2,6 +2,7 @@
 //! and the standalone consumed-progress report a push otherwise carries.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use futures_channel::oneshot;
 use serde::{de::value::StrDeserializer, Deserialize};
@@ -111,7 +112,7 @@ impl ReplayLane {
 }
 
 pub struct InflightPush {
-    pub envelope: Box<PushEnvelope>,
+    pub envelope: Arc<PushEnvelope>,
     /// Sent straight to the replicated mutation, which replays and settles it in one hosted call.
     /// A direct call that fails rolled its replay back and settled nothing; the push endpoint then
     /// replays it again under a call that survives the failure and settles it.
@@ -168,66 +169,97 @@ impl PushLane {
     pub fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         self.settle_progress(session)?;
-        while let Some((inflight, result)) = self.result_read()? {
+        while let Some((mut inflight, result)) = self.result_read()? {
             #[cfg(feature = "testkit")]
             session.trace("settlement");
             if self.replay.is_discarding() {
                 continue;
             }
-            if inflight.direct && !matches!(result, FunctionResult::Value(_)) {
-                session.mutation_ts.remove(&inflight.request_id);
-                // Re-send a failed direct replay through the push endpoint, which settles the
-                // failure. It keeps its place at the window's front and its original dispatch
-                // time.
-                let resent = send(session, *inflight.envelope, false, inflight.consumed_seq)?;
-                self.inflight.push_front(InflightPush {
-                    sent_at: inflight.sent_at,
-                    ..resent
-                });
-                continue;
+            if let Err(error) = self.settle_one(session, &mut tick, &inflight, &result) {
+                // The deployment's answer stays at the window's front, so the next turn writes it
+                // again rather than asking the deployment again: a replay it settled is sent once.
+                // A transient failure leaves the turn to go on; any other ends the actor, and what
+                // settled before it is carried to the tick its host observes.
+                let (answer, answered) = oneshot::channel();
+                answer.send(result).ok();
+                inflight.result = answered;
+                self.inflight.push_front(inflight);
+                if error.is_transient() {
+                    return Ok(tick);
+                }
+                session.carry_tick(tick);
+                return Err(error);
             }
-            let settled_at = session.clock.monotonic_ms();
-            let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
-            tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-            let committed_at = session.mutation_ts.remove(&inflight.request_id);
-            self.last_settled_at = Some(settled_at);
-            if matches!(result, FunctionResult::Value(_)) {
-                self.last_reported_consumed_seq = Some(
-                    self.last_reported_consumed_seq
-                        .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
-                );
-            }
-            if self.replay_write(session, &inflight.envelope, &result)? {
-                continue;
-            }
-            if let Some(consumed_seq) = replay_reclaimed(&result) {
-                tick.merge(Self::reclaim(session, consumed_seq, hosted_ms)?);
-                self.last_reported_consumed_seq = None;
-                self.replay = self.replay.discard_window();
-                continue;
-            }
-            let (settlement, outcome) = self.complete(
-                session,
-                *inflight.envelope,
-                &result,
-                RemoteTick::default(),
-                hosted_ms,
-                committed_at,
-            )?;
-            tick.merge(settlement);
-            if self.replay.is_waiting_for_remote_write() {
-                // A rebase leaves the current durable envelope at the queue front. Drain the
-                // already-sent suffix before pulling and preparing it again; dropping those
-                // receivers would let a late hosted result poison the next attempt.
-                self.replay = self.replay.discard_window();
-            } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
-                self.replay = self.replay.invalidate_window();
-            }
+            session.mutation_ts.remove(&inflight.request_id);
         }
         if self.inflight.is_empty() {
             self.replay = self.replay.settle_window();
         }
         Ok(tick)
+    }
+
+    /// Takes up one hosted answer: a failed direct call goes again through the push endpoint, and
+    /// any other answer settles the envelope. An error leaves the store as it found it.
+    fn settle_one(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        inflight: &InflightPush,
+        result: &FunctionResult,
+    ) -> RemoteResult<()> {
+        if inflight.direct && !matches!(result, FunctionResult::Value(_)) {
+            // Re-send a failed direct replay through the push endpoint, which settles the
+            // failure. It keeps its place at the window's front and its original dispatch time.
+            let resent = send(
+                session,
+                Arc::clone(&inflight.envelope),
+                false,
+                inflight.consumed_seq,
+            )?;
+            self.inflight.push_front(InflightPush {
+                sent_at: inflight.sent_at,
+                ..resent
+            });
+            return Ok(());
+        }
+        let settled_at = session.clock.monotonic_ms();
+        let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
+        tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
+        let committed_at = session.mutation_ts.get(&inflight.request_id).copied();
+        self.last_settled_at = Some(settled_at);
+        if matches!(result, FunctionResult::Value(_)) {
+            self.last_reported_consumed_seq = Some(
+                self.last_reported_consumed_seq
+                    .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
+            );
+        }
+        if self.replay_write(session, &inflight.envelope, result)? {
+            return Ok(());
+        }
+        if let Some(consumed_seq) = replay_reclaimed(result) {
+            tick.merge(Self::reclaim(session, consumed_seq, hosted_ms)?);
+            self.last_reported_consumed_seq = None;
+            self.replay = self.replay.discard_window();
+            return Ok(());
+        }
+        let (settlement, outcome) = self.complete(
+            session,
+            Arc::clone(&inflight.envelope),
+            result,
+            RemoteTick::default(),
+            hosted_ms,
+            committed_at,
+        )?;
+        tick.merge(settlement);
+        if self.replay.is_waiting_for_remote_write() {
+            // A rebase leaves the current durable envelope at the queue front. Drain the
+            // already-sent suffix before pulling and preparing it again; dropping those
+            // receivers would let a late hosted result poison the next attempt.
+            self.replay = self.replay.discard_window();
+        } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
+            self.replay = self.replay.invalidate_window();
+        }
+        Ok(())
     }
 
     fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, FunctionResult)>> {
@@ -404,7 +436,7 @@ impl PushLane {
                 }
                 Prepared::Unresolved(_) => break,
             };
-            let sent = send(session, envelope, true, consumed_seq)?;
+            let sent = send(session, Arc::new(envelope), true, consumed_seq)?;
             self.inflight.push_back(sent);
             tick.push_attempted += 1;
         }
@@ -779,7 +811,7 @@ pub fn mutation_push_response(
 /// endpoint that settles a failed direct call.
 fn send(
     session: &mut Session,
-    envelope: PushEnvelope,
+    envelope: Arc<PushEnvelope>,
     direct: bool,
     consumed_seq: i64,
 ) -> RemoteResult<InflightPush> {
@@ -794,7 +826,7 @@ fn send(
     };
     let (request_id, result) = session.base.mutation_with_request_id(path, args);
     Ok(InflightPush {
-        envelope: Box::new(envelope),
+        envelope,
         direct,
         request_id,
         result,

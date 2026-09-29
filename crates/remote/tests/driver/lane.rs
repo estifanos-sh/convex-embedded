@@ -81,7 +81,7 @@ fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
             senders.push(send);
             driver.pushes.inflight.push_back(InflightPush {
                 request_id: 0,
-                envelope: Box::new(PushEnvelope::decode(&replay_envelope_json(&id, seq)).unwrap()),
+                envelope: Arc::new(PushEnvelope::decode(&replay_envelope_json(&id, seq)).unwrap()),
                 direct: false,
                 result,
                 sent_at: 0,

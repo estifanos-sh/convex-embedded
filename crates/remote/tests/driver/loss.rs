@@ -324,7 +324,7 @@ impl World {
         let (send, result) = oneshot::channel();
         self.driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(envelope),
+            envelope: Arc::new(envelope),
             direct: false,
             result,
             sent_at: 0,

@@ -18,7 +18,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
     driver.pushes.inflight.extend([
         InflightPush {
             request_id: 0,
-            envelope: Box::new(edit),
+            envelope: Arc::new(edit),
             direct: false,
             result: edit_result,
             sent_at: 0,
@@ -26,7 +26,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         },
         InflightPush {
             request_id: 0,
-            envelope: Box::new(suffix),
+            envelope: Arc::new(suffix),
             direct: false,
             result: suffix_result,
             sent_at: 0,
@@ -90,7 +90,7 @@ fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
         driver.pushes.inflight.extend([
             InflightPush {
                 request_id: 0,
-                envelope: Box::new(first),
+                envelope: Arc::new(first),
                 direct: false,
                 result: first_result,
                 sent_at: 0,
@@ -98,7 +98,7 @@ fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
             },
             InflightPush {
                 request_id: 0,
-                envelope: Box::new(suffix),
+                envelope: Arc::new(suffix),
                 direct: false,
                 result: suffix_result,
                 sent_at: 0,
@@ -164,7 +164,7 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
         driver.pushes.inflight.extend([
             InflightPush {
                 request_id: 0,
-                envelope: Box::new(front),
+                envelope: Arc::new(front),
                 direct: false,
                 result: front_result,
                 sent_at: 0,
@@ -172,7 +172,7 @@ fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suf
             },
             InflightPush {
                 request_id: 0,
-                envelope: Box::new(suffix),
+                envelope: Arc::new(suffix),
                 direct: false,
                 result: suffix_result,
                 sent_at: 0,
@@ -225,7 +225,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let (send, result) = oneshot::channel();
     driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
-        envelope: Box::new(envelope),
+        envelope: Arc::new(envelope),
         direct: false,
         result,
         sent_at: 0,

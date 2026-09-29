@@ -443,7 +443,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     driver.pushes.inflight.extend([
         InflightPush {
             request_id: 0,
-            envelope: Box::new(first),
+            envelope: Arc::new(first),
             direct: false,
             result: first_result,
             sent_at: 0,
@@ -451,7 +451,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         },
         InflightPush {
             request_id: 0,
-            envelope: Box::new(second),
+            envelope: Arc::new(second),
             direct: false,
             result: second_result,
             sent_at: 0,
@@ -520,7 +520,7 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
         .pushes
         .complete(
             &driver.session,
-            envelope,
+            Arc::new(envelope),
             &refused,
             RemoteTick::default(),
             0,
@@ -568,7 +568,7 @@ fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
         let (second_send, second_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(second),
+            envelope: Arc::new(second),
             direct: false,
             result: second_result,
             sent_at: 0,
@@ -625,7 +625,7 @@ fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         let (second_send, second_result) = oneshot::channel::<FunctionResult>();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(second),
+            envelope: Arc::new(second),
             direct: false,
             result: second_result,
             sent_at: 0,

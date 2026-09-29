@@ -63,7 +63,14 @@ fn commit_seq(index: usize) -> i64 {
 struct Hosted {
     queue: Vec<Drawn>,
     settled: BTreeMap<String, FunctionResult>,
-    received: Vec<(String, bool)>,
+    /// Every replay received: its id, whether the call was direct, and the actor that sent it.
+    received: Vec<(String, bool, usize)>,
+    /// The actor sending now: each restart of the device starts the next.
+    actor: usize,
+    /// Store writes to fail, armed as a refused replay's settlement is answered.
+    faults: Arc<Mutex<VecDeque<StorageFault>>>,
+    /// The failures each refused replay's settlement arms, by id.
+    arms: BTreeMap<String, Vec<StorageFault>>,
     events: VecDeque<TransportEvent>,
     version: Option<StateVersion>,
 }
@@ -78,7 +85,7 @@ impl Hosted {
         direct: bool,
     ) -> FunctionResult {
         let id = request["mutationId"].as_str().unwrap().to_owned();
-        self.received.push((id.clone(), direct));
+        self.received.push((id.clone(), direct, self.actor));
         if let Some(settled) = self.settled.get(&id) {
             return if direct {
                 failure("EMBEDDED_DUPLICATE")
@@ -100,6 +107,12 @@ impl Hosted {
                 return failure("EMBEDDED_DIVERGENCE");
             }
             let refused = rejected_push_result(&id, "EMBEDDED_DIVERGENCE");
+            if let Some(arm) = self.arms.remove(&id) {
+                self.faults
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(arm);
+            }
             self.settled.insert(id, refused.clone());
             return refused;
         }
@@ -329,8 +342,8 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             let calls = hosted
                 .received
                 .iter()
-                .filter(|(received, _)| *received == id)
-                .map(|(_, direct)| *direct)
+                .filter(|(received, _, _)| *received == id)
+                .map(|(_, direct, _)| *direct)
                 .collect::<Vec<_>>();
             let sent = match code {
                 None => vec![true],
@@ -339,6 +352,240 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             };
             assert_eq!(calls, sent, "{id} of {queue:?} went out as {calls:?}");
         }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// How the store refuses one write: a failure the next attempt may pass, or one that ends the
+/// actor, whose host starts a fresh one over the same store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
+enum StorageFault {
+    Transient,
+    Ended,
+}
+
+impl StorageFault {
+    fn error(self) -> storage::StorageError {
+        match self {
+            Self::Transient => {
+                storage::StorageError::Owner(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+            Self::Ended => {
+                storage::StorageError::Unsatisfiable("injected store failure".to_owned())
+            }
+        }
+    }
+}
+
+/// The in-process store, failing the store writes the deployment armed, in turn: those it makes
+/// while taking up a refused replay's settlement. A failed write runs nothing.
+struct Faulty {
+    embedded: Arc<storage::EmbeddedStore>,
+    faults: Arc<Mutex<VecDeque<StorageFault>>>,
+}
+
+impl remote::RemoteStore for Faulty {
+    fn jobs(&self) -> remote::StoreJobs {
+        remote::StoreJobs::default()
+    }
+
+    fn run(&self, job: remote::StoreJob) -> Result<(), storage::StorageError> {
+        if job.write {
+            let fault = self
+                .faults
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front();
+            if let Some(fault) = fault {
+                return Err(fault.error());
+            }
+        }
+        (job.run)(&self.embedded);
+        Ok(())
+    }
+
+    fn queue(&self, job: remote::StoreJob) -> remote::RemoteStoreFuture<()> {
+        (job.run)(&self.embedded);
+        Box::pin(future::ready(Ok(())))
+    }
+
+    fn embedded(&self) -> Option<Arc<storage::EmbeddedStore>> {
+        Some(Arc::clone(&self.embedded))
+    }
+}
+
+/// The store faults each refused replay's settlement write meets, by replay: none to three,
+/// each transient or ending its actor.
+fn draw_arms(tc: &hegel::TestCase, queue: &[Drawn]) -> BTreeMap<String, Vec<StorageFault>> {
+    let mut arms = BTreeMap::new();
+    for (index, drawn) in queue.iter().enumerate() {
+        if matches!(drawn.kind, Kind::Refused) {
+            let count = tc.draw(gs::integers::<usize>().max_value(3));
+            let arm = (0..count)
+                .map(|_| {
+                    tc.draw(gs::sampled_from(vec![
+                        StorageFault::Transient,
+                        StorageFault::Ended,
+                    ]))
+                })
+                .collect::<Vec<_>>();
+            arms.insert(Drawn::id(index), arm);
+        }
+    }
+    arms
+}
+
+/// Each actor sent each replay at most once, direct and then through the push endpoint only when
+/// the direct call failed, and a replay the deployment applies went out direct first.
+fn sent_once_per_actor(queue: &[Drawn], hosted: &Mutex<Hosted>, actors: usize) {
+    let hosted = hosted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (index, code) in expected(queue).into_iter().enumerate() {
+        let id = Drawn::id(index);
+        let calls = hosted
+            .received
+            .iter()
+            .filter(|(received, _, _)| *received == id)
+            .collect::<Vec<_>>();
+        for actor in 0..actors {
+            let sent = calls
+                .iter()
+                .filter(|(_, _, by)| *by == actor)
+                .map(|(_, direct, _)| *direct)
+                .collect::<Vec<_>>();
+            assert!(
+                sent.is_empty() || sent == [true] || sent == [true, false],
+                "actor {actor} sent {id} of {queue:?} as {sent:?}"
+            );
+        }
+        if code != Some("EMBEDDED_REJECTED") {
+            assert_eq!(
+                calls.first().map(|(_, direct, _)| *direct),
+                Some(true),
+                "{id} of {queue:?}"
+            );
+        }
+    }
+}
+
+fn faulty_driver(
+    store: &Arc<storage::EmbeddedStore>,
+    hosted: &Arc<Mutex<Hosted>>,
+    faults: &Arc<Mutex<VecDeque<StorageFault>>>,
+) -> RemoteDriver {
+    let mut driver = RemoteDriver::open(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Faulty {
+            embedded: Arc::clone(store),
+            faults: Arc::clone(faults),
+        },
+        Deployment {
+            hosted: Arc::clone(hosted),
+        },
+        StepClock::default(),
+        remote::testkit::Unreachable,
+    );
+    driver.session.connected = true;
+    driver
+}
+
+/// A refused replay whose settlement the store fails to write, transiently or so that the actor
+/// ends, still settles once and drains the queue, and is never sent again by the actor that heard
+/// its settlement: an actor retries the local write of a settlement it holds rather than asking
+/// the deployment again. Only an actor that starts after one ended sends a replay again, once,
+/// and the deployment answers it from its ledger without running it.
+#[test]
+fn a_refused_replay_whose_settlement_the_store_fails_to_write_is_not_sent_again() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let queue = draw_queue(&tc);
+        let arms = draw_arms(&tc, &queue);
+        let store = test_store("remote-refusal-faults.db");
+        for (index, drawn) in queue.iter().enumerate() {
+            storage::testkit::envelope_write(
+                &store,
+                &Drawn::id(index),
+                commit_seq(index),
+                &drawn.envelope(index),
+                commit_seq(index),
+            )
+            .unwrap();
+        }
+        let faults = Arc::new(Mutex::new(VecDeque::new()));
+        let hosted = Arc::new(Mutex::new(Hosted {
+            queue: queue.clone(),
+            faults: Arc::clone(&faults),
+            arms,
+            ..Hosted::default()
+        }));
+        let mut driver = faulty_driver(&store, &hosted, &faults);
+        let mut settled = BTreeMap::new();
+        let mut actors = 1;
+        for _ in 0..8 * queue.len() + 8 {
+            let turn = crate::task::block_on(driver.ready(false, || false));
+            match turn {
+                Ok(tick) => {
+                    for settlement in tick.settlements {
+                        let code = settlement.outcome.code();
+                        assert!(
+                            settled
+                                .insert(settlement.mutation_id.clone(), code)
+                                .is_none(),
+                            "{} settled twice",
+                            settlement.mutation_id
+                        );
+                    }
+                }
+                Err(error) if error.is_transient() => {}
+                Err(_) => {
+                    // An actor that ends hands its host what the failed turn settled first.
+                    for settlement in std::mem::take(&mut driver.session.carried_tick.settlements) {
+                        let code = settlement.outcome.code();
+                        assert!(
+                            settled
+                                .insert(settlement.mutation_id.clone(), code)
+                                .is_none(),
+                            "{} settled twice",
+                            settlement.mutation_id
+                        );
+                    }
+                    drop(driver);
+                    let mut deployment = hosted
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // The fresh actor opens a fresh connection, whose state starts over.
+                    deployment.actor = actors;
+                    deployment.version = None;
+                    deployment.events.clear();
+                    drop(deployment);
+                    actors += 1;
+                    driver = faulty_driver(&store, &hosted, &faults);
+                }
+            }
+            if store.remote().envelope().list(1).unwrap().is_empty() {
+                break;
+            }
+        }
+        assert!(
+            store.remote().envelope().list(1).unwrap().is_empty(),
+            "the queue never drained: {settled:?}"
+        );
+        sent_once_per_actor(&queue, &hosted, actors);
+        for (id, code) in &settled {
+            let index = id[1..].parse::<usize>().unwrap();
+            assert_eq!(*code, expected(&queue)[index], "{id} of {queue:?}");
+        }
+        assert_eq!(
+            settled.len(),
+            queue.len(),
+            "every replay settles, and its host observes it: {settled:?}"
+        );
     })
     .settings(
         hegel::Settings::new()

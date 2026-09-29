@@ -1,6 +1,7 @@
 //! Adopting a hosted push verdict: validation of the settlement against the queued envelope, and the local write it becomes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use storage::{AuthoritativeRow, EmbeddedStore};
 
@@ -27,7 +28,7 @@ pub enum AuthoritativeLocalAddress {
 /// A hosted verdict checked against the durable queue front and bound to local addresses.
 struct Validated {
     queued: PushEnvelope,
-    envelope: PushEnvelope,
+    envelope: Arc<PushEnvelope>,
     response: PushResponse,
     ids: Vec<storage::RemoteIdMapping>,
     schedules: Vec<storage::RemoteScheduleMapping>,
@@ -37,7 +38,7 @@ struct Validated {
 
 fn validate(
     store: &EmbeddedStore,
-    envelope: PushEnvelope,
+    envelope: Arc<PushEnvelope>,
     response: PushResponse,
     now_ms: i64,
     committed_at: Option<f64>,
@@ -82,7 +83,7 @@ impl PushLane {
     pub fn complete(
         &mut self,
         session: &Session,
-        envelope: PushEnvelope,
+        envelope: Arc<PushEnvelope>,
         result: &FunctionResult,
         result_tick: RemoteTick,
         hosted_ms: u64,
@@ -158,8 +159,8 @@ impl PushLane {
         }
         let retained_revisions = absorb_settlement(&mut tick, settled);
         tick.settlements.push(RemoteMutationSettlement {
-            mutation_id: envelope.mutation_id,
-            function: envelope.function,
+            mutation_id: envelope.mutation_id.clone(),
+            function: envelope.function.clone(),
             outcome: settled_outcome,
             cause,
             retained_revisions,

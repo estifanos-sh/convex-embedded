@@ -566,7 +566,7 @@ fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lane() {
         let (edit_send, edit_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(staged),
+            envelope: Arc::new(staged),
             direct: false,
             result: edit_result,
             sent_at: 0,
@@ -620,7 +620,7 @@ fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane
         let (edit_send, edit_result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(staged),
+            envelope: Arc::new(staged),
             direct: false,
             result: edit_result,
             sent_at: 0,
@@ -662,7 +662,7 @@ fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane
         let (send, result) = oneshot::channel();
         driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
-            envelope: Box::new(staged),
+            envelope: Arc::new(staged),
             direct: false,
             result,
             sent_at: 0,
@@ -697,7 +697,7 @@ fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_again() {
             let (send, result) = oneshot::channel();
             driver.pushes.inflight.push_back(InflightPush {
                 request_id: 0,
-                envelope: Box::new(staged),
+                envelope: Arc::new(staged),
                 direct: false,
                 result,
                 sent_at: 0,
@@ -750,7 +750,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     let envelope = PushEnvelope::decode(&replay_envelope_json("inflight", 1)).unwrap();
     driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
-        envelope: Box::new(envelope),
+        envelope: Arc::new(envelope),
         direct: false,
         result,
         sent_at: 0,
