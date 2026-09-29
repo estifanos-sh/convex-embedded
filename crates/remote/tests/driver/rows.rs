@@ -985,6 +985,41 @@ fn a_page_write_lost_to_a_crash_reopens_its_query() {
     assert_eq!(device.driver().read_pending().unwrap().scope, 0);
 }
 
+/// A page write that failed in this store instance leaves its attempt behind; the actor that
+/// starts next over the same store resolves it in place instead of exiting, drops the page, and
+/// the device holds exactly the deployment's pages again.
+#[test]
+fn a_page_write_that_failed_in_this_store_instance_resolves_when_its_actor_starts_again() {
+    let mut device = holding("rows-failed.db", 2);
+    let lost = device.page_of(0);
+    let key = RowsLane::key(&lost);
+    let store = device.driver().db();
+    let receipt = store.remote().page().receipt().read(&key).unwrap().unwrap();
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&key, &receipt.page_id.replace(['0', '1'], "2"))
+        .unwrap();
+    device.driver = None;
+    device.model().counters = Counters::default();
+    device.restart_on(store);
+    let model = device.model();
+    assert!(!model.pages.contains_key(&lost), "the lost page is closed");
+    assert_eq!((model.counters.closes, model.counters.opens), (1, 1));
+    drop(model);
+    assert_eq!(
+        device.pages(),
+        device
+            .model()
+            .pages
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(device.driver().read_pending().unwrap().scope, 0);
+}
+
 fn rebase(groups: u8) -> (usize, usize, usize, usize) {
     let mut device = holding(&format!("rows-rebase-{groups}.db"), groups);
     let before = device.pages();

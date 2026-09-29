@@ -206,8 +206,11 @@ fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
     assert!(trace.lock().unwrap().sent.is_empty());
 }
 
+/// A driver that starts over the store instance an earlier driver left an attempt in, as a host
+/// does once its actor exits, resolves the attempt from that instance's receipt and fences replay
+/// until the page is pulled again, instead of exiting and stranding every later write.
 #[test]
-fn a_driver_cannot_resolve_an_attempt_on_its_authoring_store_instance() {
+fn a_driver_resolves_an_attempt_left_on_its_own_store_instance() {
     let store = test_store("remote-attempt-same-instance.db");
     store
         .remote()
@@ -222,12 +225,8 @@ fn a_driver_cannot_resolve_an_attempt_on_its_authoring_store_instance() {
             trace: trace.clone(),
         },
     );
-    assert!(matches!(
-        driver.resolve_attempts(),
-        Err(RemoteError::Storage(storage::StorageError::Unsatisfiable(
-            _
-        )))
-    ));
+    driver.resolve_attempts().unwrap();
+    assert!(driver.fenced);
     assert!(trace.lock().unwrap().sent.is_empty());
 }
 

@@ -830,13 +830,18 @@ impl Device {
 
     /// Opens the device again over its closed store.
     pub(crate) fn restart_closed(&mut self) {
+        let store = Self::open(&self.path, &self.schema);
+        self.restart_on(store);
+    }
+
+    /// Starts a fresh actor over `store`, as a host does once its actor exits.
+    pub(crate) fn restart_on(&mut self, store: Arc<storage::EmbeddedStore>) {
         let mut model = self.model();
         model.inbox = None;
         model.delivered = None;
         model.version = None;
         model.events.clear();
         drop(model);
-        let store = Self::open(&self.path, &self.schema);
         self.start(store);
     }
 

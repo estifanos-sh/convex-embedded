@@ -544,14 +544,11 @@ impl PageAttempt<'_> {
     ) -> Result<Option<RemotePageAttemptResolution>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                // An attempt this instance made resolves here too: an instance that lost a
+                // commit's outcome ends and is reopened, so a live one's receipt is the truth.
                 let Some(attempt) = txn.page_attempt_read(subscription)? else {
                     return Ok(None);
                 };
-                if attempt.opened_by == txn.store().open_id {
-                    return Err(StorageError::Unsatisfiable(
-                        "remote page attempt requires a fresh store instance to resolve".to_owned(),
-                    ));
-                }
                 let receipt = txn
                     .page_receipt_read(subscription)?
                     .map(|receipt| receipt.page_id);

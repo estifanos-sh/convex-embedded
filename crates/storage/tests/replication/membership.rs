@@ -101,7 +101,7 @@ fn fail_second_page(
     assert_eq!(attempt.previous_page_id.as_deref(), Some(first_id));
     assert_eq!(
         store.remote().page().attempt().unresolved().read().unwrap(),
-        Some(attempt.clone())
+        Some(attempt)
     );
     let invalid = snapshot("issues:list", vec![member("other")], vec![], 2);
     assert!(store
@@ -115,13 +115,23 @@ fn fail_second_page(
             }
         )
         .is_err());
-    assert!(store
+    // The instance that made the attempt resolves it from its own receipt: not applied.
+    assert_eq!(
+        store
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+    store
         .remote()
         .page()
         .attempt()
-        .resolve("issues:list")
-        .is_err());
-    attempt
+        .read("issues:list")
+        .unwrap()
+        .unwrap()
 }
 
 /// After reopen the failed attempt is still recorded, the first page is still the baseline, and
@@ -182,12 +192,16 @@ fn resolve_failed_page(
             }
         )
         .is_err());
-    assert!(reopened
-        .remote()
-        .page()
-        .attempt()
-        .resolve("issues:list")
-        .is_err());
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied),
+        "resolving again answers the same"
+    );
     let replacement = reopened
         .remote()
         .page()
