@@ -108,6 +108,16 @@ pub(crate) struct MergeGroupDraft {
     pub(crate) author: merge::Author,
 }
 
+impl MergeGroupDraft {
+    /// A draft no store authority guards: one a commit authors inside its own transaction.
+    pub(crate) const fn unbound(author: merge::Author) -> Self {
+        Self {
+            authority: None,
+            author,
+        }
+    }
+}
+
 struct MergeDraftAuthority {
     field: MergeAuthorField,
     epoch: i64,

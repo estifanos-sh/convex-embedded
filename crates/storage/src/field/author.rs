@@ -2006,5 +2006,5 @@ pub(crate) fn identity_token(
 }
 
 fn author_error(error: impl std::fmt::Display) -> StorageError {
-    StorageError::Unsatisfiable(format!("merge field authoring refused: {error}"))
+    StorageError::InvalidArgument(format!("merge field authoring refused: {error}"))
 }

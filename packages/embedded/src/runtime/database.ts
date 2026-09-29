@@ -51,6 +51,7 @@ import {
   owner,
 } from "./doc";
 import { Staged } from "./transaction";
+import type { Editor } from "../merge/editor";
 import { commitTsPlaceholder, Value } from "./value";
 
 export type Schema = Map<string, TableDef>;
@@ -125,9 +126,10 @@ interface MergeReadWitness {
  * same field state, so a read records one exactly when the outcome depends on it: the handler's
  * own view records whatever it touches, an index-based intent records the field it is derived
  * against, and an already-authored update records nothing because it merges wherever the field
- * has moved.
+ * has moved. A seed read loads the field's plain value for a group that merges the same way, and
+ * records nothing either.
  */
-type MergeWitnessing = "observed" | "none" | { readonly field: string };
+type MergeWitnessing = "observed" | "none" | { readonly field: string } | { readonly seed: string };
 
 /**
  * The document as the handler reads it, recording what it touches: each merge field it reads as
@@ -256,7 +258,8 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const def = tableDef(this.schema, table, view);
     const staged = this.staged(def.name, id);
     if (staged === null) return null;
-    if (staged !== undefined && (tracker === undefined || typeof witness !== "object")) {
+    const witnessed = typeof witness === "object" && "field" in witness ? witness.field : undefined;
+    if (staged !== undefined && (tracker === undefined || witnessed === undefined)) {
       return plain && witness === "observed" ? this.observed(staged, def.name, id, [], []) : staged;
     }
     let localId = id;
@@ -273,14 +276,17 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       throw new EmbeddedInvalidArgumentError(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
-    const field = typeof witness === "object" ? witness.field : undefined;
+    const field =
+      typeof witness === "object" ? ("field" in witness ? witness.field : witness.seed) : undefined;
     const stored = await this.base(def, localId, field);
     tracker?.authority?.readPoint(stored !== undefined, localId);
     const available =
-      witness === "none" || !def.mergeFields?.length
+      witness === "none" ||
+      (field !== undefined && witnessed === undefined) ||
+      !def.mergeFields?.length
         ? []
         : await this.witnesses(def, stored, field === undefined ? undefined : [field]);
-    const observed = typeof witness === "object" ? available : [];
+    const observed = witnessed === undefined ? [] : available;
     if (tracker?.point !== undefined) {
       tracker.point({
         table: def.name,
@@ -416,20 +422,23 @@ export class Writer<DM extends GenericDataModel>
     add: (table: string, id: string, field: string, delta: number) =>
       this.countAdd(table, id, field, delta),
   };
-  readonly field = {
-    merge: (table: string, id: string, field: string, change: { update: ArrayBuffer }) =>
-      this.fieldMerge(table, id, field, change),
-    author: async (
-      _table: string,
-      _id: string,
-      _field: string,
-      _change: { action: string; intent: HostedIntent },
-    ): Promise<HostedAuthored> => {
-      throw new EmbeddedUnsupportedError(
-        "field.author authors as the hosted writer, so it runs only in hosted server code; a device authors through its field handle.",
-      );
+  readonly field = Object.assign(
+    (table: string, id: string, field: string): Editor => this.edit(table, id, field),
+    {
+      merge: (table: string, id: string, field: string, change: { update: ArrayBuffer }) =>
+        this.fieldMerge(table, id, field, change),
+      author: async (
+        _table: string,
+        _id: string,
+        _field: string,
+        _change: { action: string; intent: HostedIntent },
+      ): Promise<HostedAuthored> => {
+        throw new EmbeddedUnsupportedError(
+          "field.author authors as the hosted writer, so it runs only in hosted server code; a device authors through its field handle.",
+        );
+      },
     },
-  };
+  );
   readonly set = {
     add: (table: string, id: string, field: string, value: unknown) =>
       this.updateSet("set.add", table, id, field, value),
@@ -705,6 +714,64 @@ export class Writer<DM extends GenericDataModel>
     );
     this.writes.mergeOp(op);
     return op;
+  }
+
+  /** The editor of one collaborative field: its edits commit as one group with the mutation. */
+  private edit(table: string, id: string, field: string): Editor {
+    const def = this.mergeTarget("field", table, id, field);
+    const kind = mergeKind(def, field);
+    if (kind === undefined)
+      throw new EmbeddedInvalidArgumentError(`${table}.${field} is not an embedded merge field`);
+    return this.writes.editor(def.name, id, field, kind);
+  }
+
+  /**
+   * Stages each edited field's plan as the op the commit authors, and the projection the row
+   * carries. The group is authored against whatever the field holds when the mutation commits and
+   * merges wherever it has moved since, so no read here is a witness of the mutation's outcome.
+   */
+  async settle(): Promise<void> {
+    for (const { table, id, field, editor } of this.writes.edits.values()) {
+      if (editor.empty) continue;
+      const def = tableDef(this.schema, table, this.view);
+      const kind = editor.kind;
+      const current = await this.read(table, id, "none", false);
+      if (!current) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
+      const plan = editor.plan();
+      const paged = pagedMerge(def, field);
+      if (
+        !disclosedFields(this.disclosure, def.name, mergeFields(def)).includes(field) &&
+        (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
+      ) {
+        this.stage(def, current._id, data(current), current._creationTime, { mergeOnly: true });
+        this.writes.mergeOp({
+          table: def.name,
+          id,
+          field,
+          seed: emptyMergeValue(kind),
+          kind: "field.plan",
+          plan,
+        });
+        continue;
+      }
+      const seeded = paged ? current : await this.read(table, id, { seed: field }, false);
+      if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
+      const op: MergeOp = {
+        table: def.name,
+        id,
+        field,
+        seed: paged ? {} : mergeSeed(seeded, field, kind),
+        kind: "field.plan",
+        plan,
+      };
+      const projection = paged
+        ? docField(def.name, id, field)
+        : await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
+            ...this.writes.mergeOpsOf(def.name, id),
+            op,
+          ]);
+      this.contribute(def, seeded, field, projection, op, op.seed);
+    }
   }
 
   private async fieldMerge(

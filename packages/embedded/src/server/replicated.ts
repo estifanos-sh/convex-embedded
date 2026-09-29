@@ -14,7 +14,11 @@ import {
 } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
-import type { EmbeddedDatabaseWriter, MergeIntentWriter } from "../schema/field";
+import type {
+  EmbeddedDatabaseWriter,
+  EmbeddedMergeWriter,
+  MergeIntentWriter,
+} from "../schema/field";
 import type { Embedded } from "./define";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
@@ -23,7 +27,12 @@ export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: EmbeddedDatabaseWriter<DataModel> & MergeIntentWriter;
+  db: EmbeddedDatabaseWriter<DataModel> & EmbeddedMergeWriter<DataModel>;
+};
+
+/** A replicated mutation's context as the deployment builds it, whatever the data model. */
+export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
+  db: EmbeddedDatabaseWriter<GenericDataModel> & MergeIntentWriter;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;

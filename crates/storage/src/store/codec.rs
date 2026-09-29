@@ -531,6 +531,7 @@ fn merge_intent_json(
             "op": "merge",
             "updateHash": hex(&Sha256::digest(update)),
         }),
+        MergeOperation::Plan { plan } => serde_json::json!({ "op": "plan", "plan": plan }),
     };
     if let Some(seed) = seed {
         intent

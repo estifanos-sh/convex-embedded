@@ -833,6 +833,7 @@ impl<'de> Deserialize<'de> for MergeOp {
             index: Option<i64>,
             delete: Option<i64>,
             insert: Option<String>,
+            plan: Option<String>,
         }
 
         fn required<T, E: de::Error>(value: Option<T>, missing: &str) -> Result<T, E> {
@@ -846,6 +847,9 @@ impl<'de> Deserialize<'de> for MergeOp {
             },
             "field.merge" => MergeOperation::FieldMerge {
                 update: required(wire.update, "field.merge missing update")?,
+            },
+            "field.plan" => MergeOperation::Plan {
+                plan: required(wire.plan, "field.plan missing plan")?,
             },
             "set.add" => MergeOperation::SetAdd {
                 value_json: required(wire.value_json, "set.add missing valueJson")?,
@@ -882,6 +886,11 @@ pub enum MergeOperation {
     },
     FieldMerge {
         update: Vec<u8>,
+    },
+    /// The edits a mutation made to the field, as a plan the commit authors into one group under
+    /// the field's writer.
+    Plan {
+        plan: String,
     },
     SetAdd {
         value_json: String,

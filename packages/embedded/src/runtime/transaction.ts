@@ -11,6 +11,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import type { DisclosureMap } from "../schema/disclosure";
+import { Editor, type FieldKind } from "../merge/editor";
 import { Value } from "./value";
 import { Change } from "./change";
 import type { Core } from "./core";
@@ -20,6 +21,13 @@ import { Journal } from "./journal";
 import { Overlay } from "./overlay";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
+
+export interface FieldEdit {
+  readonly table: string;
+  readonly id: string;
+  readonly field: string;
+  readonly editor: Editor;
+}
 
 interface StagedWrite {
   mergeOnly: boolean;
@@ -78,6 +86,8 @@ export class Staged {
   readonly localFieldWrites = new Map<string, LocalFieldWrite>();
   readonly localFieldDeletes = new Map<string, { table: string; id: string; field: string }>();
   readonly revisionRestores = new Map<string, RevisionRestore>();
+  /** Each field this mutation edits, in the order it first edited it, with its one editor. */
+  readonly edits = new Map<string, FieldEdit>();
   private pendingCommitTs = 0;
   private readonly ops = new Map<number, MergeOp>();
   private readonly rowOps = new Map<string, Set<number>>();
@@ -189,6 +199,17 @@ export class Staged {
     if (entry === undefined) this.localFieldDeletes.delete(key);
     else this.localFieldDeletes.set(key, entry);
     this.journal.record(() => this.localFieldDelete(key, previous));
+  }
+
+  /** The editor of one field in this mutation: every `ctx.db.field` of it answers the same one. */
+  editor(table: string, id: string, field: string, kind: FieldKind): Editor {
+    const key = `${rowKey(table, id)}\u0000${field}`;
+    const existing = this.edits.get(key);
+    if (existing !== undefined) return existing.editor;
+    const editor = new Editor(kind);
+    this.edits.set(key, { table, id, field, editor });
+    this.journal.record(() => this.edits.delete(key));
+    return editor;
   }
 
   revision(id: string, restore: RevisionRestore | undefined): void {
@@ -329,6 +350,11 @@ export class Transaction {
     let existing = this.scopes.get(scope.instancePath);
     if (!existing) this.scopes.set(scope.instancePath, (existing = new Staged(this.journal)));
     return existing;
+  }
+
+  /** Stages every field's edits as the group it commits: run once, after the handler returns. */
+  async settle(): Promise<void> {
+    for (const writer of this.writers.values()) await writer.settle();
   }
 
   oneDocWrite(): OneDocWriteCommit | undefined {

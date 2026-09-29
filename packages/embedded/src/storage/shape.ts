@@ -200,6 +200,8 @@ export function encodeOp(op: MergeOp): Call.MergeOp {
       return { kind: op.kind, table, id, field, seed, delta: op.delta };
     case "field.merge":
       return { kind: op.kind, table, id, field, seed, update: new Uint8Array(op.update) };
+    case "field.plan":
+      return { kind: op.kind, table, id, field, seed, plan: op.plan };
     case "set.add":
     case "set.delete":
       return { kind: op.kind, table, id, field, seed, value: RuntimeValue.encode(op.value) };

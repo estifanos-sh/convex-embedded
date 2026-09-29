@@ -80,6 +80,7 @@ export const BINDING_DECLARATION = {
       variants: {
         "count.add": { table: "str", id: "str", field: "str", seed: "json", delta: "f64" },
         "field.merge": { table: "str", id: "str", field: "str", seed: "json", update: "bytes" },
+        "field.plan": { table: "str", id: "str", field: "str", seed: "json", plan: "str" },
         "set.add": { table: "str", id: "str", field: "str", seed: "json", value: "json" },
         "set.delete": { table: "str", id: "str", field: "str", seed: "json", value: "json" },
         "text.splice": {

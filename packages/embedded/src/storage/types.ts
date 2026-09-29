@@ -87,6 +87,7 @@ export type MergeOp =
       kind: "field.merge";
       update: ArrayBuffer;
     }
+  | { table: string; id: string; field: string; seed: unknown; kind: "field.plan"; plan: string }
   | { table: string; id: string; field: string; seed: unknown; kind: "set.add"; value: unknown }
   | { table: string; id: string; field: string; seed: unknown; kind: "set.delete"; value: unknown }
   | {

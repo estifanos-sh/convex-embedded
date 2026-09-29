@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
 use crate::field::state::{actor_id_bytes, empty_value, hex, MergeField, SEED_ACTOR};
+use crate::field::MergeAuthorPlan;
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
     MergeOperation, MergeRepositoryIntentKind,
@@ -337,6 +338,29 @@ fn author_operations(
     }
 }
 
+/// The group a store-authored operation writes: a mutation's plan executed whole, or the
+/// operations an intent derives against the field.
+fn authored_operation(
+    field: &mut MergeField,
+    kind: MergeFieldKind,
+    actor: [u8; 16],
+    counter: Option<u64>,
+    epoch: u64,
+    operation: &MergeOperation,
+) -> Result<Vec<u8>, StorageError> {
+    if let MergeOperation::Plan { plan } = operation {
+        return field.author_plan(
+            kind,
+            actor,
+            counter,
+            epoch,
+            MergeAuthorPlan::from_json(plan)?,
+        );
+    }
+    let operations = field_operations(field, kind, operation)?;
+    author_operations(field, kind, actor, counter, epoch, &operations)
+}
+
 pub(crate) fn apply_repository_intent(
     field: &mut MergeField,
     kind: MergeFieldKind,
@@ -377,8 +401,7 @@ pub(crate) fn apply_repository_intent(
                 field.admit(kind, update)?;
                 return Ok(Some(update.clone()));
             }
-            let operations = field_operations(field, kind, operation)?;
-            author_operations(field, kind, actor, reserved_counter, epoch, &operations).map(Some)
+            authored_operation(field, kind, actor, reserved_counter, epoch, operation).map(Some)
         }
         MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
@@ -405,8 +428,7 @@ pub(crate) fn apply_repository_intent(
                 field.admit(kind, update)?;
                 update.clone()
             } else {
-                let operations = field_operations(field, kind, operation)?;
-                author_operations(field, kind, actor, reserved_counter, epoch, &operations)?
+                authored_operation(field, kind, actor, reserved_counter, epoch, operation)?
             };
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.

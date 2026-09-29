@@ -147,6 +147,23 @@ tree), `move` (a new ordered placement, keeping identity), `retract` (causal abs
 Every growing read takes `paginationOpts` with a safe-integer `numItems` from 1 to 64 and an opaque
 cursor. `bigint` carries exact counts and ordered indexes.
 
+A mutation edits a field with `ctx.db.field(table, id, field)`: the field's editor, typed by the
+schema, whose verbs are the root kind's authoring verbs with the plan's argument shapes (`insert`,
+`retract` and `mark.assign` on text; `add` on count; `add` and `retract` on set; `assign` and
+`retract` on a document's root map, beside the plan's container nouns for what it holds). Every
+`ctx.db.field` of one field in one mutation answers the same editor, and a verb returns the plan
+symbols later verbs of that editor target or anchor to; they never escape the mutation. The
+mutation's edits to a field are one group: the device engine authors it under the field's writer
+when the mutation commits, standing on the field as it is then (after its row's initializer, for a
+row the mutation inserts), with the plan's bases and requirements judged there. A mutation that
+throws authors nothing and spends no counter; its edits render once it commits, not to reads
+within it. The group is carried with the replayed mutation as an effect `{ op: "merge",
+updateHash }` in the order the mutation first took each editor; the deployment's replay of the
+same handler consumes it for each edited field and admits its bytes as they are, never authoring
+it again, so its identities and counters are the device's. A replay whose handler edits a field no
+carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan names outside the
+field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`.
+
 `field.author` builds one synchronous typed plan and resolves `{ id, result }` once the group is
 authored; plan symbols, identities, and updates never escape as raw inputs. A `Transaction` spans
 fields and rows: `transaction.stage(field, plan)` authors one group per field without applying it,

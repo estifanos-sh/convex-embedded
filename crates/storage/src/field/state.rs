@@ -441,6 +441,52 @@ impl MergeField {
         Ok(frame)
     }
 
+    /// Author a mutation's plan into this field as one group and return its canonical bytes: the
+    /// group the field's writer `actor` authors at `counter`, or at its next counter here.
+    pub(crate) fn author_plan(
+        &mut self,
+        kind: MergeFieldKind,
+        actor: [u8; 16],
+        counter: Option<u64>,
+        epoch: u64,
+        plan: crate::field::MergeAuthorPlan,
+    ) -> Result<Vec<u8>, StorageError> {
+        let epoch = self.authoring_epoch(epoch)?;
+        let (context_root, context) = self.author_context(kind, epoch)?;
+        let counter = counter.unwrap_or_else(|| self.next_counter(&hex(&actor)));
+        let author = merge::Author::new(
+            GroupHeader {
+                lineage: self.lineage,
+                actor,
+                counter,
+                epoch,
+                context_root,
+                context,
+            },
+            kind.root(),
+            self.author_source(),
+        )
+        .map_err(StorageError::from)?;
+        let mut draft = crate::field::MergeFieldDraft::new(
+            merge::checkpoint::CausalScope {
+                lineage_key: self.lineage,
+                epoch,
+            },
+            crate::store::MergeGroupDraft::unbound(author),
+        );
+        draft.execute_plan(plan)?;
+        let (_, inner) = draft.into_parts();
+        let frame = inner
+            .author
+            .finish()
+            .map_err(StorageError::from)?
+            .frame()
+            .to_vec();
+        self.validate_group(kind, &frame)?;
+        self.admit(kind, &frame)?;
+        Ok(frame)
+    }
+
     /// What this field has applied, as a comparable byte string.
     ///
     /// Per actor, the contiguous runs of counters held, so two replicas holding the same groups

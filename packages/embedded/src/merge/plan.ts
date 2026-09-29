@@ -425,14 +425,13 @@ const boundary = (value: unknown): "fixed" | "expand" =>
 export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   readonly group: PlanGroup<RootKind, RootSetMember>;
   readonly #commands: Wire[] = [];
+  readonly #root: PlanSymbol<string>;
 
-  constructor(rootKind: ContainerKind) {
+  constructor(readonly rootKind: ContainerKind) {
     // Plan symbols carry their kind only as a phantom type; the casts on the root and the group
     // are where the builder's runtime table becomes those types.
-    const root = new PlanSymbol(this, `container:${rootKind}`, ROOT) as RootContainer<
-      RootKind,
-      RootSetMember
-    >;
+    this.#root = new PlanSymbol(this, `container:${rootKind}`, ROOT);
+    const root = this.#root as RootContainer<RootKind, RootSetMember>;
     const create = <Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind> =>
       new PlanSymbol(this, `container:${kind}`, this.#push({ type: "containerCreate", kind }));
     const text = (args: Args<PlanGroup["text"]["insert"]>) => {
@@ -590,6 +589,19 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     };
     for (const noun of Object.values(group)) Object.freeze(noun);
     this.group = Object.freeze(group);
+  }
+
+  /** Whether nothing is staged: a plan without commands authors no group. */
+  get empty(): boolean {
+    return this.#commands.length === 0;
+  }
+
+  /** The root as a target of `kind`, which must be the root's own. */
+  root<Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind> {
+    if (kind !== this.rootKind)
+      throw new EmbeddedInvalidArgumentError(`The root is a ${this.rootKind}, not a ${kind}`);
+    // Checked against the root's kind just above; the symbol carries it only as a phantom type.
+    return this.#root as PlanContainer<Kind>;
   }
 
   /** The staged commands and projected result, as the worker executes them. */

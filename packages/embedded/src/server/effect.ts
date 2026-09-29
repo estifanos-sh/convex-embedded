@@ -5,6 +5,7 @@ import type { GenericDataModel, GenericDatabaseWriter } from "convex/server";
 import type { mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
 import { SEED_ACTOR } from "../merge/identity";
+import { Editor } from "../merge/editor";
 import { MemberSchema } from "../merge/member";
 import { Refusal } from "../merge/refusal";
 import {
@@ -36,6 +37,10 @@ export class EffectCursor {
   private readonly rowBindings = new Map<string, string>();
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
+  private readonly edits = new Map<
+    string,
+    { table: string; id: string; field: string; editor: Editor }
+  >();
 
   constructor(
     private readonly capture: Capture,
@@ -96,6 +101,35 @@ export class EffectCursor {
       if (rows.length > 0) {
         throw refused("A collaborative insert carried no merge initializer for one of its fields.");
       }
+    }
+  }
+
+  /**
+   * Consumes the group each edited field carries, in the order the mutation first edited it: the
+   * group the device authored from the same edits, admitted as the bytes it is. The deployment
+   * never authors it again, so its identities and counters are the device's.
+   */
+  async edited(): Promise<void> {
+    for (const { table, id, field, editor } of this.edits.values()) {
+      if (editor.empty) continue;
+      const declared = this.mergeFields.get(table)?.get(field);
+      if (declared === undefined)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table}.${field} is not an embedded merge field`,
+        );
+      if (!(await this.current(table, id))) {
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${id}`);
+      }
+      const effect = this.intentEffects[this.index];
+      if (effect === undefined || effect.intent.op !== "merge") {
+        throw refused("Missing, reordered, or mismatched merge effect.");
+      }
+      if (declared.kind === "set") memberCheck(declared.member, effect.payload, table, id);
+      await this.consume(declared.kind, table, id, field, {
+        op: "merge",
+        updateHash: effect.hash,
+      });
     }
   }
 
@@ -182,43 +216,59 @@ export class EffectCursor {
           );
         },
       },
-      field: {
-        merge: async (
-          table: string,
-          id: string,
-          field: string,
-          change: { update: ArrayBuffer },
-        ) => {
-          const declared = this.mergeFields.get(table)?.get(field);
-          if (declared === undefined)
+      field: Object.assign(
+        (table: string, id: string, field: string): Editor => {
+          const kind = this.mergeFields.get(table)?.get(field)?.kind;
+          if (kind === undefined)
             throw hostedError(
               "EMBEDDED_INVALID_ARGUMENT",
               `${table}.${field} is not an embedded merge field`,
             );
-          const kind = declared.kind;
-          if (declared.kind === "set") memberCheck(declared.member, change.update, table, id);
-          if (!(await this.current(table, id))) {
-            throw hostedError(
-              "EMBEDDED_INVALID_ARGUMENT",
-              `field.merge: document not found: ${id}`,
-            );
-          }
-          const effect = this.intentEffects[this.index];
-          if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
-            throw refused("Update bytes do not match the carried merge effect.");
-          }
-          // The carried hash is the update's: the bytes matched it here, and the component
-          // verifies it against the payload before anything is written.
-          await this.consume(kind, table, id, field, { op: "merge", updateHash: effect.hash });
+          const key = JSON.stringify([table, id, field]);
+          const existing = this.edits.get(key);
+          if (existing !== undefined) return existing.editor;
+          const editor = new Editor(kind);
+          this.edits.set(key, { table, id, field, editor });
+          return editor;
         },
-        author: (): never => {
-          throw new ConvexError({
-            code: "EMBEDDED_UNSUPPORTED",
-            message:
-              "field.author authors as the hosted writer, so it runs only in server code a device did not call; a device authors through its field handle.",
-          });
+        {
+          merge: async (
+            table: string,
+            id: string,
+            field: string,
+            change: { update: ArrayBuffer },
+          ) => {
+            const declared = this.mergeFields.get(table)?.get(field);
+            if (declared === undefined)
+              throw hostedError(
+                "EMBEDDED_INVALID_ARGUMENT",
+                `${table}.${field} is not an embedded merge field`,
+              );
+            const kind = declared.kind;
+            if (declared.kind === "set") memberCheck(declared.member, change.update, table, id);
+            if (!(await this.current(table, id))) {
+              throw hostedError(
+                "EMBEDDED_INVALID_ARGUMENT",
+                `field.merge: document not found: ${id}`,
+              );
+            }
+            const effect = this.intentEffects[this.index];
+            if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
+              throw refused("Update bytes do not match the carried merge effect.");
+            }
+            // The carried hash is the update's: the bytes matched it here, and the component
+            // verifies it against the payload before anything is written.
+            await this.consume(kind, table, id, field, { op: "merge", updateHash: effect.hash });
+          },
+          author: (): never => {
+            throw new ConvexError({
+              code: "EMBEDDED_UNSUPPORTED",
+              message:
+                "field.author authors as the hosted writer, so it runs only in server code a device did not call; a device authors through its field handle.",
+            });
+          },
         },
-      },
+      ),
       set: {
         add: async (table: string, id: string, field: string, value: unknown) => {
           assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field)?.kind);

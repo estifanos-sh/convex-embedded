@@ -34,7 +34,7 @@ import {
   withCarriedEffectRows,
   type ReplayRequest,
 } from "./replay";
-import type { EmbeddedMutationCtx } from "./replicated";
+import type { MutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
 import { inspectWitnesses } from "./witness";
@@ -50,10 +50,7 @@ export type MutationDefinition<Ctx> = {
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
-type MutationHandler = (
-  ctx: EmbeddedMutationCtx<GenericDataModel>,
-  args: Record<string, unknown>,
-) => unknown;
+type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
 /** Registers one replicated mutation: the hosted function that replays a client's local run. */
 export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
@@ -148,7 +145,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         "Mutation produced missing, reordered, or unexpected upload URLs.",
       );
       const revisions = new RevisionCapture(capture, ctx, installation, replay);
-      const appCtx: EmbeddedMutationCtx<GenericDataModel> = {
+      const appCtx: MutationCtx = {
         ...ctx,
         db: effects.writer(),
         runQuery: replicatedRunQuery(installation, (reference, args) =>
@@ -182,6 +179,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           error instanceof Error ? error.message : String(error),
         );
       }
+      await effects.edited();
       await effects.initializers(capture.initializers());
       effects.finish();
       schedules.finish();
@@ -292,7 +290,7 @@ function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   capture: Capture,
   installation: Embedded,
-): EmbeddedMutationCtx<GenericDataModel> {
+): MutationCtx {
   const reject = (): never => {
     throw new ConvexError({
       code: "EMBEDDED_UNSUPPORTED",
@@ -331,7 +329,7 @@ function hostedIntentCtx(
     ...ctx,
     db: Object.assign(capture, {
       count: { add: reject },
-      field: { merge: reject, author },
+      field: Object.assign(reject, { merge: reject, author }),
       set: { add: reject, delete: reject },
       text: { splice: reject },
     }),

@@ -10,6 +10,7 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId } from "convex/values";
+import type { CountEditor, DocEditor, Editor, SetEditor, TextEditor } from "../merge/editor";
 
 type PagedInsertValue<Value> = Value extends undefined
   ? undefined
@@ -52,8 +53,52 @@ export interface HostedAuthored {
   readonly applied: boolean;
 }
 
+/** The value a dotted field path names in a document. */
+type PathValue<Document, Path extends string> = Path extends `${infer Head}.${infer Rest}`
+  ? Head extends keyof Document
+    ? PathValue<NonNullable<Document[Head]>, Rest>
+    : never
+  : Path extends keyof Document
+    ? NonNullable<Document[Path]>
+    : never;
+
+/**
+ * The editor of a collaborative field whose value reads as `Value`. Only a document's projection
+ * can be `any`; every other kind reads as a string, a number, or an array.
+ */
+export type EditorOf<Value> = 0 extends 1 & Value
+  ? DocEditor
+  : Value extends string
+    ? TextEditor
+    : Value extends number
+      ? CountEditor
+      : Value extends readonly (infer Member)[]
+        ? SetEditor<Member>
+        : DocEditor;
+
+/**
+ * `ctx.db.field(table, id, field)`: the editor of one collaborative field of a row. Its verbs are
+ * the field kind's authoring verbs; every edit a mutation makes to the field commits with the
+ * mutation as one group, and a mutation that throws authors nothing.
+ */
+export type FieldEdit<DataModel extends GenericDataModel> = <
+  Table extends TableNamesInDataModel<DataModel>,
+  Path extends string,
+>(
+  table: Table,
+  id: GenericId<Table>,
+  field: Path,
+) => EditorOf<PathValue<DocumentByName<DataModel, Table>, Path>>;
+
+/** The merge writer a replicated mutation's handler is typed against, by its data model. */
+export type EmbeddedMergeWriter<DataModel extends GenericDataModel> = Omit<
+  MergeIntentWriter,
+  "field"
+> & { field: FieldEdit<DataModel> & Pick<MergeIntentWriter["field"], "merge" | "author"> };
+
+/** The merge writer as the runtime implements it, whatever the data model. */
 export type MergeIntentWriter = {
-  field: {
+  field: ((table: string, id: string, field: string) => Editor) & {
     merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
     /**
      * Author one group as the field's hosted writer, from server code with no device: a scheduled

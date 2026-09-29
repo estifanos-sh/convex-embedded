@@ -328,6 +328,7 @@ export class Mutations {
         ? core.entropy(pushEnvelopeTimeHlc, pushCall.rngSeed, runHandler)
         : runHandler());
       validated = fn.result(result, true);
+      if (!tx) await root.settle();
       if (revision === "restore") {
         const restored = revisionRestore(record(validated) ?? {});
         if (restored.table === "")

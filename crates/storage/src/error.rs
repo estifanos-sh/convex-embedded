@@ -36,6 +36,11 @@ pub enum StorageError {
     #[error("merge field {0} awaits its canonical lineage from a pull")]
     LineagePending(String),
 
+    /// Input the caller passed that the API does not accept: a plan naming an identity outside
+    /// the field and epoch it edits.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+
     /// An append no admitting path takes, named by the one refusal vocabulary.
     #[error("merge admission refused {0}")]
     Inadmissible(merge::Refusal),
@@ -75,6 +80,7 @@ impl StorageError {
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
+            Self::InvalidArgument(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
@@ -97,6 +103,7 @@ impl StorageError {
             | Self::Engine(_)
             | Self::Desync { .. }
             | Self::Inadmissible(_)
+            | Self::InvalidArgument(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
             | Self::InvalidCursor(_)

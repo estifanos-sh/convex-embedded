@@ -280,7 +280,7 @@ export function drawMergeFieldKind(tc: TestCase): MergeFieldKind {
   return tc.draw(gs.sampledFrom(["text", "count", "doc", "set"] as const));
 }
 export function drawMergeOp(tc: TestCase): MergeOp {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 4 }))) {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 5 }))) {
     case 0: {
       const $table = tc.draw(TEXT);
       const $id = tc.draw(TEXT);
@@ -318,6 +318,22 @@ export function drawMergeOp(tc: TestCase): MergeOp {
       const $id = tc.draw(TEXT);
       const $field = tc.draw(TEXT);
       const $seed = tc.draw(TEXT);
+      const $plan = tc.draw(TEXT);
+      const result: Extract<MergeOp, { kind: "field.plan" }> = {
+        kind: "field.plan",
+        table: $table,
+        id: $id,
+        field: $field,
+        seed: $seed,
+        plan: $plan,
+      };
+      return result;
+    }
+    case 3: {
+      const $table = tc.draw(TEXT);
+      const $id = tc.draw(TEXT);
+      const $field = tc.draw(TEXT);
+      const $seed = tc.draw(TEXT);
       const $value = tc.draw(TEXT);
       const result: Extract<MergeOp, { kind: "set.add" }> = {
         kind: "set.add",
@@ -329,7 +345,7 @@ export function drawMergeOp(tc: TestCase): MergeOp {
       };
       return result;
     }
-    case 3: {
+    case 4: {
       const $table = tc.draw(TEXT);
       const $id = tc.draw(TEXT);
       const $field = tc.draw(TEXT);

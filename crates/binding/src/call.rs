@@ -599,6 +599,13 @@ pub enum MergeOp {
         seed: String,
         update: Vec<u8>,
     },
+    FieldPlan {
+        table: String,
+        id: String,
+        field: String,
+        seed: String,
+        plan: String,
+    },
     SetAdd {
         table: String,
         id: String,
@@ -655,6 +662,20 @@ impl MergeOp {
                 out.str(seed);
                 out.bytes(update);
             }
+            Self::FieldPlan {
+                table,
+                id,
+                field,
+                seed,
+                plan,
+            } => {
+                out.u64(2);
+                out.str(table);
+                out.str(id);
+                out.str(field);
+                out.str(seed);
+                out.str(plan);
+            }
             Self::SetAdd {
                 table,
                 id,
@@ -662,7 +683,7 @@ impl MergeOp {
                 seed,
                 value,
             } => {
-                out.u64(2);
+                out.u64(3);
                 out.str(table);
                 out.str(id);
                 out.str(field);
@@ -676,7 +697,7 @@ impl MergeOp {
                 seed,
                 value,
             } => {
-                out.u64(3);
+                out.u64(4);
                 out.str(table);
                 out.str(id);
                 out.str(field);
@@ -692,7 +713,7 @@ impl MergeOp {
                 delete,
                 insert,
             } => {
-                out.u64(4);
+                out.u64(5);
                 out.str(table);
                 out.str(id);
                 out.str(field);
@@ -705,7 +726,7 @@ impl MergeOp {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(6)? {
             0 => Self::CountAdd {
                 table: input.str()?,
                 id: input.str()?,
@@ -720,14 +741,21 @@ impl MergeOp {
                 seed: input.str()?,
                 update: input.bytes()?,
             },
-            2 => Self::SetAdd {
+            2 => Self::FieldPlan {
+                table: input.str()?,
+                id: input.str()?,
+                field: input.str()?,
+                seed: input.str()?,
+                plan: input.str()?,
+            },
+            3 => Self::SetAdd {
                 table: input.str()?,
                 id: input.str()?,
                 field: input.str()?,
                 seed: input.str()?,
                 value: input.str()?,
             },
-            3 => Self::SetDelete {
+            4 => Self::SetDelete {
                 table: input.str()?,
                 id: input.str()?,
                 field: input.str()?,
@@ -748,7 +776,7 @@ impl MergeOp {
 
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(4)) {
+        match tc.draw(gs::integers::<u64>().max_value(5)) {
             0 => Self::CountAdd {
                 table: tc.draw(gs::text().max_size(12)),
                 id: tc.draw(gs::text().max_size(12)),
@@ -763,14 +791,21 @@ impl MergeOp {
                 seed: tc.draw(gs::text().max_size(12)),
                 update: tc.draw(gs::binary().max_size(12)),
             },
-            2 => Self::SetAdd {
+            2 => Self::FieldPlan {
+                table: tc.draw(gs::text().max_size(12)),
+                id: tc.draw(gs::text().max_size(12)),
+                field: tc.draw(gs::text().max_size(12)),
+                seed: tc.draw(gs::text().max_size(12)),
+                plan: tc.draw(gs::text().max_size(12)),
+            },
+            3 => Self::SetAdd {
                 table: tc.draw(gs::text().max_size(12)),
                 id: tc.draw(gs::text().max_size(12)),
                 field: tc.draw(gs::text().max_size(12)),
                 seed: tc.draw(gs::text().max_size(12)),
                 value: tc.draw(gs::text().max_size(12)),
             },
-            3 => Self::SetDelete {
+            4 => Self::SetDelete {
                 table: tc.draw(gs::text().max_size(12)),
                 id: tc.draw(gs::text().max_size(12)),
                 field: tc.draw(gs::text().max_size(12)),

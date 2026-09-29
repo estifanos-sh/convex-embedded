@@ -7,6 +7,8 @@ mod support;
 mod bounds;
 #[path = "field/divergence.rs"]
 mod divergence;
+#[path = "field/edit.rs"]
+mod edit;
 #[path = "field/fork.rs"]
 mod fork;
 #[path = "field/marks.rs"]

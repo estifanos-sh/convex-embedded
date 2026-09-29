@@ -197,6 +197,20 @@ impl TryFrom<MergeOp> for storage::MergeOp {
                 seed,
                 storage::MergeOperation::FieldMerge { update },
             ),
+            MergeOp::FieldPlan {
+                table,
+                id,
+                field,
+                seed,
+                plan,
+            } => (
+                table,
+                id,
+                field,
+                seed,
+                storage::MergeOperation::Plan { plan },
+            ),
+
             MergeOp::SetAdd {
                 table,
                 id,

@@ -88,6 +88,7 @@ export type MergeOp =
       seed: string;
       update: Uint8Array;
     }
+  | { kind: "field.plan"; table: string; id: string; field: string; seed: string; plan: string }
   | { kind: "set.add"; table: string; id: string; field: string; seed: string; value: string }
   | { kind: "set.delete"; table: string; id: string; field: string; seed: string; value: string }
   | {
@@ -854,15 +855,15 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
       out.str(value.seed);
       out.bytes(value.update);
       return;
-    case "set.add":
+    case "field.plan":
       out.u32(2);
       out.str(value.table);
       out.str(value.id);
       out.str(value.field);
       out.str(value.seed);
-      out.str(value.value);
+      out.str(value.plan);
       return;
-    case "set.delete":
+    case "set.add":
       out.u32(3);
       out.str(value.table);
       out.str(value.id);
@@ -870,8 +871,16 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
       out.str(value.seed);
       out.str(value.value);
       return;
-    case "text.splice":
+    case "set.delete":
       out.u32(4);
+      out.str(value.table);
+      out.str(value.id);
+      out.str(value.field);
+      out.str(value.seed);
+      out.str(value.value);
+      return;
+    case "text.splice":
+      out.u32(5);
       out.str(value.table);
       out.str(value.id);
       out.str(value.field);
@@ -883,7 +892,7 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
   }
 }
 function readMergeOp(input: Reader): MergeOp {
-  switch (input.tag(5)) {
+  switch (input.tag(6)) {
     case 0: {
       const $table = input.str();
       const $id = input.str();
@@ -921,6 +930,22 @@ function readMergeOp(input: Reader): MergeOp {
       const $id = input.str();
       const $field = input.str();
       const $seed = input.str();
+      const $plan = input.str();
+      const result: Extract<MergeOp, { kind: "field.plan" }> = {
+        kind: "field.plan",
+        table: $table,
+        id: $id,
+        field: $field,
+        seed: $seed,
+        plan: $plan,
+      };
+      return result;
+    }
+    case 3: {
+      const $table = input.str();
+      const $id = input.str();
+      const $field = input.str();
+      const $seed = input.str();
       const $value = input.str();
       const result: Extract<MergeOp, { kind: "set.add" }> = {
         kind: "set.add",
@@ -932,7 +957,7 @@ function readMergeOp(input: Reader): MergeOp {
       };
       return result;
     }
-    case 3: {
+    case 4: {
       const $table = input.str();
       const $id = input.str();
       const $field = input.str();

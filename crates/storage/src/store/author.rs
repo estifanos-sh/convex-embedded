@@ -228,12 +228,26 @@ impl Txn<'_> {
                 )));
             };
             let key = (table.clone(), id.clone(), op.field.clone());
-            // An authored update already carries its field's history; seeding would stand a second
+            let at = FieldAt::new(table, id, &op.field);
+            let plan = matches!(op.operation, crate::types::MergeOperation::Plan { .. });
+            // A plan is authored by the field's writer, standing on its initializer; an authored
+            // update already carries its field's history. Seeding either would stand a second
             // origin beside it.
-            let authored = matches!(
-                op.operation,
-                crate::types::MergeOperation::FieldMerge { .. }
-            );
+            let authored = plan
+                || matches!(
+                    op.operation,
+                    crate::types::MergeOperation::FieldMerge { .. }
+                );
+            let reservation = if plan {
+                // Nothing is authored into a row this store deleted.
+                if self.merge_row_deleted(&at)? {
+                    return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
+                }
+                self.merge_lineage_ensure(&at)?;
+                Some(self.merge_writer_reserve_field_in_transaction(&at, kind)?)
+            } else {
+                None
+            };
             let seed = (kind != crate::types::MergeFieldKind::Doc
                 && !authored
                 && consumed_seeds.insert(key))
@@ -251,10 +265,12 @@ impl Txn<'_> {
                     effect_id: merge_effect_id_for_intent(
                         commit_seq,
                         ordinal_offset + ordinal,
-                        &FieldAt::new(table, id, &op.field),
+                        &at,
                         &intent,
                     )?,
-                    actor_id: hex(&replica_id),
+                    actor_id: reservation
+                        .as_ref()
+                        .map_or_else(|| hex(&replica_id), |value| value.actor_id.clone()),
                     table: table.clone(),
                     row_id: id.clone(),
                     field: op.field.clone(),
@@ -262,7 +278,7 @@ impl Txn<'_> {
                     intent,
                     created_time: commit_seq,
                 },
-                None,
+                reservation.as_ref(),
             )?;
             // The apply took the field out of the cache to extend it; hand it back at the version
             // it now holds, or the next read, page, or settlement hydrates the whole history.
@@ -404,6 +420,10 @@ impl Txn<'_> {
         let before = change_baseline_active
             .then(|| change_before(&doc, request))
             .transpose()?;
+        let plan = plan_of(request);
+        if let Some(plan) = plan {
+            self.merge_plan_bases_hold(&manifest, &doc, request, plan)?;
+        }
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
         let effect_actor_id = self.merge_effect_actor(request, manifest.epoch)?;
@@ -426,6 +446,15 @@ impl Txn<'_> {
                 "merge repository intent produced an empty update".to_owned(),
             ));
         }
+        let hash = hex(&Sha256::digest(&payload));
+        let intent = if plan.is_some() {
+            // Once authored, a plan's group travels as the bytes it is: the deployment admits it
+            // as it stands and never authors it again.
+            self.merge_member_check(&request.at(), &payload)?;
+            serde_json::json!({ "op": "merge", "updateHash": hash })
+        } else {
+            merge_repository_intent_json(&request.intent)?
+        };
         let effect = crate::types::MergeEffectRecord {
             effect_id: request.effect_id.clone(),
             actor_id: Some(effect_actor_id),
@@ -434,9 +463,9 @@ impl Txn<'_> {
             field: request.field.clone(),
             kind: request.kind,
             epoch: manifest.epoch,
-            hash: hex(&Sha256::digest(&payload)),
+            hash,
             payload,
-            intent: Some(merge_repository_intent_json(&request.intent)?),
+            intent: Some(intent),
             status: crate::types::MergeEffectStatus::Pending,
             append_cursor: None,
             created_time: request.created_time,
@@ -445,6 +474,31 @@ impl Txn<'_> {
             self.merge_intent_publish(request, manifest, &doc, before.as_ref(), &effect)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
+    }
+
+    /// Every conflict a plan resolves still has the maximal contributions it read.
+    fn merge_plan_bases_hold(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        doc: &MergeField,
+        request: &crate::types::MergeRepositoryIntent,
+        plan: &str,
+    ) -> Result<(), StorageError> {
+        let bases = crate::field::MergeAuthorPlan::from_json(plan)?.bases(request.kind.root())?;
+        if bases.is_empty() {
+            return Ok(());
+        }
+        let scope = self.merge_lineage_ensure(&request.at())?;
+        let reader = crate::field::MergeMaterializedReader::new(
+            doc,
+            request.kind,
+            scope,
+            manifest.version,
+            self.merge_materialized_cursor_key()?,
+        );
+        bases.iter().try_for_each(|basis| {
+            reader.basis_holds(&basis.address, basis.kind, &basis.slot, &basis.basis)
+        })
     }
 
     fn merge_intent_manifest(
@@ -525,5 +579,18 @@ impl Txn<'_> {
         )?;
         self.merge_change_version_write(&request.at(), request.kind, &change)?;
         Ok(next_manifest)
+    }
+}
+
+fn plan_of(request: &crate::types::MergeRepositoryIntent) -> Option<&str> {
+    match &request.intent {
+        crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::Plan { plan },
+        )
+        | crate::types::MergeRepositoryIntentKind::SeededOperation {
+            operation: crate::types::MergeOperation::Plan { plan },
+            ..
+        } => Some(plan),
+        _ => None,
     }
 }
