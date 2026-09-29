@@ -466,6 +466,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
             envelope: Arc::new(staged),
             direct: false,
             result: edit_result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         });

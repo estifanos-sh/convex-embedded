@@ -119,6 +119,9 @@ pub struct InflightPush {
     pub direct: bool,
     pub request_id: SessionRequestSeqNumber,
     pub result: oneshot::Receiver<FunctionResult>,
+    /// The deployment's answer, held when writing its settlement failed: the next turn writes it
+    /// again rather than asking the deployment again.
+    pub answered: Option<FunctionResult>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
     pub sent_at: u64,
     /// The consumed sequence the request carried; a settled push has reported it.
@@ -180,9 +183,7 @@ impl PushLane {
                 // again rather than asking the deployment again: a replay it settled is sent once.
                 // A transient failure leaves the turn to go on; any other ends the actor, and what
                 // settled before it is carried to the tick its host observes.
-                let (answer, answered) = oneshot::channel();
-                answer.send(result).ok();
-                inflight.result = answered;
+                inflight.answered = Some(result);
                 self.inflight.push_front(inflight);
                 if error.is_transient() {
                     return Ok(tick);
@@ -266,6 +267,9 @@ impl PushLane {
         let Some(mut inflight) = self.inflight.pop_front() else {
             return Ok(None);
         };
+        if let Some(result) = inflight.answered.take() {
+            return Ok(Some((inflight, result)));
+        }
         match inflight.result.try_recv() {
             Ok(Some(result)) => Ok(Some((inflight, result))),
             Ok(None) => {
@@ -830,6 +834,7 @@ fn send(
         direct,
         request_id,
         result,
+        answered: None,
         sent_at: session.clock.monotonic_ms(),
         consumed_seq,
     })

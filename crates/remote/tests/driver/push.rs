@@ -446,6 +446,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             envelope: Arc::new(first),
             direct: false,
             result: first_result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         },
@@ -454,6 +455,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             envelope: Arc::new(second),
             direct: false,
             result: second_result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         },
@@ -571,6 +573,7 @@ fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
             envelope: Arc::new(second),
             direct: false,
             result: second_result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         });
@@ -628,6 +631,7 @@ fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
             envelope: Arc::new(second),
             direct: false,
             result: second_result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         });

@@ -1681,7 +1681,7 @@ fn a_query_dropped_offline_keeps_its_rows_until_its_page_is_released() {
 
 /// The first page of `group`, `items` rows long, pinned where `pin` says: past a row, or at the
 /// end of the range (`None` inside).
-fn pinned(group: u8, items: usize, end: Option<remote::RemotePin>) -> RemoteSubscription {
+fn pinned(group: u8, items: usize, end: Option<serde_json::Value>) -> RemoteSubscription {
     RemoteSubscription {
         end,
         ..subscription(group, items)
@@ -1705,13 +1705,11 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
             if tc.draw(gs::booleans()) && !rows.is_empty() {
                 let end = match tc.draw(gs::integers::<u8>().max_value(2)) {
                     0 => None,
-                    1 => Some(remote::RemotePin { boundary: None }),
-                    _ => Some(remote::RemotePin {
-                        boundary: Some(serde_json::json!({
-                            "rowId": tc.draw(gs::sampled_from(rows.clone())),
-                            "values": [],
-                        })),
-                    }),
+                    1 => Some(serde_json::json!({ "boundary": null })),
+                    _ => Some(serde_json::json!({ "boundary": {
+                        "rowId": tc.draw(gs::sampled_from(rows.clone())),
+                        "values": [],
+                    } })),
                 };
                 let next = pinned(0, items, end);
                 let store = device.driver().db();
@@ -1751,7 +1749,7 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
             let rows = group_rows(&device, 0);
             let expected = match &entry.end {
                 None => rows.iter().take(items).cloned().collect::<Vec<_>>(),
-                Some(pin) => match pin.boundary.as_ref().and_then(|b| b["rowId"].as_str()) {
+                Some(pin) => match pin["boundary"]["rowId"].as_str() {
                     None => rows.clone(),
                     Some(row) => rows
                         .iter()
@@ -1779,28 +1777,23 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
 }
 
 /// A drawn page end: none, the end of the range, or past one of `rows`.
-fn draw_pin(tc: &hegel::TestCase, rows: &[String]) -> Option<remote::RemotePin> {
+fn draw_pin(tc: &hegel::TestCase, rows: &[String]) -> Option<serde_json::Value> {
     match tc.draw(gs::integers::<u8>().max_value(2)) {
         0 => None,
-        1 => Some(remote::RemotePin { boundary: None }),
-        _ => Some(remote::RemotePin {
-            boundary: Some(serde_json::json!({
-                "rowId": tc.draw(gs::sampled_from(rows.to_vec())),
-                "values": [],
-            })),
-        }),
+        1 => Some(serde_json::json!({ "boundary": null })),
+        _ => Some(serde_json::json!({ "boundary": {
+            "rowId": tc.draw(gs::sampled_from(rows.to_vec())),
+            "values": [],
+        } })),
     }
 }
 
 /// Where a page of `items` rows opened at `pin` ends over `rows`: past a row while not done, or
 /// done at the end of the range.
-fn opened_end(rows: &[String], items: usize, pin: Option<&remote::RemotePin>) -> Option<String> {
+fn opened_end(rows: &[String], items: usize, pin: Option<&serde_json::Value>) -> Option<String> {
     match pin {
         None => (rows.len() > items).then(|| rows[items - 1].clone()),
-        Some(remote::RemotePin { boundary: None }) => None,
-        Some(remote::RemotePin {
-            boundary: Some(boundary),
-        }) => boundary["rowId"].as_str().map(str::to_owned),
+        Some(pin) => pin["boundary"]["rowId"].as_str().map(str::to_owned),
     }
 }
 
@@ -1823,10 +1816,7 @@ fn a_restored_page_is_reopened_only_when_it_ends_away_from_the_pin() {
         let held = opened_end(&rows, items, before.as_ref());
         let ends_there = match &after {
             None => true,
-            Some(remote::RemotePin { boundary: None }) => held.is_none(),
-            Some(remote::RemotePin {
-                boundary: Some(boundary),
-            }) => held.is_some() && held.as_deref() == boundary["rowId"].as_str(),
+            Some(pin) => held.as_deref() == pin["boundary"]["rowId"].as_str(),
         };
         let reopened = device.model().counters.opens - opens;
         assert_eq!(

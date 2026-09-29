@@ -84,6 +84,7 @@ fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
                 envelope: Arc::new(PushEnvelope::decode(&replay_envelope_json(&id, seq)).unwrap()),
                 direct: false,
                 result,
+                answered: None,
                 sent_at: 0,
                 consumed_seq: 0,
             });

@@ -9,7 +9,7 @@ use crate::{
     pull::{PullMember, PullPage},
     push::RuntimeWireIdentity,
     sync::Value,
-    ConvexArgs, RemoteError, RemotePin, RemoteResult,
+    ConvexArgs, RemoteError, RemoteResult,
 };
 
 /// Pages one re-run mutation takes; the deployment refuses more.
@@ -102,6 +102,10 @@ impl Inbox {
 
 /// One `embedded:page` request.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one request lives for one send; boxing its JSON would cost code for no memory saved"
+)]
 pub enum PageRequest {
     Open {
         function: String,
@@ -110,7 +114,7 @@ pub enum PageRequest {
         /// The row a local cursor stands after, for a later page no held page continues.
         boundary: Option<JsonValue>,
         /// Where the device pinned the page's end: past a row, or at the end of the range.
-        end: Option<Box<RemotePin>>,
+        end: Option<JsonValue>,
     },
     Rerun {
         page_ids: Vec<String>,
@@ -153,10 +157,7 @@ impl PageRequest {
                     request.insert("boundary".to_owned(), boundary.clone());
                 }
                 if let Some(end) = end {
-                    request.insert(
-                        "end".to_owned(),
-                        end.boundary.clone().unwrap_or(JsonValue::Null),
-                    );
+                    request.insert("end".to_owned(), end["boundary"].clone());
                 }
                 "open"
             }

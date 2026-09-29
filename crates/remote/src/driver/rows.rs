@@ -14,7 +14,7 @@ use super::{
     history::{PreparedMerge, Query},
     session::{function_result_error, Session},
     subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
-    RemotePin, RemoteSubscription,
+    RemoteSubscription,
 };
 use crate::{
     page::{Answered, Inbox, PageAnswer, PageRequest, PAGE_BATCH},
@@ -231,9 +231,9 @@ pub struct RowsLane {
     retiring: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
     rebased: bool,
-    /// The end each entry's pages were opened pinned at, by entry: `None` inside for none. An
-    /// entry restored from the store is absent until its pages are checked against its pin.
-    pins: BTreeMap<String, Option<RemotePin>>,
+    /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
+    /// from the store is absent until its pages are checked against its pin.
+    pins: BTreeMap<String, String>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
     repinning: BTreeSet<String>,
     /// Scope entries and pages the lane has visited, for the gate that a turn costs what it
@@ -380,7 +380,7 @@ impl RowsLane {
             self.repinning.remove(&key);
         }
         for (key, subscription) in scope {
-            if self.pins.get(key) != Some(&subscription.end) {
+            if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
             if self.standings.contains_key(key) {
@@ -849,15 +849,15 @@ impl RowsLane {
             if pages.is_empty() {
                 continue;
             }
+            let wanted = Self::pin(subscription);
             let held = match self.pins.get(&key) {
-                Some(pin) => pin == &subscription.end,
+                Some(pin) => *pin == wanted,
                 None => self.ends_at(&key, subscription.end.as_ref()),
             };
             if held {
-                self.pins.insert(key, subscription.end.clone());
+                self.pins.insert(key, wanted);
                 continue;
             }
-            self.pins.remove(&key);
             for page_id in pages {
                 self.forget(&page_id);
                 self.superseded.push(Self::key(&page_id));
@@ -866,29 +866,33 @@ impl RowsLane {
         }
     }
 
+    /// The pin `subscription` carries, as its JSON text: empty for none. Kept as text so the
+    /// lane's map of pins is one the lane already compiles.
+    fn pin(subscription: &RemoteSubscription) -> String {
+        subscription
+            .end
+            .as_ref()
+            .map_or_else(String::new, JsonValue::to_string)
+    }
+
     /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,
     /// or at the end of the range once done. Any end holds for no pin.
-    fn ends_at(&self, key: &str, pin: Option<&RemotePin>) -> bool {
+    fn ends_at(&self, key: &str, pin: Option<&JsonValue>) -> bool {
         let Some(pin) = pin else {
             return true;
         };
-        let Some(result) = self.compose(key) else {
+        let Some(last) = self
+            .entry_pages(key)
+            .filter_map(|(_, page_id)| self.pages.get(page_id))
+            .last()
+        else {
             return false;
         };
-        let done = result.skeleton.get("isDone") != Some(&JsonValue::Bool(false));
-        let Some(boundary) = &pin.boundary else {
-            return done;
-        };
-        let last = result
-            .rows
-            .iter()
-            .filter_map(|row| match Self::item(&row.path)? {
-                (index, "") => Some((index, row.row_id.as_str())),
-                _ => None,
-            })
-            .max_by_key(|(index, _)| *index)
-            .map(|(_, row)| row);
-        !done && last.is_some() && last == boundary.get("rowId").and_then(JsonValue::as_str)
+        match (last.end(), pin["boundary"]["rowId"].as_str()) {
+            (None, None) => last.result.is_some(),
+            (Some((_, Some(row))), Some(pinned)) => row == pinned,
+            _ => false,
+        }
     }
 
     /// The pages to release.
@@ -1040,12 +1044,12 @@ impl RowsLane {
         subscription: RemoteSubscription,
         start: Start,
     ) -> RemoteResult<()> {
+        self.pins.insert(key.to_owned(), Self::pin(&subscription));
         let (after, args, boundary) = match start {
             Start::First | Start::Orphan => (None, subscription.pull_args, None),
             Start::After { page_id, args } => (Some(page_id), args, None),
             Start::Lone { args, boundary } => (None, args, boundary),
         };
-        self.pins.insert(key.to_owned(), subscription.end.clone());
         let held = HeldPage {
             function: subscription.pull_fn,
             args,
@@ -1129,7 +1133,7 @@ impl RowsLane {
         held: HeldPage,
         after: Option<String>,
         boundary: Option<JsonValue>,
-        end: Option<RemotePin>,
+        end: Option<JsonValue>,
     ) -> Step<'a, RemoteTick> {
         Box::pin(self.opened(session, pushes, pulls, held, after, boundary, end))
     }
@@ -1143,7 +1147,7 @@ impl RowsLane {
         held: HeldPage,
         after: Option<String>,
         boundary: Option<JsonValue>,
-        end: Option<RemotePin>,
+        end: Option<JsonValue>,
     ) -> RemoteResult<RemoteTick> {
         let key = held.scope.clone();
         let key = key.as_str();
@@ -1152,7 +1156,7 @@ impl RowsLane {
             args: held.args.clone(),
             after,
             boundary,
-            end: end.map(Box::new),
+            end,
         };
         let (answers, mut tick) = self.request(session, pushes, request).await?;
         let mut owned = Vec::with_capacity(answers.len());

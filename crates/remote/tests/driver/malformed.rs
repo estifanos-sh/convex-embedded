@@ -365,6 +365,7 @@ fn a_push_that_can_never_be_answered_fails_unless_its_window_is_discarded() {
                 envelope: PushEnvelope::decode(&text).unwrap().into(),
                 direct: false,
                 result,
+                answered: None,
                 sent_at: 0,
                 consumed_seq: 0,
             });

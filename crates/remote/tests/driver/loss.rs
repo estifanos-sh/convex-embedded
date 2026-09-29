@@ -327,6 +327,7 @@ impl World {
             envelope: Arc::new(envelope),
             direct: false,
             result,
+            answered: None,
             sent_at: 0,
             consumed_seq: 0,
         });

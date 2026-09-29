@@ -95,10 +95,11 @@ pub struct RemoteSubscription {
     /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
     pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
-    /// Where the device pinned the query's page end; the deployment's page ends there too. It is
-    /// no part of the entry's key: a pin that moves re-opens the entry's pages in place.
-    #[serde(default)]
-    pub end: Option<RemotePin>,
+    /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or
+    /// at the end of the range for a `null` one. The deployment's page ends there too. It is no
+    /// part of the entry's key: a pin that moves re-opens the entry's pages in place. It stays
+    /// JSON, as the arguments do, so reading it compiles no visitor of its own.
+    pub end: Option<serde_json::Value>,
 }
 
 impl RemoteSubscription {
@@ -115,12 +116,6 @@ impl RemoteSubscription {
             .and_then(serde_json::Value::as_f64)
             .is_some_and(|rows| rows.fract() == 0.0 && rows >= 1.0)
     }
-}
-
-/// Where a device pinned a page's end: past the boundary row, or at the end of the range (`None`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct RemotePin {
-    pub boundary: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -797,7 +792,7 @@ impl RemoteDriver {
                 // later turn reported it: the host observes it before the exit, so no settlement
                 // ends with the actor unseen, whether the actor closed or failed.
                 let carried = std::mem::take(&mut self.session.carried_tick);
-                if carried != RemoteTick::default() {
+                if !carried.settlements.is_empty() {
                     observe(carried);
                 }
                 self.exit
