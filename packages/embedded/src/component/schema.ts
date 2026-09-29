@@ -369,6 +369,13 @@ export default defineSchema({
     deleted: v.boolean(),
     fingerprint: v.string(),
     createdAt: v.number(),
+    /**
+     * The groups a refused write authored, as a device's store lists its own archive of that write
+     * in the settlement's transaction; the deployment keeps the same bytes as `snapshots`.
+     */
+    groups: v.optional(
+      v.array(v.object({ field: v.string(), kind: mergeKindValidator, bytes: v.bytes() })),
+    ),
   })
     .index("by_revid", ["revId"])
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])

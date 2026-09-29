@@ -9,12 +9,30 @@
 
 use std::env;
 
+use base64::Engine as _;
 use hegel::generators as gs;
 use remote::RemoteMutationOutcome;
 
 use super::*;
 
 const ROWS: [&str; 2] = ["srv1", "srv2"];
+
+/// The documents store with the component's revisions table, as a runtime sets it up.
+fn listed_store(path: &std::path::Path) -> Arc<storage::EmbeddedStore> {
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    let mut schema = documents_merge_schema();
+    schema.tables.push(storage::TableDef {
+        name: "__e_revisions".to_owned(),
+        placement: storage::TablePlacement::Replicated,
+        local_fields: Vec::new(),
+        columns: Vec::new(),
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: Vec::new(),
+    });
+    store.setup(&schema).unwrap();
+    store
+}
 const FIELDS: [&str; 2] = ["a", "b"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, hegel::PrettyPrintable)]
@@ -56,7 +74,7 @@ struct World {
 impl World {
     fn new() -> Self {
         let path = storage::testkit::Scratch::path("loss.db");
-        let store = reopen_documents_store(&path);
+        let store = listed_store(&path);
         let (mut page, _) = documents_page_at(ROWS[0], "p1");
         for row in &ROWS[1..] {
             let other = documents_page_write(row);
@@ -76,7 +94,7 @@ impl World {
             .unwrap();
         store.close().unwrap();
         drop(store);
-        let store = reopen_documents_store(&path);
+        let store = listed_store(&path);
         let locals = ROWS
             .iter()
             .map(|row| store.id().local().read("documents", row).unwrap().unwrap())
@@ -289,12 +307,20 @@ impl World {
                     "authoritative": self.authoritative(row),
                 })
             }
-            Verdict::Rejected => serde_json::json!({
-                "mutationId": envelope.mutation_id, "outcome": "rejected",
-                "error": { "code": "EMBEDDED_REJECTED" },
-                "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": [],
-                "authoritative": [],
-            }),
+            Verdict::Rejected => {
+                // The deployment keeps every version a rejection refused, and names it.
+                self.revisions += 1;
+                serde_json::json!({
+                    "mutationId": envelope.mutation_id, "outcome": "rejected",
+                    "error": { "code": "EMBEDDED_REJECTED" },
+                    "inserts": [], "schedules": [], "uploads": [], "merge": [],
+                    "revisions": [{
+                        "table": "documents", "rowId": ROWS[row],
+                        "revId": format!("rev:{}", self.revisions),
+                    }],
+                    "authoritative": [],
+                })
+            }
         };
         let (send, result) = oneshot::channel();
         self.driver.pushes.inflight.push_back(InflightPush {
@@ -314,6 +340,41 @@ impl World {
                 .insert(settlement.mutation_id, settlement.outcome);
         }
         true
+    }
+
+    /// Whether the device lists, among `row`'s revisions, the version a refused write kept: its
+    /// field at `value`, and the bytes of the group it authored, when it authored one.
+    fn listed(&self, row: usize, field: &str, value: i64, group: Option<&[u8]>) -> bool {
+        let page = self
+            .store
+            .doc()
+            .page()
+            .read(&storage::ReadSpec {
+                table: "__e_revisions".into(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap();
+        storage::testkit::parse_docs(&page).iter().any(|listed| {
+            let retained = self.retained.iter().any(|revision| {
+                listed["revId"]
+                    == revision
+                        .server_rev_id
+                        .as_deref()
+                        .unwrap_or(&revision.archived_rev_id)
+            });
+            let groups = listed["groups"].as_array().cloned().unwrap_or_default();
+            retained
+                && listed["rowId"] == self.locals[row].as_str()
+                && listed["origin"] != "savepoint"
+                && listed["value"][field] == value
+                && group.is_none_or(|bytes| {
+                    groups.iter().any(|held| {
+                        held["field"] == "body"
+                            && held["bytes"]["$bytes"]
+                                == base64::engine::general_purpose::STANDARD.encode(bytes)
+                    })
+                })
+        })
     }
 
     /// Whether a revision the device retained of `row` holds `field` at `value`.
@@ -459,6 +520,17 @@ fn every_device_write_is_applied_or_kept_in_a_revision_on_its_device() {
             if outcome == RemoteMutationOutcome::Applied {
                 continue;
             }
+            assert!(
+                world.listed(
+                    written.row,
+                    written.field,
+                    written.value,
+                    written.group.as_ref().map(|(_, bytes)| bytes.as_slice()),
+                ),
+                "{} settled {} and its device lists no revision holding it",
+                written.mutation_id,
+                outcome.as_str(),
+            );
             assert!(
                 world.kept(written.row, written.field, written.value),
                 "{} set {}.{} = {} and settled {}, and no revision on its device holds it",

@@ -454,3 +454,139 @@ fn a_rejected_write_under_a_later_pending_write_keeps_its_own_version() {
         );
     }
 }
+
+/// `schema()` with the component's revisions table, as a runtime sets up a device store.
+fn listed_schema() -> StoreSchema {
+    let mut listed = schema();
+    listed.tables.push(TableDef {
+        name: "__e_revisions".into(),
+        placement: TablePlacement::Replicated,
+        local_fields: vec![],
+        columns: vec![],
+        merge_fields: vec![],
+        document: None,
+        indexes: vec![],
+    });
+    listed
+}
+
+fn listed(store: &EmbeddedStore) -> Vec<serde_json::Value> {
+    let page = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "__e_revisions".into(),
+            ..ReadSpec::default()
+        })
+        .unwrap();
+    parse_docs(&page)
+}
+
+/// Every refusal a device settles lists the version it kept where `revisions(table)` reads it, in
+/// the settlement's own transaction, journaled as the deployment's: a conflict as `conflict`, any
+/// other refusal as `rejected`, under the deployment's revision id or else the device's archive
+/// id, and whether or not a later local write still stands on the row. A store no runtime set up
+/// with the component's tables keeps its archive alone.
+#[test]
+fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let rejection = [
+            Rejection::Conflict,
+            Rejection::Rejected,
+            Rejection::Divergence,
+            Rejection::Inadmissible,
+            Rejection::Reclaimed,
+        ][tc.draw(hegel::generators::integers::<usize>().max_value(4))];
+        let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
+        let server_rev_id = tc
+            .draw(hegel::generators::booleans())
+            .then(|| format!("rev:{}", tc.draw(hegel::generators::integers::<u32>())));
+        let later = tc.draw(hegel::generators::booleans());
+        let with_table = tc.draw(hegel::generators::booleans());
+        let now = tc.draw(hegel::generators::integers::<u32>());
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_refused_listed.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        store
+            .setup(&if with_table {
+                listed_schema()
+            } else {
+                schema()
+            })
+            .unwrap();
+        let seq = queued_title(&store, "first", "row", &title);
+        if later {
+            queued_title(&store, "second", "row", "later");
+        }
+        let journaled = || {
+            store
+                .entries()
+                .unwrap()
+                .iter()
+                .filter(|(label, _, _)| label == "Commits")
+                .count()
+        };
+        let before = journaled();
+        let settled = store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: "first".into(),
+                expected_commit_seq: seq,
+                now_ms: i64::from(now),
+                outcome: RemoteSettlementOutcome::Rejected {
+                    rejection,
+                    schedules: Vec::new(),
+                    targets: vec![RemoteRowTarget {
+                        table: "issues".into(),
+                        local_document_id: "row".into(),
+                        server_rev_id: server_rev_id.clone(),
+                        retain: true,
+                    }],
+                    projections: Vec::new(),
+                },
+            })
+            .unwrap();
+        let [reroot] = settled.projection.reroots.as_slice() else {
+            panic!("one archive for one refused row");
+        };
+        assert_eq!(journaled() - before, settled.projection.committed.len());
+        if !with_table {
+            return;
+        }
+        assert!(settled.projection.committed.iter().any(|commit| commit
+            .changed_tables
+            .iter()
+            .any(|table| table == "__e_revisions")));
+        let [revision] = listed(&store).try_into().unwrap_or_else(|rows: Vec<_>| {
+            panic!("one listed revision for one refused row: {rows:?}")
+        });
+        let origin = if rejection == Rejection::Conflict {
+            "conflict"
+        } else {
+            "rejected"
+        };
+        assert_eq!(
+            revision["revId"],
+            server_rev_id
+                .unwrap_or_else(|| reroot.archived_rev_id.clone())
+                .as_str()
+        );
+        assert_eq!(revision["groupId"], "first");
+        assert_eq!(revision["table"], "issues");
+        assert_eq!(revision["rowId"], "row");
+        assert_eq!(revision["origin"], origin);
+        assert_eq!(revision["status"], "retained");
+        assert_eq!(revision["deleted"], false);
+        assert_eq!(revision["value"], serde_json::json!({ "title": title }));
+        assert_eq!(revision["createdAt"], f64::from(now));
+        assert_eq!(revision["groups"], serde_json::json!([]));
+    })
+    .settings(settings(50))
+    .run();
+}

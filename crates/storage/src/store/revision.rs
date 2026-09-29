@@ -1,9 +1,137 @@
 use super::{
-    origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
+    hex, origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    Digest, DocWrite, FieldAt, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
+    Sha256, StorageError, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use base64::Engine as _;
+use serde_json::{json, Map, Value};
+
+/// The component's revisions table as the device store holds it; `revisions(table)` reads it.
+const REVISIONS: &str = "__e_revisions";
 
 impl Txn<'_> {
+    /// Lists every revision a refused push retained in the component's revisions table, in the
+    /// settlement's own transaction: the row's after-image from the push, and the bytes of each
+    /// group it authored there, under the deployment's revision id where it named one. A store
+    /// without that table (one no runtime set up) keeps the archive alone.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rev_list_retained(
+        &self,
+        mutation_id: &str,
+        rejection: crate::types::Rejection,
+        retained: &[crate::types::RetainedRevision],
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        if retained.is_empty() {
+            return Ok(None);
+        }
+        let Ok(def) = self.store().def(REVISIONS) else {
+            return Ok(None);
+        };
+        let envelope = self
+            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
+            .and_then(|row| row.envelope)
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+            })?;
+        let envelope = serde_json::from_str::<Value>(&envelope)
+            .map_err(|error| super::json_decode(&error.to_string()))?;
+        let origin = if rejection == crate::types::Rejection::Conflict {
+            "conflict"
+        } else {
+            "rejected"
+        };
+        let mut doc_writes = Vec::with_capacity(retained.len());
+        for revision in retained {
+            let rev_id = revision
+                .server_rev_id
+                .as_deref()
+                .unwrap_or(&revision.archived_rev_id);
+            let row = self.rev_listing(&envelope, revision, rev_id, mutation_id, origin, now_ms)?;
+            let id = format!(
+                "{REVISIONS}|{}",
+                &hex(&Sha256::digest(rev_id.as_bytes()))[..32]
+            );
+            doc_writes.push(DocWrite::decode(&def, &id, &row.to_string(), now_ms)?);
+        }
+        self.commit(
+            &WriteBatch {
+                doc_writes,
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(Some)
+    }
+
+    #[inline(never)]
+    fn rev_listing(
+        &self,
+        envelope: &Value,
+        revision: &crate::types::RetainedRevision,
+        rev_id: &str,
+        mutation_id: &str,
+        origin: &str,
+        now_ms: i64,
+    ) -> Result<Value, StorageError> {
+        let (table, local_id) = (revision.table.as_str(), revision.local_document_id.as_str());
+        let addresses = |entry: &&Value| {
+            entry.get("table").and_then(Value::as_str) == Some(table)
+                && entry.get("rowId").and_then(Value::as_str) == Some(local_id)
+        };
+        let list = |key: &str| {
+            envelope
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let mut row = Map::new();
+        row.insert("revId".to_owned(), rev_id.into());
+        row.insert("groupId".to_owned(), mutation_id.into());
+        row.insert("table".to_owned(), table.into());
+        row.insert("rowId".to_owned(), local_id.into());
+        row.insert("origin".to_owned(), origin.into());
+        row.insert("status".to_owned(), "retained".into());
+        row.insert(
+            "fingerprint".to_owned(),
+            revision.archived_rev_id.clone().into(),
+        );
+        row.insert("createdAt".to_owned(), json!(crate::clock::float(now_ms)));
+        let image = list("afterImages").find(addresses);
+        let deleted = image
+            .and_then(|image| image.get("content"))
+            .and_then(Value::as_str)
+            == Some("deleted");
+        row.insert("deleted".to_owned(), deleted.into());
+        if let Some(value) = image.and_then(|image| image.get("value")) {
+            if !deleted {
+                row.insert("value".to_owned(), value.clone());
+            }
+        }
+        let mut groups = Vec::new();
+        for reference in list("merge").filter(addresses) {
+            let field = super::json_str(reference, "field")?;
+            let effect_id = super::json_str(reference, "effectId")?;
+            let effect = self
+                .merge_effect_read(&FieldAt::new(table, local_id, field), effect_id)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
+                })?;
+            groups.push(json!({
+                "field": field,
+                "kind": effect.kind,
+                "bytes": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&effect.payload) },
+            }));
+        }
+        row.insert("groups".to_owned(), Value::Array(groups));
+        Ok(Value::Object(row))
+    }
+
     pub(super) fn rev_checkpoint_write(
         &self,
         state: &RevState,

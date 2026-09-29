@@ -69,12 +69,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const row = await this.#read(table, rowId, revId);
     if (!row) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     const blobs = new Blobs(this.ctx);
-    return await Promise.all(
+    const linked = await Promise.all(
       (await this.#links(row.revId)).map(async (link) => {
         const bytes = await blobs.read(link.blobId);
         return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
       }),
     );
+    return [...linked, ...(await held(row))];
   }
 
   /**
@@ -360,13 +361,16 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       createdAt: row.createdAt,
       deleted: row.deleted,
       value: row.value,
-      merge: await Promise.all(
-        (await this.#links(row.revId)).map(async (link) => {
-          const blob = await this.ctx.db.get("blobs", link.blobId);
-          if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
-          return { field: link.field, kind: link.kind, hash: blob.hash };
-        }),
-      ),
+      merge: [
+        ...(await Promise.all(
+          (await this.#links(row.revId)).map(async (link) => {
+            const blob = await this.ctx.db.get("blobs", link.blobId);
+            if (!blob) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
+            return { field: link.field, kind: link.kind, hash: blob.hash };
+          }),
+        )),
+        ...(await held(row)).map(({ field, kind, hash }) => ({ field, kind, hash })),
+      ],
     };
   }
 
@@ -444,6 +448,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         : (opts.endCursor ?? "");
     return { page, isDone: end === undefined ? isDone : false, continueCursor };
   }
+}
+
+/** The groups a revision holds inline, with their digests. */
+async function held(row: Revision): Promise<Snapshot[]> {
+  return await Promise.all(
+    (row.groups ?? []).map(async (group) => ({ ...group, hash: await bytesHash(group.bytes) })),
+  );
 }
 
 /** `run`'s value, with a codec or admission refusal it throws raised as a typed inadmissible one. */

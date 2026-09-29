@@ -882,7 +882,14 @@ impl Txn<'_> {
                         },
                     )
                 })?;
-                self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
+                self.remote_push_reject(
+                    settlement,
+                    *rejection,
+                    commit_seq,
+                    schedules,
+                    targets,
+                    projections,
+                )?
             }
         };
         Ok(RemoteSettlementWriteResult { projection })
@@ -963,6 +970,7 @@ impl Txn<'_> {
     pub(super) fn remote_push_reject(
         &self,
         settlement: &RemoteSettlementWrite,
+        rejection: crate::types::Rejection,
         commit_seq: i64,
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
@@ -983,6 +991,12 @@ impl Txn<'_> {
             reroots.extend(reroot);
             committed.extend(commit);
         }
+        committed.extend(self.rev_list_retained(
+            &settlement.mutation_id,
+            rejection,
+            &reroots,
+            settlement.now_ms,
+        )?);
         self.merge_reject_envelope(&settlement.mutation_id)?;
         let authoritative =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
