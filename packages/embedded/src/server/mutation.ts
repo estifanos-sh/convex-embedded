@@ -186,7 +186,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       }
       await effects.initializers(capture.initializers());
-      await effects.finish();
+      const verified = await effects.finish();
       schedules.finish();
       uploads.finish();
       await revisions.finish();
@@ -271,6 +271,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           if (!failure) throw error;
           throw replayFailure(failure.code, failure.targets, failure.reason, failure.refusal);
         });
+      // A group the handler's verbs no longer author is judged after the commit's own witnesses,
+      // and throwing here rolls that commit back: a replay whose reads moved settles as the
+      // conflict or rebase they are, and only one whose reads held is a group the device forged.
+      if (!verified) {
+        if (witnessState.conflict)
+          throw replayFailure("EMBEDDED_CONFLICT", changedTargets, witnessState.reason);
+        throw effects.mismatch();
+      }
       return withCarriedEffectRows(replay.merge, committed);
     },
   });

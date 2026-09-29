@@ -180,7 +180,9 @@ the group the handler's verbs author: each operation the deployment can compile 
 the carried one byte for byte, in order, and the plan's requirements are the frame's in number;
 what the device read from its own order (a container's end, the unit before another) and the
 marks and moves it placed are taken as carried. Any other group is refused
-`EMBEDDED_MERGE_EFFECT`. A replay whose handler
+`EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a replay whose own reads moved settles
+as the conflict or rebase they are, since the device's run of the handler authored it from what
+the device held then. A replay whose handler
 edits a field no carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan
 names outside the field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`. A `locate` records the
 field as a read of the mutation, so a replay whose field moved since is `EMBEDDED_REBASE`.

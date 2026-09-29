@@ -1693,6 +1693,48 @@ describe("server surface", () => {
     }
   });
 
+  test("a carried group the handler's moved reads no longer author settles as the conflict, not a forgery", async () => {
+    const rowId = "documents:1";
+    const encoder = new TextEncoder();
+    const row = documentRow("");
+    const members = async (title: string) =>
+      await hashValue([{ id: rowId, hash: await hashDocument({ ...row, title }, ["body"]) }]);
+    const replayed = async (membersHash: string) =>
+      await replayHarness(
+        [
+          await groupEffect("documents", rowId, "body", "text", [
+            { type: "textInsert", address: null, after: null, text: encoder.encode("offline") },
+          ]),
+        ],
+        async (ctx) => {
+          await ctx.db
+            .field("documents", rowId, "body")
+            .insert({ at: { type: "start" }, text: "authoritative" });
+          await ctx.db.patch("documents", rowId, { title: "written" });
+          return null;
+        },
+        null,
+        [row],
+        [
+          {
+            kind: "range",
+            table: "documents",
+            index: "by_owner",
+            equality: [{ field: "owner", value: row.owner }],
+            order: "asc",
+            membersHash,
+          },
+        ],
+      );
+    const code = async (membersHash: string) =>
+      await replayed(membersHash).then(
+        () => undefined,
+        (error: unknown) => (error instanceof ConvexError ? error.data.code : String(error)),
+      );
+    expect(await code(await members("moved"))).toBe("EMBEDDED_CONFLICT");
+    expect(await code(await members(String(row.title)))).toBe("EMBEDDED_MERGE_EFFECT");
+  });
+
   test("an anchor the device read from its own order is the device's: an end it saw stands", async () => {
     const rowId = "documents:1";
     const encoder = new TextEncoder();

@@ -109,11 +109,11 @@ export class EffectCursor {
   }
 
   /**
-   * Every carried effect consumed, and each carried group exactly what the handler's verbs
-   * compile to: a device carries the group its own run of the same handler authored, never one
-   * the application did not ask for.
+   * Every carried effect consumed; answers whether each carried group is exactly what the
+   * handler's verbs compile to. A group that is not is refused unless the handler's own reads
+   * moved (`mismatch`): a device's run of the same handler on what it held then authored it.
    */
-  async finish(): Promise<void> {
+  async finish(): Promise<boolean> {
     this.faulted();
     if (
       this.index !== this.intentEffects.length ||
@@ -122,9 +122,14 @@ export class EffectCursor {
       throw refused("Mutation did not consume every carried merge effect.");
     }
     for (const { editor, frame, kind } of this.#carried) {
-      if (!(await Edit.verify(editor.plan(), frame, rootKind(kind))))
-        throw refused("A carried merge group is not the one the mutation's edits author.");
+      if (!(await Edit.verify(editor.plan(), frame, rootKind(kind)))) return false;
     }
+    return true;
+  }
+
+  /** The refusal of a carried group the handler's verbs do not author, its reads unmoved. */
+  mismatch(): ConvexError<{ code: string; message: string }> {
+    return refused("A carried merge group is not the one the mutation's edits author.");
   }
 
   private hosted(effect: MergeEffect): MergeEffect {
