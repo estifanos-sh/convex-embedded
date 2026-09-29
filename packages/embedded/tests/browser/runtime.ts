@@ -388,7 +388,11 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const client = track(new ConvexEmbeddedClient());
-    await expect(withTimeout(client.open(), "incompatible local store open")).rejects.toThrow();
+    await expect(withTimeout(client.open(), "incompatible local store open")).rejects.toMatchObject(
+      {
+        code: "EMBEDDED_STORE_INCOMPATIBLE",
+      },
+    );
     expect(client.devtools.resettable).toBe(true);
     await withTimeout(client.devtools.resetLocalStore(), "reset incompatible local store");
     expect(client.connection.get().local.status).toBe("ready");

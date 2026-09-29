@@ -23,6 +23,11 @@ pub enum StorageError {
     #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 
+    /// The store was written under another physical layout, such as an older release's; it is
+    /// preserved, and only a reset opens a store here again.
+    #[error("store written under another layout: {0}")]
+    Layout(String),
+
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
@@ -71,6 +76,7 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
+            Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -92,6 +98,7 @@ impl StorageError {
             | Self::Desync { .. }
             | Self::Inadmissible(_)
             | Self::IncompatibleStore(_)
+            | Self::Layout(_)
             | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)
             | Self::LineagePending(_)

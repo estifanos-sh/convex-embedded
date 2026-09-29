@@ -69,7 +69,7 @@ impl Driver {
         {
             let path = std::path::Path::new(path);
             if std::fs::metadata(path).is_ok_and(|held| held.len() > 0) {
-                return Err(StorageError::IncompatibleStore(
+                return Err(StorageError::Layout(
                     "the path holds a SQL database, not a store on the log-structured engine; the store was preserved"
                         .to_owned(),
                 ));

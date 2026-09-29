@@ -1323,7 +1323,7 @@ fn a_store_written_under_another_layout_contract_is_refused_and_preserved() {
     let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "")
         .and_then(|store| store.setup(&schema()).map(|()| store));
     assert!(
-        matches!(reopened, Err(StorageError::IncompatibleStore(ref message)) if message.contains("preserved")),
+        matches!(reopened, Err(StorageError::Layout(ref message)) if message.contains("preserved")),
         "{:?}",
         reopened.err()
     );

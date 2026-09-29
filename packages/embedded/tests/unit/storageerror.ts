@@ -8,20 +8,20 @@ import { Store } from "../../src/storage/store";
 import { FakeBinding } from "../testkit/fake/binding";
 
 const foreignLayout = new Error(
-  "[convex-embedded:EMBEDDED_STORAGE] active contract does not match the current exact physical layout; the store was preserved",
+  "[convex-embedded:EMBEDDED_STORE_INCOMPATIBLE] active contract does not match the current exact physical layout; the store was preserved",
 );
 
 describe("storage open error boundaries", () => {
   test.each([
     ["Node", () => NativeStore.open({ open: () => Promise.reject(foreignLayout) }, "test")],
     ["browser", () => WasmStore.open({ open: () => Promise.reject(foreignLayout) }, "test")],
-  ])("%s preserves the typed storage classification", async (_name, open) => {
+  ])("%s keeps a store of another layout typed as incompatible", async (_name, open) => {
     const error = await open().then(
       () => undefined,
       (cause: unknown) => cause,
     );
     expect(error).toBeInstanceOf(EmbeddedError);
-    expect(error).toHaveProperty("code", "EMBEDDED_STORAGE");
+    expect(error).toHaveProperty("code", "EMBEDDED_STORE_INCOMPATIBLE");
   });
 
   test("normalizes an incompatible-layout failure raised by migration prepare after open", async () => {
@@ -41,6 +41,6 @@ describe("storage open error boundaries", () => {
         (cause: unknown) => cause,
       );
     expect(error).toBeInstanceOf(EmbeddedError);
-    expect(error).toHaveProperty("code", "EMBEDDED_STORAGE");
+    expect(error).toHaveProperty("code", "EMBEDDED_STORE_INCOMPATIBLE");
   });
 });

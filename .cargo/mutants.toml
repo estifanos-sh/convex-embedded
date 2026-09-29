@@ -25,6 +25,9 @@ exclude_globs = [
   "crates/merge/src/regions.rs",
 ]
 exclude_re = [
+  # The OPFS file pool exists only in the browser build; no native test can open one, and the
+  # browser lane's incompatible-store test judges it.
+  'replace pool -> Result<Arc<dyn lsm::Io>, StorageError> with',
   # Turn timing on the tick: observability for the host's diagnostics, with no protocol meaning.
   'replace \+= with \*= in RemoteDriver::settle_and_dispatch',
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate

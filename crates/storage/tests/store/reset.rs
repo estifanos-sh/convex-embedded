@@ -64,10 +64,19 @@ fn an_engine_store_refuses_a_path_holding_a_sql_database() {
     write_unreadable_store(&path);
     let before = std::fs::read(&path).unwrap();
     let error = EmbeddedStore::open(path.to_str().unwrap(), "", "").err();
-    assert!(matches!(
-        error,
-        Some(storage::StorageError::IncompatibleStore(_))
-    ));
+    assert!(matches!(error, Some(storage::StorageError::Layout(_))));
+    assert_eq!(
+        error.map(|error| error.code()),
+        Some("EMBEDDED_STORE_INCOMPATIBLE")
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(!Path::new(&format!("{}.manifest", path.to_str().unwrap())).exists());
+}
+
+/// An empty file at the path holds no store of any layout: the store opens over it.
+#[test]
+fn an_empty_file_at_the_path_is_no_store_and_opens() {
+    let path = storage::testkit::Scratch::path("reset-empty.db");
+    std::fs::write(&path, []).unwrap();
+    assert!(EmbeddedStore::open(path.to_str().unwrap(), "", "").is_ok());
 }

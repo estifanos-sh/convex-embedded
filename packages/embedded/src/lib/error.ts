@@ -37,6 +37,8 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
   EMBEDDED_STORE_ENDED:
     "the local store instance ended after a durable sync failed and must reopen",
+  EMBEDDED_STORE_INCOMPATIBLE:
+    "the local store was written by another layout; it was preserved and opens only after a reset",
   EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
   EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
@@ -68,6 +70,7 @@ export const EMBEDDED_RESIDUAL_ERROR_CODES = [
 export const EMBEDDED_NARROWER_CONNECTION_ERROR_CODES = [
   "EMBEDDED_COMMIT_INDETERMINATE",
   "EMBEDDED_STORE_ENDED",
+  "EMBEDDED_STORE_INCOMPATIBLE",
   "EMBEDDED_DESYNC",
   "EMBEDDED_PROTOCOL_MISMATCH",
   "EMBEDDED_STORAGE",

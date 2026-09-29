@@ -252,7 +252,7 @@ impl Txn<'_> {
             return Ok(());
         }
         if layout != Layout::Bootstrapped {
-            return Err(StorageError::IncompatibleStore(
+            return Err(StorageError::Layout(
                 "the store has no current bootstrap layout; the store was preserved".to_owned(),
             ));
         }
@@ -271,7 +271,7 @@ impl Txn<'_> {
                 )
             })?;
         if !contract_matches_current_layout(&active) {
-            return Err(StorageError::IncompatibleStore(
+            return Err(StorageError::Layout(
                 "the active contract does not match the current exact physical layout; the store was preserved"
                     .to_owned(),
             ));

@@ -467,7 +467,8 @@ point. A unit test pins the declaration's validator digests to the exported Conv
 generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
 operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the DDL it creates (`StoreContract`) and refuses a store written under another as
-`incompatible`.
+`incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
+it. Writes the old store never sent cannot be offered across a layout change.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
 translation paths for retired layouts; an incompatible artifact or store is rebuilt.

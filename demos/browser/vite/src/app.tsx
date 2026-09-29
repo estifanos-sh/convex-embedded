@@ -185,6 +185,9 @@ export function App(): ReactElement {
   const connection = useConnectionState();
   const bootError =
     connection.local.status === "failed" ? connection.local.error.message : undefined;
+  const olderStore =
+    connection.local.status === "failed" &&
+    connection.local.error.code === "EMBEDDED_STORE_INCOMPATIBLE";
   const queriedDocuments = documentsQuery.query === "ready" ? documentsQuery.value : [];
   const documentsError =
     documentsQuery.query === "failed"
@@ -580,7 +583,9 @@ export function App(): ReactElement {
             </div>
 
             <div className="documentList">
-              {bootError ? (
+              {olderStore ? (
+                <OlderStoreNotice />
+              ) : bootError ? (
                 <div className="documentListEmpty">Documents unavailable — {bootError}</div>
               ) : documentsQuery.query === "loading" ? (
                 <div className="documentListEmpty">Loading documents</div>
@@ -861,6 +866,49 @@ function UploadStatus(props: {
         <strong>{label}</strong>
         <small>{notice.fileName}</small>
       </span>
+    </div>
+  );
+}
+
+/**
+ * The local store was written by an older release. Its layout cannot be read here, so writes it
+ * never sent cannot be offered to the deployment; resetting discards them for good.
+ */
+function OlderStoreNotice(): ReactElement {
+  const [confirming, setConfirming] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const reset = async () => {
+    setResetting(true);
+    try {
+      await client.devtools.resetLocalStore();
+    } catch (error) {
+      setFailure(errorMessage(error));
+      setResetting(false);
+    }
+  };
+  return (
+    <div className="documentListEmpty" role="alert">
+      <p>This local data is from an older version and can't be opened.</p>
+      {confirming ? (
+        <>
+          <p>
+            It may hold changes that never synced. They can't be recovered across this version
+            change: resetting deletes them from this device for good.
+          </p>
+          <button type="button" disabled={resetting} onClick={() => void reset()}>
+            {resetting ? "Resetting…" : "Delete local data and reset"}
+          </button>
+          <button type="button" disabled={resetting} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" onClick={() => setConfirming(true)}>
+          Reset local data
+        </button>
+      )}
+      {failure === null ? null : <p>{failure}</p>}
     </div>
   );
 }
