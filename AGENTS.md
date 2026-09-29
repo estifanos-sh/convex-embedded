@@ -336,9 +336,10 @@ failed durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_
 every later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
-every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`;
-`crash.rs` certifies kills and synced-only cuts, and the browser lane's OPFS sweep those and cuts
-that keep one file's unflushed writes and lose the other's, over one workload set):
+every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,
+whose drawn cuts include a kill and a synced-only cut; the browser lane's OPFS sweep,
+`tests/browser/durability.ts`, certifies those and cuts that keep one file's unflushed writes and
+lose the other's, over one workload set):
 
 | Law       | Guarantee                                                                                                                                         |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
