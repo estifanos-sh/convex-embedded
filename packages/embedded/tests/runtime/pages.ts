@@ -1,0 +1,506 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import {
+  defineSchema,
+  defineTable,
+  paginationOptsValidator,
+  type DataModelFromSchemaDefinition,
+  type PaginationResult,
+} from "convex/server";
+import { v } from "convex/values";
+import { describe, expect, test } from "vitest";
+
+import { defineLocal } from "../../src/local/internal";
+import { PageCursor } from "../../src/runtime/query";
+import { consumeRemoteTick } from "../../src/runtime/rev";
+import { LocalRunner } from "../../src/runtime/runner";
+import type { Span } from "../../src/runtime/trace";
+import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
+import type { NativeStore } from "../../src/storage/native";
+import type { Store } from "../../src/storage/store";
+import { emptyRemoteTick } from "../testkit/fake/remote";
+import { defineFunctions } from "../testkit/functions";
+import { hostedIdNamed, localIdForKey } from "../testkit/id";
+import { settings } from "../testkit/merge/history";
+import { nativeModule, openNativeStore } from "../testkit/native";
+import { entry, RetainedResultStore } from "../testkit/result";
+import { nextUpdate, settled, temporaryPath, until } from "../testkit/runtime";
+import { embedded } from "../testkit/schema";
+
+/**
+ * A page watch reads the way Convex's server reads a paginated query it holds: the first answer
+ * that is not done fixes the page's end (its `continueCursor`), and every later run of the watch
+ * reads from the page's start to that end, however many rows a write put before it. Pages chained
+ * by `continueCursor`, as `usePaginatedQuery` chains them, therefore always tile a prefix of the
+ * range: no row falls between two pages and none shows on both, whatever is written into them.
+ * A page that answered done is the range's last and reads its `numItems` from its start, so a
+ * device that answers before its rows land does not pin a page to the end of the range.
+ *
+ * Every cursor the application sees is the device's. A page answered from the deployment's copy
+ * carries the device cursor of its end (the end its read pinned, the range's end once done, or
+ * the cursor just past its last row), never the deployment's own, so the next page chained from
+ * it runs on the device and is sent to the deployment as the boundary row it names.
+ */
+
+const schema = defineEmbeddedSchema({
+  messages: localTable({ channel: v.string(), rank: v.number() }).index("by_channel_rank", [
+    "channel",
+    "rank",
+  ]),
+});
+const local = defineLocal(schema);
+
+interface Row {
+  _id: string;
+  rank: number;
+}
+
+const messages = {
+  page: local.query({
+    args: { channel: v.string(), desc: v.boolean(), paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { channel, desc, paginationOpts }) =>
+      await ctx.db
+        .query("messages")
+        .withIndex("by_channel_rank", (q) => q.eq("channel", channel))
+        .order(desc ? "desc" : "asc")
+        .paginate(paginationOpts),
+  }),
+  insert: local.mutation({
+    args: { channel: v.string(), ranks: v.array(v.number()) },
+    handler: async (ctx, { channel, ranks }) => {
+      const ids = [];
+      for (const rank of ranks) ids.push(await ctx.db.insert("messages", { channel, rank }));
+      return ids;
+    },
+  }),
+  move: local.mutation({
+    args: { id: v.id("messages"), rank: v.number() },
+    handler: async (ctx, { id, rank }) => {
+      await ctx.db.patch(id, { rank });
+    },
+  }),
+  remove: local.mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => {
+      await ctx.db.delete(id);
+    },
+  }),
+};
+
+/** A row's place in the index: its rank, then the order it was inserted in. */
+type Key = readonly [rank: number, seq: number];
+
+/** One page watch of the chain, and what the model says it holds. */
+class Watched {
+  result: PaginationResult<Row> | undefined;
+  /** The cursor the page's first answer that was not done ended at. */
+  cursor: string | undefined;
+  /** Where the model pinned the page's end, once it answered not done. */
+  end: Key | undefined;
+  stop: () => void = () => undefined;
+
+  constructor(readonly start: Key | undefined) {}
+}
+
+/**
+ * A device reading one channel page by page, beside a model of the ordered channel: rows by id
+ * with their keys, and the pages with the start and end the model gives each.
+ */
+class Chain {
+  readonly pages: Watched[] = [];
+  readonly rows = new Map<string, Key>();
+  private seq = 0;
+  private readonly open = new Set<string>();
+
+  private constructor(
+    readonly runner: LocalRunner,
+    readonly store: Store<NativeStore>,
+    readonly desc: boolean,
+    readonly numItems: number,
+  ) {
+    runner.trace.subscribe((span: Span) => {
+      if (span.name !== "watch.rerun" && span.name !== "watch.notify") return;
+      if (span.end === undefined) this.open.add(span.id);
+      else this.open.delete(span.id);
+    });
+  }
+
+  static async run(
+    desc: boolean,
+    numItems: number,
+    body: (chain: Chain) => Promise<void>,
+  ): Promise<void> {
+    const store = await openNativeStore(nativeModule().Store, temporaryPath("pages"));
+    try {
+      await store.setup(schema.runtime);
+      const runner = new LocalRunner({}, store, schema.runtime, {
+        localModules: { "local/messages": () => Promise.resolve(messages) },
+      });
+      await runner.local.ready;
+      const chain = new Chain(runner, store, desc, numItems);
+      try {
+        await body(chain);
+      } finally {
+        chain.reset();
+        runner.close();
+      }
+    } finally {
+      await store.close();
+    }
+  }
+
+  async settled(): Promise<void> {
+    let quiet = 0;
+    for (let turn = 0; quiet < 3; turn += 1) {
+      if (turn > 10_000) throw new Error(`watches never settled: ${this.open.size} open`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      quiet = this.open.size === 0 ? quiet + 1 : 0;
+    }
+  }
+
+  async insert(ranks: number[]): Promise<void> {
+    const ids = await this.runner.mutation(messages.insert, { channel: "c", ranks });
+    for (const [index, id] of (ids as string[]).entries()) {
+      this.rows.set(id, [ranks[index] ?? 0, (this.seq += 1)]);
+    }
+  }
+
+  async move(id: string, rank: number): Promise<void> {
+    await this.runner.mutation(messages.move, { id, rank });
+    this.rows.set(id, [rank, this.rows.get(id)?.[1] ?? 0]);
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.runner.mutation(messages.remove, { id });
+    this.rows.delete(id);
+  }
+
+  /** Opens the page after the last one from the cursor that one answered, as a scroll does. */
+  more(): void {
+    const last = this.pages.at(-1);
+    if (last !== undefined && (last.result === undefined || last.result.isDone)) return;
+    const cursor = last?.result?.continueCursor ?? null;
+    const page = new Watched(last?.end);
+    page.stop = this.runner.watch(
+      messages.page,
+      { channel: "c", desc: this.desc, paginationOpts: { cursor, numItems: this.numItems } },
+      (value) => {
+        page.result = value as PaginationResult<Row>;
+        if (!page.result.isDone) page.cursor ??= page.result.continueCursor;
+      },
+    );
+    this.pages.push(page);
+  }
+
+  /** Closes every page, as a list that leaves the screen does. */
+  reset(): void {
+    for (const page of this.pages) page.stop();
+    this.pages.length = 0;
+  }
+
+  /** The order of `a` against `b` in the index as the chain reads it. */
+  private compare(a: Key, b: Key): number {
+    const order = a[0] - b[0] || a[1] - b[1];
+    return this.desc ? -order : order;
+  }
+
+  /** What the model says each page holds, pinning each page that answers not done. */
+  private expected(): Array<{ ids: string[]; isDone: boolean }> {
+    const ordered = [...this.rows].sort(([, a], [, b]) => this.compare(a, b));
+    return this.pages.map((page) => {
+      const after = ordered.filter(
+        ([, key]) => page.start === undefined || this.compare(key, page.start) > 0,
+      );
+      if (page.end !== undefined) {
+        const end = page.end;
+        return {
+          ids: after.filter(([, key]) => this.compare(key, end) <= 0).map(([id]) => id),
+          isDone: false,
+        };
+      }
+      const held = after.slice(0, this.numItems);
+      const isDone = after.length < this.numItems;
+      if (!isDone) page.end = held.at(-1)?.[1];
+      return { ids: held.map(([id]) => id), isDone };
+    });
+  }
+
+  /** Every page holds what the model says, and keeps the end its first answer fixed. */
+  holds(): void {
+    const expected = this.expected();
+    for (const [index, page] of this.pages.entries()) {
+      expect(
+        { ids: page.result?.page.map((row) => row._id), isDone: page.result?.isDone },
+        `page ${index}`,
+      ).toEqual(expected[index]);
+      if (page.cursor !== undefined)
+        expect(page.result?.continueCursor, `page ${index} end`).toBe(page.cursor);
+    }
+  }
+}
+
+describe("a page watch pins its end", () => {
+  test("pages chained by continueCursor hold the model's rows between their starts and pinned ends, after any drawn writes, page loads and closes", async () => {
+    await hegel.testAsync(async (tc) => {
+      const draw = (most: number) => tc.draw(gs.integers({ minValue: 0, maxValue: most }));
+      await Chain.run(tc.draw(gs.booleans()), draw(3) + 1, async (chain) => {
+        await chain.insert(Array.from({ length: draw(12) }, () => draw(20)));
+        chain.more();
+        await chain.settled();
+        chain.holds();
+        const steps = draw(12) + 1;
+        for (let at = 0; at < steps; at += 1) {
+          const ids = [...chain.rows.keys()];
+          const id = ids[draw(Math.max(ids.length - 1, 0))];
+          const step = tc.draw(
+            gs.sampledFrom(["insert", "move", "remove", "more", "more", "reset"] as const),
+          );
+          if (step === "insert")
+            await chain.insert(Array.from({ length: draw(2) + 1 }, () => draw(20)));
+          else if (step === "move" && id !== undefined) await chain.move(id, draw(20));
+          else if (step === "remove" && id !== undefined) await chain.remove(id);
+          else if (step === "more") chain.more();
+          else if (step === "reset") {
+            chain.reset();
+            chain.more();
+          }
+          await chain.settled();
+          chain.holds();
+        }
+      });
+    }, settings(100));
+  }, 300_000);
+
+  // Shrunk from the property above: the row a page's cursor names moved past it, onto the next
+  // page, which a check of the row's id against the cursor's had hidden.
+  test("a row moved past the cursor the next page starts at shows on that page", async () => {
+    await Chain.run(false, 2, async (chain) => {
+      await chain.insert([10, 20, 30, 40]);
+      chain.more();
+      await chain.settled();
+      chain.holds();
+      chain.more();
+      await chain.settled();
+      chain.holds();
+      const moved = chain.pages[0]?.result?.page.at(-1)?._id ?? "";
+      await chain.move(moved, 35);
+      await chain.settled();
+      chain.holds();
+    });
+  });
+});
+
+describe("a pinned page read costs what it returns", () => {
+  /** Rows the re-run of a pinned first page reads after a drawn insert into it, at `size` rows. */
+  async function reread(size: number, numItems: number, rank: number): Promise<number> {
+    let read = 0;
+    await Chain.run(false, numItems, async (chain) => {
+      await chain.insert(Array.from({ length: size }, (_, at) => 2 * at + 2));
+      chain.more();
+      await chain.settled();
+      chain.holds();
+      const { page } = chain.store.doc;
+      const inner = page.read.bind(page);
+      page.read = async (spec) => {
+        const answered = await inner(spec);
+        read += answered.docs.length;
+        return answered;
+      };
+      await chain.insert([rank]);
+      await chain.settled();
+      page.read = inner;
+      chain.holds();
+    });
+    return read;
+  }
+
+  test("a re-run of a pinned page reads the same rows at 1x and 10x the range, for a drawn page and insert", async () => {
+    await hegel.testAsync(async (tc) => {
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 16 }));
+      const rank = 2 * tc.draw(gs.integers({ minValue: 0, maxValue: numItems })) + 1;
+      const small = await reread(50, numItems, rank);
+      const large = await reread(500, numItems, rank);
+      expect(large).toBe(small);
+      // A store read asks at least 16 rows, and each later one twice the last.
+      expect(small).toBeLessThanOrEqual(Math.max(16, 4 * (numItems + 1)));
+    }, settings(8));
+  }, 300_000);
+});
+
+const hostedSchema = defineSchema({
+  messages: defineTable({ channel: v.string(), rank: v.number() }).index("by_channel_rank", [
+    "channel",
+    "rank",
+  ]),
+});
+type Hosted = DataModelFromSchemaDefinition<typeof hostedSchema>;
+const hostedRuntime = embedded(hostedSchema).runtime;
+const { query } = defineFunctions<Hosted>().replicated;
+const served = {
+  page: query({
+    args: { channel: v.string(), paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { channel, paginationOpts }) =>
+      await ctx.db
+        .query("messages")
+        .withIndex("by_channel_rank", (q) => q.eq("channel", channel))
+        .paginate(paginationOpts),
+  }),
+};
+
+/**
+ * A device whose first page answered over the drawn rows it held then, which then took up every
+ * row of the channel and the deployment's copy of the page: its first `length` rows, done or not,
+ * under a deployment cursor.
+ */
+class Served {
+  readonly store = new RetainedResultStore(hostedRuntime, true);
+  readonly runner = new LocalRunner({ served }, this.store, hostedRuntime, { remote: true });
+  readonly ids: string[] = [];
+  readonly updates: PaginationResult<Row>[] = [];
+  reads = 0;
+
+  constructor(
+    readonly size: number,
+    readonly numItems: number,
+  ) {
+    const { doc } = this.store;
+    const read = doc.read.bind(doc);
+    doc.read = (table, id) => {
+      this.reads += 1;
+      return read(table, id);
+    };
+    for (let rank = 1; rank <= size; rank += 1)
+      this.ids.push(localIdForKey("messages", `m${rank}`));
+  }
+
+  static hosted(rank: number): string {
+    return hostedIdNamed(`h${rank}`);
+  }
+
+  land(rank: number): void {
+    const localId = this.ids[rank - 1] ?? "";
+    const doc = { _id: localId, _creationTime: rank, channel: "c", rank };
+    this.store.docs.set(localId, doc);
+    this.store.bases.set(localId, { ...doc, _id: Served.hosted(rank) });
+    this.store.ids.set(`messages\0${localId}`, {
+      table: "messages",
+      localId,
+      mapping: "mapped",
+      convexId: Served.hosted(rank),
+      createdTime: 1,
+      updatedTime: 1,
+    });
+  }
+
+  /** The first answer, over the rows `held` names by rank. */
+  async open(held: readonly boolean[]): Promise<PaginationResult<Row>> {
+    for (const [index, present] of held.entries()) if (present) this.land(index + 1);
+    this.runner.watch(
+      "served:page",
+      { channel: "c", paginationOpts: { cursor: null, numItems: this.numItems } },
+      (value) => this.updates.push(value as PaginationResult<Row>),
+    );
+    const first = await nextUpdate(this.updates, 0);
+    await until(() => this.store.scope !== undefined);
+    return first;
+  }
+
+  /** Lands every row and the deployment's page, and answers what the watch holds once quiet. */
+  async serve(length: number, isDone: boolean): Promise<PaginationResult<Row>> {
+    const key = this.store.subscription.resultCacheKey;
+    for (let rank = 1; rank <= this.size; rank += 1) this.land(rank);
+    const hosted = Array.from({ length }, (_, index) => ({
+      _id: Served.hosted(index + 1),
+      _creationTime: index + 1,
+      channel: "c",
+      rank: index + 1,
+    }));
+    await this.store.result.write(
+      entry(key, "served:page", {
+        page: hosted,
+        isDone,
+        continueCursor: "07cf1d80fd4b002295ad",
+        pageStatus: null,
+        splitCursor: null,
+      }),
+    );
+    this.reads = 0;
+    await settled(this.runner.trace, () =>
+      consumeRemoteTick(
+        {
+          ...emptyRemoteTick(),
+          changedResults: [key],
+          changedTables: ["messages"],
+          pullAttempted: 1,
+        },
+        this.runner,
+      ),
+    );
+    const last = this.updates.at(-1);
+    if (last === undefined) throw new Error("the watch never answered");
+    return last;
+  }
+}
+
+describe("a served page carries the device's cursor", () => {
+  test("whether the deployment's copy or the device's run answers, a page ends at a device cursor that stays where it was pinned, holds every row up to it, and chains the next page on either side", async () => {
+    await hegel.testAsync(async (tc) => {
+      const size = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+      const held = Array.from({ length: size }, () => tc.draw(gs.booleans()));
+      const length = tc.draw(gs.integers({ minValue: 1, maxValue: size }));
+      const isDone = length === size && tc.draw(gs.booleans());
+      const device = new Served(size, numItems);
+      try {
+        const first = await device.open(held);
+        const present = device.ids.filter((_, index) => held[index]);
+        expect(first.page.map((row) => row._id)).toEqual(present.slice(0, numItems));
+        const pinned = first.isDone ? undefined : first.continueCursor;
+        const page = await device.serve(length, isDone);
+        if (pinned !== undefined) expect(page.continueCursor).toBe(pinned);
+        if (page.continueCursor === PageCursor.END) {
+          expect(page.page.map((row) => row._id)).toEqual(device.ids);
+          return;
+        }
+        const end = PageCursor.decode(page.continueCursor)?.boundary?.rowId ?? "";
+        const through = device.ids.indexOf(end) + 1;
+        expect(through).toBeGreaterThan(0);
+        expect(page.page.map((row) => row._id)).toEqual(device.ids.slice(0, through));
+        const paginationOpts = { cursor: page.continueCursor, numItems };
+        const next = (await device.runner.query("served:page", {
+          channel: "c",
+          paginationOpts,
+        })) as PaginationResult<Row>;
+        expect(next.page.map((row) => row._id)).toEqual(
+          device.ids.slice(through, through + numItems),
+        );
+        device.runner.watch("served:page", { channel: "c", paginationOpts }, () => undefined);
+        await until(() =>
+          device.store.scope?.subscriptions.some(
+            (subscription) => subscription.cursor?.boundary.rowId === Served.hosted(through),
+          ),
+        );
+      } finally {
+        device.runner.close();
+      }
+    }, settings(100));
+  }, 300_000);
+
+  test("naming a drawn served page's end reads one row at 1x and 10x the range", async () => {
+    await hegel.testAsync(async (tc) => {
+      const length = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
+      const counts: number[] = [];
+      for (const size of [10, 100]) {
+        const device = new Served(size, 4);
+        try {
+          await device.open([]);
+          await device.serve(length, false);
+          counts.push(device.reads);
+        } finally {
+          device.runner.close();
+        }
+      }
+      expect(counts[1]).toBe(counts[0]);
+    }, settings(10));
+  }, 300_000);
+});

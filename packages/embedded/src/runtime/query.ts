@@ -104,7 +104,22 @@ export interface ReadTracker {
   point?(base: Extract<BaseVersion, { id: string }>): void;
   /** Marks `field` of a point-read row as read or written; `undefined` marks the whole row. */
   field?(table: string, id: string, field: string | undefined): void;
+  /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
+  pinned?(key: string): string | undefined;
+  paged?(read: Paged): void;
   authority?: ReadAuthority;
+}
+
+/** One paginated read of an evaluation: the read it is, how it answered, and the order it walks. */
+export interface Paged {
+  /** The read's range and start cursor, which a watch pins its end under. */
+  key: string;
+  continueCursor: string;
+  isDone: boolean;
+  /** Whether it read to a fixed end: the caller's `endCursor`, or the one its watch pinned. */
+  pinned: boolean;
+  fields: readonly string[];
+  signature: string;
 }
 
 /** The rows a mutation staged over one table, as its queries read them. */
@@ -372,7 +387,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const orderFields = query.orderFields();
     const signature = query.signature();
     const start = PageCursor.read(options.cursor, signature);
-    const end = PageCursor.read(options.endCursor ?? null, signature);
+    const key = `${signature}\0${options.cursor ?? ""}`;
+    const endCursor = options.endCursor ?? query.tracker?.pinned?.(key) ?? null;
+    const end = PageCursor.read(endCursor, signature);
     if (start?.end) {
       return {
         continueCursor: PageCursor.END,
@@ -400,16 +417,18 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
     }
     const last = page.at(-1);
-    const lastKey = last === undefined ? undefined : query.key(last, orderFields);
+    const read = { key, pinned: end !== undefined, fields: orderFields, signature };
     const continueCursor =
-      end !== undefined
-        ? (options.endCursor ?? PageCursor.END)
-        : exhausted || lastKey === undefined
+      endCursor !== null
+        ? endCursor
+        : exhausted || last === undefined
           ? PageCursor.END
-          : PageCursor.encode(lastKey, orderFields, signature);
+          : PageCursor.after(last, read);
+    const isDone = end === undefined ? exhausted : end.end && exhausted;
+    query.tracker?.paged?.({ ...read, continueCursor, isDone });
     return {
       continueCursor,
-      isDone: end === undefined ? exhausted : end.end && exhausted,
+      isDone,
       page: typed<DM, T>(page),
       pageStatus: null,
       splitCursor: null,
@@ -483,10 +502,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
     let emitted = 0;
     const limit = this.limitCount;
-    const last = after?.at(-1);
-    const afterId = typeof last === "string" ? last : undefined;
     const beyond = (doc: StoredDoc): boolean =>
-      doc._id !== afterId &&
       (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
       this.predicates.every((predicate) => predicate(doc));
     const passes = (doc: StoredDoc): boolean => this.matchesBounds(doc) && beyond(doc);
@@ -828,6 +844,15 @@ export class PageCursor {
       return Value.convexJson(Value.check(value));
     });
     return base64url(JSON.stringify({ f: fields, k: values, u: missing, q: query }));
+  }
+
+  /** The cursor just past `doc` in the order `read` walks. */
+  static after(doc: StoredDoc, read: Pick<Paged, "fields" | "signature">): string {
+    return PageCursor.encode(
+      read.fields.map((field) => fieldValue(doc, field)),
+      read.fields,
+      read.signature,
+    );
   }
 
   /** The cursor `value` carries, the end marker included; anything else decodes to `undefined`. */

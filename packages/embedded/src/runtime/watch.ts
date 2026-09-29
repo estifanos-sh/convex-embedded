@@ -6,6 +6,8 @@ import { EmbeddedError, errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
+import { owner } from "./doc";
+import { PageCursor } from "./query";
 import { connectionError } from "./connection";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
@@ -45,6 +47,12 @@ class Watcher {
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
+  /**
+   * The end each paginated read's first answer that was not done fixed, by read: Convex's query
+   * journal. Every later run reads to it, so a row written into a page grows the page rather than
+   * pushing its last row past the cursor the next page starts at.
+   */
+  ends = new Map<string, string>();
   /**
    * The hosted subscription last formed for this watcher under `identity`. A resolved one reads only
    * mapped ids, which only a remote change or a forced refresh can move, so a local turn reuses it;
@@ -221,6 +229,7 @@ export class Watch {
           watcher.dirty = false;
           watcher.missed = false;
           reads = new Reads();
+          reads.ends = watcher.ends;
           watcher.inflight = reads;
           this.running.add(watcher);
           if (core.store.remote !== undefined && this.rescope(watcher)) {
@@ -235,7 +244,8 @@ export class Watch {
             const key = watcher.described?.descriptor?.resultCacheKey;
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
-            const served = await this.serve(watcher, value, reads.authority);
+            const served = await this.serve(watcher, value, reads);
+            Watch.pin(watcher, reads, served);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
             change = undefined;
@@ -436,10 +446,11 @@ export class Watch {
   private async serve(
     watcher: Watcher,
     value: unknown,
-    authority: ReadAuthority | undefined,
+    reads: Reads,
   ): Promise<{ value: unknown; cache: boolean }> {
     const { core } = this;
     const { store } = core;
+    const { authority } = reads;
     if (authority === undefined) return { value, cache: false };
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false };
@@ -460,7 +471,8 @@ export class Watch {
         returns: watched.returnsJson,
       });
       watcher.unresolved = undefined;
-      return { value: reconstructed, cache: true };
+      const ended = await this.end(reads, reconstructed);
+      return ended === undefined ? { value, cache: false } : { value: ended, cache: true };
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false };
       if (!watcher.report(entry)) return { value, cache: false };
@@ -470,6 +482,59 @@ export class Watch {
       );
       return { value, cache: false };
     }
+  }
+
+  /**
+   * A served page with the device's cursor at its end, never the deployment's: the end of the
+   * range once it is done, or else the cursor just past its last row, which a page chained from
+   * it resolves to the deployment's own cursor through that row. `undefined`, so the device's own
+   * run answers, when no row the device holds names that end, or when the watch pinned its read
+   * at another end: a page may only answer to the end its next page starts at. The value of a run
+   * that paginated nothing is served as it is; one that paginated and answers no page is not
+   * served, since a deployment cursor may sit anywhere in it.
+   */
+  private async end(reads: Reads, value: unknown): Promise<unknown> {
+    const [read, ...others] = reads.pages;
+    if (read === undefined) return value;
+    const fields = record(value);
+    if (fields === undefined || typeof fields.continueCursor !== "string" || others.length > 0)
+      return undefined;
+    let cursor: string | undefined = PageCursor.END;
+    if (fields.isDone === false) {
+      const id = record(Array.isArray(fields.page) ? fields.page.at(-1) : undefined)?._id;
+      const table = typeof id === "string" ? owner(id) : undefined;
+      const last =
+        table === undefined || typeof id !== "string"
+          ? undefined
+          : await this.core.store.doc.read(table, id);
+      cursor = last === undefined ? undefined : PageCursor.after(last, read);
+    }
+    if (cursor === undefined || (read.pinned && cursor !== read.continueCursor)) return undefined;
+    return { ...fields, continueCursor: cursor };
+  }
+
+  /**
+   * Keeps the ends of the paginated reads the answered run made, as Convex's journal holds only
+   * the latest run's, and pins each one that answered not done at the end it answered.
+   */
+  private static pin(
+    watcher: Watcher,
+    reads: Reads,
+    served: { value: unknown; cache: boolean },
+  ): void {
+    const answered = served.cache ? record(served.value) : undefined;
+    const ends = new Map<string, string>();
+    for (const read of reads.pages) {
+      const pinned = watcher.ends.get(read.key);
+      if (pinned !== undefined) ends.set(read.key, pinned);
+      if (pinned !== undefined || read.pinned) continue;
+      const { isDone, continueCursor } =
+        answered !== undefined && typeof answered.continueCursor === "string"
+          ? { isDone: answered.isDone !== false, continueCursor: answered.continueCursor }
+          : read;
+      if (!isDone) ends.set(read.key, continueCursor);
+    }
+    watcher.ends = ends;
   }
 
   /**

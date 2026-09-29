@@ -2,7 +2,7 @@ import type { StoredDoc } from "../storage/types";
 import type { ReadAuthority } from "./cache";
 import type { Change } from "./change";
 import type { InvalidationKey } from "./core";
-import type { ReadTracker, ScanPoint } from "./query";
+import type { Paged, ReadTracker, ScanPoint } from "./query";
 
 type Matcher = (doc: StoredDoc) => boolean;
 
@@ -20,6 +20,18 @@ export class Reads implements ReadTracker {
   /** Tables with a scan that has no leading equality, so any written row may match it. */
   readonly ranges = new Set<InvalidationKey>();
   authority: ReadAuthority | undefined;
+  /** The ends the watch pinned its paginated reads at, by read. */
+  ends: ReadonlyMap<string, string> | undefined;
+  /** The paginated reads the evaluation made, in order. */
+  readonly pages: Paged[] = [];
+
+  pinned(key: string): string | undefined {
+    return this.ends?.get(key);
+  }
+
+  paged(read: Paged): void {
+    this.pages.push(read);
+  }
 
   table(key: InvalidationKey): void {
     this.whole.add(key);

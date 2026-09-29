@@ -66,19 +66,25 @@ const messages = {
     },
   }),
   page: local.query({
-    args: { channel: v.string(), numItems: v.number(), pages: v.number() },
-    handler: async (ctx, args) => {
+    args: {
+      channel: v.string(),
+      numItems: v.number(),
+      pages: v.number(),
+      ends: v.optional(v.array(v.union(v.string(), v.null()))),
+    },
+    handler: async (ctx, { ends, ...args }) => {
       record(args);
       const out = [];
       let cursor: string | null = null;
       for (let at = 0; at < args.pages; at += 1) {
-        const page = await ctx.db
+        const endCursor = ends?.[at] ?? undefined;
+        const { page, isDone, continueCursor } = await ctx.db
           .query("messages")
           .withIndex("by_channel_rank", (q) => q.eq("channel", args.channel))
-          .paginate({ numItems: args.numItems, cursor });
-        out.push(page.page);
-        if (page.isDone) break;
-        cursor = page.continueCursor;
+          .paginate({ numItems: args.numItems, cursor, ...(endCursor ? { endCursor } : {}) });
+        out.push({ page, isDone, continueCursor });
+        if (isDone) break;
+        cursor = continueCursor;
       }
       return out;
     },
@@ -118,9 +124,20 @@ const messages = {
 type Read =
   | { fn: "list"; args: { channel: string } }
   | { fn: "top"; args: { channel: string; above: number; take: number } }
-  | { fn: "page"; args: { channel: string; numItems: number; pages: number } }
+  | {
+      fn: "page";
+      args: { channel: string; numItems: number; pages: number; ends?: (string | null)[] };
+    }
   | { fn: "get"; args: { id: string } }
   | { fn: "all"; args: Record<string, never> };
+
+interface Watched {
+  read: Read;
+  value: unknown;
+  /** The end each page's first answer that was not done fixed, by page. */
+  ends: (string | null)[];
+  stop: () => void;
+}
 
 type Edit = { kind: "insert" | "patch" | "remove"; id?: string; channel: string; rank: number };
 
@@ -324,17 +341,17 @@ describe("a write invalidates exactly what it can change", () => {
             ...seeds,
             ...seeds.map((each) => ({ ...each, rank: each.rank + 1 })),
           ]);
-          const watches: Array<{ read: Read; value: unknown; stop: () => void }> = [];
+          const watches: Watched[] = [];
           const count = history.draw(5) + 1;
           for (let at = 0; at < count; at += 1) {
             const read = history.read();
-            const watch: { read: Read; value: unknown; stop: () => void } = {
-              read,
-              value: undefined,
-              stop: () => undefined,
-            };
+            const watch: Watched = { read, value: undefined, ends: [], stop: () => undefined };
             watch.stop = history.runner.watch(messages[read.fn], read.args, (value) => {
               watch.value = value;
+              if (read.fn !== "page" || !Array.isArray(value)) return;
+              for (const [index, page] of value.entries()) {
+                if (page.isDone === false) watch.ends[index] ??= page.continueCursor;
+              }
             });
             watches.push(watch);
           }
@@ -351,7 +368,18 @@ describe("a write invalidates exactly what it can change", () => {
             ran.clear();
             for (const watch of watches) {
               const key = JSON.stringify(watch.read.args);
-              const fresh = await history.query(watch.read);
+              // A page watch reads each page to the end its first answer that was not done fixed.
+              const fresh = await history.query(
+                watch.read.fn === "page"
+                  ? {
+                      fn: "page",
+                      args: {
+                        ...watch.read.args,
+                        ends: Array.from(watch.ends, (end) => end ?? null),
+                      },
+                    }
+                  : watch.read,
+              );
               expect(watch.value, `${watch.read.fn} ${key}`).toEqual(fresh);
               if (reran.has(key)) {
                 expect(
