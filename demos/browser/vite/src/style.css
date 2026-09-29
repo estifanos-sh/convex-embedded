@@ -411,6 +411,19 @@
     font-size: 13px;
   }
 
+  .documentListMore {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-content-tertiary);
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+
+  .documentListEnd {
+    height: 1px;
+  }
+
   .syncStatus {
     display: inline-flex;
     align-items: center;

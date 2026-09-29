@@ -126,6 +126,19 @@ export class DemoDeployment {
     return result.page.filter((revision) => revision.status === "retained");
   }
 
+  /** Every document, newest first, read a page at a time as the demo's list reads them. */
+  async allDocuments(): Promise<DemoDocument[]> {
+    const documents: DemoDocument[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page: { page: DemoDocument[]; isDone: boolean; continueCursor: string } =
+        await this.call("query", "documents:list", { paginationOpts: { cursor, numItems: 64 } });
+      documents.push(...page.page);
+      if (page.isDone) return documents;
+      cursor = page.continueCursor;
+    }
+  }
+
   async removeDocument(id: string): Promise<void> {
     await this.call("mutation", "documents:del", { id });
   }

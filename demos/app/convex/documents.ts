@@ -1,4 +1,9 @@
 import { docField, textField, type TextEditor } from "@estifanos-sh/convex-embedded/server";
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+  type PaginationOptions,
+} from "convex/server";
 import { type GenericId, type Infer, type Value, v } from "convex/values";
 
 import { replicated } from "./embedded";
@@ -110,6 +115,32 @@ export const read = replicated.query({
     return rows.map(summary);
   },
 });
+
+/** Every document, most recently updated first, a page at a time. */
+export const list = replicated.query({
+  merge: { documents: ["title"] },
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(summaryValidator),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("documents")
+      .withIndex("by_updatedAt")
+      .order("desc")
+      .paginate(pageOptions(args.paginationOpts));
+    return { ...result, page: result.page.map(summary) };
+  },
+});
+
+function pageOptions(options: PaginationOptions): PaginationOptions {
+  if (
+    !Number.isSafeInteger(options.numItems) ||
+    options.numItems < 1 ||
+    options.numItems > MAX_DOCUMENTS
+  ) {
+    throw new Error(`A page holds 1 to ${MAX_DOCUMENTS} documents.`);
+  }
+  return options;
+}
 
 function summary(document: {
   _creationTime: number;

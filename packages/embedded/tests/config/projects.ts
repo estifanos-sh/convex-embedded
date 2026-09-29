@@ -87,7 +87,7 @@ export const demoProject = {
     fileParallelism: false,
     globalSetup: ["tests/browser/demo.setup.ts"],
     hookTimeout: 180_000,
-    include: ["tests/browser/demo.ts"],
+    include: ["tests/browser/demo.ts", "tests/browser/scroll.ts"],
     name: "demo",
     setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
     testTimeout: 300_000,

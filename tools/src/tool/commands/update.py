@@ -30,8 +30,6 @@ class Update(Command):
         "@types/react",
         "react-native",
         "react-native-*",
-        "react-test-renderer",
-        "@types/react-test-renderer",
     )
 
     @Command.line

@@ -45,9 +45,6 @@ catalogs:
     '@types/react':
       specifier: ~19.1.0
       version: 19.1.17
-    '@types/react-test-renderer':
-      specifier: ~19.1.0
-      version: 19.1.0
     '@types/ws':
       specifier: ^8.18.1
       version: 8.18.1
@@ -114,9 +111,6 @@ catalogs:
     react-native-web:
       specifier: ~0.21.0
       version: 0.21.2
-    react-test-renderer:
-      specifier: ~19.1.0
-      version: 19.1.0
     solid-js:
       specifier: ^1.9.13
       version: 1.9.15
@@ -228,6 +222,9 @@ importers:
         specifier: 'catalog:'
         version: 4.3.3
     devDependencies:
+      '@hegeldev/hegel':
+        specifier: 'catalog:'
+        version: 0.4.7
       '@types/react':
         specifier: ^19.2.14
         version: 19.2.18
@@ -298,12 +295,6 @@ importers:
       '@types/react':
         specifier: 'catalog:'
         version: 19.1.17
-      '@types/react-test-renderer':
-        specifier: 'catalog:'
-        version: 19.1.0
-      react-test-renderer:
-        specifier: 'catalog:'
-        version: 19.1.0(react@19.1.0)
       tsx:
         specifier: 'catalog:'
         version: 4.23.12
@@ -3431,9 +3422,6 @@ packages:
     peerDependencies:
       '@types/react': ^19.2.0
 
-  '@types/react-test-renderer@19.1.0':
-    resolution: {integrity: sha512-XD0WZrHqjNrxA/MaR9O22w/RNidWR9YZmBdRGI7wcnWGrv/3dA8wKCJ8m63Sn+tLJhcjmuhOi629N66W6kgWzQ==}
-
   '@types/react@19.1.17':
     resolution: {integrity: sha512-Qec1E3mhALmaspIrhWt9jkQMNdw6bReVu64mjvhbhq2NFPftLPVr+l1SZgmw/66WwBNpDh7ao5AT6gF5v41PFA==}
 
@@ -6117,11 +6105,6 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
-
-  react-test-renderer@19.1.0:
-    resolution: {integrity: sha512-jXkSl3CpvPYEF+p/eGDLB4sPoDX8pKkYvRl9+rR8HxLY0X04vW7hCm1/0zHoUSjPZ3bDa+wXWNTDVIw/R8aDVw==}
-    peerDependencies:
-      react: ^19.1.0
 
   react@19.1.0:
     resolution: {integrity: sha512-FS+XFBNvn3GTAWq26joslQgWNoFu08F4kl0J4CgdNKADkdSGXQyTCnKteIAJy96Br6YbpEU1LSzV5dYtjMkMDg==}
@@ -10381,10 +10364,6 @@ snapshots:
     dependencies:
       '@types/react': 19.2.18
 
-  '@types/react-test-renderer@19.1.0':
-    dependencies:
-      '@types/react': 19.2.18
-
   '@types/react@19.1.17':
     dependencies:
       csstype: 3.2.3
@@ -13737,12 +13716,6 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.2.18
     optional: true
-
-  react-test-renderer@19.1.0(react@19.1.0):
-    dependencies:
-      react: 19.1.0
-      react-is: 19.2.8
-      scheduler: 0.26.0
 
   react@19.1.0: {}
 

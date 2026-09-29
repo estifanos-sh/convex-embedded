@@ -9,7 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import {
   ArrowLeft,
   CircleCheck,
@@ -47,6 +47,7 @@ import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/editor";
 import { client } from "./lib/client";
 import { Title } from "../../../app/lib/title";
+import { Pages, type PagesSnapshot, type PagesStatus } from "../../../app/lib/pages";
 
 const embeddedFilePath = "/__convex_embedded/file/";
 const upload = new UploadFetch(client);
@@ -87,6 +88,9 @@ type UploadNotice = {
 };
 
 const reselectGraceMs = 1_500;
+/** Rows per page of the list; the deployment serves at most 64 documents a page. */
+const pageSize = 32;
+const documentKey = (document: DocumentSummary): string => document._id;
 const EditorPane = lazy(async () => await import("./editor-pane"));
 
 export function App(): ReactElement {
@@ -154,8 +158,24 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const documentsWatch = useMemo(() => client.watch(api.documents.read, { limit: 8 }), []);
-  const documentsQuery = useEmbeddedWatch(documentsWatch);
+  const connection = useConnectionState();
+  const [searchQuery, setSearchQuery] = useState("");
+  const documentPages = useMemo(
+    () =>
+      new Pages<DocumentSummary>(
+        (paginationOpts) => client.watch(api.documents.list, { paginationOpts }),
+        pageSize,
+        documentKey,
+      ),
+    [],
+  );
+  const documentsPage = usePages(documentPages);
+  const documentsQuery: QueryState<unknown>["query"] =
+    documentsPage.error !== undefined
+      ? "failed"
+      : documentsPage.status === "LoadingFirstPage"
+        ? "loading"
+        : "ready";
   const selectedDocumentWatch = useMemo(
     () =>
       selectedDocumentId === null
@@ -166,9 +186,13 @@ export function App(): ReactElement {
   const selectedDocumentQuery = useEmbeddedWatch(selectedDocumentWatch);
   const pinnedWatch = useMemo(() => client.watch(pinnedDocumentsQuery, {}), []);
   const pinnedQuery = useEmbeddedWatch(pinnedWatch);
-  const pinnedIds = useMemo(
-    () => new Set(pinnedQuery.query === "ready" ? pinnedQuery.value : []),
+  const pinnedDocuments = useMemo(
+    () => (pinnedQuery.query === "ready" ? pinnedQuery.value : []),
     [pinnedQuery],
+  );
+  const pinnedIds = useMemo(
+    () => new Set(pinnedDocuments.map((document) => document._id)),
+    [pinnedDocuments],
   );
   const togglePin = useCallback(async (documentId: Id<"documents">) => {
     try {
@@ -182,21 +206,18 @@ export function App(): ReactElement {
     setSelectedDocumentId(documentId);
     setMobilePane("document");
   }, []);
-  const connection = useConnectionState();
   const bootError =
     connection.local.status === "failed" ? connection.local.error.message : undefined;
   const olderStore =
     connection.local.status === "failed" &&
     connection.local.error.code === "EMBEDDED_STORE_INCOMPATIBLE";
-  const queriedDocuments = documentsQuery.query === "ready" ? documentsQuery.value : [];
   const documentsError =
-    documentsQuery.query === "failed"
-      ? documentsQuery.error
+    documentsPage.error !== undefined
+      ? documentsPage.error
       : selectedDocumentQuery.query === "failed"
         ? selectedDocumentQuery.error
         : undefined;
   const [createdFallback, setCreatedFallback] = useState<DocumentSummary | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -210,14 +231,16 @@ export function App(): ReactElement {
   const previewCacheRef = useRef(new Map<string, HistoryPreview>());
   const selectedHistoryRevIdRef = useRef<string | null>(null);
   const snapshotPendingRef = useRef(false);
-  const documents = queriedDocuments;
-  const orderedDocuments = useMemo(() => {
-    if (pinnedIds.size === 0) return documents;
-    return [
-      ...documents.filter((document) => pinnedIds.has(document._id)),
-      ...documents.filter((document) => !pinnedIds.has(document._id)),
-    ];
-  }, [documents, pinnedIds]);
+  const documents = useMemo(
+    () =>
+      pinnedIds.size === 0
+        ? documentsPage.results
+        : [
+            ...pinnedDocuments,
+            ...documentsPage.results.filter((document) => !pinnedIds.has(document._id)),
+          ],
+    [documentsPage.results, pinnedDocuments, pinnedIds],
+  );
 
   useEffect(
     () =>
@@ -268,32 +291,37 @@ export function App(): ReactElement {
   const historyGroups = useMemo(() => groupSavedRevs(revs), [revs]);
   const historyConnected = connection.replication.status === "online";
 
-  // A push rebases the local rows against the server's answer, and a list read taken inside that
-  // window omits rows that are about to come back. Re-selecting on such a snapshot moves the user
-  // onto another document and discards the title they were typing, so an absence only counts as a
-  // deletion once it outlives the window. Every list change restarts the wait, so a row that
-  // reappears never reaches the fallback.
   useEffect(() => {
-    if (!documents.length) return;
     if (createdFallback && documents.some((item) => item._id === createdFallback._id)) {
       setCreatedFallback(null);
     }
-    const present = (id: Id<"documents">): boolean =>
-      documents.some((item) => item._id === id) || createdFallback?._id === id;
-    const fallback = (): Id<"documents"> | null =>
-      orderedDocuments[0]?._id ?? createdFallback?._id ?? null;
+  }, [createdFallback, documents]);
+
+  // A push rebases the local rows against the server's answer, and a read taken inside that
+  // window omits rows that are about to come back. Re-selecting on such a snapshot moves the user
+  // onto another document and discards the title they were typing, so an absence only counts as a
+  // deletion once it outlives the window. The list holds only the pages loaded so far, so the
+  // selected document's own read is what says it is gone.
+  const selectedMissing =
+    selectedDocumentQuery.query === "ready" &&
+    selectedDocumentQuery.value.length === 0 &&
+    createdFallback?._id !== selectedDocumentId;
+  useEffect(() => {
     if (selectedDocumentId === null) {
-      setSelectedDocumentId(fallback());
+      const first = documents[0]?._id;
+      if (first !== undefined) setSelectedDocumentId(first);
       return;
     }
-    if (present(selectedDocumentId)) return;
+    if (!selectedMissing) return;
     const reselect = window.setTimeout(() => {
       setSelectedDocumentId((current) =>
-        current !== null && present(current) ? current : fallback(),
+        current === selectedDocumentId
+          ? (documents.find((item) => item._id !== current)?._id ?? null)
+          : current,
       );
     }, reselectGraceMs);
     return () => window.clearTimeout(reselect);
-  }, [createdFallback, documents, orderedDocuments, selectedDocumentId]);
+  }, [documents, selectedDocumentId, selectedMissing]);
 
   useEffect(() => {
     if (selectedDocumentId === null) return;
@@ -406,7 +434,7 @@ export function App(): ReactElement {
   }, [flushBodyCommits]);
 
   const createDocument = useCallback(async () => {
-    if (documentsQuery.query !== "ready") return;
+    if (documentsQuery !== "ready") return;
     setAppError(null);
     try {
       const created = await client.mutation(api.documents.write, {});
@@ -417,7 +445,7 @@ export function App(): ReactElement {
     } catch (error) {
       setAppError(errorMessage(error));
     }
-  }, [documentsQuery.query]);
+  }, [documentsQuery]);
   const createDocumentFromEmpty = useCallback(() => void createDocument(), [createDocument]);
   const loadingDocumentEmpty = useMemo(
     () => <EmptyDocumentState query="loading" onCreate={createDocumentFromEmpty} />,
@@ -534,9 +562,12 @@ export function App(): ReactElement {
   const filteredDocuments = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return query
-      ? orderedDocuments.filter((document) => document.title.toLowerCase().includes(query))
-      : orderedDocuments;
-  }, [orderedDocuments, searchQuery]);
+      ? documents.filter((document) => document.title.toLowerCase().includes(query))
+      : documents;
+  }, [documents, searchQuery]);
+  const documentListRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  useLoadMore(documentListRef, loadMoreRef, documentPages.loadMore, documentsPage.status);
   const uploadBusy = uploadNotice?.phase === "queued";
 
   return (
@@ -572,7 +603,7 @@ export function App(): ReactElement {
                   type="button"
                   aria-label="Create document"
                   title="New document"
-                  disabled={documentsQuery.query !== "ready" || uploadBusy}
+                  disabled={documentsQuery !== "ready" || uploadBusy}
                   onClick={() => void createDocument()}
                 >
                   <Plus size={16} />
@@ -586,14 +617,14 @@ export function App(): ReactElement {
               ) : null}
             </div>
 
-            <div className="documentList">
+            <div ref={documentListRef} className="documentList">
               {olderStore ? (
                 <OlderStoreNotice />
               ) : bootError ? (
                 <div className="documentListEmpty">Documents unavailable — {bootError}</div>
-              ) : documentsQuery.query === "loading" ? (
+              ) : documentsQuery === "loading" ? (
                 <div className="documentListEmpty">Loading documents</div>
-              ) : documentsQuery.query === "failed" ? (
+              ) : documentsQuery === "failed" ? (
                 <div className="documentListEmpty">Documents unavailable</div>
               ) : (
                 filteredDocuments.map((document) => (
@@ -607,11 +638,18 @@ export function App(): ReactElement {
                   />
                 ))
               )}
-              {documentsQuery.query === "ready" && filteredDocuments.length === 0 ? (
+              {documentsQuery === "ready" && filteredDocuments.length === 0 ? (
                 <div className="documentListEmpty">
                   {searchQuery ? "No matching documents." : "No documents yet."}
                 </div>
               ) : null}
+              {documentsPage.status === "LoadingMore" ? (
+                <div className="documentListMore">
+                  <Loader2 className="animate-spin" size={14} />
+                  Loading more
+                </div>
+              ) : null}
+              <div ref={loadMoreRef} className="documentListEnd" aria-hidden="true" />
             </div>
 
             {appError || documentsError ? (
@@ -712,10 +750,7 @@ export function App(): ReactElement {
 
             <div className="documentViewport">
               {selectedDocumentId === null ? (
-                <EmptyDocumentState
-                  query={documentsQuery.query}
-                  onCreate={createDocumentFromEmpty}
-                />
+                <EmptyDocumentState query={documentsQuery} onCreate={createDocumentFromEmpty} />
               ) : (
                 <Suspense fallback={loadingDocumentEmpty}>
                   <EditorPane
@@ -824,6 +859,41 @@ export function useEmbeddedWatch<T>(watch: QueryWatch<T> | null): QueryState<T> 
     [watch],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
+  const read = useCallback(() => pages.snapshot, [pages]);
+  return useSyncExternalStore(pages.subscribe, read, read);
+}
+
+/**
+ * Loads the next page whenever `sentinel`, the list's last element, scrolls within reach of
+ * `root`'s viewport, and again after each page lands while it still is: a page shorter than the
+ * viewport never scrolls it out.
+ */
+function useLoadMore(
+  root: RefObject<HTMLElement | null>,
+  sentinel: RefObject<HTMLElement | null>,
+  loadMore: () => boolean,
+  status: PagesStatus,
+): void {
+  const visible = useRef(false);
+  useEffect(() => {
+    const target = sentinel.current;
+    if (target === null) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        visible.current = entry?.isIntersecting ?? false;
+        if (visible.current) loadMore();
+      },
+      { root: root.current, rootMargin: "0px 0px 320px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [loadMore, root, sentinel]);
+  useEffect(() => {
+    if (status === "CanLoadMore" && visible.current) loadMore();
+  }, [loadMore, status]);
 }
 
 function useConnectionState(): EmbeddedConnectionState {

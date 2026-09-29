@@ -18,6 +18,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
+import { Pages, type PagesSnapshot } from "../../app/lib/pages";
 import { client } from "@/src/client";
 import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "@/src/list";
 import {
@@ -27,11 +28,14 @@ import {
   markOpenTap,
   usePerfSnapshot,
 } from "@/src/perf";
-import { useQuerySubscription } from "@/src/subscription";
 import { colors, fontSize, radius, spacing } from "@/src/theme";
 import { DocumentScreen, type DocumentScreenHandle } from "./document/[id]";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
+type ListState = { status: "loading" } | { status: "error"; error: Error } | { status: "ready" };
+
+/** Rows per page of the list; the deployment serves at most 64 documents a page. */
+const PAGE_SIZE = 32;
 
 function documentKey({ document }: DocumentListItem): string {
   return document._id;
@@ -44,12 +48,37 @@ export default function DocumentsScreen() {
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
-  const queryArgs = React.useMemo(() => {
-    const prefix = search.trim();
-    return prefix ? { limit: 40, prefix } : { limit: 40 };
-  }, [search]);
-  const query = useQuerySubscription(client, api.documents.read, queryArgs);
-  const pinnedDocumentIds = usePinnedDocumentIds();
+  const [attempt, setAttempt] = React.useState(0);
+  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
+  const documentPages = React.useMemo(
+    () =>
+      new Pages<DocumentSummary>(
+        (paginationOpts) => client.watch(api.documents.list, { paginationOpts }),
+        PAGE_SIZE,
+        (document) => document._id,
+      ),
+    // A retry opens the pages again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [attempt],
+  );
+  const page = usePages(documentPages);
+  const query: ListState =
+    page.error !== undefined
+      ? {
+          status: "error",
+          error:
+            page.error instanceof Error
+              ? page.error
+              : new Error("The documents could not be read."),
+        }
+      : page.status === "LoadingFirstPage"
+        ? { status: "loading" }
+        : { status: "ready" };
+  const pinnedDocuments = usePinnedDocuments();
+  const pinnedDocumentIds = React.useMemo(
+    () => new Set<string>(pinnedDocuments.map((document) => document._id)),
+    [pinnedDocuments],
+  );
   const [openingDocumentId, setOpeningDocumentId] = React.useState<string | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = React.useState<string | null>(
     linkedDocumentId ?? null,
@@ -149,22 +178,24 @@ export default function DocumentsScreen() {
     return () => subscription.remove();
   }, [editorVisible, requestCloseDocument]);
 
-  const rows = query.status === "ready" ? query.value : undefined;
+  const searching = search.trim().toLowerCase();
   const documentRows: DocumentListItem[] = React.useMemo(() => {
-    const list = rows ?? [];
     const ordered =
       pinnedDocumentIds.size === 0
-        ? list
+        ? page.results
         : [
-            ...list.filter((document) => pinnedDocumentIds.has(document._id)),
-            ...list.filter((document) => !pinnedDocumentIds.has(document._id)),
+            ...pinnedDocuments,
+            ...page.results.filter((document) => !pinnedDocumentIds.has(document._id)),
           ];
-    return ordered.map((document) => ({
+    const shown = searching
+      ? ordered.filter((document) => document.title.toLowerCase().includes(searching))
+      : ordered;
+    return shown.map((document) => ({
       document,
       opening: openingDocumentId === document._id,
       pinned: pinnedDocumentIds.has(document._id),
     }));
-  }, [openingDocumentId, pinnedDocumentIds, rows]);
+  }, [openingDocumentId, page.results, pinnedDocumentIds, pinnedDocuments, searching]);
   const renderDocument = React.useCallback(
     ({ item }: ListRenderItemInfo<DocumentListItem>) => (
       <DocumentRow {...item} onOpen={openDocument} onTogglePin={togglePin} />
@@ -252,7 +283,7 @@ export default function DocumentsScreen() {
                 </View>
               }
               ListEmptyComponent={
-                search.trim() && query.status === "ready" ? (
+                searching && query.status === "ready" ? (
                   <View style={styles.state}>
                     <Text selectable style={styles.stateTitle}>
                       No matching documents
@@ -265,11 +296,18 @@ export default function DocumentsScreen() {
                   <QueryState
                     creating={creating}
                     onCreate={createDocument}
-                    onRetry={query.retry}
+                    onRetry={retry}
                     state={query}
                   />
                 )
               }
+              ListFooterComponent={
+                page.status === "LoadingMore" && documentRows.length > 0 ? (
+                  <ActivityIndicator color={colors.accent} style={styles.listFooter} />
+                ) : null
+              }
+              onEndReached={documentPages.loadMore}
+              onEndReachedThreshold={0.5}
               renderItem={renderDocument}
               style={styles.list}
             />
@@ -327,16 +365,16 @@ function PerfHud() {
   );
 }
 
-function usePinnedDocumentIds(): ReadonlySet<string> {
-  const [pinnedIds, setPinnedIds] = React.useState<ReadonlySet<string>>(() => new Set());
+function usePinnedDocuments(): readonly DocumentSummary[] {
+  const [pinned, setPinned] = React.useState<readonly DocumentSummary[]>([]);
 
   React.useEffect(() => {
     const watch = client.watch(pinnedDocumentsQuery, {});
     const read = () => {
       try {
-        setPinnedIds(new Set(watch.localQueryResult() ?? []));
+        setPinned(watch.localQueryResult() ?? []);
       } catch {
-        setPinnedIds(new Set());
+        setPinned([]);
       }
     };
     const unsubscribe = watch.onUpdate(read);
@@ -344,7 +382,12 @@ function usePinnedDocumentIds(): ReadonlySet<string> {
     return unsubscribe;
   }, []);
 
-  return pinnedIds;
+  return pinned;
+}
+
+function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
+  const read = React.useCallback(() => pages.snapshot, [pages]);
+  return React.useSyncExternalStore(pages.subscribe, read, read);
 }
 
 function QueryState({
@@ -356,7 +399,7 @@ function QueryState({
   creating: boolean;
   onCreate: () => Promise<void>;
   onRetry: () => void;
-  state: ReturnType<typeof useQuerySubscription<typeof api.documents.read>>;
+  state: ListState;
 }) {
   if (state.status === "loading") {
     return (
@@ -483,6 +526,9 @@ const styles = StyleSheet.create({
   listHeader: {
     gap: spacing.sm,
     paddingBottom: spacing.sm,
+  },
+  listFooter: {
+    paddingVertical: spacing.md,
   },
   searchInput: {
     minHeight: 44,

@@ -52,8 +52,6 @@ catalog:
   solid-js: ^1.9.13
   convex-test: ^0.0.59
   "@convex-dev/migrations": ^0.3.5
-  react-test-renderer: ~19.1.0
-  "@types/react-test-renderer": ~19.1.0
   fallow: ^3.14.0
   prosemirror-model: ^1.25.9
   prosemirror-state: ^1.4.4

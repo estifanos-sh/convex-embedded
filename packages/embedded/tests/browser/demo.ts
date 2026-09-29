@@ -153,8 +153,8 @@ describe("browser demo durability", () => {
     const durable = await waitForDurableTitle(deployment, id, retitled);
     witness({ kind: "settle-probe", ...(await readDemoProbe(page)) });
     expect(durable).toBe(retitled);
-    const settlements = await waitForSettlements(page, "documents:write", 2);
-    expect(settlements.length).toBeGreaterThanOrEqual(2);
+    expect(await waitForSettlements(page, "documents:write", 1)).toHaveLength(1);
+    expect((await waitForSettlements(page, "documents:editTitle", 1)).length).toBeGreaterThan(0);
     const probe = await readDemoProbe(page);
     expect(probe.settlements.length).toBeGreaterThan(0);
     expectSettled(probe);
