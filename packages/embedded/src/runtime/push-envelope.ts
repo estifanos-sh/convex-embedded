@@ -1,6 +1,6 @@
 import { Value } from "./value";
 import { Pointer } from "../lib/pointer";
-import { hashValue, omitFields } from "../lib/hash";
+import { hashFields, hashValue, omitFields } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
@@ -89,7 +89,10 @@ export function afterImages(
   return Array.from(candidates.values());
 }
 
-/** The read set a pushed mutation witnessed: one base per point read, every range read. */
+/**
+ * The read set a pushed mutation witnessed: one base per point read, narrowed to the fields the
+ * mutation read or wrote, and every range read.
+ */
 export class ReadSet implements ReadTracker {
   private readonly points = new Map<string, Extract<BaseVersion, { id: string }>>();
   private readonly ranges: Extract<BaseVersion, { members: string[] }>[] = [];
@@ -109,6 +112,13 @@ export class ReadSet implements ReadTracker {
     }
   }
 
+  field(table: string, id: string, field: string | undefined): void {
+    const point = this.points.get(`${table}\u0000${id}`);
+    if (point === undefined || point.fields === "row") return;
+    if (field === undefined) point.fields = "row";
+    else point.fields.add(field);
+  }
+
   range(
     range: ReadRange,
     members: string[],
@@ -120,15 +130,22 @@ export class ReadSet implements ReadTracker {
   }
 
   /** Every base as the push envelope carries it: one point per row, then every range. */
-  witnesses(): unknown[] {
+  async witnesses(): Promise<unknown[]> {
+    const points = await Promise.all(
+      [...this.points.values()].map(async ({ table, id, row, omitted, fields, merge }) => {
+        const read = fields === "row" ? undefined : [...fields].sort();
+        return {
+          kind: "point",
+          table,
+          rowId: id,
+          plainHash: await hashFields(row, read, omitted),
+          ...(read === undefined ? {} : { fields: read }),
+          merge,
+        };
+      }),
+    );
     return [
-      ...[...this.points.values()].map(({ table, id, contentHash, merge }) => ({
-        kind: "point",
-        table,
-        rowId: id,
-        plainHash: contentHash,
-        merge,
-      })),
+      ...points,
       ...this.ranges.map(({ version: _version, ...range }) => ({ kind: "range", ...range })),
     ];
   }

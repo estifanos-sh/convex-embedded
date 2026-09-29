@@ -438,6 +438,54 @@ impl EmbeddedStore {
         self.read(|txn| txn.driver.keys(&mut |keys| keys.entries()))
     }
 
+    /// The snapshot of one row's rev, `{ deleted, creationTime?, fields }`, or `None` when the
+    /// store holds no such rev.
+    pub fn rev_snapshot(
+        &self,
+        table: &str,
+        document_id: &str,
+        rev_id: &str,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
+        let key = crate::types::RevKey {
+            rev_id: rev_id.to_owned(),
+            row: crate::types::RowKey {
+                table: table.to_owned(),
+                document_id: document_id.to_owned(),
+            },
+        };
+        let state = self.read(|txn| txn.read_rev(&key))?;
+        state
+            .map(|state| {
+                serde_json::from_slice(&state.snapshot)
+                    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
+            })
+            .transpose()
+    }
+
+    /// The parent and server revision of one row's archived rev, or `None` when the store holds
+    /// no archived rev under that id.
+    pub fn rev_archived(
+        &self,
+        table: &str,
+        document_id: &str,
+        rev_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, StorageError> {
+        let key = crate::types::RevKey {
+            rev_id: rev_id.to_owned(),
+            row: crate::types::RowKey {
+                table: table.to_owned(),
+                document_id: document_id.to_owned(),
+            },
+        };
+        let state = self.read(|txn| txn.read_rev(&key))?;
+        Ok(state.and_then(|state| {
+            state
+                .lifecycle
+                .archived()
+                .map(|archived| (archived.parent.clone(), archived.server_rev_id.clone()))
+        }))
+    }
+
     /// How many origin records of `kind` the store holds, in every generation.
     pub fn origin_count(&self, kind: i64) -> Result<usize, StorageError> {
         self.read(|txn| txn.driver.keys(&mut |keys| keys.origin_count(kind)))

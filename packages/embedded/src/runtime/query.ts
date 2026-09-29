@@ -69,7 +69,12 @@ export type BaseVersion =
       table: string;
       id: string;
       version: number;
-      contentHash: string;
+      /** The row as the read saw it, or `null` when it was absent. */
+      row: StoredDoc | null;
+      /** The merge field paths the plain hashes leave out. */
+      omitted: readonly string[];
+      /** The top-level fields the mutation read or wrote, or `"row"` once it read every one. */
+      fields: Set<string> | "row";
       merge: Array<{ field: string; epoch: number; cursor?: string }>;
     }
   | (ReadRange & {
@@ -97,6 +102,8 @@ export interface ReadTracker {
     version: number,
   ): void;
   point?(base: Extract<BaseVersion, { id: string }>): void;
+  /** Marks `field` of a point-read row as read or written; `undefined` marks the whole row. */
+  field?(table: string, id: string, field: string | undefined): void;
   authority?: ReadAuthority;
 }
 

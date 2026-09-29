@@ -447,7 +447,7 @@ export class Mutations {
             ordinal,
             table: fresh.table,
           })),
-          reads: reads.witnesses(),
+          reads: await reads.witnesses(),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),

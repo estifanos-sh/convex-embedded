@@ -7,7 +7,7 @@ import type {
   IndexRangeBuilder,
 } from "convex/server";
 
-import { hashDocument, hashValue } from "../lib/hash";
+import { hashDocument, hashFields, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
 import { disclosedFields } from "../schema/disclosure";
 import type { Capture } from "./capture";
@@ -37,6 +37,8 @@ export const readWitnessValidator = v.union(
     table: v.string(),
     rowId: v.string(),
     plainHash: v.string(),
+    /** The top-level fields the mutation read or wrote, when it did not read the whole row. */
+    fields: v.array(v.string()).optional(),
     merge: v.array(
       v.object({ field: v.string(), epoch: v.number(), cursor: v.string().optional() }),
     ),
@@ -136,7 +138,11 @@ export async function inspectWitnesses(
     const serverCurrent = await capture.known(witness.table, witness.rowId);
     const current =
       serverCurrent === null ? null : projectWireDoc(placements, witness.table, serverCurrent);
-    const currentHash = await hashDocument(current, mergeFields.get(witness.table)?.keys());
+    const currentHash = await hashFields(
+      current,
+      witness.fields,
+      mergeFields.get(witness.table)?.keys(),
+    );
     if (witness.plainHash !== currentHash) {
       conflict = true;
       reason ??= boundedRejectionReason(

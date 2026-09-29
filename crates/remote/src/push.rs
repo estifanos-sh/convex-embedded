@@ -258,7 +258,8 @@ pub struct UploadRef {
 }
 
 /// One member of a mutation's read-set: the row or index range the optimistic run read. The
-/// hosted replay raises a conflict when any member changed before it committed.
+/// hosted replay raises a conflict when a field of it the run read or wrote changed before it
+/// committed.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum BaseVersion {
@@ -271,8 +272,12 @@ pub enum BaseVersion {
         /// bit for bit, never sent.
         #[serde(skip)]
         version: f64,
+        /// The hash of the fields the optimistic run read or wrote, as the replay compares it.
         #[serde(rename = "plainHash")]
         content_hash: String,
+        /// The top-level fields `content_hash` covers, or `None` when the run read the whole row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<Vec<String>>,
         /// One entry per declared merge field of the row, empty when the row declares none. The
         /// hosted replay raises `EMBEDDED_REBASE` when a foreign effect sits past this witness.
         /// The durable value is what the optimistic run read; the remote driver re-reads it from

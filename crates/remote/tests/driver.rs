@@ -63,6 +63,8 @@ mod exit;
 mod history;
 #[path = "driver/lane.rs"]
 mod lane;
+#[path = "driver/loss.rs"]
+mod loss;
 #[path = "driver/manifest.rs"]
 mod manifest;
 #[path = "driver/merge.rs"]

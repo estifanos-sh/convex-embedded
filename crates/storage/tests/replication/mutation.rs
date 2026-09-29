@@ -339,3 +339,118 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["title"], "edited");
 }
+
+/// Commits `title` over `row` as the queued push `mutation_id`, its after-image in the envelope.
+fn queued_title(store: &EmbeddedStore, mutation_id: &str, row: &str, title: &str) -> i64 {
+    let call = MutationCall {
+        args: "{}".into(),
+        mutation_id: mutation_id.into(),
+        name: "issues:write".into(),
+    };
+    store.mutation().cache().read(&call).unwrap();
+    let envelope = serde_json::json!({
+        "mutationId": mutation_id,
+        "commitSeq": 0,
+        "merge": [],
+        "afterImages": [
+            {
+                "content": "value", "table": "users", "rowId": row,
+                "value": { "email": "not this row" }, "creationTime": 1,
+            },
+            {
+                "content": "value", "table": "issues", "rowId": "another",
+                "value": { "title": "not this row" }, "creationTime": 1,
+            },
+            {
+                "content": "value", "table": "issues", "rowId": row,
+                "value": { "title": title }, "creationTime": 1,
+            },
+        ],
+    });
+    store
+        .doc()
+        .commit(
+            doc_writes(vec![issue(store, row, title, "open")]),
+            &terminal_options(call, "null", false, Some((envelope.to_string(), 5))),
+        )
+        .unwrap()
+        .commit_seq
+}
+
+fn reject(
+    store: &EmbeddedStore,
+    mutation_id: &str,
+    commit_seq: i64,
+    retain: bool,
+) -> Vec<RetainedRevision> {
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: mutation_id.into(),
+            expected_commit_seq: commit_seq,
+            now_ms: 7,
+            outcome: RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: vec![RemoteRowTarget {
+                    table: "issues".into(),
+                    local_document_id: "row".into(),
+                    server_rev_id: Some("rev:server".into()),
+                    retain,
+                }],
+                projections: Vec::new(),
+            },
+        })
+        .unwrap()
+        .projection
+        .reroots
+}
+
+#[test]
+fn a_rejected_write_under_a_later_pending_write_keeps_its_own_version() {
+    for retain in [true, false] {
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_rejected_under_later.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        store.setup(&schema()).unwrap();
+        let first = queued_title(&store, "first", "row", "refused");
+        queued_title(&store, "second", "row", "pending");
+
+        let reroots = reject(&store, "first", first, retain);
+
+        assert_eq!(
+            read_doc(&store, "issues", "row").unwrap()["title"],
+            "pending",
+            "the later write still stands on the row"
+        );
+        if !retain {
+            assert!(reroots.is_empty());
+            continue;
+        }
+        let [revision] = reroots.as_slice() else {
+            panic!("one revision for the one refused row: {reroots:?}");
+        };
+        assert_eq!(
+            (revision.table.as_str(), revision.local_document_id.as_str()),
+            ("issues", "row")
+        );
+        let kept = store
+            .rev_snapshot("issues", "row", &revision.archived_rev_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept["fields"], serde_json::json!({ "title": "refused" }));
+        assert_eq!(kept["deleted"], false);
+        assert_eq!(
+            store
+                .rev_archived("issues", "row", &revision.archived_rev_id)
+                .unwrap(),
+            Some(("main".to_owned(), Some("rev:server".to_owned())))
+        );
+    }
+}

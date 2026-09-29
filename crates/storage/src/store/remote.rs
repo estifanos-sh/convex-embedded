@@ -975,10 +975,8 @@ impl Txn<'_> {
         let mut reroots = Vec::new();
         for target in targets {
             let (reroot, commit) = self.remote_settle_rejected_dirty(
-                &target.table,
-                &target.local_document_id,
-                target.server_rev_id.as_deref(),
-                target.retain,
+                &settlement.mutation_id,
+                target,
                 settlement.expected_commit_seq,
                 settlement.now_ms,
             )?;
@@ -1072,19 +1070,26 @@ impl Txn<'_> {
 
     pub(super) fn remote_settle_rejected_dirty(
         &self,
-        table: &str,
-        local_id: &str,
-        server_rev_id: Option<&str>,
-        retain: bool,
+        mutation_id: &str,
+        target: &crate::types::RemoteRowTarget,
         expected_commit_seq: i64,
         now_ms: i64,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
+        let (table, local_id) = (target.table.as_str(), target.local_document_id.as_str());
+        let (server_rev_id, retain) = (target.server_rev_id.as_deref(), target.retain);
         Ident::decode(table)?;
         if self
             .read_dirty_head(table, local_id)?
             .is_some_and(|head| head.updated_commit_seq != expected_commit_seq)
         {
-            return Ok((None, None));
+            // A later local write stands on the row and keeps it pending; the rejected write
+            // survives only in its own after-image, which is archived beside that write.
+            let reroot = if retain {
+                self.archive_after_image(mutation_id, table, local_id, server_rev_id, now_ms)?
+            } else {
+                None
+            };
+            return Ok((reroot, None));
         }
         let Some(dirty) = self.read_pending_local_edit(table, local_id)? else {
             return Ok((None, None));
@@ -1156,6 +1161,80 @@ impl Txn<'_> {
         }
         self.clear_pending_row(table, local_id)?;
         Ok((reroot, Some(restored)))
+    }
+
+    /// Archive the row as the rejected push `mutation_id` left it, read from its queued
+    /// after-image, without touching the row's current rev.
+    #[cold]
+    #[inline(never)]
+    fn archive_after_image(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        local_id: &str,
+        server_rev_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
+        let payload = self
+            .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
+            .and_then(|row| row.envelope)
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+            })?;
+        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
+            .map_err(|error| json_decode(&error.to_string()))?;
+        let Some(image) = envelope
+            .get("afterImages")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|image| {
+                image.get("table").and_then(serde_json::Value::as_str) == Some(table)
+                    && image.get("rowId").and_then(serde_json::Value::as_str) == Some(local_id)
+            })
+        else {
+            return Ok(None);
+        };
+        let row = match image.get("value") {
+            Some(serde_json::Value::Object(fields)) => {
+                let mut fields = fields.clone();
+                fields.insert("_id".to_owned(), local_id.into());
+                if let Some(created) = image.get("creationTime") {
+                    fields.insert("_creationTime".to_owned(), created.clone());
+                }
+                Some(serde_json::Value::Object(fields).to_string())
+            }
+            _ => None,
+        };
+        let key = crate::types::RowKey {
+            table: table.to_owned(),
+            document_id: local_id.to_owned(),
+        };
+        let def = self.store().def(table)?;
+        let state =
+            crate::field::projection_to_state(&key, Some(def.as_ref()), row.as_deref(), now_ms)?;
+        let archived_rev_id = crate::field::archive_rev_id(&state.frontier);
+        self.rev_checkpoint_write(
+            &crate::types::RevState {
+                key: crate::types::RevKey {
+                    rev_id: archived_rev_id.clone(),
+                    row: key,
+                },
+                lifecycle: crate::types::RevLifecycle::Archived(ArchivedRev {
+                    parent: "main".to_owned(),
+                    server_rev_id: server_rev_id.map(str::to_owned),
+                    ..ArchivedRev::default()
+                }),
+                ..state
+            },
+            now_ms,
+        )?;
+        Ok(Some(crate::types::RetainedRevision {
+            table: table.to_owned(),
+            local_document_id: local_id.to_owned(),
+            archived_rev_id,
+            server_rev_id: server_rev_id.map(str::to_owned),
+        }))
     }
 
     pub(super) fn merge_reject_envelope(&self, mutation_id: &str) -> Result<(), StorageError> {

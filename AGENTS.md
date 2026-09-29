@@ -314,6 +314,18 @@ write's `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `c
 `rejected` with its `Rejection` code, which a same-id retry answers.
 `docs/content/features/guarantees/+page.md` is the normative matrix.
 
+Plain fields commit server-first by compare-and-swap. A replay re-runs on what the deployment holds
+and applies only while every plain field it read or wrote still holds what its device read: a
+point read witnesses the top-level fields the handler touched, a patch the fields it writes, and a
+replace, a delete, or an enumeration of the row the whole row. A replay the application's handler
+refuses there is `EMBEDDED_REJECTED`; otherwise one whose witnessed fields moved is
+`EMBEDDED_CONFLICT`, and the first committed value stands. A refused write is never lost: the
+deployment keeps the device's version of each row it would have changed as a `conflict` revision
+every replica lists through `revisions(table)`; the device archives its version of every row the
+refused mutation wrote, taken from that mutation's own after-image when a later local write still
+stands on the row; and every collaborative group it authored stays held as `Rejected`, bytes and
+all. Collaborative fields merge and never conflict.
+
 `flush` fences local durability only. `close` is idempotent and terminal; a store's close fences
 every deferred commit and runs its shutdown checkpoint, and rejects rather than drops a failure. A
 failed durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`,

@@ -5,7 +5,7 @@ import { ReadSet } from "../../src/runtime/push-envelope";
 describe("push envelope read set", () => {
   // The remote driver decodes a range witness with `deny_unknown_fields`; the range's local
   // `version` is the device's own ordering key and never travels.
-  test("a range witness carries the range, its digest, and no local version", () => {
+  test("a range witness carries the range, its digest, and no local version", async () => {
     const reads = new ReadSet();
     reads.range(
       { table: "documents", index: "by_slug", equality: [], order: "asc" },
@@ -14,7 +14,7 @@ describe("push envelope read set", () => {
       "m",
       7,
     );
-    expect(reads.witnesses()).toEqual([
+    expect(await reads.witnesses()).toEqual([
       {
         kind: "range",
         table: "documents",

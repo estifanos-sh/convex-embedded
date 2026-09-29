@@ -19,7 +19,7 @@ import { defineEmbedded } from "../../src/server/define";
 import { ACTOR, frame } from "../testkit/merge/requirement";
 import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
-import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
+import { bytesHash, hashDocument, hashFields, hashValue } from "../../src/lib/hash";
 import { errorMessage } from "../../src/lib/error";
 import { docField } from "../../src/schema/document";
 import { pull as componentPull } from "../../src/component/protocol";
@@ -1985,6 +1985,35 @@ describe("server surface", () => {
     expect(await witnessed()).toEqual(["value", "members"]);
     expect(await witnessed({ counters: ["value"] })).toEqual(["value"]);
     expect(await witnessed({ counters: [] })).toEqual([]);
+  });
+
+  test("a point witness conflicts only when a plain field it read or wrote moved", async () => {
+    const read = { owner: "o", title: "T" };
+    const verification = async (current: { owner: string; title: string }) => {
+      const { commits } = await replayHarness(
+        [],
+        async (ctx) => {
+          await ctx.db.patch("documents", "documents:1", { title: "written" });
+          return null;
+        },
+        null,
+        [{ _id: "documents:1", _creationTime: 1, body: "b", ...current }],
+        [
+          {
+            kind: "point",
+            table: "documents",
+            rowId: "documents:1",
+            plainHash: await hashFields(read, ["title"], ["body"]),
+            fields: ["title"],
+            merge: [],
+          },
+        ],
+      );
+      return at(commits, 0, "request", "verification");
+    };
+    expect(await verification(read)).toMatchObject({ kind: "ready" });
+    expect(await verification({ ...read, owner: "moved" })).toMatchObject({ kind: "ready" });
+    expect(await verification({ ...read, title: "moved" })).toMatchObject({ kind: "conflict" });
   });
 
   test("rejects a mutation whose merge read witnesses exceed the component argument cap", async () => {

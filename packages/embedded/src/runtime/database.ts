@@ -20,7 +20,6 @@ import type {
   StoredDoc,
   TableDef,
 } from "../storage/types";
-import { hashDocument } from "../lib/hash";
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
 import { decodeCapability, docField } from "../schema/document";
@@ -130,14 +129,21 @@ interface MergeReadWitness {
  */
 type MergeWitnessing = "observed" | "none" | { readonly field: string };
 
-function observeMergeReads(
+/**
+ * The document as the handler reads it, recording what it touches: each merge field it reads as
+ * a witness, and each plain field through `plain` (`undefined` once it enumerates the row).
+ */
+function observeReads(
   document: StoredDoc,
   available: MergeReadWitness[],
   observed: MergeReadWitness[],
+  plain?: (field: string | undefined) => void,
 ): StoredDoc {
   const observedFields = new Set(observed.map(({ field }) => field));
-  const mark = (property: PropertyKey): void => {
+  const mark = (property: PropertyKey, target: StoredDoc): void => {
     if (typeof property !== "string") return;
+    // Resolving a promise of the document probes `then`, which no document field answers.
+    if (property !== "then" || Object.hasOwn(target, property)) plain?.(property);
     for (const witness of available) {
       if (root(witness.field) !== property || observedFields.has(witness.field)) continue;
       observedFields.add(witness.field);
@@ -147,16 +153,20 @@ function observeMergeReads(
   return new Proxy(document, {
     get(target, property, receiver) {
       if (property === Value.view) return true;
-      mark(property);
+      mark(property, target);
       return Reflect.get(target, property, receiver);
     },
     getOwnPropertyDescriptor(target, property) {
-      mark(property);
+      mark(property, target);
       return Reflect.getOwnPropertyDescriptor(target, property);
     },
     has(target, property) {
-      mark(property);
+      mark(property, target);
       return Reflect.has(target, property);
+    },
+    ownKeys(target) {
+      plain?.(undefined);
+      return Reflect.ownKeys(target);
     },
   });
 }
@@ -166,7 +176,7 @@ const SEP = "\u0000";
 /** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
 export class Reader<DM extends GenericDataModel> implements GenericDatabaseReader<DM> {
   private readonly bases = new Map<string, Promise<StoredDoc | undefined>>();
-  private readonly versions = new Map<string, Promise<{ contentHash: string; version: number }>>();
+  private readonly versions = new Map<string, Promise<{ version: number }>>();
 
   constructor(
     protected readonly store: ReaderStore,
@@ -223,12 +233,14 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   }
 
   // `disclosed` is the handler's view: the writer's own patch, replace, and merge paths read the
-  // row with every staged value, only `db.get` hides what the function did not disclose.
+  // row with every staged value, only `db.get` hides what the function did not disclose. `plain`
+  // records each plain field the handler touches; a write records the fields it writes instead.
   protected async read(
     table: string,
     id: string,
     witness: MergeWitnessing = "observed",
     disclosed = true,
+    plain = true,
   ): Promise<StoredDoc | null> {
     const { store, tracker, view } = this;
     const minted = owner(id);
@@ -245,7 +257,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const staged = this.staged(def.name, id);
     if (staged === null) return null;
     if (staged !== undefined && (tracker === undefined || typeof witness !== "object")) {
-      return staged;
+      return plain && witness === "observed" ? this.observed(staged, def.name, id, [], []) : staged;
     }
     let localId = id;
     if (minted === undefined) {
@@ -274,6 +286,9 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
         table: def.name,
         id: localId,
         ...(await this.version(def, localId, stored, field)),
+        row: stored ?? null,
+        omitted: mergeFields(def),
+        fields: new Set(),
         merge: observed,
       });
     }
@@ -286,9 +301,29 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const document = disclosed
       ? shown(def, stored, fields, this.disclosure)
       : { ...stored, ...fields };
-    return tracker === undefined || witness !== "observed" || available.length === 0
+    return witness === "observed"
+      ? this.observed(document, def.name, localId, available, observed, plain)
+      : document;
+  }
+
+  /** `document` recording what the handler reads of it, when a tracker witnesses any of it. */
+  private observed(
+    document: StoredDoc,
+    table: string,
+    id: string,
+    available: MergeReadWitness[],
+    observed: MergeReadWitness[],
+    plain = true,
+  ): StoredDoc {
+    const { tracker } = this;
+    if (tracker === undefined) return document;
+    const mark =
+      plain && tracker.field !== undefined
+        ? (field: string | undefined) => tracker.field?.(table, id, field)
+        : undefined;
+    return mark === undefined && available.length === 0
       ? document
-      : observeMergeReads(document, available, observed);
+      : observeReads(document, available, observed, mark);
   }
 
   /**
@@ -323,7 +358,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const { store } = this;
     pending = (async () => ({
       version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
-      contentHash: await hashDocument(stored ?? null, mergeFields(def)),
     }))();
     this.versions.set(key, pending);
     return pending;
@@ -482,8 +516,9 @@ export class Writer<DM extends GenericDataModel>
     const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
     if (owner(id) !== table)
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false);
+    const current = await this.read(table, id, "observed", false, false);
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
+    for (const field of Object.keys(partial)) this.tracker?.field?.(table, id, root(field));
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
@@ -526,9 +561,10 @@ export class Writer<DM extends GenericDataModel>
     const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
     if (owner(id) !== table)
       throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false);
+    const current = await this.read(table, id, "observed", false, false);
     if (!current)
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${id}`);
+    this.tracker?.field?.(table, id, undefined);
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
@@ -558,8 +594,9 @@ export class Writer<DM extends GenericDataModel>
     }
     if (owner(id) !== table)
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false);
+    const current = await this.read(table, id, "observed", false, false);
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
+    this.tracker?.field?.(table, id, undefined);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =

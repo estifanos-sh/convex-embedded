@@ -31,20 +31,47 @@ same transaction that re-roots the lost rows and marks the field groups `Rejecte
 then fails with `ConvexEmbeddedMutationRejectedError` carrying that code. If an envelope disagrees with its record, the read fails as an incompatible store
 (`EMBEDDED_STORAGE`) instead of guessing.
 
+## Conflicts and revisions
+
+Plain fields commit server-first by compare-and-swap; collaborative fields merge and never
+conflict. A replay re-runs on what the deployment holds and is judged in this order:
+
+| The deployment finds                                                            | Settlement          | The device's write is kept                                                                                                                                   |
+| ------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| the application's handler refuses it                                            | `EMBEDDED_REJECTED` | archived on its device                                                                                                                                       |
+| a plain field it read or wrote holds another value than its device read         | `EMBEDDED_CONFLICT` | as a `conflict` revision on the deployment, listed through `revisions(table)` by every replica, and archived on its device; the first committed value stands |
+| every field it read or wrote as its device read it; other fields may have moved | applied             | applied                                                                                                                                                      |
+
+A point read witnesses the top-level fields the handler touched, a patch the fields it writes, and
+a replace, a delete, or an enumeration of the row the whole row, so a concurrent change to a field
+the mutation never read or wrote is not a conflict. The device archives its version of every row a
+refused mutation wrote, from that mutation's own after-image when a later local write still stands
+on the row, and every collaborative group the mutation authored stays held as `Rejected` with its
+bytes. Proof: Hegel `crates/remote/tests/driver/loss.rs::every_device_write_is_applied_or_kept_in_a_revision_on_its_device`
+(any verdict for any interleaving of plain and collaborative writes) and Hegel
+`tests/server/loss.ts` "every replay commits only over what its device saw, and no write is lost"
+(two devices, deployment jobs that lock rows and set fields, drawn replay order; every replica lists
+the same revisions); per-field witnesses: `tests/runtime/witness.ts`, `tests/server/surface.ts` "a
+point witness conflicts only when a plain field it read or wrote moved".
+
+A device's archived revision and a rejected collaborative group are held but not yet readable
+through a public API; see the explicit non-guarantees.
+
 ## Per-call contract
 
-| Call                              | Commit                                                                                                    | Sync                                      | Remote                                                | Recovery after a kill                                                                                              |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| mutation resolves                 | rows, record, field groups, and envelope in one transaction                                               | queued; there is no sync fence on resolve | not yet settled                                       | `Queued` with byte-identical envelope, or `Committed`                                                              |
-| mutation rejects locally          | nothing                                                                                                   | nothing                                   | nothing                                               | `Failed`, or `Absent` if the kill came before the failure was recorded                                             |
-| `field.author` resolves           | one group, same transaction as its envelope                                                               | queued                                    | not yet settled                                       | as for the mutation that carries it                                                                                |
-| `transaction.commit`              | every staged group plus the row writes, all or none                                                       | queued                                    | settles as one                                        | nothing staged survives a reopen before commit; a committed transaction survives                                   |
-| `flush`                           | fences local durability only                                                                              | none                                      | none                                                  | every write acknowledged before `flush` resolved survives a kill                                                   |
-| `close`                           | idempotent and terminal; fences every deferred commit and runs the shutdown checkpoint before it resolves | fenced                                    | none                                                  | every acknowledged write survives; a failed sync or checkpoint rejects `close` with its error (`EMBEDDED_STORAGE`) |
-| `settled` applied                 | durable append; envelope deleted with the settlement's effects                                            | done                                      | authoritative                                         | `Committed`                                                                                                        |
-| `settled` `EMBEDDED_INADMISSIBLE` | refusal with its typed `refusal`; envelope deleted                                                        | done                                      | the field refused the append                          | `Rejected`; the group is `Rejected` and its writer moves to a fresh actor                                          |
-| `settled` `EMBEDDED_REJECTED`     | application domain decision; lost rows re-rooted to an archived revision                                  | done                                      | refused by the application                            | `Rejected`, plus the archived revision                                                                             |
-| `EMBEDDED_COMMIT_INDETERMINATE`   | unknown until reopen                                                                                      | fenced                                    | page attempt marker decides `Applied` or `NotApplied` | the runtime reopens; the attempt resolves before any pull or replay continues                                      |
+| Call                              | Commit                                                                                                    | Sync                                      | Remote                                                                          | Recovery after a kill                                                                                              |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| mutation resolves                 | rows, record, field groups, and envelope in one transaction                                               | queued; there is no sync fence on resolve | not yet settled                                                                 | `Queued` with byte-identical envelope, or `Committed`                                                              |
+| mutation rejects locally          | nothing                                                                                                   | nothing                                   | nothing                                                                         | `Failed`, or `Absent` if the kill came before the failure was recorded                                             |
+| `field.author` resolves           | one group, same transaction as its envelope                                                               | queued                                    | not yet settled                                                                 | as for the mutation that carries it                                                                                |
+| `transaction.commit`              | every staged group plus the row writes, all or none                                                       | queued                                    | settles as one                                                                  | nothing staged survives a reopen before commit; a committed transaction survives                                   |
+| `flush`                           | fences local durability only                                                                              | none                                      | none                                                                            | every write acknowledged before `flush` resolved survives a kill                                                   |
+| `close`                           | idempotent and terminal; fences every deferred commit and runs the shutdown checkpoint before it resolves | fenced                                    | none                                                                            | every acknowledged write survives; a failed sync or checkpoint rejects `close` with its error (`EMBEDDED_STORAGE`) |
+| `settled` applied                 | durable append; envelope deleted with the settlement's effects                                            | done                                      | authoritative                                                                   | `Committed`                                                                                                        |
+| `settled` `EMBEDDED_INADMISSIBLE` | refusal with its typed `refusal`; envelope deleted                                                        | done                                      | the field refused the append                                                    | `Rejected`; the group is `Rejected` and its writer moves to a fresh actor                                          |
+| `settled` `EMBEDDED_CONFLICT`     | a witnessed plain field moved; the rows re-rooted to an archived revision                                 | done                                      | the first committed value stands; the device's version is a `conflict` revision | `Rejected`, plus the archived revision                                                                             |
+| `settled` `EMBEDDED_REJECTED`     | application domain decision; lost rows re-rooted to an archived revision                                  | done                                      | refused by the application                                                      | `Rejected`, plus the archived revision                                                                             |
+| `EMBEDDED_COMMIT_INDETERMINATE`   | unknown until reopen                                                                                      | fenced                                    | page attempt marker decides `Applied` or `NotApplied`                           | the runtime reopens; the attempt resolves before any pull or replay continues                                      |
 
 ## Matrix by field kind and event
 
@@ -336,6 +363,9 @@ message is diagnostic text. The package constructs no untyped `Error` outside `l
   deployment binds an actor to the first field its effects land in. A group pushed first into the
   wrong field would bind there, and the right field then refuses it. Only a client that sends one
   field's bytes to another can do this, and no product path does.
+- **Reading what a device archived.** A device's archived revision of a refused write, and a
+  collaborative group the deployment refused, are durable on the device but no public API lists
+  or restores them yet; `revisions(table)` lists what the deployment retained.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

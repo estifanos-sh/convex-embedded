@@ -502,6 +502,7 @@ fn prepare_envelope(
                 version,
                 content_hash,
                 merge,
+                ..
             } => {
                 let local_id = local_id_of(store, table, id)?;
                 if let Some(projection) = store.remote().doc().read(table, &local_id)? {

@@ -28,6 +28,24 @@ export async function hashDocument(
   return hashValue(omitFields(rest, omitted));
 }
 
+/**
+ * `hashDocument` narrowed to the top-level `fields` a mutation read or wrote, or the whole row
+ * when `fields` is undefined. A missing row hashes apart from one holding none of the fields.
+ */
+export async function hashFields(
+  value: unknown,
+  fields: readonly string[] | undefined,
+  omittedFields: Iterable<string> = [],
+): Promise<string> {
+  if (fields === undefined) return await hashDocument(value, omittedFields);
+  const row = record(value);
+  if (row === undefined) return await hashValue(value);
+  const picked = Object.fromEntries(
+    fields.filter((field) => Object.hasOwn(row, field)).map((field) => [field, row[field]]),
+  );
+  return await hashDocument(picked, omittedFields);
+}
+
 export function omitFields<T extends Record<string, unknown>>(
   document: T,
   omitted: readonly string[],

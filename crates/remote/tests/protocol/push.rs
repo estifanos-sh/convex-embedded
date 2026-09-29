@@ -261,6 +261,27 @@ fn commit_timestamp_witness_flags_round_trip_and_members_stay_local() {
 }
 
 #[test]
+fn a_point_witness_sends_the_fields_it_covers() {
+    let narrowed = stored(|value| {
+        value["reads"] = json!([{
+            "kind": "point", "table": "documents", "rowId": "documents|1",
+            "plainHash": "plain:title", "fields": ["title"], "merge": [],
+        }]);
+    });
+    let point = &request(&narrowed)["reads"][0];
+    assert_eq!(point["plainHash"], "plain:title");
+    assert_eq!(point["fields"], json!(["title"]));
+
+    let whole = stored(|value| {
+        value["reads"] = json!([{
+            "kind": "point", "table": "documents", "rowId": "documents|1",
+            "plainHash": "plain:documents", "merge": [],
+        }]);
+    });
+    assert!(request(&whole)["reads"][0].get("fields").is_none());
+}
+
+#[test]
 fn point_witness_carries_declared_merge_fields_and_omits_an_unknown_cursor() {
     let json = stored(|value| {
         value["reads"] = json!([{
