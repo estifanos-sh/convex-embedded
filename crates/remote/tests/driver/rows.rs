@@ -1777,3 +1777,82 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
     )
     .run();
 }
+
+/// A drawn page end: none, the end of the range, or past one of `rows`.
+fn draw_pin(tc: &hegel::TestCase, rows: &[String]) -> Option<remote::RemotePin> {
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => None,
+        1 => Some(remote::RemotePin { boundary: None }),
+        _ => Some(remote::RemotePin {
+            boundary: Some(serde_json::json!({
+                "rowId": tc.draw(gs::sampled_from(rows.to_vec())),
+                "values": [],
+            })),
+        }),
+    }
+}
+
+/// Where a page of `items` rows opened at `pin` ends over `rows`: past a row while not done, or
+/// done at the end of the range.
+fn opened_end(rows: &[String], items: usize, pin: Option<&remote::RemotePin>) -> Option<String> {
+    match pin {
+        None => (rows.len() > items).then(|| rows[items - 1].clone()),
+        Some(remote::RemotePin { boundary: None }) => None,
+        Some(remote::RemotePin {
+            boundary: Some(boundary),
+        }) => boundary["rowId"].as_str().map(str::to_owned),
+    }
+}
+
+/// A device restarted with its query pinned somewhere new keeps the pages it restored when they
+/// already end where the new pin puts the end, and reopens them there otherwise: once settled the
+/// query holds exactly its rows through the new pin, and it opened again only if its restored
+/// pages ended elsewhere.
+#[test]
+fn a_restored_page_is_reopened_only_when_it_ends_away_from_the_pin() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let mut device = Device::new("rows-restored-pin.db", seeded(1, 10));
+        let rows = group_rows(&device, 0);
+        let items = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+        let before = draw_pin(&tc, &rows);
+        device.watch(pinned(0, items, before.clone()));
+        let after = draw_pin(&tc, &rows);
+        let opens = device.model().counters.opens;
+        device.scope = vec![pinned(0, items, after.clone())];
+        device.restart();
+        let held = opened_end(&rows, items, before.as_ref());
+        let ends_there = match &after {
+            None => true,
+            Some(remote::RemotePin { boundary: None }) => held.is_none(),
+            Some(remote::RemotePin {
+                boundary: Some(boundary),
+            }) => held.is_some() && held.as_deref() == boundary["rowId"].as_str(),
+        };
+        let reopened = device.model().counters.opens - opens;
+        assert_eq!(
+            reopened,
+            usize::from(!ends_there),
+            "restored pages ending at {held:?} reopen for {after:?} only if they end elsewhere"
+        );
+        let entry = pinned(0, items, after.clone());
+        let expected = match opened_end(&rows, items, after.as_ref()).filter(|_| after.is_some()) {
+            Some(through) => rows.iter().filter(|id| **id <= through).cloned().collect(),
+            None if after.is_some() => rows.clone(),
+            None => opened_end(&rows, items, before.as_ref()).map_or(rows.clone(), |through| {
+                rows.iter().filter(|id| **id <= through).cloned().collect()
+            }),
+        };
+        assert_eq!(
+            retained(&mut device, &entry),
+            expected,
+            "the query ends at its pin"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}

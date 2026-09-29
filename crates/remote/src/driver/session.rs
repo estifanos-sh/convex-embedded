@@ -274,12 +274,14 @@ impl Session {
         args: ConvexArgs,
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
         let store_jobs_before = self.store.jobs().count;
-        let mut tick = RemoteTick::default();
-        tick.sent += self.ensure_connected().await?;
+        let connected = self.ensure_connected().await?;
         let (request_id, mut result) = self
             .base
             .mutation_with_request_id(path.into_udf_path(), args);
-        tick.sent += self.flush_outbound().await?;
+        let mut tick = RemoteTick {
+            sent: connected + self.flush_outbound().await?,
+            ..RemoteTick::default()
+        };
         let deadline = self.operation_deadline();
         loop {
             match result.try_recv() {

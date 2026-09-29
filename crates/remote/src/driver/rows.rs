@@ -1016,16 +1016,16 @@ impl RowsLane {
         })
     }
 
-    /// The scope entry `key` names, when it holds no page and may open one.
+    /// The scope entry `key` names, when it holds no page. Only an entry that may open one is
+    /// ever listed to open: marking an entry failed takes it off the list, and nothing lists an
+    /// invalid one.
     fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
         self.visit();
         let subscription = pulls.scope.get(key)?;
-        (self.entry_pages(key).next().is_none()
-            && self
-                .standings
-                .get(key)
-                .is_some_and(|standing| standing.opens()))
-        .then(|| subscription.clone())
+        self.entry_pages(key)
+            .next()
+            .is_none()
+            .then(|| subscription.clone())
     }
 
     /// Opens `key`'s first page where `start` puts it.

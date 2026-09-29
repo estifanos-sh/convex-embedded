@@ -73,6 +73,10 @@ struct Hosted {
     arms: BTreeMap<String, Vec<StorageFault>>,
     events: VecDeque<TransportEvent>,
     version: Option<StateVersion>,
+    /// The device's clock, which each message the deployment receives moves by one.
+    clock: StepClock,
+    /// When the deployment first received each replay, by id and whether the call was direct.
+    first: BTreeMap<(String, bool), u64>,
 }
 
 impl Hosted {
@@ -86,6 +90,9 @@ impl Hosted {
     ) -> FunctionResult {
         let id = request["mutationId"].as_str().unwrap().to_owned();
         self.received.push((id.clone(), direct, self.actor));
+        self.first
+            .entry((id.clone(), direct))
+            .or_insert_with(|| remote::RemoteClock::monotonic_ms(&self.clock));
         if let Some(settled) = self.settled.get(&id) {
             return if direct {
                 failure("EMBEDDED_DUPLICATE")
@@ -166,6 +173,7 @@ impl RemoteTransport for Deployment {
 
     fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
         let mut hosted = self.hosted();
+        hosted.clock.advance(1);
         if let ClientMessage::Mutation {
             request_id, args, ..
         } = message
@@ -298,8 +306,10 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             )
             .unwrap();
         }
+        let clock = StepClock::default();
         let hosted = Arc::new(Mutex::new(Hosted {
             queue: queue.clone(),
+            clock: clock.clone(),
             ..Hosted::default()
         }));
         let mut driver = RemoteDriver::open(
@@ -308,7 +318,7 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             Deployment {
                 hosted: Arc::clone(&hosted),
             },
-            StepClock::default(),
+            clock,
             remote::testkit::Unreachable,
         );
         driver.session.connected = true;
@@ -317,6 +327,25 @@ fn a_queue_drains_whatever_replays_the_deployment_refuses_on_every_run() {
             let tick = crate::task::block_on(driver.ready(false, || false)).unwrap();
             for settlement in tick.settlements {
                 let code = settlement.outcome.code();
+                let deployment = hosted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let first = |direct| {
+                    deployment
+                        .first
+                        .get(&(settlement.mutation_id.clone(), direct))
+                };
+                if let (Some(direct), Some(push)) = (first(true), first(false)) {
+                    // A replay sent again through the push endpoint was in flight from its first
+                    // call: its hosted time spans both.
+                    assert!(
+                        settlement.hosted_ms > push - direct,
+                        "{} took {} ms hosted, sent at {direct} and again at {push}",
+                        settlement.mutation_id,
+                        settlement.hosted_ms
+                    );
+                }
+                drop(deployment);
                 assert!(
                     settled
                         .insert(settlement.mutation_id.clone(), code)
@@ -586,6 +615,116 @@ fn a_refused_replay_whose_settlement_the_store_fails_to_write_is_not_sent_again(
             queue.len(),
             "every replay settles, and its host observes it: {settled:?}"
         );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// Records one settlement a host observed, refusing a second of the same replay.
+fn observed_once(
+    settled: &mut BTreeMap<String, Option<&'static str>>,
+    settlement: &remote::RemoteMutationSettlement,
+) {
+    let code = settlement.outcome.code();
+    assert!(
+        settled
+            .insert(settlement.mutation_id.clone(), code)
+            .is_none(),
+        "{} settled twice",
+        settlement.mutation_id
+    );
+}
+
+/// A resident actor hands its host every settlement it makes, once: in the answer to the turn
+/// that made it, in the next turn's answer when that turn's settlement write failed after it, or
+/// when the actor closes with it still unreported. Whatever turns the host asks for and wherever
+/// it closes the actor, drawn, and whatever store faults the refused replays meet, every replay
+/// settles once and the host observes it once.
+#[test]
+fn a_resident_actor_hands_its_host_every_settlement_it_made() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let queue = draw_queue(&tc);
+        let arms = draw_arms(&tc, &queue);
+        let store = test_store("remote-refusal-actor.db");
+        for (index, drawn) in queue.iter().enumerate() {
+            storage::testkit::envelope_write(
+                &store,
+                &Drawn::id(index),
+                commit_seq(index),
+                &drawn.envelope(index),
+                commit_seq(index),
+            )
+            .unwrap();
+        }
+        let faults = Arc::new(Mutex::new(VecDeque::new()));
+        let hosted = Arc::new(Mutex::new(Hosted {
+            queue: queue.clone(),
+            faults: Arc::clone(&faults),
+            arms,
+            ..Hosted::default()
+        }));
+        let mut settled = BTreeMap::new();
+        for actor in 0..32 {
+            if store.remote().envelope().list(1).unwrap().is_empty() {
+                break;
+            }
+            {
+                let mut deployment = hosted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                deployment.actor = actor;
+                deployment.version = None;
+                deployment.events.clear();
+            }
+            let driver = faulty_driver(&store, &hosted, &faults);
+            let handle = driver.handle();
+            let observed = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&observed);
+            let task = crate::task::spawn(driver.run(move |tick| {
+                seen.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(tick.settlements);
+            }));
+            let turns = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+            let answered = crate::task::block_on(async {
+                let mut answered = Vec::new();
+                for _ in 0..turns {
+                    if let Ok(tick) = handle.pull_ready(false).await {
+                        answered.extend(tick.settlements);
+                    }
+                }
+                // An actor a store fault ended has nothing left to close.
+                let _closed = handle.close().await;
+                answered
+            });
+            let _ended = crate::task::block_on(task).unwrap();
+            let observed = std::mem::take(
+                &mut *observed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for settlement in answered.iter().chain(&observed) {
+                observed_once(&mut settled, settlement);
+            }
+        }
+        assert!(
+            store.remote().envelope().list(1).unwrap().is_empty(),
+            "the queue never drained: {settled:?}"
+        );
+        assert_eq!(
+            settled.len(),
+            queue.len(),
+            "every replay settles: {settled:?}"
+        );
+        for (id, code) in &settled {
+            let index = id[1..].parse::<usize>().unwrap();
+            assert_eq!(*code, expected(&queue)[index], "{id} of {queue:?}");
+        }
     })
     .settings(
         hegel::Settings::new()

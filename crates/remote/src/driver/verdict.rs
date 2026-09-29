@@ -653,9 +653,11 @@ fn validate_revision_settlement(
     let mut settled = BTreeMap::new();
     let mut rev_ids = BTreeSet::new();
     for receipt in &response.revisions {
-        if receipt.table.is_empty() || receipt.row_id.is_empty() || receipt.rev_id.is_empty() {
+        // A receipt naming no table or row addresses no offered after-image, which the lookup
+        // below refuses.
+        if receipt.rev_id.is_empty() {
             return Err(RemoteError::protocol(
-                "retained revision receipts require a table, row ID, and rev ID",
+                "retained revision receipts require a rev ID",
             ));
         }
         if !rev_ids.insert(receipt.rev_id.clone()) {

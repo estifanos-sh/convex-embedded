@@ -793,10 +793,11 @@ impl RemoteDriver {
         let run = std::panic::AssertUnwindSafe(self.drive(&mut commands, &observe));
         match futures_util::FutureExt::catch_unwind(run).await {
             Ok(result) => {
-                // What the failed turn settled before it failed is already in the store: the host
-                // observes it before the exit, so no settlement ends with the actor unseen.
+                // What a failed turn settled before it failed is already in the store, and no
+                // later turn reported it: the host observes it before the exit, so no settlement
+                // ends with the actor unseen, whether the actor closed or failed.
                 let carried = std::mem::take(&mut self.session.carried_tick);
-                if result.is_err() && carried != RemoteTick::default() {
+                if carried != RemoteTick::default() {
                     observe(carried);
                 }
                 self.exit

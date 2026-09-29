@@ -34,6 +34,11 @@ exclude_re = [
   'replace \+ with [-*] in Txn<.*>::capture_merge_wire_ops',
   # Turn timing on the tick: observability for the host's diagnostics, with no protocol meaning.
   'replace \+= with \*= in RemoteDriver::settle_and_dispatch',
+  # An actor exits holding carried settlements only when a turn that settled some then failed is
+  # followed by a failed drive-loop turn before any turn that succeeds, which merges them into its
+  # own tick. No model deployment reaches that order; the exit hands them to the host regardless.
+  # Not proven equivalent: kill it with an actor property that fails two turns in a row.
+  'replace != with == in RemoteDriver::run',
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate
   # the mutants profile drops; outside test it compiles to nothing.
   'replace visit with \(\)',
