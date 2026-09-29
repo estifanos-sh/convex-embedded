@@ -320,6 +320,7 @@ const messages = {
       channel: v.string(),
       paginationOpts: v.object({
         cursor: v.union(v.string(), v.null()),
+        endCursor: v.optional(v.union(v.string(), v.null())),
         numItems: v.number(),
       }),
     },
@@ -3070,7 +3071,7 @@ describe("runtime", () => {
     );
   });
 
-  test("pagination does not repeat its boundary after authoritative creation time adoption", async () => {
+  test("pagination does not repeat its boundary after authoritative creation time adoption, and the page it ends keeps it", async () => {
     const store = new FakeStorage();
     const r = new LocalRunner({ messages }, store, runtimeSchema);
     const firstId = text(
@@ -3091,7 +3092,18 @@ describe("runtime", () => {
       paginationOpts: { cursor: text(at(first, "continueCursor")), numItems: 1 },
     });
 
-    expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
+    // The adopted time moved the boundary row past `second`: the cursor stands at its row, so
+    // `second` now belongs before it, to the page the cursor ends, and never to the one after.
+    expect(pluck(at(second, "page"), "body")).toEqual([]);
+    const ended = await r.query("messages:page", {
+      channel: "cursor-rebase",
+      paginationOpts: {
+        cursor: null,
+        endCursor: text(at(first, "continueCursor")),
+        numItems: 1,
+      },
+    });
+    expect(pluck(at(ended, "page"), "body")).toEqual(["second", "first"]);
   });
 
   test("runMutation snapshots args before the queued handler starts", async () => {

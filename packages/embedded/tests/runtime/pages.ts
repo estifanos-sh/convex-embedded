@@ -24,6 +24,7 @@ import { hostedIdNamed, localIdForKey } from "../testkit/id";
 import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { entry, RetainedResultStore } from "../testkit/result";
+import { orderedRows } from "../testkit/storage";
 import { nextUpdate, settled, temporaryPath, until } from "../testkit/runtime";
 import { embedded } from "../testkit/schema";
 
@@ -518,5 +519,107 @@ describe("a served page carries the device's cursor", () => {
       }
       expect(counts[1]).toBe(counts[0]);
     }, settings(10));
+  }, 300_000);
+});
+
+/**
+ * A device whose rows sync rewrites: a row created offline takes the deployment's creation time
+ * once its push applies, so a cursor minted before that names the row at a creation time it no
+ * longer has. A cursor stands at its row while the row keeps the values the cursor read there,
+ * whatever its creation time became, so pages chained across the rewrite still hold every row
+ * once.
+ */
+class Rewritten {
+  readonly store = new RetainedResultStore(hostedRuntime, false);
+  readonly runner = new LocalRunner({ served }, this.store, hostedRuntime);
+  readonly pages: Array<{ result: PaginationResult<Row> | undefined; cursor: string | undefined }> =
+    [];
+
+  constructor(readonly numItems: number) {}
+
+  land(id: string, rank: number, time: number): void {
+    this.store.docs.set(id, { _id: id, _creationTime: time, channel: "c", rank });
+  }
+
+  async more(): Promise<void> {
+    const last = this.pages.at(-1);
+    if (last !== undefined && (last.result === undefined || last.result.isDone)) return;
+    const page: (typeof this.pages)[number] = { result: undefined, cursor: undefined };
+    this.pages.push(page);
+    const cursor = last?.result?.continueCursor ?? null;
+    await settled(this.runner.trace, () =>
+      this.runner.watch(
+        "served:page",
+        { channel: "c", paginationOpts: { cursor, numItems: this.numItems } },
+        (value) => {
+          page.result = value as PaginationResult<Row>;
+          page.cursor ??= page.result.continueCursor;
+        },
+      ),
+    );
+  }
+
+  async rewrite(id: string, rank: number, time: number): Promise<void> {
+    await settled(this.runner.trace, () => {
+      this.land(id, rank, time);
+      this.runner.invalidate(["messages"], "remote");
+    });
+  }
+
+  /**
+   * Every page keeps its end and holds the rows between its start and its end, each cursor
+   * standing at the row it names: the row stays on the page the cursor ends, off the page it
+   * starts, wherever its creation time moved it.
+   */
+  holds(): void {
+    const ordered = orderedRows(hostedRuntime, this.store.docs.values(), {
+      table: "messages",
+      index: "by_channel_rank",
+      order: "asc",
+    });
+    const place = (text: string | undefined): number => {
+      const id = text === undefined ? undefined : PageCursor.decode(text)?.boundary?.rowId;
+      return id === undefined ? ordered.length - 1 : ordered.findIndex((doc) => doc._id === id);
+    };
+    let from = -1;
+    for (const page of this.pages) {
+      const cursor = page.result?.continueCursor;
+      expect(cursor).toBe(page.cursor);
+      const through = page.result?.isDone === true ? ordered.length - 1 : place(cursor);
+      expect(page.result?.page.map((row) => row._id)).toEqual(
+        ordered.slice(from + 1, through + 1).map((doc) => doc._id),
+      );
+      from = through;
+    }
+  }
+}
+
+describe("a cursor stands at its row", () => {
+  test("pages chained across drawn creation-time rewrites of their rows, as sync makes them, hold every row once and keep their ends", async () => {
+    await hegel.testAsync(async (tc) => {
+      const draw = (least: number, most: number) =>
+        tc.draw(gs.integers({ minValue: least, maxValue: most }));
+      const device = new Rewritten(draw(1, 3));
+      const size = draw(1, 10);
+      for (let row = 1; row <= size; row += 1)
+        device.land(localIdForKey("messages", `m${row}`), draw(0, 3), row);
+      try {
+        await device.more();
+        device.holds();
+        const steps = draw(1, 8);
+        for (let at = 0; at < steps; at += 1) {
+          if (tc.draw(gs.booleans())) await device.more();
+          else {
+            const ids = [...device.store.docs.values()];
+            const row = ids[draw(0, ids.length - 1)];
+            if (row !== undefined)
+              await device.rewrite(row._id, Number(row.rank), 100 + draw(0, 1_000) / 7);
+          }
+          device.holds();
+        }
+      } finally {
+        device.runner.close();
+      }
+    }, settings(100));
   }, 300_000);
 });

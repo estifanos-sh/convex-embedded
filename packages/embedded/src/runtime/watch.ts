@@ -533,8 +533,10 @@ export class Watch {
           : await this.core.store.doc.read(table, id);
       cursor = last === undefined ? undefined : PageCursor.after(last, read);
     }
-    if (cursor === undefined || (read.pinned && cursor !== read.continueCursor)) return undefined;
-    return { ...fields, continueCursor: cursor };
+    if (cursor === undefined) return undefined;
+    if (!read.pinned) return { ...fields, continueCursor: cursor };
+    if (!PageCursor.same(cursor, read.continueCursor)) return undefined;
+    return { ...fields, continueCursor: read.continueCursor };
   }
 
   /**

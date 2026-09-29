@@ -399,8 +399,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         splitCursor: null,
       };
     }
-    const after = start?.key;
-    const endKey = end?.end === false ? end.key : undefined;
+    const after = start === undefined ? undefined : await query.standing(start, orderFields);
+    const endKey =
+      end === undefined || end.end ? undefined : await query.standing(end, orderFields);
     const page: StoredDoc[] = [];
     let exhausted = true;
     outer: for await (const batch of query.batches(after, options.numItems)) {
@@ -665,6 +666,26 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     });
   }
 
+  /**
+   * Where `cursor` stands: at its row's key now, while the row keeps the values the cursor read
+   * there, else at the key the cursor holds. A row created offline takes the deployment's creation
+   * time once its push applies, so a cursor minted before that stands at its row, not at a time
+   * the row no longer has.
+   */
+  private async standing(cursor: PageCursor, orderFields: readonly string[]): Promise<KeyTuple> {
+    const { key } = cursor;
+    const rowId = key.at(-1);
+    if (typeof rowId !== "string") return key;
+    const row = await this.store.doc.read(this.def.name, rowId);
+    if (row === undefined) return key;
+    const current = this.key(row, orderFields);
+    const stands = orderFields.every(
+      (field, index) =>
+        field === "_creationTime" || Value.compare(current[index], key[index]) === 0,
+    );
+    return stands ? current : key;
+  }
+
   private key(doc: StoredDoc, orderFields: readonly string[]): KeyTuple {
     return orderFields.map((field) => fieldValue(doc, field));
   }
@@ -852,6 +873,25 @@ export class PageCursor {
       read.fields.map((field) => fieldValue(doc, field)),
       read.fields,
       read.signature,
+    );
+  }
+
+  /**
+   * Whether two cursors of one read stand at one place: the same text, or the same row at the same
+   * values, whatever creation time each read the row at.
+   */
+  static same(left: string, right: string): boolean {
+    if (left === right) return true;
+    const [a, b] = [PageCursor.decode(left), PageCursor.decode(right)];
+    if (a === undefined || b === undefined || a.end || b.end || a.query !== b.query) return false;
+    const [x, y] = [a.key, b.key];
+    return (
+      x.length === y.length &&
+      a.fields.every(
+        (field, index) =>
+          field === b.fields[index] &&
+          (field === "_creationTime" || Value.compare(x[index], y[index]) === 0),
+      )
     );
   }
 
