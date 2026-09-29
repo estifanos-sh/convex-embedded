@@ -11,6 +11,7 @@ export const jobComponent = componentApi({
   protocol: {
     writer: protocol("writer"),
     locate: protocol("locate"),
+    preview: protocol("preview"),
     edit: protocol("edit"),
     detach: protocol("detach"),
     materialize: protocol("materialize"),
@@ -90,6 +91,7 @@ export class Job {
         const at = path(called) ?? "";
         if (at.endsWith("protocol:writer")) return await ctx.runQuery(api.protocol.writer, args);
         if (at.endsWith("protocol:locate")) return await ctx.runQuery(api.protocol.locate, args);
+        if (at.endsWith("protocol:preview")) return await ctx.runQuery(api.protocol.preview, args);
         if (at.endsWith("protocol:materialize"))
           return await ctx.runQuery(api.protocol.materialize, args);
         return [];

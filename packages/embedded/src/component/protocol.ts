@@ -11,6 +11,7 @@ import { Fields } from "./merge/field";
 import {
   arenaValidator,
   editRequestValidator,
+  previewRequestValidator,
   editedValidator,
   locateRequestValidator,
   locatedValidator,
@@ -91,6 +92,12 @@ export const locate = query({
   args: locateRequestValidator.fields,
   returns: v.union(locatedValidator, v.null()),
   handler: (ctx, { container, index, ...at }) => new Writer(ctx).locate(at, container, index),
+});
+
+export const preview = query({
+  args: previewRequestValidator.fields,
+  returns: v.any(),
+  handler: (ctx, { source, ...at }) => new Writer(ctx).preview(at, source),
 });
 
 export const edit = mutation({

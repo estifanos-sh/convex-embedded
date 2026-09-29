@@ -216,6 +216,26 @@ const docs = {
       return null;
     },
   }),
+  reread: mutation({
+    args: { id: v.id("docs") },
+    handler: async (ctx, { id }) => {
+      const before = (await ctx.db.get(id))?.body;
+      const body = ctx.db.field("docs", id, "body");
+      await body.insert({ at: { type: "end" }, text: "ab" });
+      const middle = (await ctx.db.get(id))?.body;
+      await body.insert({ at: { type: "end" }, text: "c" });
+      await ctx.db.field("docs", id, "votes").add({ delta: 3n });
+      await ctx.db.patch(id, { owner: "p" });
+      const after = await ctx.db.get(id);
+      return {
+        before,
+        middle,
+        after: after?.body,
+        votes: Number(after?.votes),
+        owner: after?.owner,
+      };
+    },
+  }),
   get: embedded.replicated.query({
     args: { id: v.id("docs") },
     handler: async (ctx, { id }) => await ctx.db.get(id),
@@ -308,6 +328,27 @@ describe("a mutation's edits are authored on the device", () => {
       code: "EMBEDDED_INVALID_ARGUMENT",
     });
     expect(await runner.query("docs:get", { id })).toMatchObject({ body: "", votes: 0 });
+  });
+});
+
+describe("a mutation reads its own edits, as Convex reads a mutation's writes", () => {
+  test("a read after an edit sees the edits so far, and the committed row holds them all", async () => {
+    const { runner, id } = await device("edit_reread.db");
+    expect(await runner.mutation("docs:reread", { id })).toEqual({
+      before: "",
+      middle: "ab",
+      after: "abc",
+      votes: 3,
+      owner: "p",
+    });
+    expect(await runner.mutation("docs:reread", { id })).toEqual({
+      before: "abc",
+      middle: "abcab",
+      after: "abcabc",
+      votes: 6,
+      owner: "p",
+    });
+    expect(await runner.query("docs:get", { id })).toMatchObject({ body: "abcabc", votes: 6 });
   });
 });
 

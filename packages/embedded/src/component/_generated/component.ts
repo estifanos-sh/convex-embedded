@@ -539,6 +539,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { cursor: string | null; deleted: number; isDone: boolean },
         Name
       >;
+      preview: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          source:
+            | { group: ArrayBuffer; plan: string }
+            | { operations: number; update: ArrayBuffer };
+          table: string;
+        },
+        any,
+        Name
+      >;
       progress: FunctionReference<
         "mutation",
         "internal",

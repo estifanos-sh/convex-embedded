@@ -87,6 +87,20 @@ const hide = embedded.replicated.internalMutation({
   }),
 });
 
+const reread = embedded.replicated.internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const before = (await ctx.db.get(jobRow))?.title;
+    const title = ctx.db.field("documents", jobRow, "title");
+    await title.insert({ at: { type: "end" }, text: "ab" });
+    const middle = (await ctx.db.get(jobRow))?.title;
+    await title.insert({ at: { type: "end" }, text: "c" });
+    await ctx.db.field("documents", jobRow, "views").add({ delta: 3n });
+    const after = await ctx.db.get(jobRow);
+    return { before, middle, after: after?.title, views: Number(after?.views) };
+  },
+});
+
 const locate = embedded.replicated.query({
   args: { index: v.number() },
   handler: async (ctx, { index }) =>
@@ -154,6 +168,23 @@ describe("ctx.db.field in a mutation no device ran", () => {
       expect(held.groups.every((id) => id.startsWith(writer))).toBe(true);
       expect(held.groups).toHaveLength(2);
     }
+  });
+
+  test("a job's reads see its own edits so far, as Convex reads a mutation's writes", async () => {
+    const hosted = new Hosted();
+    expect(await hosted.run(reread, {})).toEqual({
+      before: "",
+      middle: "ab",
+      after: "abc",
+      views: 3,
+    });
+    expect(await hosted.run(reread, {})).toEqual({
+      before: "abc",
+      middle: "abcab",
+      after: "abcabc",
+      views: 6,
+    });
+    expect((await hosted.held(fields.text)).value).toBe("abcabc");
   });
 
   test("a job that throws after its edits authors nothing", async () => {

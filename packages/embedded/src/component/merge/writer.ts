@@ -5,7 +5,10 @@ import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
 import type { QueryCtx } from "../server";
-import { groupId, type MergeKind } from "./engine";
+import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
+import { Edit } from "./edit";
+import { Materialize } from "../materialize";
+import { Frame } from "../../merge/frame";
 import { Fields } from "./field";
 import { Walk } from "./walk";
 
@@ -57,6 +60,67 @@ export class Writer {
     const scalar = found === null ? undefined : decodeScalarText(found.scalar);
     if (found === null || scalar === undefined) return null;
     return { scalar: scalar.slice().buffer, value: found.value };
+  }
+
+  /**
+   * The group `plan` authors as the writer's next, `group`, standing on the field as it is: the
+   * frame a mutation no device ran commits, or previews before it does.
+   */
+  async author(at: At, plan: string, group: Uint8Array) {
+    const next = await this.next(at);
+    if (compareBytes(groupId(next.actor, next.counter), group) !== 0)
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "The field's hosted writer moved within one mutation.",
+      );
+    const operations = await Edit.compile(
+      plan,
+      group,
+      rootKind(at.kind),
+      { lineage: next.lineage, epoch: BigInt(next.epoch) },
+      new Walk(this.ctx, next.found, next.tail),
+    );
+    const frame =
+      next.clock !== undefined
+        ? FieldEngine.frame(next.clock, next.lineage, next.actor, next.counter, operations)
+        : next.engine?.authored(next.actor, operations);
+    if (frame === undefined) throw hostedError("EMBEDDED_INVARIANT", "An edit stood on no field.");
+    return { next, frame };
+  }
+
+  /**
+   * What the field reads as with a mutation's edits so far placed on it: a hosted plan compiled
+   * as the writer's next group, or the first `operations` of a device's carried group.
+   */
+  async preview(
+    at: At,
+    source:
+      | { readonly plan: string; readonly group: ArrayBuffer }
+      | { readonly update: ArrayBuffer; readonly operations: number },
+  ): Promise<unknown> {
+    const materialize = new Materialize(this.ctx);
+    if ("plan" in source) {
+      const { next, frame } = await this.author(at, source.plan, new Uint8Array(source.group));
+      return await materialize.preview(next.found, at.kind, frame);
+    }
+    const carried = Frame.decode(new Uint8Array(source.update));
+    const found = await this.#fields.read(at);
+    if (source.operations >= carried.operations.length)
+      return await materialize.preview(found, at.kind, carried);
+    const operations = carried.operations.slice(0, source.operations);
+    if (operations.length === 0)
+      return (await materialize.read([{ ...at, fields: [at.field] }]))[0]?.values[at.field];
+    const partial = new Frame(
+      {
+        groupId: carried.groupId,
+        epoch: carried.epoch,
+        authorContextRoot: unhex(carried.root),
+        lineage: carried.lineage,
+        authorContext: carried.context.leaves,
+      },
+      operations,
+    );
+    return await materialize.preview(found, at.kind, partial);
   }
 
   /**

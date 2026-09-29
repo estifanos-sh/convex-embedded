@@ -159,15 +159,21 @@ export class EffectCursor {
       field,
       kind: declared.kind,
     });
-    const editor = new Editor(declared.kind, {
-      open: () => this.open(table, id, field, declared),
+    const editor: Editor = new Editor(declared.kind, {
+      open: () => this.open(table, id, field, declared, editor),
       read: (request) => hosted.read(request),
     });
     this.edits.set(key, editor);
     return editor;
   }
 
-  private async open(table: string, id: string, field: string, declared: MergeField) {
+  private async open(
+    table: string,
+    id: string,
+    field: string,
+    declared: MergeField,
+    editor: Editor,
+  ) {
     // The device refuses these before it authors a group, so they take no carried effect.
     if (this.capture.inserted(table, id))
       throw hostedError(
@@ -189,10 +195,16 @@ export class EffectCursor {
       this.#fault ??= refused("Missing, reordered, or mismatched merge effect.");
       throw this.#fault;
     }
-    return await this.opened(effect, table, id, declared);
+    return await this.opened(effect, table, id, declared, editor);
   }
 
-  private async opened(effect: MergeEffect, table: string, id: string, declared: MergeField) {
+  private async opened(
+    effect: MergeEffect,
+    table: string,
+    id: string,
+    declared: MergeField,
+    editor: Editor,
+  ) {
     if (declared.kind === "set") memberCheck(declared.member, effect.payload, table, id);
     if (
       effect.effectId.length === 0 ||
@@ -210,6 +222,14 @@ export class EffectCursor {
       throw replayFailure("EMBEDDED_INADMISSIBLE", [{ table, rowId: id }], undefined, error.code);
     }
     this.operated.add(`${table}\u0000${id}\u0000${effect.field}`);
+    const at = { table, rowId: id, field: effect.field, kind: declared.kind };
+    const payload = effect.payload;
+    this.capture.preview(table, id, effect.field, async () =>
+      this.ctx.runQuery(this.installation.component.protocol.preview, {
+        ...at,
+        source: { update: payload, operations: editor.operations },
+      }),
+    );
     await this.capture.writeMerge(this.hosted(effect));
     return { group: frame.groupId, scope: { lineage: frame.lineage, epoch: frame.epoch } };
   }

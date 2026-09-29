@@ -125,6 +125,18 @@ export const editRequestValidator = v.object({
   group: v.bytes(),
 });
 
+/**
+ * A mutation's edits to one field so far, which its later reads see: a hosted plan the writer
+ * authors next, or the first `operations` of the group a device carried.
+ */
+export const previewRequestValidator = v.object({
+  ...writerRequestValidator.fields,
+  source: v.union(
+    v.object({ plan: v.string(), group: v.bytes() }),
+    v.object({ update: v.bytes(), operations: v.number() }),
+  ),
+});
+
 /** The group a hosted edit authored, for the schema only the application holds. */
 export const editedValidator = v.object({ update: v.bytes() });
 

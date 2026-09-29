@@ -195,6 +195,16 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     });
   };
 
+  /** Whether this function edited a field of the row: a query edits nothing. */
+  protected editing(_table: string, _id: string): boolean {
+    return false;
+  }
+
+  /** A row as the handler reads it: a query edits nothing, so it reads as stored. */
+  protected edited(_def: TableDef, document: StoredDoc): Promise<StoredDoc> {
+    return Promise.resolve(document);
+  }
+
   /** One read of a collaborative field as it stands. */
   protected async fieldRead<K extends ContainerKind, M extends wire.Method<K>>(
     table: string,
@@ -286,8 +296,12 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const staged = this.staged(def.name, id);
     if (staged === null) return null;
     const witnessed = typeof witness === "object" && "field" in witness ? witness.field : undefined;
+    const edited = witness === "observed" && disclosed && this.editing(def.name, id);
     if (staged !== undefined && (tracker === undefined || witnessed === undefined)) {
-      return plain && witness === "observed" ? this.observed(staged, def.name, id, [], []) : staged;
+      const current = edited ? await this.edited(def, staged) : staged;
+      return plain && witness === "observed"
+        ? this.observed(current, def.name, id, [], [])
+        : current;
     }
     let localId = id;
     if (minted === undefined) {
@@ -325,15 +339,16 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
         merge: observed,
       });
     }
-    if (staged !== undefined) return staged;
+    if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
     if (!stored) return null;
     const fields =
       view === "device" && def.placement === "replicated"
         ? await store.local?.fields.read(def.name, localId)
         : undefined;
-    const document = disclosed
+    const shownDocument = disclosed
       ? shown(def, stored, fields, this.disclosure)
       : { ...stored, ...fields };
+    const document = edited ? await this.edited(def, shownDocument) : shownDocument;
     return witness === "observed"
       ? this.observed(document, def.name, localId, available, observed, plain)
       : document;
@@ -704,6 +719,54 @@ export class Writer<DM extends GenericDataModel>
     );
     this.writes.mergeOp(op);
     return op;
+  }
+
+  /**
+   * A row with each field this mutation edited read as its edits so far leave it, as Convex reads
+   * a mutation's own writes: the field's value with the group so far placed on it, unplaced. A
+   * field the handler's view does not show, and a paged field, which the row names only by its
+   * address, read as they are.
+   */
+  protected override editing(table: string, id: string): boolean {
+    for (const edit of this.writes.edits.values())
+      if (edit.table === table && edit.id === id && !edit.editor.empty) return true;
+    return false;
+  }
+
+  protected override async edited(def: TableDef, document: StoredDoc): Promise<StoredDoc> {
+    let next = document;
+    for (const { table, id, field, editor } of this.writes.edits.values()) {
+      const group = editor.scope?.group;
+      if (
+        table !== def.name ||
+        id !== document._id ||
+        editor.empty ||
+        group === undefined ||
+        pagedMerge(def, field) ||
+        !Object.hasOwn(document, field)
+      )
+        continue;
+      const seeded = await this.read(table, id, { seed: field }, false);
+      const op: MergeOp = {
+        table,
+        id,
+        field,
+        seed:
+          seeded === null ? emptyMergeValue(editor.kind) : mergeSeed(seeded, field, editor.kind),
+        plan: editor.plan(),
+        group,
+      };
+      const value = await this.store.merge.value.read({ table, rowId: id, field }, [
+        ...this.writes.mergeOpsOf(table, id),
+        op,
+      ]);
+      next = {
+        ...withValueAtPath(next, field, value),
+        _id: next._id,
+        _creationTime: next._creationTime,
+      };
+    }
+    return next;
   }
 
   /** The editor of one collaborative field: its edits commit as one group with the mutation. */

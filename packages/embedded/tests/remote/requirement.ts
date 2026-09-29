@@ -4,6 +4,7 @@ import { Scratch } from "../testkit/scratch";
 
 import { ConvexHttpClient } from "convex/browser";
 import type { Value } from "convex/values";
+import type { DocHandle } from "@estifanos-sh/convex-embedded/node";
 import type { Id } from "../fixture/convex/_generated/dataModel";
 import { expect, test } from "vitest";
 
@@ -17,88 +18,141 @@ import { read as readTime } from "../testkit/time";
 
 const remoteUrl = fixtureRemoteUrl();
 
-async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
+async function openClient(directory: string, online = true): Promise<ConvexEmbeddedClient> {
   const client = new ConvexEmbeddedClient({
     modules: { documents },
     path: join(directory, "embedded.sqlite3"),
     schema,
-    url: remoteUrl,
+    ...(online ? { url: remoteUrl } : {}),
   });
   await client.open();
   return client;
 }
 
-test("a refused requirement publishes nothing and every device converges without it", async () => {
+type Settled = Readonly<Record<string, unknown>>;
+
+/**
+ * A stale requirement, as a device authors one: the left device observes the key absent, goes
+ * offline, and while it is away the right device assigns the key and the deployment admits it.
+ * Offline, the left device's requirement still holds against everything it has, so its edit
+ * commits there; once it is back online the deployment refuses it. `edit` runs on the offline
+ * left device and answers what the test keeps of it.
+ */
+async function stale<T>(
+  prefix: string,
+  edit: (
+    client: ConvexEmbeddedClient,
+    id: Id<"documents">,
+    absent: unknown,
+    field: DocHandle<Record<string, Value>>,
+  ) => Promise<T>,
+  check: (
+    fields: readonly DocHandle<Record<string, Value>>[],
+    rejections: () => Settled[],
+    kept: T,
+  ) => Promise<void>,
+): Promise<void> {
   const hosted = new ConvexHttpClient(remoteUrl);
-  const slug = `requirement-${crypto.randomUUID()}`;
-  const directories = await Promise.all([
+  const slug = `${prefix}-${crypto.randomUUID()}`;
+  const [leftDirectory, rightDirectory] = await Promise.all([
     Promise.resolve(Scratch.directory("embedded-requirement-left-")),
     Promise.resolve(Scratch.directory("embedded-requirement-right-")),
   ]);
-  const [left, right] = await Promise.all(directories.map(openRemoteClient));
-  const outcomes: Array<Readonly<Record<string, unknown>>> = [];
-  const stop = left.trace.subscribe((span) => {
-    if (span.name !== "remote.tick" || span.end === undefined) return;
-    for (const event of span.events)
-      if (event.name === "settled") outcomes.push(event.attributes ?? {});
-  });
-  const rejections = () => outcomes.filter((outcome) => outcome.outcome === "rejected");
-  const watches = [left, right].map((client) =>
-    client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
-  );
-  try {
-    await left.mutation(api.documents.write, {
-      slug,
-      title: "requirement",
-      updatedAt: readTime(),
+  const opened: ConvexEmbeddedClient[] = [];
+  const watches: (() => void)[] = [];
+  // A device replicates the rows a query of its watches: the document, on both devices.
+  const open = async (directory: string, online = true) => {
+    const client = await openClient(directory, online);
+    opened.push(client);
+    if (online)
+      watches.push(client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined));
+    return client;
+  };
+  const field = (client: ConvexEmbeddedClient, id: Id<"documents">) =>
+    client.doc<{ id: Id<"documents"> }, Record<string, Value>>({
+      args: { id },
+      query: api.documents.body,
     });
-    const fields = await Promise.all(
-      [left, right].map(async (client) => {
-        const row = await waitUntil(
-          () => client.query(api.documents.read, { slug }).then((rows) => rows[0]),
-          (value) => value !== undefined,
-          "replicated document",
-          15_000,
-        );
-        if (!row) throw new Error("Missing replicated document");
-        const field = await client.doc<{ id: Id<"documents"> }, Record<string, Value>>({
-          args: { id: row._id },
-          query: api.documents.body,
-        });
-        return { client, id: row._id, field };
-      }),
+  const row = async (client: ConvexEmbeddedClient) => {
+    const found = await waitUntil(
+      () => client.query(api.documents.read, { slug }).then((rows) => rows[0]),
+      (value) => value !== undefined,
+      "replicated document",
+      15_000,
     );
-    const [leftOpened, rightOpened] = fields;
-    if (!leftOpened || !rightOpened) throw new Error("Missing fields");
-    const leftField = leftOpened.field;
-    const rightField = rightOpened.field;
-    const assign = (opened: typeof leftOpened, key: string, value: string, require?: unknown) =>
-      opened.client.mutation(api.documents.assign, {
-        id: opened.id,
-        key,
-        value,
-        ...(require === undefined ? {} : { require }),
-      });
+    if (!found) throw new Error("Missing replicated document");
+    return found._id;
+  };
+  try {
+    let left = await open(leftDirectory);
+    const right = await open(rightDirectory);
+    await left.mutation(api.documents.write, { slug, title: "requirement", updatedAt: readTime() });
+    const [id, rightId] = await Promise.all([row(left), row(right)]);
+    const leftField = await field(left, id);
+    const absent = await leftField.observation.get({ map: null, key: "k" });
+    expect(absent.operationId).toBeNull();
+    await leftField.close();
+    await left.close();
+
+    const rightField = await field(right, rightId);
+    await right.mutation(api.documents.assign, { id: rightId, key: "k", value: "right" });
+    await waitUntil(
+      async () => rightField.status.get().draft,
+      (draft) => !draft,
+      "the right device's key admitted",
+      15_000,
+    );
+
+    left = await open(leftDirectory, false);
+    const leftId = await row(left);
+    const offlineField = await field(left, leftId);
+    const kept = await edit(left, leftId, absent, offlineField);
+    await offlineField.close();
+    await left.close();
+
+    left = await open(leftDirectory);
+    const outcomes: Settled[] = [];
+    const stop = left.trace.subscribe((span) => {
+      if (span.name !== "remote.tick" || span.end === undefined) return;
+      for (const event of span.events)
+        if (event.name === "settled") outcomes.push(event.attributes ?? {});
+    });
+    const fields = [await field(left, await row(left)), rightField];
     try {
-      const absent = await leftField.observation.get({ map: null, key: "k" });
-      expect(absent.operationId).toBeNull();
+      await check(fields, () => outcomes.filter((outcome) => outcome.outcome === "rejected"), kept);
+    } finally {
+      stop();
+      await Promise.all(fields.map((opened) => opened.close()));
+    }
+  } finally {
+    for (const stop of watches) stop();
+    await Promise.all(opened.map((client) => client.close()));
+    const seeded = (await hosted.query(api.documents.read, { slug }))[0];
+    if (seeded) await hosted.mutation(api.documents.del, { id: seeded._id });
+    await Promise.all(
+      [leftDirectory, rightDirectory].map((directory) =>
+        rm(directory, { recursive: true, force: true }),
+      ),
+    );
+  }
+}
 
-      await assign(rightOpened, "k", "right");
-      await rightField.flush();
-      await waitUntil(
-        () => leftField.root.get({ key: "k" }),
-        (entry) => entry !== null,
-        "the right client's key on the left client",
-        15_000,
-      );
-
-      await assign(leftOpened, "k2", "left", absent).catch(() => undefined);
-      await leftField.flush().catch(() => undefined);
-
+test("a refused requirement publishes nothing and every device converges without it", async () => {
+  await stale(
+    "requirement",
+    async (client, id, absent) => {
+      await client.mutation(api.documents.assign, {
+        id,
+        key: "k2",
+        value: "left",
+        require: absent,
+      });
+    },
+    async (fields, rejections) => {
       const settled = await waitUntil(
         async () =>
           await Promise.all(
-            [leftField, rightField].map(async (field) => ({
+            fields.map(async (field) => ({
               k: (await field.root.get({ key: "k" }))?.value,
               k2: (await field.root.get({ key: "k2" }))?.value,
               draft: field.status.get().draft,
@@ -116,96 +170,31 @@ test("a refused requirement publishes nothing and every device converges without
       expect(rejections()).toMatchObject([
         { outcome: "rejected", code: "EMBEDDED_INADMISSIBLE", refusal: "requirementNotHeld" },
       ]);
-    } finally {
-      await Promise.all([leftField.close(), rightField.close()]);
-    }
-  } finally {
-    stop();
-    for (const stop of watches) stop();
-    await Promise.all([left.close(), right.close()]);
-    const seeded = (await hosted.query(api.documents.read, { slug }))[0];
-    if (seeded) await hosted.mutation(api.documents.del, { id: seeded._id });
-    await Promise.all(
-      directories.map((directory) => rm(directory, { recursive: true, force: true })),
-    );
-  }
+    },
+  );
 }, 70_000);
 
 test("a rejected group's contributions leave every listing on every device", async () => {
-  const hosted = new ConvexHttpClient(remoteUrl);
-  const slug = `rejected-listing-${crypto.randomUUID()}`;
-  const directories = await Promise.all([
-    Promise.resolve(Scratch.directory("embedded-requirement-left-")),
-    Promise.resolve(Scratch.directory("embedded-requirement-right-")),
-  ]);
-  const [left, right] = await Promise.all(directories.map(openRemoteClient));
-  const outcomes: Array<Readonly<Record<string, unknown>>> = [];
-  const stop = left.trace.subscribe((span) => {
-    if (span.name !== "remote.tick" || span.end === undefined) return;
-    for (const event of span.events)
-      if (event.name === "settled") outcomes.push(event.attributes ?? {});
-  });
-  const rejections = () => outcomes.filter((outcome) => outcome.outcome === "rejected");
-  const watches = [left, right].map((client) =>
-    client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
-  );
-  try {
-    await left.mutation(api.documents.write, {
-      slug,
-      title: "requirement",
-      updatedAt: readTime(),
-    });
-    const fields = await Promise.all(
-      [left, right].map(async (client) => {
-        const row = await waitUntil(
-          () => client.query(api.documents.read, { slug }).then((rows) => rows[0]),
-          (value) => value !== undefined,
-          "replicated document",
-          15_000,
-        );
-        if (!row) throw new Error("Missing replicated document");
-        const field = await client.doc<{ id: Id<"documents"> }, Record<string, Value>>({
-          args: { id: row._id },
-          query: api.documents.body,
-        });
-        return { client, id: row._id, field };
-      }),
-    );
-    const [leftOpened, rightOpened] = fields;
-    if (!leftOpened || !rightOpened) throw new Error("Missing fields");
-    const leftField = leftOpened.field;
-    const rightField = rightOpened.field;
-    const assign = (opened: typeof leftOpened, key: string, value: string, require?: unknown) =>
-      opened.client.mutation(api.documents.assign, {
-        id: opened.id,
-        key,
-        value,
-        ...(require === undefined ? {} : { require }),
+  const listing = (field: DocHandle<Record<string, Value>>) =>
+    field.root.operation.list({ key: "k", paginationOpts: { numItems: 64, cursor: null } });
+  await stale(
+    "rejected-listing",
+    async (client, id, absent, field) => {
+      const refused = await client.mutation(api.documents.assign, {
+        id,
+        key: "k",
+        value: "left",
+        require: absent,
       });
-    try {
-      const absent = await leftField.observation.get({ map: null, key: "k" });
-      expect(absent.operationId).toBeNull();
-
-      await assign(rightOpened, "k", "right");
-      await rightField.flush();
-      await waitUntil(
-        () => leftField.root.get({ key: "k" }),
-        (entry) => entry !== null,
-        "the right client's key on the left client",
-        15_000,
-      );
-
-      const listing = (field: typeof leftField) =>
-        field.root.operation.list({ key: "k", paginationOpts: { numItems: 64, cursor: null } });
-      const refused = await assign(leftOpened, "k", "left", absent);
-      const pending = await listing(leftField);
+      const pending = await listing(field);
       expect(pending.page.map((entry) => entry.operationId.key)).toContain(refused.key);
-      await leftField.flush().catch(() => undefined);
-
+      return refused.key;
+    },
+    async (fields, rejections, refused) => {
       const settled = await waitUntil(
         async () =>
           await Promise.all(
-            [leftField, rightField].map(async (field) => {
+            fields.map(async (field) => {
               const page = await listing(field);
               return {
                 total: page.total,
@@ -220,23 +209,12 @@ test("a rejected group's contributions leave every listing on every device", asy
         20_000,
       );
       for (const view of settled) {
-        expect(view.operations).not.toContain(refused.key);
+        expect(view.operations).not.toContain(refused);
         expect(view.dispositions).toEqual(["current"]);
       }
       expect(rejections()).toMatchObject([
         { outcome: "rejected", code: "EMBEDDED_INADMISSIBLE", refusal: "requirementNotHeld" },
       ]);
-    } finally {
-      await Promise.all([leftField.close(), rightField.close()]);
-    }
-  } finally {
-    stop();
-    for (const stop of watches) stop();
-    await Promise.all([left.close(), right.close()]);
-    const seeded = (await hosted.query(api.documents.read, { slug }))[0];
-    if (seeded) await hosted.mutation(api.documents.del, { id: seeded._id });
-    await Promise.all(
-      directories.map((directory) => rm(directory, { recursive: true, force: true })),
-    );
-  }
+    },
+  );
 }, 70_000);

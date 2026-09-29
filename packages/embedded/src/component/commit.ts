@@ -12,10 +12,8 @@ import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
 import { fits } from "../merge/limits";
-import { Edit } from "./merge/edit";
-import { Walk } from "./merge/walk";
 import { Writer } from "./merge/writer";
-import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
+import { Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields } from "./merge/field";
 import { Arena } from "./merge/arena";
@@ -213,26 +211,11 @@ export class Commit {
    * as a device's, all in the mutation's transaction. The group is the one `writer` named.
    */
   async edit(request: EditRequest): Promise<Edited> {
-    const next = await new Writer(this.ctx).next(request);
-    const group = groupId(next.actor, next.counter);
-    if (!sameBytes(group, new Uint8Array(request.group))) {
-      throw hostedError(
-        "EMBEDDED_INVARIANT",
-        "The field's hosted writer moved within one mutation.",
-      );
-    }
-    const operations = await Edit.compile(
+    const { next, frame } = await new Writer(this.ctx).author(
+      request,
       request.plan,
-      group,
-      rootKind(request.kind),
-      { lineage: next.lineage, epoch: BigInt(next.epoch) },
-      new Walk(this.ctx, next.found, next.tail),
+      new Uint8Array(request.group),
     );
-    const frame =
-      next.clock !== undefined
-        ? FieldEngine.frame(next.clock, next.lineage, next.actor, next.counter, operations)
-        : next.engine?.authored(next.actor, operations);
-    if (frame === undefined) throw hostedError("EMBEDDED_INVARIANT", "An edit stood on no field.");
     const payload = frame.bytes.slice().buffer;
     const hash = await bytesHash(payload);
     const written = await this.#write(
@@ -628,8 +611,4 @@ export class Commit {
     }
     return retained;
   }
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }

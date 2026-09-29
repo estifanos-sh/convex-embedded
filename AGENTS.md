@@ -168,8 +168,10 @@ query is that read API alone.
 A mutation's edits to a field are one group: the device engine authors it under the field's writer
 when the mutation commits, with the plan's bases and requirements judged there. It holds at most 256
 commands on the device and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that). A mutation that
-throws authors nothing and spends no counter; its edits render once it commits, not to reads within
-it. A row the mutation itself inserts has no lineage yet, so its fields are edited by a later
+throws authors nothing and spends no counter. A read of the row later in the same mutation sees
+the edits made so far, as Convex reads a mutation's writes: the device previews the field with
+the plan so far, and the deployment asks `protocol.preview` for it with a hosted job's plan or the
+first operations of the carried group placed on it. A row the mutation itself inserts has no lineage yet, so its fields are edited by a later
 mutation (`EMBEDDED_INVALID_ARGUMENT`). The group is carried with the replayed mutation as an effect
 `{ op: "merge", updateHash }` in the order the mutation first took each editor; the deployment's
 replay of the same handler consumes it for each edited field and admits its bytes as they are,

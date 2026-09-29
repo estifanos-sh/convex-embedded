@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import { hostedError } from "../lib/error";
-import type { GenericId } from "convex/values";
+import type { GenericId, Value } from "convex/values";
 import type {
   GenericDataModel,
   GenericDatabaseReader,
@@ -53,6 +53,8 @@ export class Capture implements HostedWriter {
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
   private readonly overlays = new Map<string, GenericDocument>();
+  /** Each field this mutation edited, by row: its value with the edits made so far. */
+  readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private readonly captured = new Map<string, QueryRow>();
   /**
@@ -249,10 +251,21 @@ export class Capture implements HostedWriter {
         );
       }
     }
+    const previewed = new Map<string, Record<string, Value>>();
+    for (const row of rows) {
+      if (typeof row._id !== "string") continue;
+      const key = memberKey(table, row._id);
+      const edited = this.#previews.get(key);
+      if (edited === undefined) continue;
+      const values: Record<string, Value> = {};
+      for (const [field, value] of edited)
+        if (hydratedFields.includes(field)) values[field] = await value();
+      previewed.set(key, values);
+    }
     return rows.map((row) => {
       if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
       const key = memberKey(table, row._id);
-      const materialized = { ...row, ...this.overlays.get(key) };
+      const materialized = { ...row, ...this.overlays.get(key), ...previewed.get(key) };
       for (const field of paged) {
         assignFieldPath(materialized, field, docField(table, row._id, field));
       }
@@ -360,6 +373,17 @@ export class Capture implements HostedWriter {
       const [table = "", rowId = ""] = key.split("\u0000");
       return [...fields].map(([field, value]) => ({ table, rowId, field, value }));
     });
+  }
+
+  /**
+   * A field this mutation edits: every later read of its row sees `value`, the field with the
+   * edits made so far, as Convex reads a mutation's own writes.
+   */
+  preview(table: string, rowId: string, field: string, value: () => Promise<Value>): void {
+    const key = memberKey(table, rowId);
+    const edited = this.#previews.get(key) ?? new Map<string, () => Promise<Value>>();
+    edited.set(field, value);
+    this.#previews.set(key, edited);
   }
 
   async writeMerge(effect: Address): Promise<void> {

@@ -2480,8 +2480,7 @@ describe("runtime", () => {
     });
     await r.mutation("docs:edit", { id, index: 9, insert: " later" });
     await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
-    // A mutation's reads see its fields as they stood before it: its edits land when it commits.
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh" });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
     await store.close();
   });
 

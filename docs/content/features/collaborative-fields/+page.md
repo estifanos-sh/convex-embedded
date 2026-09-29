@@ -34,7 +34,8 @@ for what the document holds. `group.visibility.assign` shows or hides an
 earlier group of the field's writer.
 
 All of a mutation's edits to one field are one atomic group, committed with the
-mutation's row writes or not at all. A mutation that throws edits nothing.
+mutation's row writes or not at all. A mutation that throws edits nothing. A read
+of the row later in the same mutation sees the edits made so far.
 
 ## Identities
 

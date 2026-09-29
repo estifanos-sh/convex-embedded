@@ -1,7 +1,10 @@
 import { fits } from "../merge/limits";
+import type { Frame } from "../merge/frame";
+import { Refusal } from "../merge/refusal";
+import { Arena } from "./merge/arena";
 import { inadmissible } from "../merge/inadmissible";
-import { Fields } from "./merge/field";
-import { rootKind } from "./merge/engine";
+import { Fields, type Tail } from "./merge/field";
+import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
 import { Projection } from "./merge/projection";
 import { View } from "./merge/view";
 import type { Doc, QueryCtx } from "./server";
@@ -26,22 +29,55 @@ export class Materialize {
    * any other kind its arena's view, each with the unfolded tail, so it costs what renders; a field
    * neither can answer folds.
    */
-  async #read(field: Doc<"fields">) {
-    if (field.kind === "text") {
-      const projection = await Projection.open(this.ctx, field);
-      const value = await projection?.value();
-      if (projection !== undefined && value !== undefined) {
-        return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
-      }
-    } else {
-      const view = await View.open(this.ctx, field);
-      const value = await view?.value(rootKind(field.kind));
-      if (view !== undefined && value !== undefined) {
-        return { value, tail: view.tail.effects, bytes: view.tail.bytes };
+  async #read(field: Doc<"fields">, extra?: Frame) {
+    const tail = extra === undefined ? undefined : await this.#extended(field, extra);
+    if (extra === undefined || tail !== undefined) {
+      if (field.kind === "text") {
+        const projection = await Projection.open(this.ctx, field, tail);
+        const value = await projection?.value();
+        if (projection !== undefined && value !== undefined) {
+          return { value, tail: projection.tail.effects, bytes: projection.tail.bytes };
+        }
+      } else {
+        const view = await View.open(this.ctx, field, tail);
+        const value = await view?.value(rootKind(field.kind));
+        if (view !== undefined && value !== undefined) {
+          return { value, tail: view.tail.effects, bytes: view.tail.bytes };
+        }
       }
     }
     const folded = await this.#fields.fold(field);
+    if (extra !== undefined) folded.engine.import(extra.bytes.slice().buffer, field.kind);
     return { value: folded.engine.materialize(field.kind), tail: folded.tail, bytes: folded.bytes };
+  }
+
+  /** The field's tail with `frame` placed last, at the height its context gives it. */
+  async #extended(field: Doc<"fields">, frame: Frame): Promise<Tail | undefined> {
+    let tail: Tail;
+    try {
+      tail = await this.#fields.tail(field);
+    } catch (error) {
+      if (error instanceof Refusal) return undefined;
+      throw error;
+    }
+    const heights = new Map(tail.heights);
+    heights.set(frame.group.id, Arena.record(frame).height);
+    return { ...tail, frames: [...tail.frames, frame], heights };
+  }
+
+  /**
+   * The value `field` reads as with `frame` placed on it, unplaced: what a mutation that edited
+   * the field reads of it before it commits. `null` is a field no group has reached yet.
+   */
+  async preview(field: Doc<"fields"> | null, kind: MergeKind, frame: Frame): Promise<unknown> {
+    let value: unknown;
+    if (field === null) {
+      const engine = new FieldEngine(frame.epoch, frame.lineage);
+      engine.import(frame.bytes.slice().buffer, kind);
+      value = engine.materialize(kind);
+    } else value = (await this.#read(field, frame)).value;
+    if (!fits(value)) throw inadmissible("limitExceeded");
+    return value;
   }
 
   async read(rows: readonly { table: string; rowId: string; fields: readonly string[] }[]) {

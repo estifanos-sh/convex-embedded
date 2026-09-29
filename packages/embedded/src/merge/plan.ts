@@ -613,6 +613,11 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return this.#root as PlanContainer<Kind>;
   }
 
+  /** The operations the plan authors so far: its commands less its requirements. */
+  get operations(): number {
+    return this.#operations;
+  }
+
   /** The staged commands and projected result, as the worker executes them. */
   commands<Result extends PlanResult>(result: Result): PlanCommands {
     const [first] = this.#commands;

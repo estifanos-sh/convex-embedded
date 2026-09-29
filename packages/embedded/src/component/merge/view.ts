@@ -89,10 +89,10 @@ export class View {
     readonly tail: Tail,
   ) {}
 
-  static async open(ctx: QueryCtx, field: Doc<"fields">): Promise<View | undefined> {
+  static async open(ctx: QueryCtx, field: Doc<"fields">, given?: Tail): Promise<View | undefined> {
     let tail: Tail;
     try {
-      tail = await new Fields(ctx).tail(field);
+      tail = given ?? (await new Fields(ctx).tail(field));
     } catch (error) {
       if (error instanceof Refusal) return undefined;
       throw error;

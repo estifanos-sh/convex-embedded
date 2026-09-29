@@ -114,6 +114,11 @@ export class Edits {
     if (existing !== undefined) return existing.editor;
     const at: At = { table, rowId: id, field, kind };
     const hosted = new HostedField(this.ctx, this.installation, at);
+    const preview = (group: Uint8Array) => async () =>
+      this.ctx.runQuery(this.installation.component.protocol.preview, {
+        ...at,
+        source: { plan: editor.plan(), group: group.slice().buffer },
+      });
     const port: EditorPort = {
       open: async () => {
         if (this.capture.inserted(table, id))
@@ -123,7 +128,9 @@ export class Edits {
           );
         if ((await this.capture.known(table, id)) === null)
           throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${id}`);
-        return await hosted.open();
+        const opened = await hosted.open();
+        this.capture.preview(table, id, field, preview(opened.group));
+        return opened;
       },
       read: (request) => hosted.read(request),
     };
