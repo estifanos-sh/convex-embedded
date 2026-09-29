@@ -1,4 +1,4 @@
-import { createHook } from "node:async_hooks";
+import { AsyncResource, createHook } from "node:async_hooks";
 
 import { v } from "convex/values";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -87,20 +87,29 @@ const issues = {
   }),
 };
 
-/** Promises created while `run` is pending: every `async` call, `await` and `then` makes one. */
+/**
+ * Promises `run` creates: every `async` call, `await` and `then` it makes, and those of the work
+ * it starts. Only descendants of its own async scope count, so work an earlier call left running
+ * (a deferred commit, a store's background flush) never adds to the count.
+ */
 async function promises<T>(run: () => Promise<T>): Promise<{ count: number; value: T }> {
   let count = 0;
+  const scope = new AsyncResource("promises");
+  const ours = new Set([scope.asyncId()]);
   const hook = createHook({
-    init(_id, type) {
+    init(id, type, trigger) {
+      if (!ours.has(trigger)) return;
+      ours.add(id);
       if (type === "PROMISE") count += 1;
     },
   });
   hook.enable();
   try {
-    const value = await run();
+    const value = await scope.runInAsyncScope(run);
     return { count, value };
   } finally {
     hook.disable();
+    scope.emitDestroy();
   }
 }
 
