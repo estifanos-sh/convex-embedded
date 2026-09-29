@@ -13,6 +13,7 @@ import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { readWitnessValidator } from "./witness";
+import { revisionValidator } from "../contract/revision";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
@@ -76,13 +77,25 @@ const replayValidator = v.object({
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   merge: v.array(mergeEffectValidator),
   revisionCheckpoints: v.array(
-    v.object({
-      ordinal: v.number(),
-      operation: v.union(v.literal("create"), v.literal("retain")),
-      table: v.string(),
-      rowId: v.string(),
-      snapshots: v.array(snapshotValidator),
-    }),
+    v.union(
+      v.object({
+        ordinal: v.number(),
+        operation: v.union(v.literal("create"), v.literal("retain")),
+        table: v.string(),
+        rowId: v.string(),
+        snapshots: v.array(snapshotValidator),
+      }),
+      // A restore of a refused write carries the revision its device restored and its groups:
+      // the deployment never holds a write it denied.
+      v.object({
+        ordinal: v.number(),
+        operation: v.literal("restore"),
+        table: v.string(),
+        rowId: v.string(),
+        snapshots: v.array(snapshotValidator),
+        revision: revisionValidator,
+      }),
+    ),
   ),
 });
 

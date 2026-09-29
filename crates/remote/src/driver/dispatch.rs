@@ -549,13 +549,19 @@ fn prepare_envelope(
         }
     }
     for checkpoint in &mut envelope.revision_checkpoints {
-        let snapshots =
-            store
-                .merge()
-                .materialization()
-                .read(&checkpoint.table, &checkpoint.row_id, &[])?;
-        if !snapshots.is_empty() {
-            checkpoint.snapshots = snapshots.into_iter().map(Into::into).collect();
+        if let Some(revision) = &mut checkpoint.revision {
+            if !map_id_paths_to_hosted(store, revision, &checkpoint.id_paths)? {
+                return Ok(None);
+            }
+        } else {
+            let snapshots =
+                store
+                    .merge()
+                    .materialization()
+                    .read(&checkpoint.table, &checkpoint.row_id, &[])?;
+            if !snapshots.is_empty() {
+                checkpoint.snapshots = snapshots.into_iter().map(Into::into).collect();
+            }
         }
         let local_id = local_id_of(store, &checkpoint.table, &checkpoint.row_id)?;
         if let Some(hosted) = hosted_id_of(store, &local_id)? {

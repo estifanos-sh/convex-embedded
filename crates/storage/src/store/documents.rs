@@ -1036,7 +1036,7 @@ impl Txn<'_> {
         let mut cleared = 0;
         for key in &keys {
             let at = FieldAt::new(&key.table, &key.row_id, &key.field);
-            if !self.merge_row_deleted(&at)? || self.doc_has(&key.table, &key.row_id)? {
+            if !self.merge_row_deleted(&at)? {
                 continue;
             }
             let Some(manifest) = self.merge_manifest_read(&at)? else {

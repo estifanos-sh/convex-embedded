@@ -153,8 +153,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const appCtx: MutationCtx = {
         ...ctx,
         db: effects.writer(),
-        runQuery: replicatedRunQuery(installation, (reference, args) =>
-          ctx.runQuery(reference, args),
+        runQuery: replicatedRunQuery(
+          installation,
+          revisions.runQuery((reference, args) => ctx.runQuery(reference, args)),
         ),
         runMutation: revisions.runMutation,
         scheduler: {

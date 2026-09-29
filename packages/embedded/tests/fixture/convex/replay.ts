@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./embedded";
 
@@ -42,6 +42,28 @@ export const insertNull = replicated.mutation({
       title: "",
       updatedAt: args.updatedAt,
     });
+    return null;
+  },
+});
+
+/**
+ * Renames a document and inserts `text` at the start of its title, unless the deployment has
+ * locked it: a locked slug makes the handler refuse the replay, so the write is `rejected` and
+ * stays on its device alone.
+ */
+export const guarded = replicated.mutation({
+  args: { id: v.id("documents"), slug: v.string(), text: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    if (!document) throw new Error("Document not found.");
+    if (document.slug.startsWith("locked")) throw new ConvexError("locked");
+    await ctx.db.patch(args.id, { slug: args.slug });
+    if (args.text !== "")
+      await ctx.db.field("documents", args.id, "title").insert({
+        at: { type: "start" },
+        text: args.text,
+      });
     return null;
   },
 });

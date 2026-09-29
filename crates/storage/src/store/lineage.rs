@@ -279,10 +279,13 @@ impl Txn<'_> {
         self.write_bootstrap(&self.store().lineage_key("merge_deleted:", at), &[1])
     }
 
+    /// Whether this store deleted the row and holds it no longer: a row written again after its
+    /// delete (a settlement re-rooting it, or a pull) is live.
     pub(super) fn merge_row_deleted(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
         Ok(self
             .bootstrap_read(&self.store().lineage_key("merge_deleted:", at))?
-            .is_some())
+            .is_some()
+            && !self.doc_has(at.table, at.row_id)?)
     }
 
     pub(super) fn merge_lineage_scope(

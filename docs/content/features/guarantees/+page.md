@@ -66,9 +66,16 @@ replica that reads the row's history pulls it and holds one row per `revId` (Heg
 `tests/remote/remote.ts` "watches a server-only query through the hosted Convex subscription";
 `tests/browser/protocol.ts` "reconnects an offline mutation, pulls authority, and retains the
 conflict revision", where a second browser pulls the conflict). `restore` of a `conflict` or `rejected` revision is an ordinary
-replicated mutation: it writes the revision's value over the row through the ordinary write path
-and authors each kept group's operations through `ctx.db.field` as the field's one fresh group,
-judged on the field as it stands; the refused bytes are never offered again, and a kept group
+replicated mutation: it marks the revision `active` on the device and wherever the deployment keeps
+it, writes the revision's value over the row through the ordinary write path, and authors each kept
+group's operations through `ctx.db.field` as the field's one fresh group, judged on the field as it
+stands. Its replay carries the restored revision and its groups as a restore checkpoint, so the
+deployment replays the restore of a rejection it never held; an id the table types in the value
+names the restoring replica's row on the device and is mapped to the hosted row when the push is
+dispatched (Hegel `tests/remote/conflict.ts` "a refused write listed, restored and replayed
+converges on every device": a drawn conflict or rejection, restored online or offline, leaves the
+deployment and both devices on one row, the revision `active` where it is held, and a rejection on
+its device alone). The refused bytes are never offered again, and a kept group
 whose epoch a restore has since replaced is refused `foreignEpoch` (Hegel `tests/server/revision.ts`
 "a refused write's groups are authored again on the epoch they were written at"). A savepoint
 restores exactly the fields it names, an empty one as empty, and an empty field has no checkpoint
@@ -400,9 +407,6 @@ message is diagnostic text. The package constructs no untyped `Error` outside `l
 - **Savepoint snapshots across replicas.** A savepoint another replica took is pulled and listed
   without its fields' snapshots, which stay on the deployment; restoring it on this device writes
   its plain value, and the deployment's replay of that restore republishes the fields.
-- **Restoring a device-only rejection.** The deployment never holds a `rejected` revision, so the
-  deployment's replay of its restore cannot read it yet; the replay's request does not carry the
-  kept revision.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

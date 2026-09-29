@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { v, type Infer } from "convex/values";
+import { jsonToConvex, v, type Infer, type JSONValue } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -11,23 +11,17 @@ import { unbase64 } from "../../src/lib/base64";
 import { bytesHash } from "../../src/lib/hash";
 import { hex } from "../../src/merge/identity";
 import { extractColEntries } from "../../src/runtime/doc";
-import { resultHash } from "../../src/runtime/push-envelope";
-import type { Runnable } from "../../src/runtime/registry";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
-import type {
-  CommitMergeWireOp,
-  CommitResult,
-  RuntimeStorageWriter,
-} from "../../src/storage/types";
+import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import * as fn from "../testkit/registered";
 import { nextUpdate, temporaryPath } from "../testkit/runtime";
-import { at, bytes, forged, text } from "../testkit/value";
+import { at, bytes, text } from "../testkit/value";
 
 vi.setConfig({ testTimeout: 600_000 });
 
@@ -40,7 +34,12 @@ vi.setConfig({ testTimeout: 600_000 });
  */
 
 const schema = defineEmbeddedSchema({
-  docs: replicatedTable({ owner: v.string(), body: e.text(), votes: e.count() }),
+  docs: replicatedTable({
+    owner: v.string(),
+    body: e.text(),
+    votes: e.count(),
+    link: v.optional(v.id("docs")),
+  }),
 });
 const commit = protocol("commit");
 const embedded = defineEmbedded({
@@ -126,14 +125,17 @@ async function open(file: string) {
   const store = await openNativeStore(nativeModule().Store, file);
   await store.setup(layout);
   const commits: CommitResult[] = [];
+  const pushes: Array<Record<string, unknown>> = [];
   const committing = store.commit.bind(store);
   store.commit = async (batch, options) => {
     const result = await committing(batch, options);
     commits.push(result);
+    if (options?.source === "local" && options.mutation === "push")
+      pushes.push(JSON.parse(options.push.json));
     return result;
   };
   const runner = new LocalRunner({ docs, rev }, store, layout);
-  return { runner, store, commits, file };
+  return { runner, store, commits, pushes, file };
 }
 
 /** A copy of a closed store's files: a second device holding the same history. */
@@ -151,7 +153,7 @@ type Refusal = {
   revId: string;
   origin: "conflict" | "rejected";
   createdAt: number;
-  value: { owner: string } | undefined;
+  value: { owner: string; link?: string } | undefined;
   groups: Array<{ field: string; kind: string; bytes: ArrayBuffer }>;
 };
 
@@ -229,14 +231,17 @@ function drawSteps(tc: hegel.TestCase, base: number): Step[] {
   return drawn;
 }
 
-/** The deployment's replay of `registered`, answering the revision reads from `revision`. */
+/**
+ * The deployment's replay of `registered` from its device's push, on a deployment that never held
+ * the revision it restores: every revision read is answered from what the push carries.
+ */
 async function replay(
   registered: unknown,
   args: Record<string, unknown>,
+  push: Record<string, unknown>,
   effects: readonly unknown[],
   row: Record<string, unknown>,
-  revision: { kept: Record<string, unknown>; snapshots: unknown[]; store: RuntimeStorageWriter },
-): Promise<unknown[]> {
+): Promise<{ committed: unknown[]; result: unknown }> {
   const committed: unknown[] = [];
   const ctx = {
     auth: { getUserIdentity: async () => null },
@@ -258,11 +263,13 @@ async function replay(
     storage: {},
     runQuery: async (reference: unknown) => {
       const named = path(reference) ?? "";
-      if (named.endsWith("rev/get")) return revision.kept;
-      if (named.endsWith("rev/restoreRead")) return revision.snapshots;
+      if (named.endsWith("rev/get")) return null;
+      if (named.endsWith("rev/restoreRead")) throw new Error("the deployment holds no revision");
       return [];
     },
     runMutation: async (reference: unknown, request: { request?: { merge: unknown[] } }) => {
+      if ((path(reference) ?? "").includes("rev/"))
+        throw new Error("the deployment holds no revision to restore");
       if (reference !== commit) return null;
       committed.push(...(request.request?.merge ?? []));
       return {
@@ -278,7 +285,18 @@ async function replay(
       };
     },
   };
-  await fn.invoke(registered, ctx, {
+  const checkpoints = (push.revisionCheckpoints as Array<Record<string, unknown>>).map(
+    ({ idPaths: _idPaths, ...checkpoint }) => ({
+      ...checkpoint,
+      rowId: row._id,
+      snapshots: (checkpoint.snapshots as Array<Record<string, unknown>>).map((snapshot) => ({
+        ...snapshot,
+        bytes: jsonToConvex(snapshot.bytes as JSONValue),
+      })),
+      revision: jsonToConvex(checkpoint.revision as JSONValue),
+    }),
+  );
+  const result = await fn.invoke(registered, ctx, {
     ...args,
     embeddedReplay: {
       replicaId: "0123456789abcdef0123456789abcdef",
@@ -292,20 +310,7 @@ async function replay(
         contractId: CURRENT_WIRE_CONTRACT_ID,
         schemaHash: "s",
       },
-      resultHash: await resultHash(
-        revision.store,
-        forged<Runnable>({
-          argsJson: JSON.parse(forged<{ exportArgs(): string }>(registered).exportArgs()),
-          returnsJson: JSON.parse(forged<{ exportReturns(): string }>(registered).exportReturns()),
-        }),
-        args,
-        revision.kept,
-        "mutation-1",
-        [],
-        [],
-        [],
-        new Map([["docs", new Set(["body", "votes"])]]),
-      ),
+      resultHash: push.resultHash,
       mutationTime: 1,
       randomSeed: "seed",
       reads: [],
@@ -313,11 +318,11 @@ async function replay(
       schedules: [],
       uploads: [],
       merge: effects,
-      revisionCheckpoints: [],
+      revisionCheckpoints: checkpoints,
       afterImages: [],
     },
   });
-  return committed;
+  return { committed, result };
 }
 
 const page = { numItems: 64, cursor: null };
@@ -393,6 +398,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
     await hegel.testAsync(async (tc) => {
       const origin = await open(temporaryPath("recover_writer"));
       const id = text(await origin.runner.mutation("docs:create", {}));
+      const other = text(await origin.runner.mutation("docs:create", {}));
       const base = tc.draw(gs.text({ alphabet: "mnop", maxSize: 5 }));
       if (base !== "") await origin.runner.mutation("docs:seed", { id, body: base });
       await origin.store.close();
@@ -416,14 +422,28 @@ describe("a refused write is kept on its device and restored as a new write", ()
           revId: "rev:refused",
           origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
           createdAt: 1,
-          value: keepsValue ? { owner } : undefined,
+          value: keepsValue ? { owner, link: other } : undefined,
           groups,
         };
         await list(target, id, refusal);
         target.commits.length = 0;
-        await target.runner.mutation("rev:restore", { id, revId: refusal.revId });
+        target.pushes.length = 0;
+        const restored = await target.runner.mutation(
+          "rev:restore",
+          { id, revId: refusal.revId },
+          {
+            mutationIsFresh: true,
+            mutationId: "restore-1",
+            pushCall: { fn: "rev:restore", rngSeed: "seed" },
+          },
+        );
+        expect(restored).toMatchObject({ revId: refusal.revId, status: "active" });
+        expect(await target.runner.query("rev:get", { id, revId: refusal.revId })).toMatchObject({
+          status: "active",
+        });
         expect(await target.runner.query("docs:get", { id })).toMatchObject({
           owner: keepsValue ? owner : "o",
+          ...(keepsValue ? { link: other } : {}),
           body: at(wrote, "body"),
           votes: at(wrote, "votes"),
         });
@@ -443,28 +463,22 @@ describe("a refused write is kept on its device and restored as a new write", ()
         expect(effects.map((effect) => effect.field).toSorted()).toEqual(
           groups.map((group) => group.field).toSorted(),
         );
-        const kept = {
-          revId: refusal.revId,
-          groupId: "mutation",
-          table: "docs",
-          rowId: hosted,
-          origin: refusal.origin,
-          status: "retained",
-          createdAt: 1,
-          deleted: false,
-          ...(refusal.value === undefined ? {} : { value: refusal.value }),
-          merge: [],
-        };
-        const snapshots = await Promise.all(
-          groups.map(async (group) => ({ ...group, hash: await bytesHash(group.bytes) })),
-        );
-        const committed = await replay(
+        const [push] = target.pushes;
+        if (push === undefined) throw new Error("the restore queues its replay");
+        // The push names the local id the value holds, which dispatch maps to its hosted one.
+        expect(
+          (push.revisionCheckpoints as Array<{ idPaths?: string[] }>).map(
+            (checkpoint) => checkpoint.idPaths,
+          ),
+        ).toEqual([keepsValue ? ["/value/link"] : []]);
+        const { committed, result } = await replay(
           rev.restore,
           { id: hosted, revId: refusal.revId },
+          push,
           effects,
           { _id: hosted, _creationTime: 1, owner: "o", body: base, votes: 0 },
-          { kept, snapshots, store: target.store },
         );
+        expect(result).toMatchObject({ outcome: "applied" });
         expect(committed.map((effect) => new Uint8Array(bytes(at(effect, "payload"))))).toEqual(
           effects.map((effect) => new Uint8Array(effect.payload)),
         );

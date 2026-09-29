@@ -469,17 +469,18 @@ impl From<RevisionCandidate> for RevisionCandidateWire {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevisionCheckpoint {
     pub ordinal: usize,
-    pub operation: RevisionCheckpointOperation,
+    /// `create`, `retain` or `restore`: the deployment judges it, and dispatch only tells a
+    /// restore by the revision it carries.
+    pub operation: String,
     pub table: String,
     pub row_id: String,
     pub snapshots: Vec<RevisionSnapshot>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RevisionCheckpointOperation {
-    Create,
-    Retain,
+    /// The revision a restore of a refused write carries: the deployment never held one it denied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<JsonValue>,
+    /// Where `revision` names a local id; dispatch maps each to its hosted id.
+    #[serde(default, skip_serializing)]
+    pub id_paths: Vec<String>,
 }
 
 /// One causal field's export carried with a revision checkpoint.

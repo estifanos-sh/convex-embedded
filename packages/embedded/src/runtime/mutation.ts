@@ -18,7 +18,10 @@ import type {
   ScheduledFunctionKind,
   ScheduledJob,
 } from "../storage/types";
-import type { Writer } from "./database";
+import { mapped, type Writer } from "./database";
+import { owner } from "./doc";
+import { Pointer } from "../lib/pointer";
+import { validatorIdValues } from "../schema/id";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter } from "./file";
@@ -37,10 +40,13 @@ interface RevisionReplay {
   nextCheckpointOrdinal: number;
   checkpoints: Array<{
     ordinal: number;
-    operation: "create" | "retain";
+    operation: "create" | "retain" | "restore";
     rowId: string;
     table: string;
     snapshots: MergeRevisionSnapshot[];
+    revision?: Record<string, unknown>;
+    /** Where `revision` names a local id, which the push maps to its hosted one. */
+    idPaths?: string[];
   }>;
 }
 
@@ -190,11 +196,11 @@ export class Mutations {
       };
     } else if (revision === "restore") {
       const displaced = await revisionCurrent(root.writer(core.scope), checked, core.scope);
-      const target = revisionRestore(
-        record(await query.run(embeddedComponentReference("rev/get"), checked, nested)) ?? {},
-      );
+      const held = record(await query.run(embeddedComponentReference("rev/get"), checked, nested));
+      const target = revisionRestore(held ?? {});
       if (
         target.table !== "" &&
+        !refused(held) &&
         (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
       ) {
         await this.run(
@@ -323,7 +329,27 @@ export class Mutations {
         : runHandler());
       validated = fn.result(result, true);
       if (!tx) await root.settle();
-      if (revision === "restore") {
+      if (revision === "restore" && refused(record(validated))) {
+        // A refused write the deployment may never have held: its replay carries the revision
+        // and its groups, its ids the ones this replica maps to.
+        const local = await localRevision(core, record(validated) ?? {});
+        validated = local;
+        const groups = revisionSnapshots(
+          await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
+        );
+        if (replay) {
+          replay.checkpoints.push({
+            ordinal: replay.nextCheckpointOrdinal,
+            operation: "restore",
+            rowId: String(checked.rowId),
+            table: String(checked.table),
+            snapshots: groups,
+            revision: local,
+            idPaths: localIdPaths(core.scope, local),
+          });
+          replay.nextCheckpointOrdinal += 1;
+        }
+      } else if (revision === "restore") {
         const restored = revisionRestore(record(validated) ?? {});
         if (restored.table === "")
           throw new EmbeddedInvalidArgumentError("rev.restore must return the revision.");
@@ -451,6 +477,9 @@ export class Mutations {
           merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
+            ...(checkpoint.revision === undefined
+              ? {}
+              : { revision: convexToJson(Value.check(checkpoint.revision)) }),
             snapshots: checkpoint.snapshots.map((snapshot) => ({
               ...snapshot,
               bytes: convexToJson(snapshot.bytes),
@@ -573,6 +602,35 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
     deleted,
     ...(!deleted && { value: Value.plain(fields.value) }),
   };
+}
+
+function refused(revision: Record<string, unknown> | undefined): boolean {
+  return revision?.origin === "conflict" || revision?.origin === "rejected";
+}
+
+/** The revision with each id its table's validator types mapped to this replica's local one. */
+async function localRevision(
+  core: Core,
+  revision: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const value = record(revision.value);
+  const document = core.scope.schema.get(String(revision.table))?.document;
+  if (value === undefined || document === undefined) return revision;
+  let local: unknown = value;
+  for (const { path, table, id } of validatorIdValues(document, value)) {
+    if (owner(id) !== undefined) continue;
+    const found = await mapped(core.store, table, id);
+    if (found !== undefined) local = Pointer.write(local, path, found);
+  }
+  return { ...revision, value: local };
+}
+
+function localIdPaths(scope: RuntimeScope, revision: Record<string, unknown>): string[] {
+  const document = scope.schema.get(String(revision.table))?.document;
+  if (document === undefined) return [];
+  return validatorIdValues(document, revision.value)
+    .filter(({ id }) => owner(id) !== undefined)
+    .map(({ path }) => `/value${path}`);
 }
 
 function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {

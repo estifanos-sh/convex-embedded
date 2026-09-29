@@ -91,7 +91,7 @@ export const WIRE_DECLARATION = {
     validators: {
       pageArgs: "sha256:b1d7bc8bd3ac13b3d468889c5f0c3001f8e071774434fd4c4578555b9327ea0d",
       pullArgs: "sha256:59824fbe8411c70a61c20a5c8f5a19fd43bd1c9f1eb46a23d07f940f3658075a",
-      pushArgs: "sha256:42ddfc4757d8220bebc48e00aab7e7baa436af74908920f722253c0215c4a855",
+      pushArgs: "sha256:b124ace21293fe0ff974323544a1a05df699aa17293a2ca5536cc357368b6d9d",
       uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
       pageReturns: "sha256:434c9c60cf2ed7aed4fa260e54a9a3d6dbd475aaba9395bbf0954d586a5c1bad",
       pullReturns: "sha256:5c54c1092c32a0e7bac239564a22d6d4721a772ebcce464511a235e85a0d8089",

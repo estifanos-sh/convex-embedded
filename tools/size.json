@@ -9,7 +9,7 @@
     "alloc": 303999,
     "core": 288877,
     "serde_json": 174902,
-    "binding": 155379,
+    "binding": 155349,
     "serde": 101256,
     "hashbrown": 64928,
     "lsm": 55135,

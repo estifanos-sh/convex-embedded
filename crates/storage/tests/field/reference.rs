@@ -349,37 +349,48 @@ fn delete(store: &EmbeddedStore, row: &str) {
         .unwrap();
 }
 
-/// A row this store deleted takes no new group: authoring into its field is refused as
-/// `targetNotLive`, and the refusal precedes the writer reservation, so it spends no counter.
+/// A row this store deleted takes no new group while it is gone: authoring into its field is
+/// refused as `targetNotLive` before the writer reservation. A row written again after its delete
+/// (a settlement re-rooting it, or a pull) is live and takes groups again, over any drawn run of
+/// deletes and writes.
 #[test]
-fn authoring_into_a_locally_deleted_row_is_refused_before_a_counter_is_spent() {
-    let store = store("reference_deleted_author.db");
-    store
-        .doc()
-        .commit(
-            WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: "lists".to_owned(),
-                    id: "list-1".to_owned(),
-                    data: storage::testkit::data(r#"{"body":{}}"#),
-                    cols: Vec::new(),
-                    creation_time: store.clock().read().unwrap(),
-                }],
-                ..WriteBatch::default()
-            },
-            &CommitOptions::default(),
-        )
-        .unwrap();
-    let first = author(&store, "list-1", &published("text")).unwrap();
-    apply(&store, "list-1", first, "first").unwrap();
-    delete(&store, "list-1");
-    assert!(
-        matches!(
-            author(&store, "list-1", &published("text")),
-            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "targetNotLive"
-        ),
-        "a deleted row's field accepted a new group",
-    );
+fn authoring_follows_whether_the_store_holds_the_row() {
+    use hegel::{generators as gs, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let store = store(&format!("reference_deleted_author_{case}.db"));
+        row(&store, "list-1");
+        let first = author(&store, "list-1", &published("text")).unwrap();
+        apply(&store, "list-1", first, "first").unwrap();
+        let mut held = true;
+        let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+        for step in 0..steps {
+            if held && tc.draw(gs::booleans()) {
+                delete(&store, "list-1");
+                held = false;
+            } else {
+                row(&store, "list-1");
+                held = true;
+            }
+            match author(&store, "list-1", &published("text")) {
+                Ok(update) if held => {
+                    apply(&store, "list-1", update, &format!("step-{step}")).unwrap();
+                }
+                Err(StorageError::Inadmissible(refusal)) if !held => {
+                    assert_eq!(refusal.code(), "targetNotLive");
+                }
+                other => panic!("held {held}: authoring answered {:?}", other.map(|_| ())),
+            }
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(40)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 fn row(store: &EmbeddedStore, id: &str) {

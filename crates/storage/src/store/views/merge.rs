@@ -456,7 +456,7 @@ impl Materialized<'_> {
                         ))
                     })?;
                 let manifest = if let Some(manifest) = txn.merge_manifest_read(at)? {
-                    if txn.merge_row_deleted(at)? && !txn.doc_has(at.table, at.row_id)? {
+                    if txn.merge_row_deleted(at)? {
                         return Err(not_live());
                     }
                     manifest

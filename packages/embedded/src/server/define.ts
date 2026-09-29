@@ -200,25 +200,26 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           const current = await ctx.db.get(args.id);
           if (!current) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
           const at = { table, rowId: args.id, revId: args.revId };
-          const kept = await ctx.runQuery(rev.get, at);
-          if (kept === null) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
-          if (kept.origin === "conflict" || kept.origin === "rejected") {
+          // The restore is taken first: a device's replay carries a revision the deployment may
+          // never have held, and the restore is what answers it.
+          const revision = await ctx.runMutation(rev.restore, at);
+          if (revision.origin === "conflict" || revision.origin === "rejected") {
             // A refused write is written again as a new one: its plain value through the row, its
             // groups' edits through each field's editor, judged on the field as it stands now.
             // A row with collaborative fields is written by patch: the fields the value leaves
             // out are cleared, and the collaborative ones are the groups' to write.
-            if (kept.deleted) {
+            if (revision.deleted) {
               await ctx.db.delete(args.id);
-              return { ...kept, rowId: args.id };
+              return { ...revision, rowId: args.id };
             }
-            if (kept.value !== undefined)
+            if (revision.value !== undefined)
               await ctx.db.patch(args.id, {
                 ...Object.fromEntries(
                   Object.keys(current)
                     .filter((key) => !key.startsWith("_") && !merged?.has(key))
                     .map((key) => [key, undefined]),
                 ),
-                ...kept.value,
+                ...revision.value,
               });
             for (const group of await ctx.runQuery(rev.restoreRead, at)) {
               const editor = ctx.db.field(table, args.id, group.field);
@@ -229,9 +230,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
                 );
               await new Recovery(editor).author(group.bytes);
             }
-            return { ...kept, rowId: args.id };
+            return { ...revision, rowId: args.id };
           }
-          const revision = await ctx.runMutation(rev.restore, at);
           if (revision.deleted)
             throw hostedError(
               "EMBEDDED_INVALID_ARGUMENT",
