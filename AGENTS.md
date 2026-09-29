@@ -418,6 +418,19 @@ read by `connection.get` and observed by `connection.subscribe`. Diagnostics are
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener
 observes a committed transition and cannot change it by throwing.
 
+### Pages
+
+A paginated query reads as Convex's does, online and offline. A page watch's first complete answer
+pins the page's end, as Convex's query journal does: a page not done at its `continueCursor`, a
+done page at the end of the range, which then grows with every row written past its start. Every
+answer is complete except a done answer given before the deployment's copy of the page reached the
+device: it says only what the device holds so far, and pins nothing, so a device that answers
+before its rows land never pins its first page to the whole table. Every cursor an application
+sees is a device cursor; the deployment's own cursors never leave row sync. The device sends its
+pin with the page's subscription, the deployment's page ends there too, and a pin that moves
+reopens the page in place without a row leaving the store. No run of a page's query asks for more
+rows than the device asked for.
+
 ### Retention and recovery
 
 A field's current epoch — every effect and group row, and its latest checkpoint — is never
