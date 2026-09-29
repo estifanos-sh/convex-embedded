@@ -15,19 +15,13 @@ export interface PagesSnapshot<Item> {
   readonly error: unknown;
 }
 
-type Bounds = Pick<PaginationOptions, "cursor" | "endCursor">;
-
 /** One page's watch and the latest result it answered. */
 class Page<Item> {
   result: PaginationResult<Item> | undefined;
   error: unknown;
   readonly #stop: () => void;
 
-  constructor(
-    readonly bounds: Bounds,
-    watch: PageWatch<Item>,
-    changed: () => void,
-  ) {
+  constructor(watch: PageWatch<Item>, changed: () => void) {
     const read = (): void => {
       try {
         const result = watch.localQueryResult();
@@ -51,18 +45,11 @@ class Page<Item> {
 /**
  * A paginated query read as a growing list of pages, the way Convex's `usePaginatedQuery` reads
  * one: the first page from the start, and each later page from the cursor the page before it
- * continued at.
- *
- * Each page runs on the device, which keeps no query journal, so a page asked for `numItems` rows
- * answers `numItems` rows at every re-run: a row inserted above its end pushes its last row out,
- * past the cursor the next page starts after, and that row would show on neither page. Loading
- * the next page therefore pins the one before it to end where it ended (`endCursor`), as Convex
- * pins a page it splits; a pinned page grows with the rows written into it and loses none.
+ * continued at. Each page's watch keeps the end its first answer fixed, so a row written into a
+ * page grows that page and no row falls between two of them.
  */
 export class Pages<Item> {
   #pages: Page<Item>[] = [];
-  /** The page each pinned one replaces, shown until its pin answers. */
-  #unpinned = new Map<Page<Item>, Page<Item>>();
   #listeners = new Set<() => void>();
   #snapshot: PagesSnapshot<Item> = { results: [], status: "LoadingFirstPage", error: undefined };
 
@@ -79,7 +66,7 @@ export class Pages<Item> {
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     if (this.#pages.length === 0) {
-      this.#pages.push(this.#page({ cursor: null }));
+      this.#pages.push(this.#page(null));
       this.#changed();
     }
     return () => {
@@ -90,54 +77,37 @@ export class Pages<Item> {
 
   /** Asks for the page after the last one; `false` while that one has not answered or none is left. */
   readonly loadMore = (): boolean => {
-    const last = this.#pages.at(-1);
-    const result = last === undefined ? undefined : this.#result(last);
-    if (last === undefined || result === undefined || result.isDone) return false;
-    const pinned = this.#page({ cursor: last.bounds.cursor, endCursor: result.continueCursor });
-    this.#unpinned.set(pinned, last);
-    this.#pages.splice(-1, 1, pinned, this.#page({ cursor: result.continueCursor }));
+    const result = this.#pages.at(-1)?.result;
+    if (result === undefined || result.isDone) return false;
+    this.#pages.push(this.#page(result.continueCursor));
     this.#changed();
     return true;
   };
 
   close(): void {
-    for (const page of [...this.#pages, ...this.#unpinned.values()]) page.close();
+    for (const page of this.#pages) page.close();
     this.#pages = [];
-    this.#unpinned.clear();
   }
 
-  #page(bounds: Bounds): Page<Item> {
-    return new Page(bounds, this.open({ ...bounds, numItems: this.numItems }), () =>
-      this.#changed(),
-    );
-  }
-
-  #result(page: Page<Item>): PaginationResult<Item> | undefined {
-    return page.result ?? this.#unpinned.get(page)?.result;
+  #page(cursor: string | null): Page<Item> {
+    return new Page(this.open({ cursor, numItems: this.numItems }), () => this.#changed());
   }
 
   #changed(): void {
-    for (const [pinned, unpinned] of this.#unpinned) {
-      if (pinned.result === undefined && pinned.error === undefined) continue;
-      unpinned.close();
-      this.#unpinned.delete(pinned);
-    }
     const seen = new Set<string>();
     const results: Item[] = [];
     let error: unknown;
     for (const page of this.#pages) {
       error ??= page.error;
-      for (const item of this.#result(page)?.page ?? []) {
+      for (const item of page.result?.page ?? []) {
         const key = this.key(item);
         if (seen.has(key)) continue;
         seen.add(key);
         results.push(item);
       }
     }
-    const [firstPage] = this.#pages;
-    const lastPage = this.#pages.at(-1);
-    const first = firstPage === undefined ? undefined : this.#result(firstPage);
-    const last = lastPage === undefined ? undefined : this.#result(lastPage);
+    const first = this.#pages[0]?.result;
+    const last = this.#pages.at(-1)?.result;
     const status: PagesStatus =
       first === undefined
         ? "LoadingFirstPage"
