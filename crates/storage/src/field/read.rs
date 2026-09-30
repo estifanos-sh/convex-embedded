@@ -194,50 +194,32 @@ struct MergeReadReference {
     kind: ContainerKind,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EmptyArgs {}
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct KeyArgs {
     key: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ValueArgs {
     value: MergeValue,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListArgs {
     pagination_opts: MergeReadPagination,
-    #[serde(default)]
     position: Option<MergeToken>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OperationListArgs {
-    #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
     id: Option<MergeToken>,
-    #[serde(default)]
     scalar_id: Option<MergeScalarSelector>,
-    #[serde(default)]
     maximal: bool,
     pagination_opts: MergeReadPagination,
 }
 
 /// One operation of the field; a mark names the scalar its disposition is decided on.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OperationArgs {
     id: MergeToken,
-    #[serde(default)]
     scalar_id: Option<MergeScalarSelector>,
 }
 
@@ -258,60 +240,41 @@ enum Placed {
     Node(NodeId),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReplacementListArgs {
     id: MergeToken,
-    #[serde(default)]
     scalar_id: Option<MergeScalarSelector>,
     pagination_opts: MergeReadPagination,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct IdentityArgs {
     id: MergeToken,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RangeArgs {
     from: MergeToken,
     to: MergeToken,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PositionCaptureArgs {
     index: String,
     affinity: String,
-    #[serde(default)]
     parent_node_id: Option<MergeToken>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct LocateArgs {
     index: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TextIdentityArgs {
     id: MergeReadScalarId,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TreeListArgs {
     parent_node_id: Option<MergeToken>,
     pagination_opts: MergeReadPagination,
-    #[serde(default)]
     position: Option<MergeToken>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextMarkListArgs {
     scalar_id: MergeScalarSelector,
     pagination_opts: MergeReadPagination,
@@ -2432,9 +2395,187 @@ fn checked_count(value: String) -> Result<String, StorageError> {
     Ok(value)
 }
 
-fn decode_args<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> Result<T, StorageError> {
-    serde_json::from_value(value)
-        .map_err(|error| read_error(format!("invalid read arguments: {error}")))
+fn decode_args<T: Arguments>(value: serde_json::Value) -> Result<T, StorageError> {
+    T::take(&mut Args::open(value, T::FIELDS)?)
+}
+
+/// A read's arguments, taken field by field from its JSON object, which names no other field.
+struct Args(serde_json::Map<String, serde_json::Value>);
+
+impl Args {
+    fn open(value: serde_json::Value, fields: &[&str]) -> Result<Self, StorageError> {
+        let serde_json::Value::Object(map) = value else {
+            return Err(read_error("invalid read arguments: expected an object"));
+        };
+        if let Some(unknown) = map.keys().find(|key| !fields.contains(&key.as_str())) {
+            return Err(read_error(format!(
+                "invalid read arguments: unknown field `{unknown}`"
+            )));
+        }
+        Ok(Self(map))
+    }
+
+    /// The field `name`, `None` when it is absent or null.
+    fn optional<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<T>, StorageError> {
+        match self.0.remove(name) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(value) => serde_json::from_value(value)
+                .map(Some)
+                .map_err(|error| read_error(format!("invalid read arguments: {name}: {error}"))),
+        }
+    }
+
+    fn required<T: for<'de> Deserialize<'de>>(&mut self, name: &str) -> Result<T, StorageError> {
+        self.optional(name)?
+            .ok_or_else(|| read_error(format!("invalid read arguments: missing field `{name}`")))
+    }
+}
+
+/// A read's arguments as one type: the fields it names and how it takes them.
+trait Arguments: Sized {
+    const FIELDS: &'static [&'static str];
+    fn take(args: &mut Args) -> Result<Self, StorageError>;
+}
+
+impl Arguments for EmptyArgs {
+    const FIELDS: &'static [&'static str] = &[];
+    fn take(_: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {})
+    }
+}
+
+impl Arguments for KeyArgs {
+    const FIELDS: &'static [&'static str] = &["key"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            key: args.required("key")?,
+        })
+    }
+}
+
+impl Arguments for ValueArgs {
+    const FIELDS: &'static [&'static str] = &["value"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            value: args.required("value")?,
+        })
+    }
+}
+
+impl Arguments for ListArgs {
+    const FIELDS: &'static [&'static str] = &["paginationOpts", "position"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            pagination_opts: args.required("paginationOpts")?,
+            position: args.optional("position")?,
+        })
+    }
+}
+
+impl Arguments for OperationListArgs {
+    const FIELDS: &'static [&'static str] = &["key", "id", "scalarId", "maximal", "paginationOpts"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            key: args.optional("key")?,
+            id: args.optional("id")?,
+            scalar_id: args.optional("scalarId")?,
+            maximal: args.optional("maximal")?.unwrap_or(false),
+            pagination_opts: args.required("paginationOpts")?,
+        })
+    }
+}
+
+impl Arguments for OperationArgs {
+    const FIELDS: &'static [&'static str] = &["id", "scalarId"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            id: args.required("id")?,
+            scalar_id: args.optional("scalarId")?,
+        })
+    }
+}
+
+impl Arguments for ReplacementListArgs {
+    const FIELDS: &'static [&'static str] = &["id", "scalarId", "paginationOpts"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            id: args.required("id")?,
+            scalar_id: args.optional("scalarId")?,
+            pagination_opts: args.required("paginationOpts")?,
+        })
+    }
+}
+
+impl Arguments for IdentityArgs {
+    const FIELDS: &'static [&'static str] = &["id"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            id: args.required("id")?,
+        })
+    }
+}
+
+impl Arguments for RangeArgs {
+    const FIELDS: &'static [&'static str] = &["from", "to"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            from: args.required("from")?,
+            to: args.required("to")?,
+        })
+    }
+}
+
+impl Arguments for PositionCaptureArgs {
+    const FIELDS: &'static [&'static str] = &["index", "affinity", "parentNodeId"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            index: args.required("index")?,
+            affinity: args.required("affinity")?,
+            parent_node_id: args.optional("parentNodeId")?,
+        })
+    }
+}
+
+impl Arguments for LocateArgs {
+    const FIELDS: &'static [&'static str] = &["index"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            index: args.required("index")?,
+        })
+    }
+}
+
+impl Arguments for TextIdentityArgs {
+    const FIELDS: &'static [&'static str] = &["id"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            id: args.required("id")?,
+        })
+    }
+}
+
+impl Arguments for TreeListArgs {
+    const FIELDS: &'static [&'static str] = &["parentNodeId", "paginationOpts", "position"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            parent_node_id: args.optional("parentNodeId")?,
+            pagination_opts: args.required("paginationOpts")?,
+            position: args.optional("position")?,
+        })
+    }
+}
+
+impl Arguments for TextMarkListArgs {
+    const FIELDS: &'static [&'static str] = &["scalarId", "paginationOpts"];
+    fn take(args: &mut Args) -> Result<Self, StorageError> {
+        Ok(Self {
+            scalar_id: args.required("scalarId")?,
+            pagination_opts: args.required("paginationOpts")?,
+        })
+    }
 }
 
 fn required<T>(value: Option<T>, raw: &str) -> Result<T, StorageError> {
