@@ -56,6 +56,9 @@ class Banner(Static):
             (f"  @{change}" if change else "", "teal"),
             (f" {title}" if title else "", "dim"),
         )
+        if not gauge.slots:
+            grid.add_row(left, Text(""))
+            return grid
         held = {holder.slot for holder in gauge.holders}
         right = Text("slots ", "dim")
         for slot in range(gauge.slots):

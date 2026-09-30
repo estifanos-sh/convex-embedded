@@ -42,6 +42,10 @@ class Control(Vertical):
         width: 1fr;
         max-width: 72;
     }
+    Control OptionList:focus, Control SelectionList:focus {
+        border: none;
+        background-tint: $foreground 0%;
+    }
     Control SelectionList > .selection-list--button {
         background: $background;
         color: $border;

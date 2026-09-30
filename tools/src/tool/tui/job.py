@@ -1,5 +1,6 @@
 import contextlib
 import multiprocessing
+from multiprocessing import resource_tracker
 import os
 from pathlib import Path
 import signal
@@ -61,6 +62,15 @@ class Job:
         """Call `listener` from the reader thread with each event from now on."""
         with self.lock:
             self.listeners.append(listener)
+
+    @staticmethod
+    def prepare() -> None:
+        """Start multiprocessing's resource tracker while stderr is still the real one.
+
+        Textual swaps `sys.stderr` for a capture while an app runs, and the tracker, started
+        lazily by the first spawn, passes `sys.stderr`'s descriptor to its own process.
+        """
+        resource_tracker.ensure_running()
 
     def start(self) -> None:
         context = multiprocessing.get_context("spawn")

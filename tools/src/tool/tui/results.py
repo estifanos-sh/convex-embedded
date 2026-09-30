@@ -37,7 +37,7 @@ class Results(Screen):
 
     def __init__(self, theme: Theme, charts: tuple[Chart, ...] = ()) -> None:
         super().__init__()
-        self.theme = theme
+        self.look = theme
         self.charts = charts
 
     def compose(self) -> ComposeResult:
@@ -45,8 +45,12 @@ class Results(Screen):
         yield Static(self.draw(), id="results")
         yield Footer()
 
+    def show(self, theme: Theme) -> None:
+        self.look = theme
+        self.query_one("#results", Static).update(self.draw())
+
     def draw(self) -> RenderableType:
-        theme = self.theme
+        theme = self.look
         if self.charts:
             return Group(*(chart.plot(80, 12) for chart in self.charts))
         grid = Grid.grid(padding=(0, 2))

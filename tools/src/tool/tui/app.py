@@ -57,6 +57,7 @@ class Tool(App):
         poll: bool = True,
     ) -> None:
         super().__init__()
+        Job.prepare()
         env = os.environ if env is None else env
         self.palettes = {
             "dark": Theme(Theme.DARK),
@@ -97,6 +98,8 @@ class Tool(App):
             banner.show(gauge, self.look)
         if isinstance(self.screen, Machine):
             self.screen.show(gauge, self.look)
+        if isinstance(self.screen, Results):
+            self.screen.show(self.look)
 
     def on_banner_ready(self) -> None:
         self.read(self.gauge)

@@ -33,7 +33,7 @@ class Run(Screen):
         height: 1fr;
         scrollbar-size-vertical: 1;
     }
-    Run #log:focus { border: round $violet; }
+    Run #log:focus { border: round $violet; background-tint: $foreground 0%; }
     Run #live { height: auto; max-height: 50%; padding: 1 1 0 1; }
     """
 
