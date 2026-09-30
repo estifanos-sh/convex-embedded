@@ -160,8 +160,6 @@ class Validate(Command):
     # tests, and a pass small enough to score in place rewrites the sources every other step reads,
     # where a pass in tree copies copies about 1.2 GB and builds cold each time.
     CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
-    # The last lines of a failed step's log its failure block shows.
-    TAIL = 15
     summary = "Run every step as a graph; skip steps whose inputs passed."
     panel = "Check and test"
     greedy = ("--only", "--skip")
@@ -284,15 +282,13 @@ class Validate(Command):
             if step.state != "failed":
                 continue
             failures = () if step.tally is None else step.tally.failures
-            body = [
+            lead = [
                 *Report.clip(step.problems, 5),
                 *(f"- {failure}" for failure in Report.clip(failures, 20)),
             ]
-            if step.log is not None:
-                log = Path(step.log)
-                tail = log.read_text(errors="replace").splitlines()[-self.TAIL :]
-                body += ["", *tail] if tail else []
-            self.output.failure(step.name, body, None if step.log is None else Path(step.log))
+            log = None if step.log is None else Path(step.log)
+            lines = [] if log is None else log.read_text(errors="replace").splitlines()
+            self.output.failure(step.name, lines, log, lead)
 
     def key(self, step: str) -> str | None:
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""

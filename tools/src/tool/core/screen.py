@@ -22,6 +22,7 @@ from rich.table import Table as Grid
 from rich.text import Text
 from rich.theme import Theme as Styles
 
+from tool.core.excerpt import Excerpt
 from tool.theme.glyph import Glyph
 from tool.theme.theme import Theme
 
@@ -213,11 +214,21 @@ class Screen:
         rule = "fail" if title[1] == "fail" else "rule"
         lines = [Text.assemble((f"{Glyph.TOP} ", rule), (title[0], title[1]))]
         lines.extend(
-            Text.assemble((f"{Glyph.GUTTER}  ", rule), Text.from_ansi(text)) for text in body
+            Text.assemble((f"{Glyph.GUTTER}  ", rule), Screen.excerpted(text)) for text in body
         )
         if footer:
             lines.append(Text.assemble((f"{Glyph.BOTTOM} ", rule), (footer, "dim")))
         return Padding(Group(*lines), (0, 0, 0, 2))
+
+    @staticmethod
+    def excerpted(text: str) -> Text:
+        """Style a failure block's line: an error as the failure, a folded repeat as a warning."""
+        line = Text.from_ansi(text)
+        if Excerpt.error(line.plain):
+            line.stylize("fail")
+        elif line.plain.startswith(Glyph.TIMES):
+            line.stylize("warn")
+        return line
 
     def facts(self, title: Cell, facts: tuple[tuple[str, str], ...]) -> None:
         """Write an error's named parts as key-value lines under its title."""

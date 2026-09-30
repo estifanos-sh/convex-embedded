@@ -19,6 +19,9 @@ class Glyph:
     GUTTER: ClassVar[str] = "│"
     TOP: ClassVar[str] = "╭─"
     BOTTOM: ClassVar[str] = "╰─"
+    # A folded failure's repeat count and the words its repeats differ in.
+    TIMES: ClassVar[str] = "\N{MULTIPLICATION SIGN}"
+    ELIDED: ClassVar[str] = "…"
     # Fill of a cell by eighths, emptiest first: index `n` covers n/8 of the cell.
     EIGHTHS: ClassVar[str] = " ▏▎▍▌▋▊▉█"
     LEVELS: ClassVar[str] = "▁▂▃▄▅▆▇█"

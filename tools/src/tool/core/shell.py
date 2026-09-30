@@ -158,7 +158,7 @@ class Shell:
         finally:
             task.done(ok=code == 0)
         if code != 0:
-            self.output.excerpt(label, log)
+            self.output.excerpt(label, log, f"{label} exited {code}")
         return code
 
     def fresh(self, label: str) -> Path:

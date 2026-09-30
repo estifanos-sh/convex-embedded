@@ -4,13 +4,14 @@ from typing import TYPE_CHECKING
 from rich.text import Text
 
 from tool.core.error import ToolError
+from tool.core.excerpt import Excerpt
 from tool.core.group import Group
 from tool.core.screen import Screen
 from tool.core.task import Task
 from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
     from pathlib import Path
 
     from tool.core.row import Row
@@ -27,7 +28,6 @@ class Output:
     instead.
     """
 
-    EXCERPT = 40
     # Failing tests a lane's tally names before it counts the rest.
     FAILURES = 12
 
@@ -131,17 +131,27 @@ class Output:
             more = len(tally.failures) - self.FAILURES
             self.screen.line((f"  {Glyph.GUTTER} … ", "dim"), (f"{more} more in the report", "dim"))
 
-    def failure(self, what: str, body: list[str], log: Path | None = None) -> None:
-        """Hang what failed from a gutter: its log's last lines or its problems, and the log."""
+    def failure(
+        self,
+        what: str,
+        lines: Iterable[str],
+        log: Path | None = None,
+        lead: Iterable[str] = (),
+        reason: str = "",
+    ) -> None:
+        """Hang what failed from a gutter: its problems and errors first, then a folded tail."""
         if self.row is not None:
             return
-        self.screen.block((f"{Glyph.FAIL} {what}", "fail"), body, f"log  {log}" if log else "")
+        excerpt = Excerpt.fold(lines, lead, reason)
+        self.screen.block(
+            (f"{Glyph.FAIL} {what}", "fail"),
+            list(excerpt.lines),
+            excerpt.footer(log),
+        )
 
-    def excerpt(self, what: str, log: Path, lines: int = EXCERPT) -> None:
-        """Show the end of a failed command's log, and where the whole of it is."""
-        if self.row is not None:
-            return
-        self.failure(what, log.read_text(errors="replace").splitlines()[-lines:], log)
+    def excerpt(self, what: str, log: Path, reason: str = "") -> None:
+        """Show a failed command's log folded to its errors and tail, and where the whole is."""
+        self.failure(what, log.read_text(errors="replace").splitlines(), log, reason=reason)
 
     def error(self, command: str, error: Exception) -> None:
         # Off a terminal an error is one line a log search finds whole.

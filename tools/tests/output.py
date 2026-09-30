@@ -4,12 +4,14 @@ import re
 from typing import TYPE_CHECKING
 
 from tool.core.error import MissingError
+from tool.core.excerpt import Excerpt
 from tool.core.meter import Meter
 from tool.core.output import Output
 from tool.core.report import Report, Step
 from tool.core.screen import Screen
 from tool.core.table import Table
 from tool.core.tally import Tally
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -80,14 +82,40 @@ def test_a_wait_names_what_it_waits_for_when_it_starts_and_ends() -> None:
     assert re.fullmatch(r"⧗ dist: generate waits for the test runs  \d+\.\ds", end)
 
 
-def test_a_failure_block_frames_the_end_of_the_log_and_names_the_whole(tmp_path: Path) -> None:
-    log = tmp_path / "cargo.log"
-    log.write_text("".join(f"line {n}\n" for n in range(50)))
+def test_a_failure_block_leads_with_the_error_and_folds_the_rest(tmp_path: Path) -> None:
+    log = tmp_path / "pnpm.log"
+    warnings = [
+        f"[WARN] Skip adding {name} to the default catalog because it already exists as ^1.0.{n}."
+        " Please use `pnpm update` to update the catalogs."
+        for n, name in enumerate(("ws", "vite", "@types/node", "oxc-parser"))
+    ]
+    noise = [f"{word} done" for word in "abcdefghijklmnopqrst"]
+    lines = [*noise, *warnings, "[ERR_PNPM_UNUSED_PATCH] unused"]
+    log.write_text("".join(f"{line}\n" for line in lines))
     output, out, err = _plain()
-    output.excerpt("cargo test", log, lines=2)
+    output.excerpt("pnpm update", log, "pnpm update exited 1")
 
-    assert err.getvalue() == f"✕ cargo test\n  │ line 48\n  │ line 49\n  log  {log}\n"
+    first, error, *tail, footer = err.getvalue().splitlines()
+    assert first == "✕ pnpm update"
+    assert error == "  │ [ERR_PNPM_UNUSED_PATCH] unused"
+    assert tail[-1] == (
+        f"  │ {Glyph.TIMES}4 [WARN] Skip adding … to the default catalog because it already"
+        " exists as … Please use `pnpm update` to update the catalogs."
+    )
+    assert len(tail) == Excerpt.TAIL
+    assert footer == f"  13 more lines in {log}"
     assert out.getvalue() == ""
+
+
+def test_a_failure_block_without_an_error_line_leads_with_the_exit(tmp_path: Path) -> None:
+    log = tmp_path / "cargo.log"
+    log.write_text("compiling\n")
+    output, _, err = _plain()
+    output.excerpt("cargo test", log, "cargo test exited 101")
+
+    assert (
+        err.getvalue() == f"✕ cargo test\n  │ cargo test exited 101\n  │ compiling\n  log  {log}\n"
+    )
 
 
 def test_a_typed_error_is_one_plain_line_off_a_terminal() -> None:
