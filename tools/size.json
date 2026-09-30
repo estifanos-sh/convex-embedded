@@ -4,24 +4,38 @@
   "crates": {
     "storage": 999008,
     "merge": 442223,
-    "imbl": 368156,
     "remote": 345460,
+    "binding": 155349,
+    "lsm": 56057,
+    "node": 25198,
+    "value": 8054
+  },
+  "functions": {
+    "<storage::field::read::MergeMaterializedReader>::ordered_read": 49243,
+    "<storage::field::author::MergeFieldDraft>::execute_command": 48255,
+    "<merge::change::ChangeItem as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>": 36965,
+    "<storage::store::txn::Txn>::commit": 35816,
+    "<merge::engine::Engine>::fold": 21637,
+    "<storage::store::txn::Txn>::materialize_origin_record": 19982,
+    "<remote::driver::dispatch::PushLane>::complete": 18439,
+    "<storage::field::read::MergeMaterializedReader>::unordered_read": 17537,
+    "<merge::engine::change::ChangeCommit>::derive_value": 17149,
+    "<storage::field::read::MergeMaterializedReader>::execute": 16899
+  },
+  "external": {
+    "imbl": 368156,
     "alloc": 308282,
     "core": 293586,
     "serde_json": 168121,
-    "binding": 155349,
     "serde": 97227,
     "hashbrown": 64568,
-    "lsm": 56057,
     "<libc>": 43071,
     "imbl_sized_chunks": 30101,
     "<unnamed>": 28511,
-    "node": 25198,
     "std": 22100,
     "serde_core": 18202,
     "rustc_demangle": 14305,
     "num_bigint": 14116,
-    "value": 8054,
     "base64": 6219,
     "anyhow": 5870,
     "indexmap": 5003,
@@ -42,17 +56,5 @@
     "u8; 32usize], merge": 90,
     "u8; 25usize], storage": 44,
     "num_integer": 25
-  },
-  "functions": {
-    "<storage::field::read::MergeMaterializedReader>::ordered_read": 49243,
-    "<storage::field::author::MergeFieldDraft>::execute_command": 48255,
-    "<merge::change::ChangeItem as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>": 36965,
-    "<storage::store::txn::Txn>::commit": 35816,
-    "<merge::engine::Engine>::fold": 21637,
-    "<storage::store::txn::Txn>::materialize_origin_record": 19982,
-    "<remote::driver::dispatch::PushLane>::complete": 18439,
-    "<storage::field::read::MergeMaterializedReader>::unordered_read": 17537,
-    "<merge::engine::change::ChangeCommit>::derive_value": 17149,
-    "<storage::field::read::MergeMaterializedReader>::execute": 16899
   }
 }

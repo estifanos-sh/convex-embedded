@@ -751,6 +751,11 @@ How Rust turns source into bytes decides the size, so write for it:
   randomness, so no runtime, TLS stack or HTTP client ships where the host provides one.
 
 The size gate holds this: `tool size wasm --check`, and the `size` step of `tool validate`. The
-baseline, `tools/size.json`, records bytes per crate and every compiled function over 16 KB. A crate that grows more than 2%, or a new function over 16 KB, fails; a shrink lowers the
-baseline. An oversized function is split, never waived. `twiggy` attributes a WASM build by
-function and crate, and `cargo bloat` does the same for native.
+baseline, `tools/size.json`, records the bytes of each of our crates (the workspace members) and
+every function of theirs over 16 KB, beside the third-party crates and std. The gate judges our
+code: one of our crates that grows more than 2%, or a new function of ours over 16 KB, fails.
+Third-party crates and std are judged only through the whole module's total, with the same 2%;
+a total that shrinks always passes, and `tool update` records their new bytes itself, so an
+upgrade never fails on an upstream crate's growth. A shrink lowers the baseline. An oversized
+function is split, never waived. `twiggy` attributes a WASM build by function and crate, and
+`cargo bloat` does the same for native.

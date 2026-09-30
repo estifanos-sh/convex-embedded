@@ -78,8 +78,9 @@ class Size(Command):
             typer.Option(
                 "--check",
                 help=(
-                    f"Fail when a crate grows over {Baseline.TOLERANCE:.0%} past tools/size.json "
-                    "or a function crosses 16 KiB; lower the baseline to anything that shrank."
+                    f"Fail when one of our crates or the whole module grows over "
+                    f"{Baseline.TOLERANCE:.0%} past tools/size.json, or a function of ours "
+                    "crosses 16 KiB; lower the baseline to anything that shrank."
                 ),
                 rich_help_panel="wasm",
             ),
@@ -127,9 +128,7 @@ class Size(Command):
             if check or accept:
                 self.gate(accept=accept)
             else:
-                path = self.workspace.root / "tools/size.json"
-                now = Baseline.measure(self.attribution.symbols(self.names))
-                self.output.table(self.crates(Baseline.open(path), now))
+                self.output.table(self.crates(Baseline.open(self.baseline), self.measure()))
         if part in {Part.JS, Part.ALL}:
             report["js"] = Bundles(self.workspace, self.shell).read()
         if part in {Part.NATIVE, Part.ALL}:
@@ -146,6 +145,39 @@ class Size(Command):
     @property
     def names(self) -> Path:
         return self.workspace.scratch / "size/names.wasm"
+
+    @property
+    def baseline(self) -> Path:
+        return self.workspace.root / "tools/size.json"
+
+    @cached_property
+    def ours(self) -> frozenset[str]:
+        """Return the workspace's crates, by package and library name, as symbols name them."""
+        metadata = json.loads(
+            self.shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"),
+        )
+        return frozenset(
+            name.replace("-", "_")
+            for package in metadata["packages"]
+            for name in (
+                package["name"],
+                *(target["name"] for target in package["targets"]),
+            )
+        )
+
+    def measure(self) -> Baseline:
+        return Baseline.measure(self.attribution.symbols(self.names), self.ours)
+
+    def rebase(self) -> dict[str, tuple[int, int]]:
+        """Record a fresh build's third-party and std bytes as the baseline, and return the moves.
+
+        Our own crates keep their accepted bytes, so the next gate still judges them.
+        """
+        self.wasm(build=True)
+        baseline = Baseline.open(self.baseline)
+        now = self.measure()
+        baseline.rebase(now).write(self.baseline)
+        return baseline.moves(now)
 
     @cached_property
     def attribution(self) -> Attribution:
@@ -173,8 +205,8 @@ class Size(Command):
 
     def gate(self, *, accept: bool) -> None:
         """Hold the browser module's code to its baseline, ratcheting it down on any shrink."""
-        path = self.workspace.root / "tools/size.json"
-        now = Baseline.measure(self.attribution.symbols(self.names))
+        path = self.baseline
+        now = self.measure()
         if accept:
             now.write(path)
             self.output.result(f"Recorded the current sizes in {path}")
@@ -193,9 +225,10 @@ class Size(Command):
 
     @classmethod
     def crates(cls, baseline: Baseline, now: Baseline) -> Table:
-        """Return the largest crates and every one that moved beside its baseline, then totals.
+        """Return our largest crates and every one that moved beside its baseline, then totals.
 
-        The crates that neither lead nor moved collapse into one row.
+        Our crates that neither lead nor moved collapse into one row; third-party crates and std
+        are one row, judged only through the total.
         """
         rows = []
         rest = [0, 0, 0]
@@ -211,11 +244,13 @@ class Size(Command):
             rows.append(cls.moved(crate, before, after))
         if rest[0]:
             rows.append(cls.moved(f"{rest[0]} more, unchanged", rest[1], rest[2], style="dim"))
-        rows.append(cls.moved("total", sum(baseline.crates.values()), sum(now.crates.values())))
+        external = sum(baseline.external.values()), sum(now.external.values())
+        rows.append(cls.moved("third-party and std", *external, style="dim"))
+        rows.append(cls.moved("total", baseline.total, now.total))
         return Table(
             ("crate", "baseline", "now", "delta", "change"),
             tuple(rows),
-            title=f"WASM code by crate (fails above +{Baseline.TOLERANCE:.0%})",
+            title=f"WASM code by crate, ours and the total (fail above +{Baseline.TOLERANCE:.0%})",
             right=frozenset({1, 2, 3, 4}),
         )
 
