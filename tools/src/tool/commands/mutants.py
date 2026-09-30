@@ -59,6 +59,8 @@ class Mutants(Command):
         file: Annotated[
             list[Path] | None,
             typer.Option(
+                exists=True,
+                dir_okay=False,
                 help="Score this whole file instead of the diff; repeatable.",
                 show_default=False,
             ),

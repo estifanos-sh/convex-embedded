@@ -8,7 +8,7 @@ from repo import Repo
 
 from tool.commands.lane import Lane
 from tool.commands.mutants import Mutants
-from tool.commands.validate import Validate
+from tool.commands.validate import Step, Validate
 from tool.core.budget import Budget, Lease
 from tool.core.error import FailureError
 from tool.core.output import Output
@@ -189,11 +189,11 @@ def test_validation_holds_no_slot_between_its_steps(
     def probe(shell: Shell) -> None:
         held.append(len(Budget.open(shell.env).holders(shell)))
 
-    monkeypatch.setattr(Validate, "full", lambda _: {"probe": probe})
+    monkeypatch.setattr(Validate, "full", lambda _: {"install": probe})
     shell = Shell(tmp_path, env)
     Validate(Workspace(tmp_path), shell, Output()).run(
         "t",
-        only=["probe"],
+        only=[Step.INSTALL],
         no_deploy=True,
         no_cache=True,
         out=tmp_path,

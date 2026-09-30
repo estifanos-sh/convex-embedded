@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from rich.style import Style
 from rich.table import Table as Grid
@@ -26,6 +26,9 @@ class Banner(Static):
     DEFAULT_CSS = """
     Banner { dock: top; height: 1; background: $surface; }
     """
+    # Readings the sparkline shows, and the highest of its eight levels a bar reaches.
+    SPARK: ClassVar[int] = 12
+    PEAK: ClassVar[int] = 3
 
     class Ready(Message):
         """A banner was mounted and waits for the app's last reading."""
@@ -43,6 +46,20 @@ class Banner(Static):
         for index in range(len(painted)):
             painted.stylize(Style(bgcolor=theme.accent.at(index / last)), index, index + 1)
         return painted
+
+    @classmethod
+    def spark(cls, history: tuple[int, ...], theme: Theme) -> Text:
+        """Return the slot history as a quiet sparkline: a dim baseline wherever nothing moved.
+
+        Bars rise at most to `PEAK` of the eight levels and draw in the muted colour, so the
+        header never carries a solid block.
+        """
+        levels = Sparkline(history, theme.cool).levels(cls.SPARK)
+        text = Text(Glyph.LEVELS[0] * (cls.SPARK - len(levels)), "dim")
+        for level in levels:
+            shown = round(level * cls.PEAK / (len(Glyph.LEVELS) - 1))
+            text.append(Glyph.LEVELS[shown], "subtle" if shown else "dim")
+        return text
 
     @classmethod
     def draw(cls, gauge: Gauge, theme: Theme) -> RenderableType:
@@ -67,13 +84,7 @@ class Banner(Static):
                 "pink" if slot in held else "dim",
             )
         right.append(f"  {gauge.tokens} tokens  ", "dim")
-        spark = Sparkline(gauge.history or (0,), theme.cool, width=12)
-        spark_text = Text()
-        top = len(Glyph.LEVELS) - 1
-        for level in spark.levels(12):
-            style = Style(color=theme.cool.at(level / top)) if level else "dim"
-            spark_text.append(Glyph.LEVELS[level], style)
-        right.append_text(spark_text)
+        right.append_text(cls.spark(gauge.history, theme))
         right.append(" ")
         grid.add_row(left, right)
         return grid

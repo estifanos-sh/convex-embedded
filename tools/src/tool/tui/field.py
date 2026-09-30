@@ -30,6 +30,11 @@ class Field:
     integer: bool = False
     # The least whole number an integer field takes, if it has a floor.
     low: int | None = None
+    # Whether a path it names must already exist.
+    exists: bool = False
+    # What an untouched field stands for, shown as its placeholder: the default the command
+    # applies when the option is left out.
+    hint: str = ""
     metavar: str = ""
 
     @property

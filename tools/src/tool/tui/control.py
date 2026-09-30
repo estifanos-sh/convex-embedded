@@ -90,14 +90,20 @@ class Control(Vertical):
         return Picker(self.field, self.initial, id="edit")
 
     def words(self) -> Widget:
+        field = self.field
         words = shlex.join(self.initial) if isinstance(self.initial, tuple) else ""
-        return Input(words, placeholder=f"{self.field.metavar} …", id="edit")
+        return Input(
+            words,
+            placeholder=field.hint or f"{field.metavar} …",
+            restrict=r"[0-9 ]*" if field.integer else None,
+            id="edit",
+        )
 
     def text(self) -> Widget:
         field, value = self.field, self.initial
         return Input(
             "" if value is None else str(value),
-            placeholder=str(field.default or field.metavar),
+            placeholder=field.hint or field.metavar,
             type="integer" if field.integer else "text",
             id="edit",
         )

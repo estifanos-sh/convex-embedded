@@ -25,16 +25,15 @@ class Sparkline:
     def levels(self, width: int) -> list[int]:
         """Return each shown value's level, 0 to 7, scaled from zero to the shown maximum.
 
-        A flat line sits on the lowest level: a history of nothing held is a baseline, never a
-        solid bar.
+        A flat line, however high, sits on the lowest level: a history that never moved is a
+        baseline, never a solid bar.
         """
         shown = self.values[-width:] if width else ()
-        if not shown:
-            return []
+        if not shown or min(shown) == max(shown):
+            return [0] * len(shown)
         low, high = min(0, *shown), max(shown)
-        span = high - low
         top = len(Glyph.LEVELS) - 1
-        return [0 if span == 0 else round((value - low) / span * top) for value in shown]
+        return [round((value - low) / (high - low) * top) for value in shown]
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> Iterator[Segment]:
         width = min(self.width or options.max_width, options.max_width)

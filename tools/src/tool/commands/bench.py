@@ -1,3 +1,4 @@
+from enum import StrEnum
 from json import dumps, loads
 from pathlib import Path
 import re
@@ -18,11 +19,42 @@ from tool.suite.vitest import Vitest
 from tool.trace.profile import Profile
 
 
+class Layer(StrEnum):
+    """What `bench run` measures: `all` and `native` name sets of the others."""
+
+    ALL = "all"
+    NATIVE = "native"
+    ADAPTER = "adapter"
+    BINDING = "binding"
+    CLIENT = "client"
+    MEMORY = "memory"
+    RUNTIME_COLD = "runtime-cold"
+    RUNTIME_HOT = "runtime-hot"
+    RUNTIME_INSERT = "runtime-insert"
+
+
+class Subject(StrEnum):
+    """A store `bench linear` races."""
+
+    EMBEDDED = "embedded"
+    EMBEDDED_DEV = "embedded-dev"
+    INDEXEDDB = "indexeddb"
+    OPFS_FLOOR = "opfs-floor"
+    LSM_ENGINE = "lsm-engine"
+
+
+class Browser(StrEnum):
+    CHROMIUM = "chromium"
+    WEBKIT = "webkit"
+    FIREFOX = "firefox"
+
+
 class Bench(Command):
     name = "bench"
     summary = "Run a benchmark suite; each suite owns its flags."
     panel = "Measure"
     verbs = ("run", "causal", "size", "fold_cost", "merge", "engine", "linear")
+    greedy = ("--layer", "--depths", "--writers", "--scales", "--subjects", "--browsers")
     examples = (
         ("tool bench run --smoke --layer memory", "a quick runtime pass, one layer"),
         ("tool bench causal --rounds 1", "one round of causal settlement"),
@@ -44,7 +76,6 @@ class Bench(Command):
         "--noplot",
     )
     TRACE_TOP = 25
-    LINEAR_SUBJECTS = "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine"
     NODE_BENCH = (
         "--config",
         "tests/config/bench.ts",
@@ -59,14 +90,23 @@ class Bench(Command):
         self,
         *,
         smoke: Annotated[bool, typer.Option("--smoke", help="A quick pass.")] = False,
-        rows: Annotated[str | None, typer.Option(help="Rows per table.")] = None,
-        iterations: Annotated[str | None, typer.Option(help="Measured iterations.")] = None,
-        layer: Annotated[
-            str | None,
-            typer.Option(help="Layers, comma-separated: memory, native, ...", show_default="all"),
+        rows: Annotated[
+            int | None,
+            typer.Option(min=1, help="Rows per table.", show_default="10000, 250 with --smoke"),
         ] = None,
-        warmups: Annotated[str | None, typer.Option(help="Warm-up iterations.")] = None,
-        out: Annotated[str | None, typer.Option(help=OUT)] = None,
+        iterations: Annotated[
+            int | None,
+            typer.Option(min=1, help="Measured iterations.", show_default="1000, 25 with --smoke"),
+        ] = None,
+        layer: Annotated[
+            list[Layer] | None,
+            typer.Option(metavar="LAYER...", help="The layers to measure.", show_default="all"),
+        ] = None,
+        warmups: Annotated[
+            int | None,
+            typer.Option(min=0, help="Warm-up iterations.", show_default="100"),
+        ] = None,
+        out: Annotated[Path | None, typer.Option(help=OUT, show_default=False)] = None,
     ) -> None:
         """Run the Node runtime suite, then its cold-start pass."""
         flags = self.flags(
@@ -110,16 +150,48 @@ class Bench(Command):
     def causal(  # noqa: PLR0913 -- Typer reads the command line from this signature
         self,
         *,
-        rounds: Annotated[str | None, typer.Option(help="Rounds per depth.")] = None,
-        depths: Annotated[str | None, typer.Option(help="Causal depths, comma-separated.")] = None,
-        writers: Annotated[str | None, typer.Option(help="Concurrent writers.")] = None,
-        operations: Annotated[str | None, typer.Option(help="Operations per writer.")] = None,
-        budget_ms: Annotated[str | None, typer.Option(help="The settlement budget.")] = None,
-        hard_limit_ms: Annotated[str | None, typer.Option(help="The hard limit.")] = None,
-        seed_batch: Annotated[str | None, typer.Option(help="Seeds per batch.")] = None,
-        target_ms: Annotated[str | None, typer.Option(help="The target time.")] = None,
-        timeout_ms: Annotated[str | None, typer.Option(help="The per-round timeout.")] = None,
-        out: Annotated[str | None, typer.Option(help=OUT)] = None,
+        rounds: Annotated[
+            int | None,
+            typer.Option(min=1, help="Rounds per depth.", show_default="5"),
+        ] = None,
+        depths: Annotated[
+            list[int] | None,
+            typer.Option(
+                metavar="DEPTH...",
+                min=0,
+                help="Causal depths.",
+                show_default="0 100 500",
+            ),
+        ] = None,
+        writers: Annotated[
+            list[int] | None,
+            typer.Option(metavar="N...", min=1, help="Concurrent writers.", show_default="2 6"),
+        ] = None,
+        operations: Annotated[
+            int | None,
+            typer.Option(min=1, help="Operations per writer.", show_default="20"),
+        ] = None,
+        budget_ms: Annotated[
+            int | None,
+            typer.Option(min=1, help="The settlement budget.", show_default="1800000"),
+        ] = None,
+        hard_limit_ms: Annotated[
+            int | None,
+            typer.Option(min=1, help="The hard limit.", show_default="5000"),
+        ] = None,
+        seed_batch: Annotated[
+            int | None,
+            typer.Option(min=1, help="Seeds per batch.", show_default="25"),
+        ] = None,
+        target_ms: Annotated[
+            int | None,
+            typer.Option(min=1, help="The target time.", show_default="800"),
+        ] = None,
+        timeout_ms: Annotated[
+            int | None,
+            typer.Option(min=1, help="The per-round timeout.", show_default="90000"),
+        ] = None,
+        out: Annotated[Path | None, typer.Option(help=OUT, show_default=False)] = None,
     ) -> None:
         """Measure causal settlement against a deployment."""
         flags = self.flags(
@@ -155,7 +227,10 @@ class Bench(Command):
         self,
         *,
         out: Annotated[Path | None, typer.Option(help=OUT)] = None,
-        compare: Annotated[Path | None, typer.Option(help="A previous JSON report.")] = None,
+        compare: Annotated[
+            Path | None,
+            typer.Option(exists=True, dir_okay=False, help="A previous JSON report."),
+        ] = None,
         json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
         no_cargo: Annotated[
             bool,
@@ -221,31 +296,36 @@ class Bench(Command):
         self,
         *,
         scales: Annotated[
-            str | None,
-            typer.Option(help="Issue counts, comma-separated.", show_default="10000,100000"),
+            list[int] | None,
+            typer.Option(metavar="N...", min=1, help="Issue counts.", show_default="10000 100000"),
         ] = None,
         operations: Annotated[
-            str | None,
-            typer.Option(help="Reads and writes per workload.", show_default="200"),
+            int | None,
+            typer.Option(min=1, help="Reads and writes per workload.", show_default="200"),
         ] = None,
         batch: Annotated[
-            str | None,
-            typer.Option(help="Rows per load transaction.", show_default="500"),
+            int | None,
+            typer.Option(min=1, help="Rows per load transaction.", show_default="500"),
         ] = None,
         subjects: Annotated[
-            str | None,
+            list[Subject] | None,
             typer.Option(
+                metavar="SUBJECT...",
                 help=(
-                    "embedded (its production build), embedded-dev (served by the dev server), "
-                    "indexeddb, opfs-floor, lsm-engine."
+                    "The stores to race: embedded is its production build, embedded-dev the one "
+                    "the dev server serves."
                 ),
                 show_default="all",
             ),
         ] = None,
         browsers: Annotated[
-            str,
-            typer.Option(help="chromium, webkit, firefox; comma-separated."),
-        ] = "chromium,webkit",
+            list[Browser] | None,
+            typer.Option(
+                metavar="BROWSER...",
+                help="The browsers to race them in.",
+                show_default="chromium webkit",
+            ),
+        ] = None,
         out: Annotated[
             Path | None,
             typer.Option(help="Report prefix; each browser writes PREFIX.BROWSER.json."),
@@ -265,7 +345,7 @@ class Bench(Command):
             EMBEDDED_LINEAR_OUT=str(prefix),
             EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
         )
-        names = browsers.split(",")
+        names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
         record = prefix.with_name(f"{prefix.name}.quiet.json")
         record.unlink(missing_ok=True)
         self.measure(flags, names, traced=trace is not None, record=record)
@@ -286,9 +366,16 @@ class Bench(Command):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
 
     @staticmethod
-    def flags(**values: str | None) -> dict[str, str]:
-        """Return the environment a suite reads its options from: the ones given."""
-        return {name: value for name, value in values.items() if value is not None}
+    def flags(**values: object) -> dict[str, str]:
+        """Return the environment a suite reads its options from: the ones given.
+
+        A list is the comma-separated value the suite splits.
+        """
+        return {
+            name: ",".join(str(item) for item in value) if isinstance(value, list) else str(value)
+            for name, value in values.items()
+            if value is not None
+        }
 
     def hush(self, quiet: Quiet | None) -> None:
         """Say whether the machine was quiet while the bench measured."""
@@ -331,7 +418,8 @@ class Bench(Command):
                 served.mkdir(parents=True, exist_ok=True)
                 for name in ("index.wasm", "memory.json"):
                     shutil.copyfile(artifact.parent / name, served / name)
-        if "lsm-engine" in flags.get("EMBEDDED_LINEAR_SUBJECTS", self.LINEAR_SUBJECTS):
+        subjects = flags.get("EMBEDDED_LINEAR_SUBJECTS", Subject.LSM_ENGINE).split(",")
+        if Subject.LSM_ENGINE in subjects:
             build.lsm()
         outcome = Outcome()
         with Budget.open(self.shell.env).exclusive(

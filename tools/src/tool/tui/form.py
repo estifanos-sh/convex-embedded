@@ -1,3 +1,4 @@
+from pathlib import Path
 import shlex
 from typing import TYPE_CHECKING, ClassVar
 
@@ -59,6 +60,7 @@ class Form:
         else:
             kind = "words" if many or arity else "text"
         default = None if callable(param.default) else param.default
+        shown = getattr(param, "show_default", None)
         if kind == "toggle":
             value: Value = bool(default)
         elif kind in {"choices", "words"}:
@@ -78,8 +80,18 @@ class Form:
             arity=arity,
             integer=isinstance(param.type, IntParamType),
             low=getattr(param.type, "min", None),
+            exists=bool(getattr(param.type, "exists", False)),
+            hint=shown if isinstance(shown, str) else Form.hint(default),
             metavar=(param.metavar or name).lower(),
         )
+
+    @staticmethod
+    def hint(default: object) -> str:
+        if default is None or isinstance(default, bool):
+            return ""
+        if isinstance(default, (list, tuple)):
+            return " ".join(str(getattr(item, "value", item)) for item in default)
+        return str(getattr(default, "value", default))
 
     @property
     def defaults(self) -> dict[str, Value]:
@@ -119,12 +131,25 @@ class Form:
                 found.append(f"{field.title} cannot start with -")
             if field.arity and items and len(items) != field.arity:
                 found.append(f"{field.title} takes {field.arity} words")
-            if field.integer and isinstance(value, str) and value:
-                if not value.isdigit():
-                    found.append(f"{field.title} is a whole number")
-                elif field.low is not None and int(value) < field.low:
-                    found.append(f"{field.title} is at least {field.low}")
+            if field.integer:
+                found.extend(self.numbers(field, items))
+            if field.exists:
+                found.extend(
+                    f"{field.title}: {item} does not exist"
+                    for item in items
+                    if item and not Path(item).exists()
+                )
         return found
+
+    @staticmethod
+    def numbers(field: Field, items: tuple[str, ...]) -> list[str]:
+        """Say which of `items` is not a whole number an integer field takes."""
+        for item in items:
+            if not item.isdigit():
+                return [f"{field.title} is a whole number"]
+            if field.low is not None and int(item) < field.low:
+                return [f"{field.title} is at least {field.low}"]
+        return []
 
     def argv(self, values: Mapping[str, Value]) -> list[str]:
         """Return the command line `values` spell: arguments, then options, then `--`.

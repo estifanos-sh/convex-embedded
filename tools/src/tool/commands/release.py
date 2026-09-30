@@ -64,7 +64,10 @@ class Release(Command):
         self,
         *,
         version: Annotated[str | None, typer.Option(help="The version to stamp.")] = None,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Stamp the version tsdown emits."""
         self.package(dir).stamp((version or "").strip() or None)
@@ -74,7 +77,10 @@ class Release(Command):
         self,
         *,
         version: Annotated[str | None, typer.Option(help="The version to prepare.")] = None,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Resolve catalogs, pin platform addons, strip lifecycle scripts."""
         catalog = Catalog.open(self.workspace.root)
@@ -84,7 +90,10 @@ class Release(Command):
     def platforms(
         self,
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Assemble one npm package per Node target from dist/native."""
         self.package(dir).platforms()
@@ -94,7 +103,10 @@ class Release(Command):
         self,
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Verify the platform packages."""
         self.package(dir).verify_platforms(mode)
@@ -108,7 +120,10 @@ class Release(Command):
         ],
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Verify and npm-pack the platform packages."""
         self.package(dir).pack_platforms(self.shell, destination.resolve(), mode)
@@ -118,7 +133,10 @@ class Release(Command):
         self,
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Verify the assembled package directory."""
         self.package(dir).verify(mode)
@@ -132,7 +150,10 @@ class Release(Command):
         ],
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Verify and npm-pack the package, then verify the tarball."""
         self.package(dir).pack(self.shell, destination.resolve(), mode)
@@ -140,7 +161,15 @@ class Release(Command):
     @Command.line
     def verify_tarball(
         self,
-        tarball: Annotated[Path, typer.Argument(metavar="TARBALL", help="A packed tarball.")],
+        tarball: Annotated[
+            Path,
+            typer.Argument(
+                metavar="TARBALL",
+                exists=True,
+                dir_okay=False,
+                help="A packed tarball.",
+            ),
+        ],
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
     ) -> None:
         """Verify a packed tarball."""
@@ -149,7 +178,15 @@ class Release(Command):
     @Command.line
     def qualify(
         self,
-        tarball: Annotated[Path, typer.Argument(metavar="TARBALL", help="A packed tarball.")],
+        tarball: Annotated[
+            Path,
+            typer.Argument(
+                metavar="TARBALL",
+                exists=True,
+                dir_okay=False,
+                help="A packed tarball.",
+            ),
+        ],
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
     ) -> None:
         """Install a packed tarball into a fresh consumer and import it."""
@@ -160,7 +197,10 @@ class Release(Command):
         self,
         specifier: Annotated[str, typer.Argument(metavar="SPECIFIER", help="name@version on npm.")],
         *,
-        dir: Annotated[Path | None, typer.Option(help=DIR, show_default="the package")] = None,  # noqa: A002 -- the option's name
+        dir: Annotated[  # noqa: A002 -- the option's name
+            Path | None,
+            typer.Option(exists=True, file_okay=False, help=DIR, show_default="the package"),
+        ] = None,
     ) -> None:
         """Verify npm renders the README, waiting for the registry to store it."""
         self.package(dir).published(self.shell, specifier)
@@ -208,7 +248,15 @@ class Release(Command):
     @Command.line
     def digest(
         self,
-        tarball: Annotated[Path, typer.Argument(metavar="TARBALL", help="A packed tarball.")],
+        tarball: Annotated[
+            Path,
+            typer.Argument(
+                metavar="TARBALL",
+                exists=True,
+                dir_okay=False,
+                help="A packed tarball.",
+            ),
+        ],
     ) -> None:
         """Write a packed tarball's SHA-256 as a step output."""
         self.actions.write({"sha256": Tarball(tarball.resolve()).digest})
@@ -231,7 +279,12 @@ class Release(Command):
         self,
         directory: Annotated[
             Path,
-            typer.Argument(metavar="DIRECTORY", help="The packed archives."),
+            typer.Argument(
+                metavar="DIRECTORY",
+                exists=True,
+                file_okay=False,
+                help="The packed archives.",
+            ),
         ],
         *,
         sha: Annotated[str, typer.Option(help=SHA)],
@@ -250,7 +303,15 @@ class Release(Command):
     @Command.line
     def resolve(
         self,
-        tarball: Annotated[Path, typer.Argument(metavar="TARBALL", help="The root tarball.")],
+        tarball: Annotated[
+            Path,
+            typer.Argument(
+                metavar="TARBALL",
+                exists=True,
+                dir_okay=False,
+                help="The root tarball.",
+            ),
+        ],
         mode: Annotated[Mode, typer.Argument(metavar="MODE", help=MODE)],
         *,
         tag: Annotated[str, typer.Option(help=TAG)],
@@ -274,7 +335,12 @@ class Release(Command):
         self,
         directory: Annotated[
             Path,
-            typer.Argument(metavar="DIRECTORY", help="The packed archives."),
+            typer.Argument(
+                metavar="DIRECTORY",
+                exists=True,
+                file_okay=False,
+                help="The packed archives.",
+            ),
         ],
         destination: Annotated[
             Path,
@@ -291,7 +357,15 @@ class Release(Command):
     @Command.line
     def stage(
         self,
-        tarball: Annotated[Path, typer.Argument(metavar="TARBALL", help="The qualified tarball.")],
+        tarball: Annotated[
+            Path,
+            typer.Argument(
+                metavar="TARBALL",
+                exists=True,
+                dir_okay=False,
+                help="The qualified tarball.",
+            ),
+        ],
         destination: Annotated[
             Path,
             typer.Argument(metavar="DESTINATION", help="Where it unpacks."),

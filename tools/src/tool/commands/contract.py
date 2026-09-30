@@ -30,6 +30,8 @@ class Contracts(Command):
             list[Path] | None,
             typer.Argument(
                 metavar="DECLARATION",
+                exists=True,
+                dir_okay=False,
                 help=f"With --ids: JSON declarations to derive from (default {Declaration.PATH}).",
                 show_default=False,
             ),

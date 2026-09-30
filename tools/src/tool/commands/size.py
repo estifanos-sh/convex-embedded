@@ -101,7 +101,12 @@ class Size(Command):
         ] = None,
         compare: Annotated[
             Path | None,
-            typer.Option(help="A previous JSON report to compare against.", show_default=False),
+            typer.Option(
+                exists=True,
+                dir_okay=False,
+                help="A previous JSON report to compare against.",
+                show_default=False,
+            ),
         ] = None,
         merge: Annotated[
             tuple[Path, Path, Path, Path] | None,

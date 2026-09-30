@@ -7,7 +7,7 @@ import pytest
 from recorder import NAME, Recorder
 from repo import Repo
 
-from tool.commands.validate import Validate
+from tool.commands.validate import Step, Validate
 from tool.core.error import FailureError
 from tool.core.output import Output
 from tool.core.report import Report
@@ -145,15 +145,15 @@ def test_a_step_waits_while_a_mutants_pass_rewrites_the_tree(
     def probe(shell: Shell) -> None:
         ran.append(shell.env[Tree.HELD])
 
-    monkeypatch.setattr(Validate, "full", lambda _: {"probe": probe})
+    monkeypatch.setattr(Validate, "full", lambda _: {"install": probe})
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, env, output=Output()), Output())
     mutants = Contender(env, "mutate", tmp_path / "mutate.jsonl").held()
 
     def body() -> None:
-        validate.run("t", only=["probe"], no_deploy=True, no_cache=True, out=tmp_path / "t")
+        validate.run("t", only=[Step.INSTALL], no_deploy=True, no_cache=True, out=tmp_path / "t")
 
     thread = Contender.thread(body)
-    log = tmp_path / "t/probe.txt"
+    log = tmp_path / "t/install.txt"
     Contender.until(lambda: log.exists() and "waits" in log.read_text(), thread)
     assert ran == []
     mutants.release()

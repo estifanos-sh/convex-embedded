@@ -1,6 +1,7 @@
 import asyncio
 from enum import Enum
 from pathlib import Path
+import re
 import string
 from typing import TYPE_CHECKING
 
@@ -8,14 +9,19 @@ from hypothesis import HealthCheck, Phase, assume, given, settings
 from hypothesis import strategies as st
 import pytest
 from rich.console import Console
-from textual.widgets import Footer, OptionList, RichLog
+from textual.widgets import Footer, OptionList, RichLog, Tabs
 
+from tool.commands.validate import Step as Stage
+from tool.commands.validate import Validate
 from tool.core.board import Board
 from tool.core.commands import Commands
 from tool.core.output import Output
 from tool.core.report import Step
 from tool.core.screen import Screen
 from tool.core.session import Session
+from tool.theme.glyph import Glyph
+from tool.theme.sparkline import Sparkline
+from tool.theme.theme import Theme
 from tool.tui.app import Tool
 from tool.tui.banner import Banner
 from tool.tui.catalog import Catalog
@@ -28,6 +34,7 @@ from tool.tui.gauge import Gauge
 from tool.tui.job import Job
 from tool.tui.launcher import Launcher
 from tool.tui.machine import Machine
+from tool.tui.menu import Menu
 from tool.tui.paint import Paint
 from tool.tui.picker import Picker
 from tool.tui.results import Results
@@ -451,3 +458,146 @@ def test_a_click_opens_a_select_and_a_click_picks_an_option() -> None:
             return opened, picker.value
 
     assert asyncio.run(scenario()) == (True, "wasm")
+
+
+# A help that spells out a fixed set of values: those belong in an enum the form can offer.
+LISTED = re.compile(r"comma-separated|\b(?:one|any) of\b|(?:\b[\w-]+, ){2,}(?:or |and )?[\w-]+\b")
+
+
+def test_no_option_is_a_bare_string_whose_help_lists_fixed_values() -> None:
+    bare = [
+        f"{' '.join(form.path)} {field.name}: {field.help}"
+        for form in FORMS
+        for field in form.fields
+        if field.kind in {"text", "words"} and not field.integer and LISTED.search(field.help)
+    ]
+    assert bare == []
+
+
+def test_every_validate_step_is_a_choice() -> None:
+    chosen = {step.value for step in Stage}
+    assert chosen >= set(Validate.STEPS)
+    assert chosen >= {step for step in Validate.CHANGED if step != "affected"} | {"affected"}
+
+
+def _invalid(field: Field) -> st.SearchStrategy[str]:
+    if field.exists:
+        return st.just("no/such/path.json")
+    below = () if not field.low else (str(field.low - 1),)
+    return st.sampled_from(("x", "1.5", "1e3", "ten", *below))
+
+
+type Checked = tuple[Form, Field]
+
+CHECKED = tuple(
+    (form, field) for form in FORMS for field in form.fields if field.integer or field.exists
+)
+
+
+@given(st.sampled_from(CHECKED), st.data())
+@settings(max_examples=60, derandomize=True, database=None)
+def test_every_form_refuses_invalid_input_before_it_runs(
+    checked: Checked,
+    data: st.DataObject,
+) -> None:
+    form, field = checked
+    bad = data.draw(_invalid(field))
+    value: Value = (bad,) if field.kind == "words" else bad
+    values = {**form.defaults, field.name: value}
+    assert form.problems(values), form.line(values)
+
+    ran: list[object] = []
+    session = Session.run
+    Session.run = lambda *_: ran.append(1)  # ty: ignore[invalid-assignment]
+    try:
+        code = Commands().run(form.argv(values), Screen({}))
+    finally:
+        Session.run = session
+    assert code != 0, form.line(values)
+    assert ran == []
+
+
+# Most keys a whole path from the menu to a run may take: a verb and a flag, or a form of steps.
+SHORT, LONG = 15, 30
+
+
+def _open(name: str) -> tuple[str, ...]:
+    """Return the keys that open `name`'s form from the menu: filter by it, then open it."""
+    return ("slash", *name, "enter", "enter")
+
+
+def _walk(keys: tuple[str, ...]) -> tuple[list[list[str]], bool]:
+    """Press `keys` from the menu; return what launched and whether esc leads back to it.
+
+    One esc leaves a text field for the field itself, so two always reach the menu.
+    """
+
+    async def scenario() -> tuple[list[list[str]], bool]:
+        app = Recorder()
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            for key in keys:
+                await pilot.press(key)
+                await pilot.pause()
+            for _ in range(2):
+                if not isinstance(app.screen, Menu):
+                    await pilot.press("escape")
+                    await pilot.pause()
+            return app.launched, isinstance(app.screen, Menu)
+
+    return asyncio.run(scenario())
+
+
+def test_the_keyboard_reaches_a_verb_sets_a_flag_and_runs_it() -> None:
+    keys = (*_open("bench"), "right", "right", "right", "down", "y", "ctrl+r")
+    assert len(keys) <= SHORT
+    assert _walk(keys) == ([["bench", "fold-cost", "--full"]], True)
+
+
+def test_the_keyboard_toggles_changed_picks_steps_and_runs_validate() -> None:
+    steps = ("down", "down", "space", *["down"] * 6, "space", "enter")
+    keys = (*_open("validate"), "down", "y", "down", "down", "down", "enter", *steps, "ctrl+r")
+    assert len(keys) <= LONG
+    assert _walk(keys) == (
+        [["validate", "--changed", "--only", "contract", "--only", "clippy"]],
+        True,
+    )
+
+
+def test_arrows_on_the_verb_tabs_show_each_form_without_entering_it() -> None:
+    async def scenario() -> list[tuple[str, bool]]:
+        app = Recorder()
+        async with app.run_test(size=(110, 40)) as pilot:
+            await app.push_screen(Editor(next(e for e in CATALOG.entries if e.name == "bench")))
+            await pilot.pause()
+            seen = []
+            for key in ("right", "right", "left", "down"):
+                await pilot.press(key)
+                await pilot.pause()
+                editor = app.screen
+                assert isinstance(editor, Editor)
+                seen.append((editor.verb, isinstance(app.focused, Tabs)))
+            return seen
+
+    assert asyncio.run(scenario()) == [
+        ("causal", True),
+        ("size", True),
+        ("causal", True),
+        ("causal", False),
+    ]
+
+
+def test_a_form_holding_a_number_below_its_floor_does_not_run() -> None:
+    keys = (*_open("bench"), "right", "down", "0", "ctrl+r")
+    assert _walk(keys) == ([], True)
+
+
+def test_the_header_sparkline_is_a_dim_baseline_until_the_history_moves() -> None:
+    theme = Theme(Theme.DARK)
+    for flat in ((), (0,), (3,) * 20):
+        spark = Banner.spark(flat, theme)
+        assert spark.plain == Glyph.LEVELS[0] * Banner.SPARK
+    moved = Banner.spark((0, 3, 1, 0), theme).plain
+    assert len(moved) == Banner.SPARK
+    assert max(moved, key=Glyph.LEVELS.index) == Glyph.LEVELS[Banner.PEAK]
+    assert Sparkline((2, 2, 2), theme.cool).levels(8) == [0, 0, 0]

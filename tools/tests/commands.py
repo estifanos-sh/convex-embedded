@@ -202,7 +202,15 @@ WORKFLOWS = (
 
 
 @pytest.mark.parametrize("line", WORKFLOWS)
-def test_every_workflow_spelling_parses(line: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_workflow_spelling_parses(
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # The artifacts a release job downloads before it runs these.
+    (tmp_path / "artifacts").mkdir()
+    (tmp_path / "artifacts/convex-embedded.tgz").touch()
+    monkeypatch.chdir(tmp_path)
     ran: list[tuple[str, str, dict[str, object], tuple[str, ...]]] = []
 
     def record(

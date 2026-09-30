@@ -29,13 +29,19 @@ class Editor(Screen):
     The line is what runs: the same words the command line would parse. It is the form's last
     field, as Huh's confirm button is. ↑/↓, j/k, tab and shift+tab move between fields on every
     kind of field, since each field's own keys leave them alone while it is closed; page up and
-    down, home and end jump.
+    down, home and end jump. A command with verbs opens on its tabs: ←/→ show each verb's form
+    in place, and ↓ enters it.
     """
 
     DEFAULT_CSS = """
     Editor { background: $background; }
     Editor #title { padding: 1 2 0 2; height: auto; }
     Editor Tabs { margin: 1 2 0 2; width: auto; }
+    Editor Tab { padding: 0 2; color: $text-muted; }
+    Editor Tab:hover { color: $text-subtle; }
+    Editor Tab.-active { background: $raised; color: $text-strong; text-style: bold; }
+    Editor Tabs:focus Tab.-active { background: $violet; color: $background; }
+    Editor Tabs .underline--bar { color: $violet; background: $border; }
     Editor #fields { padding: 1 1 0 1; height: 1fr; overflow-y: auto; }
     Editor #empty { color: $text-muted; padding: 0 3; }
     Editor #launch { margin: 0 2; }
@@ -90,17 +96,22 @@ class Editor(Screen):
         yield Footer()
 
     async def on_mount(self) -> None:
-        await self.build()
+        await self.build(enter=not self.verb)
+        if self.verb:
+            self.query_one(Tabs).focus()
 
-    async def build(self) -> None:
+    async def build(self, *, enter: bool) -> None:
+        """Lay out the form's fields; `enter` puts the focus on the first."""
         fields = self.query_one("#fields", Vertical)
         await fields.remove_children()
         controls = [Control(field, self.values[field.name]) for field in self.form.fields]
         if controls:
             await fields.mount_all(controls)
-            controls[0].edit.focus()
+            if enter:
+                controls[0].edit.focus()
         else:
-            self.query_one("#launch", Launcher).focus()
+            if enter:
+                self.query_one("#launch", Launcher).focus()
             await fields.mount(Static("Nothing to set: ctrl+r runs it as it is.", id="empty"))
         fields.styles.opacity = 0.0
         fields.styles.animate("opacity", 1.0, duration=0.15, easing="out_cubic")
@@ -113,7 +124,7 @@ class Editor(Screen):
         self.verb = verb
         self.form = Catalog.form(self.entry, verb)
         self.values = self.form.defaults
-        await self.build()
+        await self.build(enter=False)
 
     def on_control_changed(self, event: Control.Changed) -> None:
         self.values[event.edited.field.name] = event.edited.value

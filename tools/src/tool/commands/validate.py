@@ -1,4 +1,5 @@
 from dataclasses import replace
+from enum import StrEnum
 import hashlib
 from itertools import filterfalse
 import json
@@ -32,6 +33,40 @@ from tool.suite.vitest import Vitest
 if TYPE_CHECKING:
     from tool.core.report import Body
     from tool.core.shell import Shell
+
+
+class Step(StrEnum):
+    """A step `validate` can run: the full run's, then the ones only `--changed` adds."""
+
+    INSTALL = "install"
+    GENERATE = "generate"
+    CONTRACT = "contract"
+    FMT = "fmt"
+    CHECK = "check"
+    SHAPE = "shape"
+    PY = "py"
+    DEAD = "dead"
+    CLIPPY = "clippy"
+    NATIVE = "native"
+    WASM = "wasm"
+    WASM_TESTKIT = "wasm-testkit"
+    SIZE = "size"
+    DEPLOY = "deploy"
+    RUST = "rust"
+    UNIT = "unit"
+    STORAGE = "storage"
+    SERVER = "server"
+    SURFACE = "surface"
+    RUNTIME = "runtime"
+    REMOTE = "remote"
+    DEMO_UNIT = "demo-unit"
+    BROWSER = "browser"
+    WEBKIT = "webkit"
+    PAGED_CHROMIUM = "paged-chromium"
+    PAGED_WEBKIT = "paged-webkit"
+    SMOKE = "smoke"
+    AFFECTED = "affected"
+    MUTANTS = "mutants"
 
 
 class Validate(Command):
@@ -136,7 +171,6 @@ class Validate(Command):
         ("tool validate --dev", "the host-only development loop"),
         ("tool validate --only py dead", "two steps (and nothing they need)"),
     )
-    STEPS_HELP = f"Steps: {', '.join(STEPS)}."
 
     @Command.line
     def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
@@ -169,15 +203,11 @@ class Validate(Command):
             ),
         ] = False,
         only: Annotated[
-            list[str] | None,
-            typer.Option(
-                metavar="STEP...",
-                help=f"Run only these steps. {STEPS_HELP}",
-                show_default=False,
-            ),
+            list[Step] | None,
+            typer.Option(metavar="STEP...", help="Run only these steps.", show_default=False),
         ] = None,
         skip: Annotated[
-            list[str] | None,
+            list[Step] | None,
             typer.Option(metavar="STEP...", help="Skip these steps.", show_default=False),
         ] = None,
         no_cache: Annotated[
@@ -192,18 +222,19 @@ class Validate(Command):
             typer.Option(help="The report directory.", show_default="target/tool/validate/NAME"),
         ] = None,
     ) -> Outcome:
-        only, skip = only or [], skip or []
+        picked = [step.value for step in only or ()]
+        dropped = [step.value for step in skip or ()]
         bodies = self.changed(Vitest.affected(self.touched())) if changed else self.full()
-        unknown = {*skip, *only} - bodies.keys()
+        unknown = {*dropped, *picked} - bodies.keys()
         if unknown:
             expected = f"among {', '.join(bodies)}"
             raise InvalidError(what="steps", expected=expected, received=sorted(unknown))
         skipped = {
-            *skip,
+            *dropped,
             *(["deploy"] if no_deploy else []),
             *(step for step in self.STEPS if dev and step not in self.DEV),
         }
-        chosen = {step: bodies[step] for step in only or bodies if step not in skipped}
+        chosen = {step: bodies[step] for step in picked or bodies if step not in skipped}
         name = name or time.strftime("%Y%m%d-%H%M%S")
         scope = "validate --changed" if changed else "validate"
         directory = out or self.workspace.scratch / "validate" / name
