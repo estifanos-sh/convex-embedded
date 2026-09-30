@@ -342,7 +342,11 @@ class Loopback {
             embeddedReplay?: ReplayRequest;
             request?: ReplayRequest & PageRequest;
           }>;
-          modifications?: Array<{ queryId?: number; type?: string }>;
+          modifications?: Array<{
+            queryId?: number;
+            type?: string;
+            args?: Array<{ request?: PageRequest }>;
+          }>;
           newVersion?: number;
           requestId?: number;
           type: string;
@@ -418,7 +422,14 @@ class Loopback {
                   logLines: [],
                   queryId: modification.queryId,
                   type: "QueryUpdated",
-                  value: { pageIds: [] },
+                  // A watch answers its page as held, empty; the inbox lists no dirty page.
+                  value:
+                    modification.args?.[0]?.request?.kind === "watch"
+                      ? (this.answer({
+                          kind: "rerun",
+                          pageIds: [modification.args[0].request.pageId ?? ""],
+                        })[0] ?? { pageIds: [] })
+                      : { pageIds: [] },
                 },
               ]),
             );

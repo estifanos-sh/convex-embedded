@@ -213,6 +213,10 @@ pub struct Watch;
 /// What a watch answered: the page as it reads now, that it no longer fits one page and is to be
 /// re-run, or the epoch the deployment holds pages at.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one answer lives for one turn; boxing its page would cost code for no memory saved"
+)]
 pub enum Watched {
     Page(PageAnswer),
     Split,

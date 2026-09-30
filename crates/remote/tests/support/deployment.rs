@@ -315,6 +315,20 @@ impl Model {
         );
     }
 
+    /// Takes up a replica's watch of a page and answers it as the page reads now.
+    fn watched(&mut self, query_id: QueryId, request: &JsonValue) -> StateModification {
+        self.counters.watches += 1;
+        let page = request["pageId"].as_str().unwrap().to_owned();
+        let answer = self.watch(&page);
+        self.watching.insert(query_id, (page, Some(answer.clone())));
+        StateModification::QueryUpdated {
+            query_id,
+            value: Value::try_from(answer).unwrap(),
+            log_lines: LogLinesMessage(Vec::new()),
+            journal: None,
+        }
+    }
+
     /// Delivers each watch whose answer changed: Convex re-runs a subscription whose reads moved.
     fn republish(&mut self) {
         let watching = self
@@ -674,18 +688,7 @@ impl Model {
                                     added = true;
                                 }
                                 Some("watch") => {
-                                    self.counters.watches += 1;
-                                    let page = request["pageId"].as_str().unwrap().to_owned();
-                                    let answer = self.watch(&page);
-                                    self.watching
-                                        .insert(query.query_id, (page, Some(answer.clone())));
-                                    answered.push(StateModification::QueryUpdated {
-                                        query_id: query.query_id,
-                                        value: Value::try_from(answer).unwrap(),
-                                        log_lines: LogLinesMessage(Vec::new()),
-                                        journal: None,
-                                    });
-                                    continue;
+                                    answered.push(self.watched(query.query_id, &request));
                                 }
                                 Some("causal" | "checkpoint") => {
                                     self.counters.history_reads += 1;
