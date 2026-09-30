@@ -767,6 +767,7 @@ impl Txn<'_> {
         // The projection is written in the same transaction as the manifest it describes, so a
         // rollback drops both.
         self.merge_projection_write(manifest, &doc)?;
+        self.search_text(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
         self.store()

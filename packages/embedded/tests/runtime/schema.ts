@@ -10,7 +10,7 @@ import { settings } from "../testkit/merge/history";
 import { embedded } from "../testkit/schema";
 
 describe("Convex schema storage conversion", () => {
-  test("keeps a search index hosted-only and refuses one on a device table", () => {
+  test("keeps a search index on the device store beside the deployment", () => {
     const schema = defineSchema({
       articles: defineTable({
         body: v.string(),
@@ -18,14 +18,17 @@ describe("Convex schema storage conversion", () => {
       }).searchIndex("by_body", { searchField: "body", filterFields: ["category"] }),
     });
     const analysis = embedded(schema).analysis;
-    expect(analysis.placements.indexes.articles?.remote).toEqual(["by_body"]);
-    expect(analysis.storeSchema.tables[0]?.indexes.map((index) => index.name)).toEqual([
-      "by_id",
-      "by_creation_time",
+    expect(analysis.placements.indexes.articles?.replicated).toContain("by_body");
+    expect(analysis.storeSchema.tables[0]?.searchIndexes).toEqual([
+      { name: "by_body", fields: ["body", "category"] },
     ]);
+    const local = defineEmbeddedSchema({
+      articles: localTable({ body: v.string() }).searchIndex("by_body", { searchField: "body" }),
+    });
+    expect(local.store.tables[0]?.searchIndexes).toEqual([{ name: "by_body", fields: ["body"] }]);
     expect(() =>
       defineEmbeddedSchema({
-        articles: localTable({ body: v.string() }).searchIndex("by_body", { searchField: "body" }),
+        articles: localTable({ title: e.text() }).searchIndex("by_title", { searchField: "title" }),
       }),
     ).toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
   });

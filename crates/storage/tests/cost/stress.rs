@@ -16,6 +16,7 @@ fn schema(indexed_value: bool) -> StoreSchema {
         hash: if indexed_value { "b" } else { "a" }.repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "documents".to_owned(),
             placement: TablePlacement::Device,
             columns: if indexed_value {
@@ -39,6 +40,7 @@ fn result_schema() -> StoreSchema {
         hash: "c".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".to_owned(),
             placement: TablePlacement::Replicated,
             columns: vec![],

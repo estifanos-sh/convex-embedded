@@ -428,7 +428,7 @@ export class Field<
       this.#closed = true;
       this.#stops[1]?.();
       try {
-        const settled = await Promise.allSettled([...this.#fences]);
+        const settled = await Promise.allSettled(this.#fences);
         for (const result of settled) {
           if (result.status === "rejected") throw result.reason;
         }

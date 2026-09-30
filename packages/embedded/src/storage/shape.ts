@@ -25,6 +25,8 @@ import type {
   ReadSpec,
   RemoteMutationSettlement,
   RemoteTick,
+  SearchPage,
+  SearchSpec,
   StorageRowChange,
   StoreSchema,
   StoredDoc,
@@ -181,6 +183,45 @@ export function encodeCountSpec(spec: CountSpec): Call.CountSpec {
   const specBounds = bounds(spec.table, spec.index, spec.bounds);
   if (specBounds !== undefined) encoded.bounds = specBounds;
   return encoded;
+}
+
+export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
+  // Keyed by position, so two filters on one field keep both values; an absent key is `undefined`.
+  const values: Record<string, unknown> = {};
+  for (const [at, { value }] of spec.filters.entries()) {
+    if (value !== undefined && !pendingColumn(value)) values[`f${at}`] = value;
+  }
+  const encoded: Call.SearchSpec = {
+    table: spec.table,
+    index: spec.index,
+    query: spec.query,
+    filterFields: spec.filters.map(({ field }) => field),
+    filterValues: encodeDocData(values),
+    limit: spec.limit,
+    // The store looks staged rows up by id, so both lists travel in id order (ids are ASCII, so
+    // code-unit order is byte order).
+    staged: spec.staged
+      .map(({ _id, _creationTime, ...fields }) => ({
+        id: _id,
+        creationTime: _creationTime,
+        fields: encodeDocData(fields),
+      }))
+      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
+    deleted: [...spec.deleted].sort(),
+  };
+  if (spec.after !== undefined) encoded.after = { ...spec.after };
+  if (spec.merge !== undefined) encoded.merge = [...spec.merge];
+  return encoded;
+}
+
+export function decodeSearchPage(page: Call.SearchPage): SearchPage {
+  return {
+    page: decodePage(page.page),
+    ids: page.ids,
+    scores: page.scores,
+    more: page.more,
+    capped: page.capped,
+  };
 }
 
 export function encodeColumns(cols: ColValues, pending?: () => void): Call.Column[] {
@@ -386,6 +427,8 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
         columns: table.columns,
         indexes: table.indexes,
       };
+      if (table.searchIndexes !== undefined && table.searchIndexes.length > 0)
+        encodedTable.searchIndexes = table.searchIndexes;
       if (table.mergeFields !== undefined)
         encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
       if (table.localFields !== undefined)
@@ -411,6 +454,7 @@ export function decodeSchema(schema: Call.Schema): StoreSchema {
       placement: table.placement,
       columns: table.columns,
       indexes: table.indexes,
+      ...(table.searchIndexes === undefined ? {} : { searchIndexes: table.searchIndexes }),
       ...(table.mergeFields === undefined
         ? {}
         : { mergeFields: table.mergeFields.map((field) => decodeField(field)) }),

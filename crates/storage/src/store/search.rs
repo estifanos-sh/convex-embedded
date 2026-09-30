@@ -1,0 +1,246 @@
+use std::cmp::Ordering;
+
+use super::documents::TableRuntime;
+use super::{Projection, StorageError, Txn};
+use crate::keyspace::search::{
+    self, sort, Chosen, Entry, Hit, Ranked, Terms, Tiebreak, Totals, RESULTS, UNIQUE_TERMS,
+};
+use crate::types::{SearchPage, SearchRow, SearchSpec};
+
+/// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
+/// it wrote with their entries, and the ids it deleted.
+struct Staged<'s> {
+    rows: &'s [SearchRow],
+    entries: Vec<Entry>,
+    deleted: &'s [String],
+}
+
+impl Staged<'_> {
+    fn holds(&self, id: &str) -> bool {
+        self.rows
+            .binary_search_by(|row| row.id.as_str().cmp(id))
+            .is_ok()
+            || self
+                .deleted
+                .binary_search_by(|held| held.as_str().cmp(id))
+                .is_ok()
+    }
+}
+
+/// Relevance order, as Convex's `PostingListMatch` sorts descending: the higher score first, then
+/// the newer row, then the greater internal id.
+fn rank(left: &Ranked, right: &Ranked) -> Ordering {
+    right
+        .1
+        .total_cmp(&left.1)
+        .then_with(|| right.2.total_cmp(&left.2))
+        .then_with(|| Tiebreak::new(&right.0).cmp(&Tiebreak::new(&left.0)))
+}
+
+#[cold]
+#[inline(never)]
+fn unsatisfiable(what: &str, name: &str) -> StorageError {
+    StorageError::Unsatisfiable(format!("{what} {name}"))
+}
+
+impl Txn<'_> {
+    /// The page of `spec`'s results: the rows its terms match and its filters admit, ranked by
+    /// BM25 over the index's rows with the mutation's staged rows laid over them, the first
+    /// [`RESULTS`] of that order past `spec.after`.
+    #[inline(never)]
+    pub(super) fn search_read(&self, spec: &SearchSpec) -> Result<SearchPage, StorageError> {
+        let runtime = self.store().runtime(&spec.table)?;
+        let layout = runtime
+            .layout
+            .search
+            .iter()
+            .find(|index| index.name == spec.index)
+            .ok_or_else(|| unsatisfiable("unknown search index", &spec.index))?;
+        let mut wanted = Vec::with_capacity(spec.filters.len());
+        for (field, value) in &spec.filters {
+            let at = layout
+                .filters
+                .iter()
+                .position(|held| held == field)
+                .ok_or_else(|| unsatisfiable("no search filter field", field))?;
+            wanted.push((at, search::filter_key(value.as_ref())));
+        }
+        let mut entries = Vec::with_capacity(spec.staged.len());
+        for row in &spec.staged {
+            let value::Value::Object(fields) = &row.fields else {
+                return Err(unsatisfiable("a staged document is not an object", &row.id));
+            };
+            entries.push(layout.entry(fields, row.creation_time));
+        }
+        let staged = Staged {
+            rows: &spec.staged,
+            entries,
+            deleted: &spec.deleted,
+        };
+        let mut ranked =
+            self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
+        sort(&mut ranked, &mut rank);
+        let capped = ranked.len() >= RESULTS;
+        ranked.truncate(RESULTS);
+        let start = spec.after.as_ref().map_or(0, |after| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a cursor's score is an f32 score widened"
+            )]
+            let after: Ranked = (after.id.clone(), after.score as f32, after.creation_time);
+            ranked.partition_point(|held| rank(held, &after) != Ordering::Greater)
+        });
+        let end = start.saturating_add(spec.limit).min(ranked.len());
+        let page = &ranked[start..end];
+        let mut stored = Vec::with_capacity(page.len());
+        for (id, _, creation_time) in page {
+            if !staged.holds(id) {
+                stored.push((id.clone(), *creation_time));
+            }
+        }
+        let mut kept = Vec::new();
+        if !stored.is_empty() {
+            let identity = self.identity_key.read();
+            self.documents_run(&runtime, &identity, &mut |documents| {
+                kept = documents.found(&stored)?;
+                Ok(())
+            })?;
+        }
+        Ok(SearchPage {
+            page: self.page_of(
+                &runtime,
+                spec.merge.as_deref(),
+                &kept,
+                Projection::Docs,
+                None,
+            )?,
+            ids: page.iter().map(|(id, _, _)| id.clone()).collect(),
+            scores: page.iter().map(|(_, score, _)| f64::from(*score)).collect(),
+            more: end < ranked.len(),
+            capped,
+        })
+    }
+
+    /// Every row the query matches, with its score: the index's postings of the terms it chooses
+    /// beside the staged rows, over totals that count the staged rows in place of what they
+    /// replace.
+    #[inline(never)]
+    fn search_ranked(
+        &self,
+        runtime: &TableRuntime,
+        index: &str,
+        query: &str,
+        wanted: &[(usize, Vec<u8>)],
+        staged: &Staged<'_>,
+    ) -> Result<Vec<Ranked>, StorageError> {
+        let terms = Terms::new(query);
+        let excluded = |id: &str| staged.holds(id);
+        let filters = wanted
+            .iter()
+            .enumerate()
+            .filter(|(at, (field, key))| {
+                !wanted[..*at]
+                    .iter()
+                    .any(|(other, held)| other == field && held == key)
+            })
+            .count();
+        let mut chosen = Chosen::default();
+        for term in &terms.exact {
+            chosen.hits(term, true);
+        }
+        let mut totals = Totals::default();
+        let mut expansions = Chosen::default();
+        let identity = self.identity_key.read();
+        self.documents_run(runtime, &identity, &mut |documents| {
+            documents
+                .search(index, &mut |search| {
+                    totals = search.totals()?;
+                    for row in staged
+                        .rows
+                        .iter()
+                        .map(|row| row.id.as_str())
+                        .chain(staged.deleted.iter().map(String::as_str))
+                    {
+                        if let Some(held) = search.head(row)? {
+                            totals.remove(&held);
+                        }
+                    }
+                    for term in &mut chosen.terms {
+                        search.postings(&term.name, &excluded, &mut term.hits)?;
+                    }
+                    let bound = UNIQUE_TERMS.saturating_sub(filters);
+                    expansions.terms = search.expansions(&terms, bound, &excluded)?;
+                    // Each posting's row: its creation time, length and whether it passes the filters.
+                    for term in chosen.terms.iter_mut().chain(&mut expansions.terms) {
+                        for hit in &mut term.hits {
+                            let head = search
+                                .head(&hit.id)?
+                                .ok_or_else(|| unsatisfiable("a posting has no head", &hit.id))?;
+                            hit.creation_time = head.creation_time;
+                            hit.length = head.length;
+                            hit.admitted = head.admits(wanted);
+                        }
+                    }
+                    Ok(())
+                })
+                .map(|_| ())
+        })?;
+        for (row, entry) in staged.rows.iter().zip(&staged.entries) {
+            totals.add(&entry.head);
+            for (term, frequency) in &entry.terms {
+                let into = if chosen.scores(term) {
+                    &mut chosen
+                } else if terms.expands(term) {
+                    &mut expansions
+                } else {
+                    continue;
+                };
+                into.hits(term, false).push(Hit {
+                    id: row.id.clone(),
+                    frequency: *frequency,
+                    creation_time: entry.head.creation_time,
+                    length: entry.head.length,
+                    admitted: entry.head.admits(wanted),
+                });
+            }
+        }
+        chosen.terms.retain(|term| !term.hits.is_empty());
+        // Convex keeps the spelled and filter terms, then the smallest prefixed terms to its cap.
+        let needed = UNIQUE_TERMS.saturating_sub(chosen.terms.len() + filters);
+        for term in expansions.terms.into_iter().take(needed) {
+            *chosen.hits(&term.name, false) = term.hits;
+        }
+        if totals.rows == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(chosen.scored(totals))
+    }
+
+    /// Indexes the rendered text of a collaborative text field in the search indexes over it, in
+    /// the transaction that moves the field to a new version.
+    pub(super) fn search_text(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        doc: &crate::field::MergeField,
+    ) -> Result<(), StorageError> {
+        if manifest.kind != crate::types::MergeFieldKind::Text {
+            return Ok(());
+        }
+        let runtime = self.store().runtime(&manifest.table)?;
+        if !runtime
+            .layout
+            .search
+            .iter()
+            .any(|index| index.merged && index.field == manifest.field)
+        {
+            return Ok(());
+        }
+        let text: String = doc.with_materialized_engine(manifest.kind, |engine| {
+            Ok(engine.materialized().text_string("").unwrap_or_default())
+        })?;
+        let identity = self.identity_key.read();
+        self.documents_run(&runtime, &identity, &mut |documents| {
+            documents.search_text(&manifest.field, &manifest.row_id, &text)
+        })
+    }
+}

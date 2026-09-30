@@ -185,6 +185,7 @@ fn a_local_field_is_stored_once() {
             hash: "6".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: "notes".into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![storage::LocalFieldDef {

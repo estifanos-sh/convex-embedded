@@ -21,6 +21,7 @@ fn schema() -> StoreSchema {
         tables: vec![
             issues,
             TableDef {
+                search_indexes: Vec::new(),
                 name: "preferences".into(),
                 placement: TablePlacement::Device,
                 columns: vec![],

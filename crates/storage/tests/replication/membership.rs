@@ -791,6 +791,7 @@ fn dropped_merge_schema() -> StoreSchema {
         hash: "1".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],

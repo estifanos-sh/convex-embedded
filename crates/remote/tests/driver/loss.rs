@@ -22,6 +22,7 @@ fn listed_store(path: &std::path::Path) -> Arc<storage::EmbeddedStore> {
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     let mut schema = documents_merge_schema();
     schema.tables.push(storage::TableDef {
+        search_indexes: Vec::new(),
         name: "__e_revisions".to_owned(),
         placement: storage::TablePlacement::Replicated,
         local_fields: Vec::new(),

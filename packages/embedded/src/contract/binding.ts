@@ -59,6 +59,22 @@ export const BINDING_DECLARATION = {
       },
     },
     CountSpec: { fields: { table: "str", index: "str?", bounds: "Bound[]?" } },
+    SearchKey: { fields: { score: "f64", creationTime: "f64", id: "str" } },
+    SearchSpec: {
+      fields: {
+        table: "str",
+        index: "str",
+        query: "str",
+        filterFields: "str[]",
+        filterValues: "value",
+        after: "SearchKey?",
+        limit: "u32",
+        merge: "str[]?",
+        staged: "SearchRow[]",
+        deleted: "str[]",
+      },
+    },
+    SearchRow: { fields: { id: "str", creationTime: "f64", fields: "value" } },
     RowRef: { fields: { table: "str", id: "str" } },
     DocWrite: {
       fields: {
@@ -209,6 +225,9 @@ export const BINDING_DECLARATION = {
       },
     },
     Row: { fields: { shape: "str[]", row: "bytes" } },
+    SearchPage: {
+      fields: { page: "Page", ids: "str[]", scores: "f64[]", more: "bool", capped: "bool" },
+    },
     DocReadRequest: {
       tag: "kind",
       variants: {
@@ -228,6 +247,7 @@ export const BINDING_DECLARATION = {
     },
     ColumnDef: { fields: { name: "str", field: "str?" } },
     IndexDef: { fields: { name: "str", fields: "str[]", columns: "str[]?" } },
+    SearchIndexDef: { fields: { name: "str", fields: "str[]" } },
     Placement: { values: ["replicated", "device"] },
     MergeFieldDef: {
       tag: "kind",
@@ -248,6 +268,7 @@ export const BINDING_DECLARATION = {
         localFields: "LocalFieldDef[]?",
         document: "json?",
         indexes: "IndexDef[]",
+        searchIndexes: "SearchIndexDef[]?",
       },
     },
     Schema: { fields: { hash: "str", setupHash: "str?", tables: "TableDef[]" } },
@@ -488,6 +509,7 @@ export const BINDING_DECLARATION = {
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },
+    "doc.searchRead": { args: { spec: "SearchSpec" }, returns: "SearchPage" },
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "doc.commit": { args: { commit: "DocCommit" }, returns: "i64" },

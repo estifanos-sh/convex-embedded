@@ -36,6 +36,7 @@ fn store() -> EmbeddedStore {
             hash: "7".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),

@@ -37,6 +37,8 @@ mod reads;
 mod scan;
 #[path = "cost/schedule.rs"]
 mod schedule;
+#[path = "cost/search.rs"]
+mod search;
 #[path = "cost/sequence.rs"]
 mod sequence;
 #[path = "cost/space.rs"]

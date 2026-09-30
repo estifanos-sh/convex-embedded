@@ -102,4 +102,19 @@ exclude_re = [
   'crates/lsm/src/codec.rs:.*replace \+ with [-*] in Codec::longest',
   'crates/lsm/src/codec.rs:50:58: replace \+ with [-*] in Codec::compress',
   'crates/lsm/src/codec.rs:.*replace (&& with \|\||> with (==|<|>=)) in Codec::longest',
+  # The search call's argument decoding and the schema's crossing are reached only from
+  # JavaScript: the runtime search properties (`tests/runtime/search.ts`) and every store setup
+  # judge them; no Rust binding test calls `doc.searchRead`.
+  'crates/binding/src/store.rs:.*replace <impl TryFrom<SearchSpec> for storage::SearchSpec>::try_from',
+  'crates/binding/src/store.rs:.*replace <impl TryFrom<Schema> for storage::StoreSchema>::try_from',
+  # A table without search indexes crosses back without the field; the storage lane's schema
+  # round trip (`tests/storage/roundtrip.ts`) judges it.
+  'crates/binding/src/store.rs:.*delete ! in <impl From<storage::StoreSchema> for Schema>::from',
+  # Materialization rewrites every row of a partition it enters, and each rewrite deletes the
+  # entries of the row's old keys first, so the bulk drop it starts with is not observable in a
+  # read; pre-existing, surfaced when the search keyspace joined the drop.
+  'crates/storage/src/keyspace/documents.rs:.*replace Keys<.*>::documents_unindex',
+  # Leaving the postings of an unchanged head in place only saves writes: dropping the check
+  # rewrites every posting with the same bytes.
+  'crates/storage/src/keyspace/search.rs:.*delete match arm \(Some\(held\), Some\(entry\)\) in Search<.*>::write',
 ]

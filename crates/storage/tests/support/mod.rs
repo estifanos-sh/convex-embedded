@@ -69,6 +69,7 @@ pub(crate) fn schema() -> StoreSchema {
         setup_hash: String::new(),
         tables: vec![
             TableDef {
+                search_indexes: Vec::new(),
                 name: "issues".into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
@@ -85,6 +86,7 @@ pub(crate) fn schema() -> StoreSchema {
                 }],
             },
             TableDef {
+                search_indexes: Vec::new(),
                 name: "t".into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
@@ -103,6 +105,7 @@ pub(crate) fn bool_schema() -> StoreSchema {
         hash: "1".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "flags".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -127,6 +130,7 @@ pub(crate) fn alias_schema() -> StoreSchema {
         hash: "2".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "users".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -160,6 +164,7 @@ pub(crate) fn alias_schema() -> StoreSchema {
 /// A two-column `issues` table used by the SQL-shape tests.
 pub(crate) fn sql_table() -> TableDef {
     TableDef {
+        search_indexes: Vec::new(),
         name: "issues".to_owned(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],
@@ -189,6 +194,7 @@ pub(crate) fn vals_schema() -> StoreSchema {
         hash: "3".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "vals".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -467,6 +473,7 @@ pub(crate) fn merge_schema() -> StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],

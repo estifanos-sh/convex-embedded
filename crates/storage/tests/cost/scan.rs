@@ -17,6 +17,7 @@ fn schema() -> StoreSchema {
         hash: "7".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".to_owned(),
             placement: TablePlacement::Device,
             columns: Vec::new(),

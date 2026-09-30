@@ -38,6 +38,7 @@ fn sidecar_schema() -> StoreSchema {
         hash: "a".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             columns: vec![],
@@ -57,6 +58,7 @@ fn manifest_schema() -> StoreSchema {
         hash: "b".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             columns: vec![],

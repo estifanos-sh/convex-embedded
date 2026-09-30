@@ -31,6 +31,8 @@ mod result;
 mod schedule;
 #[path = "store/scratch.rs"]
 mod scratch;
+#[path = "store/search.rs"]
+mod search;
 #[path = "store/upload.rs"]
 mod upload;
 #[path = "store/value.rs"]

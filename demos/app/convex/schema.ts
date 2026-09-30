@@ -30,7 +30,8 @@ const schema = defineEmbeddedSchema({
     updatedAt: v.number(),
   })
     .index("by_slug", ["slug"])
-    .index("by_updatedAt", ["updatedAt"]),
+    .index("by_updatedAt", ["updatedAt"])
+    .searchIndex("search_title", { searchField: "title" }),
   pins: localTable({
     documentId: v.id("documents"),
   }).index("by_documentId", ["documentId"]),

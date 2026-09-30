@@ -361,7 +361,6 @@ impl Txn<'_> {
         projection: Projection,
     ) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
-        let table = &runtime.def;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
         if page_size == 0 || page_size > READ_CAP {
             return Err(StorageError::Unsatisfiable(format!(
@@ -412,6 +411,19 @@ impl Txn<'_> {
             None
         };
         let kept = &hits[..hits.len().min(page_size)];
+        self.page_of(&runtime, spec.merge.as_deref(), kept, projection, cursor)
+    }
+
+    /// The page `kept` makes: its rows, with the merge fields `merge` discloses rendered.
+    pub(super) fn page_of(
+        &self,
+        runtime: &TableRuntime,
+        merge: Option<&[String]>,
+        kept: &[(Hit, Option<Doc>)],
+        projection: Projection,
+        cursor: Option<String>,
+    ) -> Result<Page, StorageError> {
+        let table = &runtime.def;
         let data = &runtime.layout.data;
         // A row frames its id and its stored bytes in a length each, beside its creation time.
         let mut rows = value::Writer::with_capacity(
@@ -429,7 +441,7 @@ impl Txn<'_> {
                 } else {
                     Vec::new()
                 };
-                let fields = page_merge_fields(table, spec.merge.as_deref());
+                let fields = page_merge_fields(table, merge);
                 if fields.is_empty() {
                     for (hit, doc) in kept {
                         let doc = doc.as_ref().ok_or_else(unread)?;
@@ -452,8 +464,8 @@ impl Txn<'_> {
             shape: data.names().to_vec(),
             rows: rows.finish(),
             cursor,
-            versions: self.page_versions(&spec.table, &ids)?,
-            local_fields: self.page_local_fields(&spec.table, &ids)?,
+            versions: self.page_versions(&table.name, &ids)?,
+            local_fields: self.page_local_fields(&table.name, &ids)?,
         })
     }
 
@@ -576,7 +588,7 @@ impl Txn<'_> {
         out.ok_or_else(|| StorageError::Unsatisfiable("document work did not run".to_owned()))
     }
 
-    fn documents_run(
+    pub(super) fn documents_run(
         &self,
         table: &TableRuntime,
         identity: &str,

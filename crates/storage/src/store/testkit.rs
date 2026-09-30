@@ -123,6 +123,7 @@ pub fn schema() -> StoreSchema {
         setup_hash: String::new(),
         tables: vec![
             TableDef {
+                search_indexes: Vec::new(),
                 name: "issues".into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
@@ -139,6 +140,7 @@ pub fn schema() -> StoreSchema {
                 }],
             },
             TableDef {
+                search_indexes: Vec::new(),
                 name: "t".into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],

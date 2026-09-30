@@ -473,6 +473,7 @@ fn a_rejected_write_under_a_later_pending_write_keeps_its_own_version() {
 fn listed_schema() -> StoreSchema {
     let mut listed = schema();
     listed.tables.push(TableDef {
+        search_indexes: Vec::new(),
         name: "__e_revisions".into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],

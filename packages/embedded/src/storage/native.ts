@@ -24,6 +24,7 @@ import {
   decodeMaterialization,
   decodeOriginCursor,
   decodePage,
+  decodeSearchPage,
   decodeTick,
   encodeBatch,
   encodeCountSpec,
@@ -34,6 +35,7 @@ import {
   encodeOptions,
   encodeOriginPage,
   encodeSchema,
+  encodeSearchSpec,
   encodeSpec,
   mutationOptions,
 } from "./shape";
@@ -190,6 +192,9 @@ export class NativeStore implements StoreBinding {
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
       count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
+      search: {
+        read: async (spec) => decodeSearchPage(await doc.searchRead(encodeSearchSpec(spec))),
+      },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
       commit: (commit, options) => this.commitOne(doc, commit, options),
     };

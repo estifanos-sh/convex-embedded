@@ -11,7 +11,7 @@ use crate::{
     FileStore, Handler, IdMapping, IdentityState, LedgerDelete, Manifest, Materialization, MergeOp,
     MergeRestore, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
     OriginPage, Page, PendingUpload, ReadAnswer, ReadSpec, ResultEntry, Row, Scalar, ScheduledJob,
-    Schema, WalWrite, WriteBatch,
+    Schema, SearchPage, SearchSpec, WalWrite, WriteBatch,
 };
 use storage::json;
 
@@ -156,6 +156,54 @@ impl From<CountSpec> for storage::CountSpec {
             index: spec.index,
             bounds: bounds(spec.bounds),
         }
+    }
+}
+
+impl TryFrom<SearchSpec> for storage::SearchSpec {
+    type Error = Failure;
+
+    fn try_from(spec: SearchSpec) -> Result<Self, Failure> {
+        Ok(Self {
+            table: spec.table,
+            index: spec.index,
+            query: spec.query,
+            filters: {
+                let Value::Object(values) = spec.filter_values else {
+                    return Err(invalid("search filter values"));
+                };
+                let mut filters = Vec::with_capacity(spec.filter_fields.len());
+                for (at, field) in spec.filter_fields.into_iter().enumerate() {
+                    // Keyed `f0` to `f7`: Convex takes at most eight filters.
+                    let key = [
+                        b'f',
+                        b'0'.saturating_add(u8::try_from(at).unwrap_or(u8::MAX)),
+                    ];
+                    let value = std::str::from_utf8(&key)
+                        .ok()
+                        .and_then(|key| values.get(key))
+                        .cloned();
+                    filters.push((field, value));
+                }
+                filters
+            },
+            after: spec.after.map(|after| storage::SearchKey {
+                score: after.score,
+                creation_time: after.creation_time,
+                id: after.id,
+            }),
+            limit: usize::try_from(spec.limit).map_err(|_| invalid("search limit"))?,
+            merge: spec.merge,
+            staged: spec
+                .staged
+                .into_iter()
+                .map(|row| storage::SearchRow {
+                    id: row.id,
+                    creation_time: row.creation_time,
+                    fields: row.fields,
+                })
+                .collect(),
+            deleted: spec.deleted,
+        })
     }
 }
 
@@ -577,6 +625,16 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 });
             }
             tables.push(storage::TableDef {
+                search_indexes: table
+                    .search_indexes
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|index| storage::IndexDef {
+                        name: index.name,
+                        fields: index.fields,
+                        columns: None,
+                    })
+                    .collect(),
                 name: table.name,
                 placement: match table.placement {
                     crate::Placement::Replicated => storage::TablePlacement::Replicated,
@@ -690,6 +748,16 @@ impl From<storage::StoreSchema> for Schema {
                             columns: index.columns,
                         })
                         .collect(),
+                    search_indexes: (!table.search_indexes.is_empty()).then(|| {
+                        table
+                            .search_indexes
+                            .into_iter()
+                            .map(|index| crate::SearchIndexDef {
+                                name: index.name,
+                                fields: index.fields,
+                            })
+                            .collect()
+                    }),
                 })
                 .collect(),
         }
@@ -991,6 +1059,17 @@ impl Handler for EmbeddedStore {
 
     fn doc_count_read(&self, spec: CountSpec) -> Result<Option<i64>, Failure> {
         Ok(self.doc().count().read(&spec.into())?)
+    }
+
+    fn doc_search_read(&self, spec: SearchSpec) -> Result<SearchPage, Failure> {
+        let read = self.doc().search().read(&spec.try_into()?)?;
+        Ok(SearchPage {
+            page: read.page.try_into()?,
+            ids: read.ids,
+            scores: read.scores,
+            more: read.more,
+            capped: read.capped,
+        })
     }
 
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure> {

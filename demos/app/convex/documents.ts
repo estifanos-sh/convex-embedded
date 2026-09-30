@@ -71,7 +71,8 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
 }
 
 /**
- * Document metadata without the document body. `title` is a merge string, so it cannot back an index.
+ * Document metadata without the document body. `title` is a merge string: it backs the search
+ * index, which searches its rendered text, and no database index.
  * `slug` is an opaque indexed selector for remote replication tests; the demos use the merge title
  * as the document's visible name.
  */
@@ -126,6 +127,20 @@ export const list = replicated.query({
       .query("documents")
       .withIndex("by_updatedAt")
       .order("desc")
+      .paginate(pageOptions(args.paginationOpts));
+    return { ...result, page: result.page.map(summary) };
+  },
+});
+
+/** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
+export const search = replicated.query({
+  merge: { documents: ["title"] },
+  args: { query: v.string(), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(summaryValidator),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("documents")
+      .withSearchIndex("search_title", (q) => q.search("title", args.query))
       .paginate(pageOptions(args.paginationOpts));
     return { ...result, page: result.page.map(summary) };
   },

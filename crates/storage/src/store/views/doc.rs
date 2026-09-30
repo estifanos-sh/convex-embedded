@@ -11,6 +11,7 @@ scoped! {
     DocPage,
     Keys,
     Count,
+    Search,
     LocalFields,
 }
 
@@ -19,6 +20,7 @@ subviews!(Doc {
     page: DocPage,
     keys: Keys,
     count: Count,
+    search: Search,
     local_fields: LocalFields,
 });
 
@@ -121,6 +123,15 @@ impl Count<'_> {
             )?;
             Ok(Some(i64::try_from(hits.len()).unwrap_or(i64::MAX)))
         })
+    }
+}
+
+impl Search<'_> {
+    pub fn read(
+        &self,
+        spec: &crate::types::SearchSpec,
+    ) -> Result<crate::types::SearchPage, StorageError> {
+        self.store.read(|txn| txn.search_read(spec))
     }
 }
 

@@ -2693,8 +2693,8 @@ describe("device and component parity", () => {
  * The device's ingest paths: pull, checkpoint and hydrate admission, which the native artifact
  * reaches through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
  */
-const devicePaths: readonly Path[] = [
-  ...(["pull", "checkpoint", "hydrate"] as const).map((name): Path => ({
+const devicePaths: readonly Path[] = (["pull", "checkpoint", "hydrate"] as const).map(
+  (name): Path => ({
     name: `device ${name}`,
     async run(production) {
       const hook = (
@@ -2716,8 +2716,8 @@ const devicePaths: readonly Path[] = [
       if (outcome.error !== undefined) return outcome.error;
       return { ...outcome, code: outcome.code ?? undefined };
     },
-  })),
-];
+  }),
+);
 
 /**
  * Any drawn history's authored prefix, then the next authored group or a forgery of it (another

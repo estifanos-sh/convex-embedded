@@ -62,6 +62,20 @@ export default function DocumentsScreen() {
     [attempt],
   );
   const page = usePages(documentPages);
+  const searching = search.trim();
+  const searchPages = React.useMemo(
+    () =>
+      searching === ""
+        ? null
+        : new Pages<DocumentSummary>(
+            (paginationOpts) =>
+              client.watch(api.documents.search, { query: searching, paginationOpts }),
+            PAGE_SIZE,
+            (document) => document._id,
+          ),
+    [searching],
+  );
+  const found = usePages(searchPages ?? documentPages);
   const query: ListState =
     page.error !== undefined
       ? {
@@ -178,24 +192,29 @@ export default function DocumentsScreen() {
     return () => subscription.remove();
   }, [editorVisible, requestCloseDocument]);
 
-  const searching = search.trim().toLowerCase();
   const documentRows: DocumentListItem[] = React.useMemo(() => {
-    const ordered =
-      pinnedDocumentIds.size === 0
-        ? page.results
-        : [
-            ...pinnedDocuments,
-            ...page.results.filter((document) => !pinnedDocumentIds.has(document._id)),
-          ];
-    const shown = searching
-      ? ordered.filter((document) => document.title.toLowerCase().includes(searching))
-      : ordered;
+    const shown =
+      searchPages !== null
+        ? found.results
+        : pinnedDocumentIds.size === 0
+          ? page.results
+          : [
+              ...pinnedDocuments,
+              ...page.results.filter((document) => !pinnedDocumentIds.has(document._id)),
+            ];
     return shown.map((document) => ({
       document,
       opening: openingDocumentId === document._id,
       pinned: pinnedDocumentIds.has(document._id),
     }));
-  }, [openingDocumentId, page.results, pinnedDocumentIds, pinnedDocuments, searching]);
+  }, [
+    found.results,
+    openingDocumentId,
+    page.results,
+    pinnedDocumentIds,
+    pinnedDocuments,
+    searchPages,
+  ]);
   const renderDocument = React.useCallback(
     ({ item }: ListRenderItemInfo<DocumentListItem>) => (
       <DocumentRow {...item} onOpen={openDocument} onTogglePin={togglePin} />
@@ -306,7 +325,7 @@ export default function DocumentsScreen() {
                   <ActivityIndicator color={colors.accent} style={styles.listFooter} />
                 ) : null
               }
-              onEndReached={documentPages.loadMore}
+              onEndReached={(searchPages ?? documentPages).loadMore}
               onEndReachedThreshold={0.5}
               renderItem={renderDocument}
               style={styles.list}

@@ -27,6 +27,7 @@ fn document_store_as(
             hash: "1".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: "issues".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: vec![ColumnDef {
@@ -170,6 +171,7 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".to_owned(),
             placement: TablePlacement::Replicated,
             columns: vec![ColumnDef {
@@ -734,6 +736,7 @@ fn titled(hash: char, merge: bool) -> StoreSchema {
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),

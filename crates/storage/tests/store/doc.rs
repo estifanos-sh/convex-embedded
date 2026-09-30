@@ -11,6 +11,7 @@ fn legacy_document_schema() -> StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "documents".into(),
             placement: TablePlacement::Device,
             local_fields: vec![],
@@ -192,6 +193,7 @@ fn supports_camel_case_indexed_fields() {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "documents".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -287,6 +289,7 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
 
     let mut changed = schema();
     changed.tables.push(TableDef {
+        search_indexes: Vec::new(),
         name: "notes".into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],
@@ -432,6 +435,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
             hash: "0".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: name.into(),
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
@@ -450,6 +454,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -704,6 +709,7 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -1387,6 +1393,7 @@ fn a_row_reads_back_as_written_under_its_shape() {
             hash: "7".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: "shaped".into(),
                 placement: TablePlacement::Device,
                 local_fields: vec![],
@@ -1448,6 +1455,7 @@ fn a_row_reads_back_as_written_under_its_shape() {
 #[test]
 fn a_rolled_back_first_write_assigns_no_ordinal() {
     let table = |name: &str| TableDef {
+        search_indexes: Vec::new(),
         name: name.into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],

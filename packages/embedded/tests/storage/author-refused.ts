@@ -56,7 +56,9 @@ describe("a commit that is refused authors nothing", () => {
         docWrites: [{ table: "missing", id: rowId, data: {}, cols: {}, creationTime: 2 }],
         mergeOps: [
           {
-            ...{ table: at.table, id: rowId, field: at.field },
+            table: at.table,
+            id: rowId,
+            field: at.field,
             seed: {},
             plan: JSON.stringify(plan.commands(null)),
             group: before.group,

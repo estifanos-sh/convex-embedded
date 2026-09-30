@@ -68,6 +68,7 @@ fn table(name: &str, fields: &[&str], columns: &[&str], indexes: Vec<IndexDef>) 
         })
         .collect();
     TableDef {
+        search_indexes: Vec::new(),
         name: name.into(),
         placement: TablePlacement::Device,
         local_fields: vec![],

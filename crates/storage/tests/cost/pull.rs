@@ -20,6 +20,7 @@ fn schema() -> StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
             local_fields: vec![],
@@ -456,6 +457,7 @@ fn disclose(held: usize) -> u64 {
     .expect("open");
     let mut revisions = schema();
     revisions.tables.push(TableDef {
+        search_indexes: Vec::new(),
         name: "__e_revisions".into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],

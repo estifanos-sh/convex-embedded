@@ -68,6 +68,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly placements: EmbeddedSchemaPlacements;
   /** Each replicated table's indexes, by name, with the fields each orders by. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
+  /** The collaborative texts of each table that a search index searches, mirrored in the row. */
+  readonly mirrored: ReadonlyMap<string, ReadonlySet<string>>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
   readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
@@ -122,6 +124,18 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
       Object.entries(schema.mergeFields).map(([table, fields]) => [
         table,
         new Map(fields.map((field) => [field.field, field])),
+      ]),
+    );
+    this.mirrored = new Map(
+      schema.store.tables.map((table) => [
+        table.name,
+        new Set(
+          (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
+            field !== undefined && this.mergeFields.get(table.name)?.get(field)?.kind === "text"
+              ? [field]
+              : [],
+          ),
+        ),
       ]),
     );
     this.replicated = new Replicated(this);

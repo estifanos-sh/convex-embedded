@@ -175,7 +175,7 @@ impl Data {
             .collect()
     }
 
-    fn col(value: Option<&Value>) -> Result<ColValue, StorageError> {
+    pub(crate) fn col(value: Option<&Value>) -> Result<ColValue, StorageError> {
         Ok(match value {
             None => ColValue::Undefined,
             Some(Value::Null) => ColValue::Null,

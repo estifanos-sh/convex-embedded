@@ -52,6 +52,7 @@ mod repository;
 mod result;
 mod revision;
 mod schedule;
+mod search;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 mod txn;

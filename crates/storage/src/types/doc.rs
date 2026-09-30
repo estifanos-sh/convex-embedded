@@ -239,6 +239,10 @@ pub struct TableDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<serde_json::Value>,
     pub indexes: Vec<IndexDef>,
+    /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
+    /// and whose other fields an equality filter may name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_indexes: Vec<IndexDef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -1087,6 +1091,52 @@ pub struct ReadSpec {
     pub merge: Option<Vec<String>>,
 }
 
+/// A search read: the rows of `index` matching `query` and every filter, in relevance order,
+/// strictly past `after`, at most `limit`, with a mutation's `staged` rows laid over the store's.
+#[derive(Debug, Clone, Default)]
+pub struct SearchSpec {
+    pub table: String,
+    pub index: String,
+    pub query: String,
+    /// Each equality filter's field and value, `None` naming a missing field.
+    pub filters: Vec<(String, Option<value::Value>)>,
+    pub after: Option<SearchKey>,
+    pub limit: usize,
+    pub merge: Option<Vec<String>>,
+    /// The mutation's staged rows of the table, and the ids it staged deletes of.
+    pub staged: Vec<SearchRow>,
+    pub deleted: Vec<String>,
+}
+
+/// A row a mutation staged, as a search reads it: its id, creation time and fields.
+#[derive(Debug, Clone)]
+pub struct SearchRow {
+    pub id: String,
+    pub creation_time: f64,
+    pub fields: value::Value,
+}
+
+/// A result's place in relevance order: its score, then its creation time, then its id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchKey {
+    pub score: f64,
+    pub creation_time: f64,
+    pub id: String,
+}
+
+/// A search read's answer: the ranked ids and each one's score, the page of the stored rows among
+/// them in that order (a staged row is the caller's own), and whether more ranked rows follow.
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    pub page: Page,
+    pub ids: Vec<String>,
+    pub scores: Vec<f64>,
+    /// Whether ranked rows follow this page.
+    pub more: bool,
+    /// Whether rows past the ranked cap match too.
+    pub capped: bool,
+}
+
 /// A count request. Mirrors the TS `CountSpec`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1202,6 +1252,18 @@ impl TableDef {
                         self.name, index.name
                     )));
                 }
+            }
+        }
+        for index in &self.search_indexes {
+            Ident::decode(&index.name)?;
+            if !indexes.insert(index.name.as_str())
+                || index.fields.is_empty()
+                || index.fields.iter().any(String::is_empty)
+            {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "invalid or duplicate search index definition {}.{}",
+                    self.name, index.name
+                )));
             }
         }
         Ok(())

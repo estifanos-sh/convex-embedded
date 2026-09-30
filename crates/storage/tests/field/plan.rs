@@ -21,6 +21,7 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut schema: StoreSchema = support::schema();
     schema.tables.push(TableDef {
+        search_indexes: Vec::new(),
         name: "notes".into(),
         placement: TablePlacement::Replicated,
         local_fields: vec![],

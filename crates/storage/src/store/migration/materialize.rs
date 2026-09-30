@@ -378,7 +378,7 @@ impl Txn<'_> {
         let columns = crate::data::Data::cols(&table.def, &fields)?;
         let entries = Doc {
             creation_time: row.doc.creation_time,
-            data: Vec::new(),
+            data: table.layout.data.encode(&fields),
             cols: table.key_cols(&columns),
         };
         self.doc_write(

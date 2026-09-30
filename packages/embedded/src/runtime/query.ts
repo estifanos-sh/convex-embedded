@@ -1,4 +1,8 @@
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import {
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 import type {
   DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
@@ -7,10 +11,14 @@ import type {
   IndexRange as ConvexIndexRange,
   IndexRangeBuilder as ConvexIndexRangeBuilder,
   NamedIndex,
+  NamedSearchIndex,
   NamedTableInfo,
   PaginationOptions,
   PaginationResult,
   QueryInitializer,
+  SearchFilter as ConvexSearchFilter,
+  SearchFilterBuilder as ConvexSearchFilterBuilder,
+  SearchIndexNames,
   TableNamesInDataModel,
 } from "convex/server";
 import { convexToJson } from "convex/values";
@@ -23,6 +31,7 @@ import {
   type IndexDef,
   PENDING_COMMIT_TS,
   type RuntimeStorageReader,
+  type SearchKey,
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
@@ -235,6 +244,88 @@ class Range {
   }
 }
 
+/** What a `withSearchIndex` callback names: the search field's query, then equality filters. */
+interface SearchExpression {
+  field: string;
+  query: string;
+  filters: Array<{ field: string; value: ColValue }>;
+}
+
+/**
+ * The receiver of a `withSearchIndex` callback: `search` once, then `eq` on filter fields, as
+ * Convex's search filter builder answers.
+ */
+class Search {
+  private consumed = false;
+
+  constructor(private readonly expression?: SearchExpression) {}
+
+  readonly search = (field: string, query: string): Search => {
+    if (this.expression !== undefined)
+      throw new EmbeddedInvalidArgumentError("search can only be called once in a search filter");
+    if (typeof query !== "string")
+      throw new EmbeddedInvalidArgumentError("search query must be a string");
+    return this.next({ field, query, filters: [] });
+  };
+
+  readonly eq = (field: string, value: unknown): Search => {
+    const expression = this.expression;
+    if (expression === undefined)
+      throw new EmbeddedInvalidArgumentError("a search filter must call search before eq");
+    return this.next({
+      ...expression,
+      filters: [...expression.filters, { field, value: column(value, "search filter value") }],
+    });
+  };
+
+  /** The expression the chain built, checked against `index`. */
+  read(table: string, index: IndexDef): SearchExpression {
+    const [searchField, ...filterFields] = index.fields;
+    this.consume();
+    const expression = this.expression;
+    if (expression === undefined)
+      throw new EmbeddedInvalidArgumentError("a search filter must call search");
+    if (expression.field !== searchField) {
+      throw new EmbeddedInvalidArgumentError(
+        `search field ${expression.field} is not the search field of ${table}.${index.name}`,
+      );
+    }
+    if (expression.filters.length > SEARCH_FILTERS) {
+      throw new EmbeddedInvalidArgumentError(
+        `a search query takes at most ${SEARCH_FILTERS} filter expressions`,
+      );
+    }
+    const unknown = expression.filters.find(({ field }) => !filterFields.includes(field));
+    if (unknown !== undefined) {
+      throw new EmbeddedInvalidArgumentError(
+        `${unknown.field} is not a filter field of ${table}.${index.name}`,
+      );
+    }
+    return expression;
+  }
+
+  private next(expression: SearchExpression): Search {
+    this.consume();
+    return new Search(expression);
+  }
+
+  private consume(): void {
+    if (this.consumed) {
+      throw new EmbeddedInvalidArgumentError(
+        "SearchFilterBuilder has already been used! Chain your method calls like `q => q.search(...).eq(...)`.",
+      );
+    }
+    this.consumed = true;
+  }
+}
+
+/** Convex's filter-expression bound on a search query. */
+const SEARCH_FILTERS = 8;
+/** The results a search query ranks (Convex's `MAX_CANDIDATE_REVISIONS`). */
+const SEARCH_RESULTS = 1024;
+/** The order key a search walks: its score, then creation time, then id, all descending. */
+const SEARCH_ORDER = ["$score", "_creationTime", "_id"] as const;
+
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
@@ -254,6 +345,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private orderDir: "asc" | "desc" = "asc";
   private ordered = false;
   private readonly predicates: ((doc: StoredDoc) => boolean)[] = [];
+  private searching: (SearchExpression & { index: string }) | undefined;
+  /** Each result's score, as the search read it, by id. */
+  private readonly scores = new Map<string, number>();
 
   constructor(
     private readonly store: RuntimeStorageReader,
@@ -299,12 +393,40 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     return query;
   }
 
-  withSearchIndex(): never {
-    throw new EmbeddedUnsupportedError("withSearchIndex is unsupported locally.");
+  withSearchIndex<I extends SearchIndexNames<TableInfo<DM, T>>>(
+    index: I,
+    filter: (
+      q: ConvexSearchFilterBuilder<Doc<DM, T>, NamedSearchIndex<TableInfo<DM, T>, I>>,
+    ) => ConvexSearchFilter,
+  ): Query<DM, T> {
+    const query = this.source("withSearchIndex");
+    const declared = this.def.searchIndexes?.find((held) => held.name === index);
+    if (!declared)
+      throw new EmbeddedInvalidArgumentError(
+        `unknown search index ${String(index)} on table ${this.def.name}`,
+      );
+    // The callback is typed by Convex's own search filter builder; `Search` answers the same calls.
+    const built: unknown = filter(
+      new Search() as unknown as ConvexSearchFilterBuilder<
+        Doc<DM, T>,
+        NamedSearchIndex<TableInfo<DM, T>, I>
+      >,
+    );
+    if (!(built instanceof Search)) {
+      throw new EmbeddedInvalidArgumentError(
+        "Search filter callback must return a search builder.",
+      );
+    }
+    query.searching = { ...built.read(this.def.name, declared), index: declared.name };
+    query.orderDir = "desc";
+    query.ordered = true;
+    return query;
   }
 
   order(dir: "asc" | "desc"): Query<DM, T> {
     const query = this.chain();
+    if (query.searching !== undefined)
+      throw new EmbeddedInvalidArgumentError("a search query is always in relevance order");
     if (query.ordered) throw new EmbeddedInvalidArgumentError("order can only be specified once");
     query.orderDir = dir;
     query.ordered = true;
@@ -349,6 +471,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     query.tracker?.table(query.def.name);
     query.tracker?.authority?.readCount();
     if (
+      query.searching === undefined &&
       query.store.capabilities?.hasExactBounds === true &&
       !query.predicates.length &&
       query.activeOverlay() === undefined &&
@@ -402,9 +525,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const after = start === undefined ? undefined : await query.standing(start, orderFields);
     const endKey =
       end === undefined || end.end ? undefined : await query.standing(end, orderFields);
+    const batches =
+      query.searching === undefined
+        ? query.batches(after, options.numItems)
+        : query.searchBatches(after, options.numItems, after === undefined);
     const page: StoredDoc[] = [];
     let exhausted = true;
-    outer: for await (const batch of query.batches(after, options.numItems)) {
+    outer: for await (const batch of batches) {
       for (const doc of batch) {
         if (endKey !== undefined && query.compareKeys(query.key(doc, orderFields), endKey) > 0) {
           exhausted = false;
@@ -424,7 +551,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         ? endCursor
         : exhausted || last === undefined
           ? PageCursor.END
-          : PageCursor.after(last, read);
+          : PageCursor.encode(query.key(last, orderFields), orderFields, signature);
     const isDone = end === undefined ? exhausted : end.end && exhausted;
     query.tracker?.paged?.({ ...read, continueCursor, isDone });
     return {
@@ -483,6 +610,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     after?: KeyTuple,
     limitHint?: number,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
+    if (this.searching !== undefined) {
+      yield* this.searchBatches(after, limitHint, true);
+      return;
+    }
     this.track();
     if (this.limitCount === 0) return;
     const orderFields = this.orderFields();
@@ -582,6 +713,94 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /**
+   * A search's rows in relevance order past `after`, a page of ranked results at a time, with the
+   * mutation's staged rows of the table laid over the store's. A read from the start (`capped`)
+   * that asks past the 1024th ranked result fails, as Convex's does; a page past a cursor ends at
+   * the last of them.
+   */
+  private async *searchBatches(
+    after: KeyTuple | undefined,
+    limitHint: number | undefined,
+    capped: boolean,
+  ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
+    const search = this.searching;
+    const reader = this.store.doc.search;
+    if (search === undefined) return;
+    if (reader === undefined)
+      throw new EmbeddedUnsupportedError("this store cannot answer a search query");
+    this.tracker?.table(this.def.name);
+    this.tracker?.authority?.readRange(false);
+    if (this.limitCount === 0) return;
+    const overlay = this.activeOverlay();
+    const staged =
+      overlay === undefined
+        ? []
+        : [...overlay.ordered(["_creationTime", "_id"]).walk(() => true, false)];
+    const staging = new Map(staged.map((doc) => [doc._id, doc]));
+    const deleted = overlay === undefined ? [] : [...overlay.deleted];
+    const hidden = this.hidden();
+    const merge =
+      this.disclosure === undefined
+        ? undefined
+        : disclosedFields(this.disclosure, this.def.name, this.mergeFields());
+    const limit = this.limitCount;
+    let emitted = 0;
+    let at: SearchKey | undefined =
+      after === undefined
+        ? undefined
+        : { score: Number(after[0]), creationTime: Number(after[1]), id: String(after[2]) };
+    let pageSize = Math.min(Math.max(limitHint ?? limit ?? FIRST_PAGE, MIN_PAGE), SEARCH_RESULTS);
+    for (;;) {
+      const read = await reader.read({
+        table: this.def.name,
+        index: search.index,
+        query: search.query,
+        filters: search.filters,
+        limit: pageSize,
+        staged,
+        deleted,
+        ...(at === undefined ? {} : { after: at }),
+        ...(merge === undefined ? {} : { merge }),
+      });
+      const local =
+        this.view === "device" && this.def.placement === "replicated"
+          ? read.page.deviceFields
+          : undefined;
+      const out: StoredDoc[] = [];
+      const docs = read.page.docs.values();
+      for (const [index, id] of read.ids.entries()) {
+        const stored = staging.get(id) ?? docs.next().value;
+        if (stored === undefined)
+          throw new EmbeddedInvariantError(`search result ${id} has no document`);
+        this.tracker?.doc?.(this.def.name, stored._id);
+        const doc =
+          local !== undefined || hidden
+            ? shown(this.def, stored, local?.[stored._id], this.disclosure)
+            : stored;
+        const score = read.scores[index] ?? 0;
+        this.scores.set(doc._id, score);
+        at = { score, creationTime: doc._creationTime, id: doc._id };
+        if (!this.predicates.every((predicate) => predicate(doc))) continue;
+        out.push(doc);
+        if (limit !== undefined && ++emitted >= limit) {
+          yield out;
+          return;
+        }
+      }
+      if (out.length) yield out;
+      if (!read.more) {
+        if (capped && read.capped) {
+          throw new EmbeddedInvalidArgumentError(
+            `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+          );
+        }
+        return;
+      }
+      pageSize = Math.min(pageSize * 2, SEARCH_RESULTS);
+    }
+  }
+
+  /**
    * The staged rows inside the query's bounds, in its order and past `after`. The rows matching
    * an index range are contiguous in that index's order, so the walk seeks to the first and stops
    * at the first row past the range.
@@ -638,6 +857,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   private orderFields(): string[] {
+    if (this.searching !== undefined) return [...SEARCH_ORDER];
     return [...new Set([...this.indexFields, "_creationTime", "_id"])];
   }
 
@@ -648,6 +868,15 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       if (typeof value === "object" && value !== null) return ["commitTs"];
       return [Value.convexJson(value)];
     };
+    const search = this.searching;
+    if (search !== undefined) {
+      return JSON.stringify({
+        table: this.def.name,
+        search: search.index,
+        query: search.query,
+        filters: search.filters.map(({ field, value }) => [field, column(value)]),
+      });
+    }
     return JSON.stringify({
       table: this.def.name,
       index: this.indexName ?? null,
@@ -674,6 +903,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
    */
   private async standing(cursor: PageCursor, orderFields: readonly string[]): Promise<KeyTuple> {
     const { key } = cursor;
+    if (this.searching !== undefined) return key;
     const rowId = key.at(-1);
     if (typeof rowId !== "string") return key;
     const row = await this.store.doc.read(this.def.name, rowId);
@@ -687,6 +917,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   private key(doc: StoredDoc, orderFields: readonly string[]): KeyTuple {
+    if (this.searching !== undefined)
+      return [this.scores.get(doc._id) ?? 0, doc._creationTime, doc._id];
     return orderFields.map((field) => fieldValue(doc, field));
   }
 

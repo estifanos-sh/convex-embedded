@@ -309,6 +309,7 @@ fn open_merge(dir: &Path) -> EmbeddedStore {
             hash: "8".repeat(64),
             setup_hash: String::new(),
             tables: vec![TableDef {
+                search_indexes: Vec::new(),
                 name: "lists".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),

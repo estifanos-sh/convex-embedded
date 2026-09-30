@@ -21,6 +21,7 @@ import type * as remote from "../remote.js";
 import type * as replay from "../replay.js";
 import type * as rev from "../rev.js";
 import type * as schedule from "../schedule.js";
+import type * as search from "../search.js";
 import type * as seed from "../seed.js";
 import type * as time from "../time.js";
 
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   replay: typeof replay;
   rev: typeof rev;
   schedule: typeof schedule;
+  search: typeof search;
   seed: typeof seed;
   time: typeof time;
 }>;

@@ -12,6 +12,9 @@ import type {
   Order,
   ReadSpec,
   CountSpec,
+  SearchKey,
+  SearchSpec,
+  SearchRow,
   RowRef,
   DocWrite,
   LocalFieldWrite,
@@ -34,10 +37,12 @@ import type {
   DocCommit,
   Page,
   Row,
+  SearchPage,
   DocReadRequest,
   DocReadAnswer,
   ColumnDef,
   IndexDef,
+  SearchIndexDef,
   Placement,
   MergeFieldDef,
   LocalFieldDef,
@@ -233,6 +238,47 @@ export function drawCountSpec(tc: TestCase): CountSpec {
   const result: CountSpec = { table: $table };
   if ($index !== undefined) result.index = $index;
   if ($bounds !== undefined) result.bounds = $bounds;
+  return result;
+}
+export function drawSearchKey(tc: TestCase): SearchKey {
+  const $score = tc.draw(gs.floats());
+  const $creationTime = tc.draw(gs.floats());
+  const $id = tc.draw(TEXT);
+  const result: SearchKey = { score: $score, creationTime: $creationTime, id: $id };
+  return result;
+}
+export function drawSearchSpec(tc: TestCase): SearchSpec {
+  const $table = tc.draw(TEXT);
+  const $index = tc.draw(TEXT);
+  const $query = tc.draw(TEXT);
+  const $filterFields = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $filterValues = drawValue(tc, 2);
+  const $after = tc.draw(gs.booleans()) ? drawSearchKey(tc) : undefined;
+  const $limit = tc.draw(U32);
+  const $merge = tc.draw(gs.booleans())
+    ? Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT))
+    : undefined;
+  const $staged = Array.from({ length: tc.draw(COUNT) }, () => drawSearchRow(tc));
+  const $deleted = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const result: SearchSpec = {
+    table: $table,
+    index: $index,
+    query: $query,
+    filterFields: $filterFields,
+    filterValues: $filterValues,
+    limit: $limit,
+    staged: $staged,
+    deleted: $deleted,
+  };
+  if ($after !== undefined) result.after = $after;
+  if ($merge !== undefined) result.merge = $merge;
+  return result;
+}
+export function drawSearchRow(tc: TestCase): SearchRow {
+  const $id = tc.draw(TEXT);
+  const $creationTime = tc.draw(gs.floats());
+  const $fields = drawValue(tc, 2);
+  const result: SearchRow = { id: $id, creationTime: $creationTime, fields: $fields };
   return result;
 }
 export function drawRowRef(tc: TestCase): RowRef {
@@ -546,6 +592,21 @@ export function drawRow(tc: TestCase): Row {
   const result: Row = { shape: $shape, row: $row };
   return result;
 }
+export function drawSearchPage(tc: TestCase): SearchPage {
+  const $page = drawPage(tc);
+  const $ids = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $scores = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(gs.floats()));
+  const $more = tc.draw(gs.booleans());
+  const $capped = tc.draw(gs.booleans());
+  const result: SearchPage = {
+    page: $page,
+    ids: $ids,
+    scores: $scores,
+    more: $more,
+    capped: $capped,
+  };
+  return result;
+}
 export function drawDocReadRequest(tc: TestCase): DocReadRequest {
   switch (tc.draw(gs.integers({ minValue: 0, maxValue: 2 }))) {
     case 0: {
@@ -622,6 +683,12 @@ export function drawIndexDef(tc: TestCase): IndexDef {
   if ($columns !== undefined) result.columns = $columns;
   return result;
 }
+export function drawSearchIndexDef(tc: TestCase): SearchIndexDef {
+  const $name = tc.draw(TEXT);
+  const $fields = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const result: SearchIndexDef = { name: $name, fields: $fields };
+  return result;
+}
 export function drawPlacement(tc: TestCase): Placement {
   return tc.draw(gs.sampledFrom(["replicated", "device"] as const));
 }
@@ -688,6 +755,9 @@ export function drawTableDef(tc: TestCase): TableDef {
     : undefined;
   const $document = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $indexes = Array.from({ length: tc.draw(COUNT) }, () => drawIndexDef(tc));
+  const $searchIndexes = tc.draw(gs.booleans())
+    ? Array.from({ length: tc.draw(COUNT) }, () => drawSearchIndexDef(tc))
+    : undefined;
   const result: TableDef = {
     name: $name,
     placement: $placement,
@@ -697,6 +767,7 @@ export function drawTableDef(tc: TestCase): TableDef {
   if ($mergeFields !== undefined) result.mergeFields = $mergeFields;
   if ($localFields !== undefined) result.localFields = $localFields;
   if ($document !== undefined) result.document = $document;
+  if ($searchIndexes !== undefined) result.searchIndexes = $searchIndexes;
   return result;
 }
 export function drawSchema(tc: TestCase): Schema {
@@ -1185,6 +1256,9 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   Order: drawOrder,
   ReadSpec: drawReadSpec,
   CountSpec: drawCountSpec,
+  SearchKey: drawSearchKey,
+  SearchSpec: drawSearchSpec,
+  SearchRow: drawSearchRow,
   RowRef: drawRowRef,
   DocWrite: drawDocWrite,
   LocalFieldWrite: drawLocalFieldWrite,
@@ -1207,10 +1281,12 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   DocCommit: drawDocCommit,
   Page: drawPage,
   Row: drawRow,
+  SearchPage: drawSearchPage,
   DocReadRequest: drawDocReadRequest,
   DocReadAnswer: drawDocReadAnswer,
   ColumnDef: drawColumnDef,
   IndexDef: drawIndexDef,
+  SearchIndexDef: drawSearchIndexDef,
   Placement: drawPlacement,
   MergeFieldDef: drawMergeFieldDef,
   LocalFieldDef: drawLocalFieldDef,
@@ -1295,6 +1371,7 @@ export const OPERATIONS: {
   "doc.versionRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "doc.pageRead": (tc) => [drawReadSpec(tc)],
   "doc.countRead": (tc) => [drawCountSpec(tc)],
+  "doc.searchRead": (tc) => [drawSearchSpec(tc)],
   "doc.readBatch": (tc) => [Array.from({ length: tc.draw(COUNT) }, () => drawDocReadRequest(tc))],
   "doc.baseRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "doc.commit": (tc) => [drawDocCommit(tc)],

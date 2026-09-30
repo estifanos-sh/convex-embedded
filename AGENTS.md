@@ -311,6 +311,82 @@ path it arrives by; every ingest path in both languages gives it the same code.
 - Requirements: a requirement is judged against the field before its own group lands, so evidence
   the group itself contributes never holds; authoring refuses it as `requirementNotHeld`.
 
+### Search
+
+A `searchIndex` on a replicated or local table is kept by the device store as well as by the
+deployment, and the device answers `withSearchIndex` with Convex's own algorithm, over the rows it
+holds. The algorithm is read from convex-backend at `306d92ae7c6dd52069ada3cf191f3688895a34a9`
+(`crates/search/src/{constants,lib,query,aggregation,convex_query}.rs`,
+`searcher/searcher.rs`, `memory_index/{mod,term_table,term_list}.rs`,
+`crates/database/src/query/search_query.rs`) and get-convex/tantivy at
+`2bb95afa29cc2ac94e303ea68ca4e16222d8e777` (`tokenizer/{simple_tokenizer,remove_long,
+lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
+
+- Terms (`convex_en`): a field's text splits at every character that is not alphanumeric
+  (`char::is_alphanumeric`); a token of 32 UTF-8 bytes or more is dropped before lowercasing
+  (`RemoveLongFilter` keeps `len < 32`); each character is lowercased alone, so `Σ` folds to `σ`
+  wherever it stands. Every row of the table is in the index, a row whose field holds no string
+  with no tokens.
+- Query: its first 16 tokens, repeats kept. Each token matches the term it spells, and the last
+  also every longer term it prefixes. The index terms scored are chosen as Convex's
+  `TokenMatchAggregator` chooses them: every spelled term some row holds and every filter term,
+  then the terms the last token prefixes in byte order, until 64 distinct terms. A spelled term
+  weighs 1 and a term only the prefix reaches weighs 0.5. There is no typo tolerance. An empty
+  query matches nothing.
+- Match: a row matches when it holds a scored term and every `eq` filter holds (`undefined`
+  names a missing field); at most 8 filters.
+- Rank: Tantivy's `Bm25Weight` in `f32`: per scored term `idf × 2.2 × weight × tf / (tf + 1.2 ×
+(0.25 + 0.75 × norm / avg))`, `idf = ln(1 + (N − df + 0.5) / (df + 0.5))`, where `N` counts
+  every row, `avg` their tokens over `N`, `df` every row holding the term whatever the filters,
+  and `norm` the row's token count rounded down to what a one-byte field norm encodes (exact to
+  40). A row's score sums its terms in byte order. Rows order by score, then the newer row, then
+  the greater internal id (a deployment id's sixteen bytes; an id minted offline orders below
+  every deployment id).
+- Results: a search ranks its first 1024 rows (`MAX_CANDIDATE_REVISIONS`). A read from the start
+  that asks past the 1024th fails `EMBEDDED_INVALID_ARGUMENT` with Convex's
+  `SearchQueryScannedTooManyDocumentsError` text, whether or not more rows match; a page past a
+  cursor ends at the last of them. `order` on a search is refused. A page's cursor is the last
+  row's (score, creation time, id); pages chained by `continueCursor` tile the answer while the
+  table is unchanged, and a write between pages moves the statistics every score reads.
+- Consistency: postings are written in the commit that writes the row, merged by the engine's own
+  compaction, and never rebuilt on open. A mutation's search reads its own staged writes as a query
+  run after it commits would, as Convex's `TransactionTextSnapshot` does. A watch of a search
+  re-runs on every write to its table.
+- Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
+  row of the 65th term), the head of each row they name, the index's totals and the rows it
+  returns, never the table; a row's write costs its own terms (`crates/storage/tests/cost/search.rs`).
+  The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`
+  and its head (creation time, length, filter values), so a rewrite moves only the terms whose
+  frequency changed.
+
+- Collaborative text: a `searchIndex` may name a collaborative text (`e.text()`) as its search
+  field; its filter fields stay plain. The device indexes the field's rendered text in the
+  transaction that moves the field to a new version (an edit, a pull, a restore), keeping the
+  row's creation time and filter values; a write of the row's plain fields moves those and keeps
+  the text's terms. The deployment keeps the rendered text as a plain copy in the app row (the
+  field is `v.optional(v.string())` in the hosted schema), written in the transaction that lands
+  the group — a replayed device mutation, a hosted `ctx.db.field` edit, or the row's insert — so
+  Convex's own index covers it; a hosted read never sees the copy, and plain-read witnesses skip
+  it as they skip every collaborative field. A device search and a hosted search over the same
+  rendered titles agree (`packages/embedded/tests/browser/search.ts`, offline and online).
+  Indexing an edit re-tokenizes the rendered text and moves only the terms whose frequency
+  changed, so it costs the text's length, not its history; an edit costing only the chunks it
+  wrote is not yet built.
+
+The same drawn rows and queries give the same rows in the same order on the device and on a
+private backend (`packages/embedded/tests/remote/search.ts`). Where they can part, precisely:
+
+- Statistics are over the rows each side holds. A device that holds a subset of a table (its
+  sync scope) ranks by that subset's `N`, `avg` and `df`; the match set is the same.
+- Convex's in-memory index (the writes since its last segment flush) counts a term held only by
+  a row deleted or rewritten since that flush as a term the index holds, so with more than
+  `64 − spelled − filters` terms under the last token, a dead term can take one of the 64 places
+  on the deployment; the device counts live terms only.
+- A score that sums three or more terms is added in an order Tantivy's union scorer (and the
+  memory index's term ids) decide from segment layout, so two rows whose sums are equal but for
+  `f32` rounding may order either way; the device sums in byte order. Sums of one or two terms
+  are exact.
+
 ### Read cost laws
 
 A text read costs what it returns. A page, range, point, position or mark-slot read spends work

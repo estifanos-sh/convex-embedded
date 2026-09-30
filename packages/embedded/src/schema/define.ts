@@ -293,11 +293,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       }
       const exported = exportDefinition<ExportedTableDefinition>(table);
       const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-      // The device store evaluates plain indexes over replicated fields; every other index kind,
-      // and any index reading a remote field, is the deployment's alone.
+      // The device store evaluates database and search indexes over replicated fields; a staged
+      // or vector index, and any index reading a remote field, is the deployment's alone.
       for (const index of exportedIndexes(exported)) {
         const remote =
-          index.kind !== "database" ||
+          (index.kind !== "database" && index.kind !== "search") ||
           index.paths.some((path) => fields.remote.includes(root(path)));
         indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
           index.name,
@@ -572,11 +572,19 @@ function root(path: string): string {
 /** The hosted projection of a replicated table: its server fields, every index declared again. */
 function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
   const fields = objectFields(table, name);
+  const searched = new Set(
+    exportDefinition<ExportedTableDefinition>(table).searchIndexes.map(
+      ({ searchField }) => searchField,
+    ),
+  );
   const projected = Object.fromEntries(
     Object.entries(fields).flatMap(([fieldName, field]) => {
       const meta = fieldMeta.decode(field);
       if (meta?.placement === "local") return [];
       if (meta?.placement !== "replicated") return [[fieldName, field]];
+      // A searched collaborative text keeps its rendered text in the row for Convex's index.
+      if (meta.merge.kind === "text" && searched.has(fieldName))
+        return [[fieldName, v.optional(v.string())]];
       return meta.merge.kind === "doc" && meta.merge.paged === true
         ? [
             [
@@ -603,7 +611,13 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
           `index ${name}.${index.name} cannot contain local field ${field}`,
         );
       }
-      if (meta?.placement === "replicated") {
+      // The row keeps a collaborative text's rendered text as a plain copy for a search index.
+      const mirrored =
+        index.kind === "search" &&
+        field === index.paths[0] &&
+        meta?.placement === "replicated" &&
+        meta.merge.kind === "text";
+      if (meta?.placement === "replicated" && !mirrored) {
         throw new EmbeddedDefinitionError(
           `index ${name}.${index.name} cannot contain collaborative field ${field}; index an explicit derived field instead`,
         );
@@ -670,7 +684,8 @@ function storeTable(
   localFields: TableDef["localFields"],
 ): TableDef {
   const unsupported = exportedIndexes(exported).find(
-    (index) => index.kind !== "database" && !remoteIndexes.includes(index.name),
+    (index) =>
+      index.kind !== "database" && index.kind !== "search" && !remoteIndexes.includes(index.name),
   );
   if (unsupported) {
     throw new EmbeddedDefinitionError(
@@ -703,6 +718,25 @@ function storeTable(
     { name: "by_id", fields: ["_id"] },
     { name: "by_creation_time", fields: ["_creationTime"] },
   ];
+  const searchIndexes = exported.searchIndexes
+    .filter((index) => !remoteIndexes.includes(index.indexDescriptor))
+    .map(({ indexDescriptor, searchField, filterFields }) => {
+      // A collaborative text is searched by its rendered text; no other collaborative field is.
+      const text = mergeFields.some((held) => held.field === searchField && held.kind === "text");
+      for (const field of [searchField, ...filterFields]) {
+        if (merge.has(root(field)) && !(text && field === searchField)) {
+          throw new EmbeddedDefinitionError(
+            `index ${name}.${indexDescriptor} cannot contain collaborative field ${field}; only a collaborative text can be a search field`,
+          );
+        }
+        if (!declaresPath(document, field.split("."))) {
+          throw new EmbeddedDefinitionError(
+            `index field ${name}.${field} is not present in the table schema`,
+          );
+        }
+      }
+      return { name: indexDescriptor, fields: [searchField, ...filterFields] };
+    });
   const columns = new Map<string, string>();
   const column = (field: string): string => {
     if (field === "_id") return "id";
@@ -734,6 +768,7 @@ function storeTable(
       fields: index.fields,
       columns: index.fields.map(column),
     })),
+    ...(searchIndexes.length === 0 ? {} : { searchIndexes }),
     ...(placement === "local"
       ? { placement: "device" }
       : { placement: "replicated", ...(localFields?.length ? { localFields } : {}) }),
@@ -746,7 +781,9 @@ function storeTable(
 function assertPhysicalIdentifiers(table: TableDef): void {
   for (const identifier of [
     `doc__${table.name}`,
-    ...table.indexes.map((index) => `ix__${table.name}__${index.name}`),
+    ...[...table.indexes, ...(table.searchIndexes ?? [])].map(
+      (index) => `ix__${table.name}__${index.name}`,
+    ),
   ]) {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(identifier)) {
       throw new EmbeddedDefinitionError(

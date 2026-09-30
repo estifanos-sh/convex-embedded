@@ -147,7 +147,7 @@ impl Table {
     /// What every generation holds, as the store contract digests it.
     pub(crate) fn generation_manifest() -> Vec<String> {
         let mut manifest = Self::layout(&Self::GENERATION);
-        manifest.push("documents=rows,order,index".to_owned());
+        manifest.push("documents=rows,order,index,search".to_owned());
         manifest
     }
 

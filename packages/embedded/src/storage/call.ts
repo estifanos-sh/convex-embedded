@@ -53,6 +53,28 @@ export interface CountSpec {
   index?: string;
   bounds?: Bound[];
 }
+export interface SearchKey {
+  score: number;
+  creationTime: number;
+  id: string;
+}
+export interface SearchSpec {
+  table: string;
+  index: string;
+  query: string;
+  filterFields: string[];
+  filterValues: ConvexValue;
+  after?: SearchKey;
+  limit: number;
+  merge?: string[];
+  staged: SearchRow[];
+  deleted: string[];
+}
+export interface SearchRow {
+  id: string;
+  creationTime: number;
+  fields: ConvexValue;
+}
 export interface RowRef {
   table: string;
   id: string;
@@ -199,6 +221,13 @@ export interface Row {
   shape: string[];
   row: Uint8Array;
 }
+export interface SearchPage {
+  page: Page;
+  ids: string[];
+  scores: number[];
+  more: boolean;
+  capped: boolean;
+}
 export type DocReadRequest =
   | { kind: "doc"; table: string; id: string; merge?: string[] }
   | { kind: "page"; spec: ReadSpec }
@@ -216,6 +245,10 @@ export interface IndexDef {
   name: string;
   fields: string[];
   columns?: string[];
+}
+export interface SearchIndexDef {
+  name: string;
+  fields: string[];
 }
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
@@ -235,6 +268,7 @@ export interface TableDef {
   localFields?: LocalFieldDef[];
   document?: string;
   indexes: IndexDef[];
+  searchIndexes?: SearchIndexDef[];
 }
 export interface Schema {
   hash: string;
@@ -720,6 +754,87 @@ function readCountSpec(input: Reader): CountSpec {
   const result: CountSpec = { table: $table };
   if ($index !== undefined) result.index = $index;
   if ($bounds !== undefined) result.bounds = $bounds;
+  return result;
+}
+function writeSearchKey(out: Writer, value: SearchKey): void {
+  out.f64(value.score);
+  out.f64(value.creationTime);
+  out.str(value.id);
+}
+function readSearchKey(input: Reader): SearchKey {
+  const $score = input.f64();
+  const $creationTime = input.f64();
+  const $id = input.str();
+  const result: SearchKey = { score: $score, creationTime: $creationTime, id: $id };
+  return result;
+}
+function writeSearchSpec(out: Writer, value: SearchSpec): void {
+  out.str(value.table);
+  out.str(value.index);
+  out.str(value.query);
+  out.count(value.filterFields.length);
+  for (const v0 of value.filterFields) {
+    out.str(v0);
+  }
+  out.value(value.filterValues);
+  if (value.after === undefined || value.after === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeSearchKey(out, value.after);
+  }
+  out.u32(value.limit);
+  if (value.merge === undefined || value.merge === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.merge.length);
+    for (const v0 of value.merge) {
+      out.str(v0);
+    }
+  }
+  out.count(value.staged.length);
+  for (const v0 of value.staged) {
+    writeSearchRow(out, v0);
+  }
+  out.count(value.deleted.length);
+  for (const v0 of value.deleted) {
+    out.str(v0);
+  }
+}
+function readSearchSpec(input: Reader): SearchSpec {
+  const $table = input.str();
+  const $index = input.str();
+  const $query = input.str();
+  const $filterFields = input.list(() => input.str());
+  const $filterValues = input.value();
+  const $after = input.bool() ? readSearchKey(input) : undefined;
+  const $limit = input.u32();
+  const $merge = input.bool() ? input.list(() => input.str()) : undefined;
+  const $staged = input.list(() => readSearchRow(input));
+  const $deleted = input.list(() => input.str());
+  const result: SearchSpec = {
+    table: $table,
+    index: $index,
+    query: $query,
+    filterFields: $filterFields,
+    filterValues: $filterValues,
+    limit: $limit,
+    staged: $staged,
+    deleted: $deleted,
+  };
+  if ($after !== undefined) result.after = $after;
+  if ($merge !== undefined) result.merge = $merge;
+  return result;
+}
+function writeSearchRow(out: Writer, value: SearchRow): void {
+  out.str(value.id);
+  out.f64(value.creationTime);
+  out.value(value.fields);
+}
+function readSearchRow(input: Reader): SearchRow {
+  const $id = input.str();
+  const $creationTime = input.f64();
+  const $fields = input.value();
+  const result: SearchRow = { id: $id, creationTime: $creationTime, fields: $fields };
   return result;
 }
 function writeRowRef(out: Writer, value: RowRef): void {
@@ -1426,6 +1541,34 @@ function readRow(input: Reader): Row {
   const result: Row = { shape: $shape, row: $row };
   return result;
 }
+function writeSearchPage(out: Writer, value: SearchPage): void {
+  writePage(out, value.page);
+  out.count(value.ids.length);
+  for (const v0 of value.ids) {
+    out.str(v0);
+  }
+  out.count(value.scores.length);
+  for (const v0 of value.scores) {
+    out.f64(v0);
+  }
+  out.bool(value.more);
+  out.bool(value.capped);
+}
+function readSearchPage(input: Reader): SearchPage {
+  const $page = readPage(input);
+  const $ids = input.list(() => input.str());
+  const $scores = input.list(() => input.f64());
+  const $more = input.bool();
+  const $capped = input.bool();
+  const result: SearchPage = {
+    page: $page,
+    ids: $ids,
+    scores: $scores,
+    more: $more,
+    capped: $capped,
+  };
+  return result;
+}
 function writeDocReadRequest(out: Writer, value: DocReadRequest): void {
   switch (value.kind) {
     case "doc":
@@ -1575,6 +1718,19 @@ function readIndexDef(input: Reader): IndexDef {
   if ($columns !== undefined) result.columns = $columns;
   return result;
 }
+function writeSearchIndexDef(out: Writer, value: SearchIndexDef): void {
+  out.str(value.name);
+  out.count(value.fields.length);
+  for (const v0 of value.fields) {
+    out.str(v0);
+  }
+}
+function readSearchIndexDef(input: Reader): SearchIndexDef {
+  const $name = input.str();
+  const $fields = input.list(() => input.str());
+  const result: SearchIndexDef = { name: $name, fields: $fields };
+  return result;
+}
 function writePlacement(out: Writer, value: Placement): void {
   switch (value) {
     case "replicated":
@@ -1711,6 +1867,14 @@ function writeTableDef(out: Writer, value: TableDef): void {
   for (const v0 of value.indexes) {
     writeIndexDef(out, v0);
   }
+  if (value.searchIndexes === undefined || value.searchIndexes === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.searchIndexes.length);
+    for (const v0 of value.searchIndexes) {
+      writeSearchIndexDef(out, v0);
+    }
+  }
 }
 function readTableDef(input: Reader): TableDef {
   const $name = input.str();
@@ -1720,6 +1884,7 @@ function readTableDef(input: Reader): TableDef {
   const $localFields = input.bool() ? input.list(() => readLocalFieldDef(input)) : undefined;
   const $document = input.bool() ? input.str() : undefined;
   const $indexes = input.list(() => readIndexDef(input));
+  const $searchIndexes = input.bool() ? input.list(() => readSearchIndexDef(input)) : undefined;
   const result: TableDef = {
     name: $name,
     placement: $placement,
@@ -1729,6 +1894,7 @@ function readTableDef(input: Reader): TableDef {
   if ($mergeFields !== undefined) result.mergeFields = $mergeFields;
   if ($localFields !== undefined) result.localFields = $localFields;
   if ($document !== undefined) result.document = $document;
+  if ($searchIndexes !== undefined) result.searchIndexes = $searchIndexes;
   return result;
 }
 function writeSchema(out: Writer, value: Schema): void {
@@ -2806,32 +2972,36 @@ function requestDocCountRead(out: Writer, spec: CountSpec): void {
   out.u32(26);
   writeCountSpec(out, spec);
 }
-function requestDocReadBatch(out: Writer, requests: readonly DocReadRequest[]): void {
+function requestDocSearchRead(out: Writer, spec: SearchSpec): void {
   out.u32(27);
+  writeSearchSpec(out, spec);
+}
+function requestDocReadBatch(out: Writer, requests: readonly DocReadRequest[]): void {
+  out.u32(28);
   out.count(requests.length);
   for (const v0 of requests) {
     writeDocReadRequest(out, v0);
   }
 }
 function requestDocBaseRead(out: Writer, table: string, id: string): void {
-  out.u32(28);
+  out.u32(29);
   out.str(table);
   out.str(id);
 }
 function requestDocCommit(out: Writer, commit: DocCommit): void {
-  out.u32(29);
+  out.u32(30);
   writeDocCommit(out, commit);
 }
 function requestMergeManifestRead(out: Writer, field: FieldRef): void {
-  out.u32(30);
-  writeFieldRef(out, field);
-}
-function requestMergeChangeCursor(out: Writer, field: FieldRef): void {
   out.u32(31);
   writeFieldRef(out, field);
 }
-function requestMergeChangeList(out: Writer, request: ChangeRequest): void {
+function requestMergeChangeCursor(out: Writer, field: FieldRef): void {
   out.u32(32);
+  writeFieldRef(out, field);
+}
+function requestMergeChangeList(out: Writer, request: ChangeRequest): void {
+  out.u32(33);
   writeChangeRequest(out, request);
 }
 function requestMergeMaterializationRead(
@@ -2840,7 +3010,7 @@ function requestMergeMaterializationRead(
   rowId: string,
   ops: readonly MergeOp[],
 ): void {
-  out.u32(33);
+  out.u32(34);
   out.str(table);
   out.str(rowId);
   out.count(ops.length);
@@ -2849,7 +3019,7 @@ function requestMergeMaterializationRead(
   }
 }
 function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly MergeOp[]): void {
-  out.u32(34);
+  out.u32(35);
   writeFieldRef(out, field);
   out.count(ops.length);
   for (const v0 of ops) {
@@ -2857,7 +3027,7 @@ function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly Merge
   }
 }
 function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(35);
+  out.u32(36);
   writeFieldRef(out, field);
 }
 function requestMergeFieldReadBatch(
@@ -2865,7 +3035,7 @@ function requestMergeFieldReadBatch(
   field: FieldRef,
   requests: readonly string[],
 ): void {
-  out.u32(36);
+  out.u32(37);
   writeFieldRef(out, field);
   out.count(requests.length);
   for (const v0 of requests) {
@@ -2873,143 +3043,143 @@ function requestMergeFieldReadBatch(
   }
 }
 function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(37);
+  out.u32(38);
   writeAuthorRequest(out, request);
 }
 function requestLedgerDelete(out: Writer, upToSeq: number): void {
-  out.u32(38);
+  out.u32(39);
   out.i64(upToSeq);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(39);
-}
-function requestWalWrite(out: Writer): void {
   out.u32(40);
 }
-function requestWalWriteBounded(out: Writer, frames: number): void {
+function requestWalWrite(out: Writer): void {
   out.u32(41);
+}
+function requestWalWriteBounded(out: Writer, frames: number): void {
+  out.u32(42);
   out.u32(frames);
 }
 function requestWalCheckpointDue(out: Writer): void {
-  out.u32(42);
+  out.u32(43);
 }
 function requestBlobRead(out: Writer, key: string): void {
-  out.u32(43);
-  out.str(key);
-}
-function requestResultRead(out: Writer, key: string): void {
   out.u32(44);
   out.str(key);
 }
-function requestResultWrite(out: Writer, entry: ResultEntry): void {
+function requestResultRead(out: Writer, key: string): void {
   out.u32(45);
+  out.str(key);
+}
+function requestResultWrite(out: Writer, entry: ResultEntry): void {
+  out.u32(46);
   writeResultEntry(out, entry);
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(46);
+  out.u32(47);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(47);
+  out.u32(48);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(48);
+  out.u32(49);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(49);
+  out.u32(50);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string): void {
-  out.u32(50);
+  out.u32(51);
   out.str(table);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(51);
+  out.u32(52);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(52);
-  out.str(storageId);
-}
-function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(53);
   out.str(storageId);
 }
-function requestUploadList(out: Writer): void {
+function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(54);
+  out.str(storageId);
+}
+function requestUploadList(out: Writer): void {
+  out.u32(55);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(55);
+  out.u32(56);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer): void {
-  out.u32(56);
-}
-function requestScheduleWakeRead(out: Writer): void {
   out.u32(57);
 }
-function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
+function requestScheduleWakeRead(out: Writer): void {
   out.u32(58);
+}
+function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
+  out.u32(59);
   out.i64(nowMs);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(59);
-  out.str(jobId);
-  out.i64(nowMs);
-}
-function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
   out.u32(60);
   out.str(jobId);
   out.i64(nowMs);
 }
-function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
+function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
   out.u32(61);
   out.str(jobId);
   out.i64(nowMs);
 }
-function requestFenceWrite(out: Writer): void {
+function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
   out.u32(62);
+  out.str(jobId);
+  out.i64(nowMs);
+}
+function requestFenceWrite(out: Writer): void {
+  out.u32(63);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(63);
+  out.u32(64);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(64);
+  out.u32(65);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(65);
+  out.u32(66);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(66);
+  out.u32(67);
 }
 function requestRemoteScopeWrite(out: Writer, scope: string): void {
-  out.u32(67);
+  out.u32(68);
   out.str(scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(68);
+  out.u32(69);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(69);
+  out.u32(70);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(70);
+  out.u32(71);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(71);
+  out.u32(72);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(72);
+  out.u32(73);
 }
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
@@ -3221,6 +3391,7 @@ export interface NativeDoc {
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
   countRead(spec: CountSpec): Promise<number | null>;
+  searchRead(spec: SearchSpec): Promise<SearchPage>;
   readBatch(requests: readonly DocReadRequest[]): Promise<DocReadAnswer[]>;
   baseRead(table: string, id: string): Promise<ConvexValue | undefined>;
   commit(commit: DocCommit): Promise<number>;
@@ -3258,6 +3429,11 @@ class DocCalls implements NativeDoc {
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? input.i64() : null,
     );
+  }
+  async searchRead(spec: SearchSpec): Promise<SearchPage> {
+    const out = new Writer();
+    requestDocSearchRead(out, spec);
+    return Reader.reply(await this.transport.call(out.finish()), (input) => readSearchPage(input));
   }
   async readBatch(requests: readonly DocReadRequest[]): Promise<DocReadAnswer[]> {
     const out = new Writer();
@@ -3859,6 +4035,9 @@ export interface Types {
   Order: Order;
   ReadSpec: ReadSpec;
   CountSpec: CountSpec;
+  SearchKey: SearchKey;
+  SearchSpec: SearchSpec;
+  SearchRow: SearchRow;
   RowRef: RowRef;
   DocWrite: DocWrite;
   LocalFieldWrite: LocalFieldWrite;
@@ -3881,10 +4060,12 @@ export interface Types {
   DocCommit: DocCommit;
   Page: Page;
   Row: Row;
+  SearchPage: SearchPage;
   DocReadRequest: DocReadRequest;
   DocReadAnswer: DocReadAnswer;
   ColumnDef: ColumnDef;
   IndexDef: IndexDef;
+  SearchIndexDef: SearchIndexDef;
   Placement: Placement;
   MergeFieldDef: MergeFieldDef;
   LocalFieldDef: LocalFieldDef;
@@ -3956,6 +4137,7 @@ export interface Operations {
   "doc.versionRead": [table: string, id: string];
   "doc.pageRead": [spec: ReadSpec];
   "doc.countRead": [spec: CountSpec];
+  "doc.searchRead": [spec: SearchSpec];
   "doc.readBatch": [requests: readonly DocReadRequest[]];
   "doc.baseRead": [table: string, id: string];
   "doc.commit": [commit: DocCommit];
@@ -4023,6 +4205,9 @@ const CODECS: Codecs = {
   Order: [writeOrder, readOrder],
   ReadSpec: [writeReadSpec, readReadSpec],
   CountSpec: [writeCountSpec, readCountSpec],
+  SearchKey: [writeSearchKey, readSearchKey],
+  SearchSpec: [writeSearchSpec, readSearchSpec],
+  SearchRow: [writeSearchRow, readSearchRow],
   RowRef: [writeRowRef, readRowRef],
   DocWrite: [writeDocWrite, readDocWrite],
   LocalFieldWrite: [writeLocalFieldWrite, readLocalFieldWrite],
@@ -4045,10 +4230,12 @@ const CODECS: Codecs = {
   DocCommit: [writeDocCommit, readDocCommit],
   Page: [writePage, readPage],
   Row: [writeRow, readRow],
+  SearchPage: [writeSearchPage, readSearchPage],
   DocReadRequest: [writeDocReadRequest, readDocReadRequest],
   DocReadAnswer: [writeDocReadAnswer, readDocReadAnswer],
   ColumnDef: [writeColumnDef, readColumnDef],
   IndexDef: [writeIndexDef, readIndexDef],
+  SearchIndexDef: [writeSearchIndexDef, readSearchIndexDef],
   Placement: [writePlacement, readPlacement],
   MergeFieldDef: [writeMergeFieldDef, readMergeFieldDef],
   LocalFieldDef: [writeLocalFieldDef, readLocalFieldDef],
@@ -4120,6 +4307,7 @@ const REQUESTS: Requests = {
   "doc.versionRead": requestDocVersionRead,
   "doc.pageRead": requestDocPageRead,
   "doc.countRead": requestDocCountRead,
+  "doc.searchRead": requestDocSearchRead,
   "doc.readBatch": requestDocReadBatch,
   "doc.baseRead": requestDocBaseRead,
   "doc.commit": requestDocCommit,
@@ -4207,6 +4395,7 @@ const PATHS: (keyof Operations)[] = [
   "doc.versionRead",
   "doc.pageRead",
   "doc.countRead",
+  "doc.searchRead",
   "doc.readBatch",
   "doc.baseRead",
   "doc.commit",

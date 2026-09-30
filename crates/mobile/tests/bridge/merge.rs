@@ -9,6 +9,7 @@ fn documents() -> storage::StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![storage::TableDef {
+            search_indexes: Vec::new(),
             name: "documents".to_owned(),
             placement: storage::TablePlacement::Replicated,
             columns: vec![],
@@ -103,6 +104,7 @@ fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_reque
             schema: schema(
                 '0',
                 vec![TableDef {
+                    search_indexes: None,
                     name: "documents".to_owned(),
                     placement: Placement::Replicated,
                     columns: vec![],

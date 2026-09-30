@@ -38,6 +38,7 @@ import type { MutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
 import { inspectWitnesses } from "./witness";
+import { Mirror } from "./mirror";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -110,6 +111,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           authoredArgs,
         );
         await edits.author();
+        await new Mirror(ctx, installation).write([...edits.edited(), ...capture.initializers()]);
         // A direct call has no commit to detach through; the rows it deleted are reported
         // so their fields do not outlive them attached.
         const deleted = await capture.deletedMergeRows();
@@ -285,6 +287,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           throw replayFailure("EMBEDDED_CONFLICT", changedTargets, witnessState.reason);
         throw effects.mismatch();
       }
+      await new Mirror(ctx, installation).write([...capture.initializers(), ...effects.all()]);
       return withCarriedEffectRows(replay.merge, committed);
     },
   });

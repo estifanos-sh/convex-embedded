@@ -691,6 +691,7 @@ fn documents_merge_schema() -> storage::StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
         tables: vec![storage::TableDef {
+            search_indexes: Vec::new(),
             name: "documents".to_owned(),
             placement: storage::TablePlacement::Replicated,
             local_fields: Vec::new(),

@@ -74,6 +74,7 @@ pub(crate) fn schema(hash: char, tables: Vec<TableDef>) -> Schema {
 /// A replicated `issues` table with a `status` column and index, and a `draft` device field.
 pub(crate) fn issues() -> TableDef {
     TableDef {
+        search_indexes: None,
         name: "issues".to_owned(),
         placement: Placement::Replicated,
         columns: vec![ColumnDef {

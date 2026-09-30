@@ -21,6 +21,7 @@ pub(crate) mod remote;
 pub(crate) mod replicas;
 pub(crate) mod revisions;
 pub(crate) mod schedules;
+pub(crate) mod search;
 pub(crate) mod table;
 
 use std::ops::Bound;

@@ -142,7 +142,7 @@ impl TextRoot {
 
 /// `scalars` in the leaf page encoding.
 pub fn page_bytes(scalars: &[MaterializedTextScalar]) -> Result<Vec<u8>, StorageError> {
-    encode(&runs(scalars)?)
+    Ok(encode(&runs(scalars)?))
 }
 
 impl crate::MergeToken {

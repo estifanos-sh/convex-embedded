@@ -172,7 +172,7 @@ impl Txn<'_> {
                 (epoch == manifest.epoch
                     && version == manifest.version
                     && stored_layout == layout())
-                .then(|| serde_json::from_str(&root).ok())
+                .then(|| TextRoot::decode(&root))
                 .flatten()
             },
         ))
@@ -234,7 +234,7 @@ impl Txn<'_> {
         let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
             .as_ref()
-            .and_then(|(_, _, _, root)| serde_json::from_str::<TextRoot>(root).ok());
+            .and_then(|(_, _, _, root)| TextRoot::decode(root));
         let current = stored
             .as_ref()
             .is_some_and(|(epoch, version, stored_layout, _)| {
@@ -285,9 +285,7 @@ impl Txn<'_> {
             .unwrap_or_default();
         self.merge_projection_release(&store, &released)?;
         self.merge_projection_index(&store, &located, full)?;
-        let root = serde_json::to_string(&root).map_err(|error| {
-            StorageError::Unsatisfiable(format!("projection root encoding: {error}"))
-        })?;
+        let root = root.encode();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for (digest, bytes) in std::mem::take(&mut pages) {

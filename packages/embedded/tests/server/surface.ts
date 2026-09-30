@@ -2516,14 +2516,14 @@ describe("server surface", () => {
     expect(Math.max(...reads)).toBeLessThanOrEqual(MAX_MATERIALIZE_ROWS);
   });
 
-  test("a search index is hosted-only: a replicated query cannot reach it", async () => {
+  test("a search index over replicated fields is the device's too: a replicated query reaches it", async () => {
     const searched = defineEmbeddedSchema({
       documents: replicatedTable({ title: v.string(), body: e.text() }).searchIndex(
         "search_title",
         { searchField: "title" },
       ),
     });
-    expect(searched.placements.indexes.documents?.remote).toEqual(["search_title"]);
+    expect(searched.placements.indexes.documents?.replicated).toContain("search_title");
     const embedded = defineEmbedded({ component, schema: searched });
     const search = embedded.replicated.query({
       args: {},
@@ -2550,7 +2550,7 @@ describe("server surface", () => {
         },
         {},
       ),
-    ).rejects.toThrow(/remote index documents\.search_title/);
+    ).rejects.toThrow(/search index reached the real database/);
   });
 
   test("rejects unqualified reads of remote tables from replicated queries", async () => {

@@ -141,6 +141,15 @@ export class DemoDeployment {
     }
   }
 
+  /** The titles of the documents the deployment's own search index finds for `query`, in order. */
+  async searchTitles(query: string): Promise<string[]> {
+    const page: { page: DemoDocument[] } = await this.call("query", "documents:search", {
+      query,
+      paginationOpts: { cursor: null, numItems: 64 },
+    });
+    return page.page.map((document) => document.title);
+  }
+
   async removeDocument(id: string): Promise<void> {
     await this.call("mutation", "documents:del", { id });
   }

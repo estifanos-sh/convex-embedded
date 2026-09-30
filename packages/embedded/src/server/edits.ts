@@ -139,6 +139,11 @@ export class Edits {
     return editor;
   }
 
+  /** The fields this mutation's editors edited. */
+  edited(): At[] {
+    return [...this.#edits.values()].flatMap(({ at, editor }) => (editor.empty ? [] : [at]));
+  }
+
   async author(): Promise<void> {
     for (const { at, editor } of this.#edits.values()) {
       const group = editor.scope?.group;

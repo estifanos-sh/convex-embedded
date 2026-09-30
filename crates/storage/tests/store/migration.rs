@@ -8,6 +8,7 @@ fn schema(hash: char) -> StoreSchema {
         setup_hash: String::new(),
         tables: vec![
             TableDef {
+                search_indexes: Vec::new(),
                 name: "preferences".to_owned(),
                 placement: TablePlacement::Device,
                 columns: vec![],
@@ -17,6 +18,7 @@ fn schema(hash: char) -> StoreSchema {
                 indexes: vec![],
             },
             TableDef {
+                search_indexes: Vec::new(),
                 name: "issues".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: vec![],
@@ -511,6 +513,7 @@ fn migration_source_schema_carries_document_and_local_field_validators() {
 
 fn device_schema(hash: char, indexed: bool) -> StoreSchema {
     let device = |name: &str, indexed: bool| TableDef {
+        search_indexes: Vec::new(),
         name: name.to_owned(),
         placement: TablePlacement::Device,
         columns: if indexed {
@@ -650,6 +653,7 @@ fn local_field_schema(hash: char) -> StoreSchema {
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
         tables: vec![TableDef {
+            search_indexes: Vec::new(),
             name: "notes".to_owned(),
             placement: TablePlacement::Replicated,
             columns: vec![],

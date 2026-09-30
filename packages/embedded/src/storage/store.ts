@@ -1,3 +1,4 @@
+import { EmbeddedUnsupportedError } from "../lib/error";
 import { Change } from "../runtime/change";
 import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
@@ -69,6 +70,14 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
           const cached = this.readCache.readCount(slot);
           if (cached.found) return cached.value;
           return this.readCache.writeCount(slot, await binding.doc.count.read(spec));
+        },
+      },
+      search: {
+        read: (spec) => {
+          const search = binding.doc.search;
+          if (search === undefined)
+            throw new EmbeddedUnsupportedError("this store cannot answer a search query");
+          return search.read(spec);
         },
       },
       base: binding.doc.base,

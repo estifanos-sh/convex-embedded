@@ -29,6 +29,7 @@ const DOCUMENTS: u8 = 0x10;
 const ROWS: u8 = 0;
 const ORDER: u8 = 1;
 const INDEX: u8 = 2;
+const SEARCH: u8 = 3;
 
 const CREATION_TIME: &str = "creation_time_ms";
 const ID: &str = "id";
@@ -60,6 +61,7 @@ pub(crate) struct Index {
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
+    pub(crate) search: Vec<super::search::Layout>,
     /// The table whose documents these are, and whose declared columns index them.
     def: TableDef,
     /// How the table's rows are encoded.
@@ -115,6 +117,15 @@ pub(crate) struct Hit {
 }
 
 impl Hit {
+    /// A document found by its id and creation time, as a default-order scan reads it.
+    pub(crate) fn new(id: &str, creation_time: f64) -> Self {
+        Self {
+            creation_time,
+            columns: vec![ColValue::Real(creation_time), ColValue::Text(id.to_owned())],
+            id_at: 1,
+        }
+    }
+
     pub(crate) fn id(&self) -> &str {
         match &self.columns[self.id_at] {
             ColValue::Text(id) => id,
@@ -147,8 +158,24 @@ impl Layout {
                     .collect(),
             })
             .collect();
+        let search = def
+            .search_indexes
+            .iter()
+            .map(|index| {
+                let field = index.fields.first().cloned().unwrap_or_default();
+                super::search::Layout {
+                    name: index.name.clone(),
+                    merged: def.merge_fields.iter().any(|held| {
+                        held.field == field && held.kind == crate::types::MergeFieldKind::Text
+                    }),
+                    field,
+                    filters: index.fields.iter().skip(1).cloned().collect(),
+                }
+            })
+            .collect();
         Self {
             indexes,
+            search,
             def: def.clone(),
             data: Data::of(def),
         }
@@ -235,14 +262,14 @@ fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-fn id_field(key: Key, table: &str, id: &str) -> Key {
+pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {
     match minted(table, id) {
         Some(bytes) => key.tag(MINTED).fixed(&bytes),
         None => key.tag(NAMED).text(id),
     }
 }
 
-fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
+pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
     match fields.tag()? {
         MINTED => {
             let bytes = fields.fixed(16)?;
@@ -482,11 +509,11 @@ impl<'t> Keys<'t> {
         ) else {
             return Ok(());
         };
-        let entries = generation_key(generation)
-            .ordinal(table)
-            .ordinal(identity)
-            .tag(INDEX);
-        self.delete_range(entries.as_bytes().to_vec(), entries.end());
+        let partition = generation_key(generation).ordinal(table).ordinal(identity);
+        for tag in [INDEX, SEARCH] {
+            let entries = partition.clone().tag(tag);
+            self.delete_range(entries.as_bytes().to_vec(), entries.end());
+        }
         Ok(())
     }
 
@@ -625,6 +652,7 @@ impl Documents<'_, '_> {
             }
             None => self.write_order(&prefix, id, doc.creation_time),
         }
+        self.search_write(&prefix, id, Some(doc))?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.encode());
         Ok(())
@@ -647,7 +675,7 @@ impl Documents<'_, '_> {
             let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        Ok(())
+        self.search_write(&prefix, id, Some(doc))
     }
 
     /// `doc` with the order keys its data holds, which its index entries were written under.
@@ -666,6 +694,7 @@ impl Documents<'_, '_> {
             return Ok(false);
         };
         doc.data = data;
+        self.search_write(&prefix, id, Some(&doc))?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.encode());
         Ok(true)
@@ -689,6 +718,7 @@ impl Documents<'_, '_> {
                 }
             }
         }
+        self.search_write(&prefix, id, None)?;
         let order = self.order_key(&prefix, doc.creation_time, id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
@@ -892,6 +922,127 @@ impl Documents<'_, '_> {
             .take(scan.limit)
             .map(|(_, hit, doc)| (hit, doc))
             .collect())
+    }
+
+    /// The base of the search index `index`'s keys; `None` when it has none and `create` is not
+    /// set.
+    fn search_base(
+        &mut self,
+        prefix: &Key,
+        index: &super::search::Layout,
+        create: bool,
+    ) -> Result<Option<Key>, StorageError> {
+        let mut name = String::with_capacity(self.table.len() + 2 + index.name.len());
+        name.push_str(self.table);
+        name.push('\0');
+        name.push_str(&index.name);
+        let ordinal = if create {
+            Some(self.keys.name_create(Kind::Index, &name)?)
+        } else {
+            self.keys.name(Kind::Index, &name)?
+        };
+        Ok(ordinal.map(|ordinal| prefix.clone().tag(SEARCH).ordinal(ordinal)))
+    }
+
+    /// Makes every search index hold `doc` for `id`, or nothing once it is `None`.
+    fn search_write(
+        &mut self,
+        prefix: &Key,
+        id: &str,
+        doc: Option<&Doc>,
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        if layout.search.is_empty() {
+            return Ok(());
+        }
+        let fields = doc.map(|doc| layout.data.decode(&doc.data)).transpose()?;
+        for index in &layout.search {
+            let Some(base) = self.search_base(prefix, index, doc.is_some())? else {
+                continue;
+            };
+            let entry = doc
+                .zip(fields.as_ref())
+                .map(|(doc, fields)| index.entry(fields, doc.creation_time));
+            let mut search = super::search::Search::new(self.keys, base, self.table);
+            // A collaborative text's terms follow its edits; a write of its row moves the head.
+            if let Some(entry) = entry.as_ref().filter(|_| index.merged) {
+                if search.rehead(id, entry.head.clone())? {
+                    continue;
+                }
+            }
+            search.write(id, entry.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Indexes `text` as the rendered text of the collaborative field `field` of `id`, in every
+    /// search index over it that holds the row.
+    pub(crate) fn search_text(
+        &mut self,
+        field: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(());
+        };
+        for index in layout
+            .search
+            .iter()
+            .filter(|index| index.merged && index.field == field)
+        {
+            let Some(base) = self.search_base(&prefix, index, false)? else {
+                continue;
+            };
+            let mut search = super::search::Search::new(self.keys, base, self.table);
+            if let Some(head) = search.head(id)? {
+                let entry = super::search::Entry::new(text, head.creation_time, head.filters);
+                search.write(id, Some(&entry))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `work` on the search index named `name` of this partition; `None` when the partition
+    /// or the index holds nothing.
+    pub(crate) fn search(
+        &mut self,
+        name: &str,
+        work: &mut dyn FnMut(&mut super::search::Search<'_, '_>) -> Result<(), StorageError>,
+    ) -> Result<Option<()>, StorageError> {
+        let layout = self.layout;
+        let Some(index) = layout.search.iter().find(|index| index.name == name) else {
+            return Err(StorageError::Unsatisfiable(format!(
+                "unknown search index {name} on {}",
+                self.table
+            )));
+        };
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(None);
+        };
+        let Some(base) = self.search_base(&prefix, index, false)? else {
+            return Ok(None);
+        };
+        work(&mut super::search::Search::new(self.keys, base, self.table)).map(Some)
+    }
+
+    /// The documents `found` names, each by id and creation time, with their bodies, in order.
+    pub(crate) fn found(
+        &mut self,
+        found: &[(String, f64)],
+    ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+        let Some(prefix) = self.partition(false)? else {
+            return Err(StorageError::Unsatisfiable(
+                "a search result names a missing partition".to_owned(),
+            ));
+        };
+        let mut out: Vec<(Hit, Option<Doc>)> = found
+            .iter()
+            .map(|(id, creation_time)| (Hit::new(id, *creation_time), None))
+            .collect();
+        self.bodies(&prefix, &mut out)?;
+        Ok(out)
     }
 
     /// Reads the document each hit names in one batched read, its keys in ascending order so

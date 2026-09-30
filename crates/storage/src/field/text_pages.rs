@@ -16,7 +16,6 @@ use std::collections::{HashMap, HashSet};
 use merge::engine::{MaterializedTextMark, MaterializedTextScalar};
 use merge::protocol::CanonicalValue;
 use merge::{OperationId, ScalarId};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
@@ -73,7 +72,6 @@ impl PageStore for HashMap<PageDigest, Vec<u8>> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
 struct Mark {
     key: String,
     operation: String,
@@ -82,7 +80,6 @@ struct Mark {
 }
 
 /// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
-#[derive(Serialize, Deserialize)]
 pub(super) struct Run {
     insert: String,
     production: Option<String>,
@@ -92,19 +89,18 @@ pub(super) struct Run {
 }
 
 /// One child of the root or of a chunk entry: the scalars under it and its digest.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 struct Child {
     count: usize,
     digest: String,
     /// On an interior's child in the root: the label of its first chunk, so a point read finds
     /// the interior holding a chunk without reading the others.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
 
 /// One order chunk's scalars: its label, its visible count, and the chunk page listing the
 /// leaves that hold them.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 struct Entry {
     label: String,
     /// The chunk's first scalar, which draws where its interior page ends.
@@ -114,7 +110,7 @@ struct Entry {
 }
 
 /// The projection's root: its length and the interior pages under it, in order.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct TextRoot {
     length: usize,
     interiors: Vec<Child>,
@@ -132,9 +128,179 @@ fn unhex(text: &str) -> Result<Vec<u8>, StorageError> {
     merge::bytes::decode_hex(text).map_err(|_| corrupt("a page names a malformed identity"))
 }
 
-pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, StorageError> {
-    serde_json::to_vec(value)
-        .map_err(|error| StorageError::Unsatisfiable(format!("page encoding: {error}")))
+/// A page's bytes: its item count, then each item's fields, strings and counts length-prefixed.
+pub(super) fn encode<T: Paged>(items: &[T]) -> Vec<u8> {
+    let mut out = Out(Vec::new());
+    out.count(items.len());
+    for item in items {
+        item.put(&mut out);
+    }
+    out.0
+}
+
+impl TextRoot {
+    /// The root as its row stores it: hex of its length and its interiors, as a page is written.
+    pub(crate) fn encode(&self) -> String {
+        let mut out = Out(Vec::new());
+        out.count(self.length);
+        out.0.extend(encode(&self.interiors));
+        merge::bytes::hex(&out.0)
+    }
+
+    /// The root a row stores, or `None` for text no root encodes.
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        let bytes = merge::bytes::decode_hex(text).ok()?;
+        let mut input = In(&bytes);
+        let length = input.count()?;
+        let count = input.count()?;
+        let mut interiors = Vec::with_capacity(count.min(bytes.len()));
+        for _ in 0..count {
+            interiors.push(Child::get(&mut input)?);
+        }
+        input.0.is_empty().then_some(Self { length, interiors })
+    }
+}
+
+/// What a page is written into.
+pub(super) struct Out(Vec<u8>);
+
+impl Out {
+    fn count(&mut self, value: usize) {
+        self.0
+            .extend_from_slice(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+    }
+
+    fn text(&mut self, value: &str) {
+        self.count(value.len());
+        self.0.extend_from_slice(value.as_bytes());
+    }
+
+    fn maybe(&mut self, value: Option<&str>) {
+        self.0.push(u8::from(value.is_some()));
+        if let Some(value) = value {
+            self.text(value);
+        }
+    }
+}
+
+/// What a page is read from; `None` is a page that does not decode.
+pub(super) struct In<'b>(&'b [u8]);
+
+impl In<'_> {
+    fn count(&mut self) -> Option<usize> {
+        let (head, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        usize::try_from(u64::from_le_bytes(*head)).ok()
+    }
+
+    fn bytes(&mut self) -> Option<&[u8]> {
+        let width = self.count()?;
+        let (field, rest) = self.0.split_at_checked(width)?;
+        self.0 = rest;
+        Some(field)
+    }
+
+    fn text(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?.to_vec()).ok()
+    }
+
+    /// Reads an optional text into `into`; `None` when the page does not decode.
+    fn maybe(&mut self, into: &mut Option<String>) -> Option<()> {
+        let (flag, rest) = self.0.split_first()?;
+        self.0 = rest;
+        *into = if *flag == 0 { None } else { Some(self.text()?) };
+        Some(())
+    }
+}
+
+/// One item of a page.
+pub(super) trait Paged: Sized {
+    fn put(&self, out: &mut Out);
+    fn get(input: &mut In<'_>) -> Option<Self>;
+}
+
+impl Paged for Run {
+    fn put(&self, out: &mut Out) {
+        out.text(&self.insert);
+        out.maybe(self.production.as_deref());
+        out.count(usize::from(self.first));
+        out.text(&self.text);
+        out.count(self.marks.len());
+        for mark in &self.marks {
+            out.text(&mark.key);
+            out.text(&mark.operation);
+            out.maybe(mark.production.as_deref());
+            // A mark's value keeps the canonical JSON every other reader of it speaks.
+            out.text(&serde_json::to_string(&mark.value).unwrap_or_default());
+        }
+    }
+
+    fn get(input: &mut In<'_>) -> Option<Self> {
+        let insert = input.text()?;
+        let mut production = None;
+        input.maybe(&mut production)?;
+        let first = u16::try_from(input.count()?).ok()?;
+        let text = input.text()?;
+        let count = input.count()?;
+        let mut marks = Vec::with_capacity(count.min(input.0.len()));
+        for _ in 0..count {
+            let key = input.text()?;
+            let operation = input.text()?;
+            let mut production = None;
+            input.maybe(&mut production)?;
+            marks.push(Mark {
+                key,
+                operation,
+                production,
+                value: serde_json::from_slice(input.bytes()?).ok()?,
+            });
+        }
+        Some(Self {
+            insert,
+            production,
+            first,
+            text,
+            marks,
+        })
+    }
+}
+
+impl Paged for Child {
+    fn put(&self, out: &mut Out) {
+        out.count(self.count);
+        out.text(&self.digest);
+        out.maybe(self.label.as_deref());
+    }
+
+    fn get(input: &mut In<'_>) -> Option<Self> {
+        let count = input.count()?;
+        let digest = input.text()?;
+        let mut label = None;
+        input.maybe(&mut label)?;
+        Some(Self {
+            count,
+            digest,
+            label,
+        })
+    }
+}
+
+impl Paged for Entry {
+    fn put(&self, out: &mut Out) {
+        out.text(&self.label);
+        out.text(&self.first);
+        out.count(self.count);
+        out.text(&self.digest);
+    }
+
+    fn get(input: &mut In<'_>) -> Option<Self> {
+        Some(Self {
+            label: input.text()?,
+            first: input.text()?,
+            count: input.count()?,
+            digest: input.text()?,
+        })
+    }
 }
 
 fn corrupt(reason: &str) -> StorageError {
@@ -208,7 +374,7 @@ impl TextRoot {
     ) -> Result<Self, StorageError> {
         let mut held = HashMap::new();
         for interior in &previous.interiors {
-            for entry in fetch::<Vec<Entry>>(store, &interior.digest)? {
+            for entry in fetch::<Entry>(store, &interior.digest)? {
                 held.insert(entry.label.clone(), entry);
             }
         }
@@ -289,7 +455,7 @@ impl TextRoot {
                 let count = leaf.len();
                 leaves.push(Child {
                     count,
-                    digest: pages.put(encode(&runs(&std::mem::take(leaf))?)?),
+                    digest: pages.put(encode(&runs(&std::mem::take(leaf))?)),
                     label: None,
                 });
             }
@@ -324,7 +490,7 @@ impl TextRoot {
             }
         }
         flush(&mut leaf, &mut leaves, pages)?;
-        let digest = pages.put(encode(&leaves)?);
+        let digest = pages.put(encode(&leaves));
         if let Some(previous) = previous {
             Self::keep_held(store, previous, &digest, &leaves, pages);
         }
@@ -369,7 +535,7 @@ impl TextRoot {
             interiors.push(Child {
                 count: group.iter().map(|entry| entry.count).sum(),
                 label: group.first().map(|entry| entry.label.clone()),
-                digest: pages.put(encode(&std::mem::take(group))?),
+                digest: pages.put(encode(&std::mem::take(group))),
             });
             Ok(())
         };
@@ -415,16 +581,13 @@ impl TextRoot {
         let Some(interior) = at.checked_sub(1).and_then(|at| self.interiors.get(at)) else {
             return Ok(None);
         };
-        let Some(entry) = fetch::<Vec<Entry>>(store, &interior.digest)?
+        let Some(entry) = fetch::<Entry>(store, &interior.digest)?
             .into_iter()
             .find(|entry| entry.label == label)
         else {
             return Ok(None);
         };
-        let Some(leaf) = fetch::<Vec<Child>>(store, &entry.digest)?
-            .into_iter()
-            .nth(leaf)
-        else {
+        let Some(leaf) = fetch::<Child>(store, &entry.digest)?.into_iter().nth(leaf) else {
             return Ok(None);
         };
         Ok(expand(fetch(store, &leaf.digest)?)?
@@ -456,8 +619,8 @@ impl TextRoot {
         let mut entries = HashSet::new();
         let mut leaves = HashSet::new();
         for interior in changed(self, previous) {
-            for entry in fetch::<Vec<Entry>>(new, &interior)? {
-                for leaf in fetch::<Vec<Child>>(new, &entry.digest)? {
+            for entry in fetch::<Entry>(new, &interior)? {
+                for leaf in fetch::<Child>(new, &entry.digest)? {
                     leaves.insert(leaf.digest);
                 }
                 entries.insert(entry.digest);
@@ -466,12 +629,12 @@ impl TextRoot {
         let mut released = Vec::new();
         for interior in changed(previous, self) {
             released.push(named(&interior)?);
-            for entry in fetch::<Vec<Entry>>(old, &interior)? {
+            for entry in fetch::<Entry>(old, &interior)? {
                 if entries.contains(&entry.digest) {
                     continue;
                 }
                 released.push(named(&entry.digest)?);
-                for leaf in fetch::<Vec<Child>>(old, &entry.digest)? {
+                for leaf in fetch::<Child>(old, &entry.digest)? {
                     if !leaves.contains(&leaf.digest) {
                         released.push(named(&leaf.digest)?);
                     }
@@ -508,10 +671,7 @@ fn named(text: &str) -> Result<PageDigest, StorageError> {
         .map_err(|_| corrupt("a digest is not 32 bytes"))
 }
 
-fn fetch<T: for<'de> Deserialize<'de>>(
-    store: &dyn PageStore,
-    named: &str,
-) -> Result<T, StorageError> {
+fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, StorageError> {
     let expected = self::named(named)?;
     let bytes = store
         .read(&expected)
@@ -521,7 +681,16 @@ fn fetch<T: for<'de> Deserialize<'de>>(
             "a page does not hash to the digest its parent names",
         ));
     }
-    serde_json::from_slice(&bytes).map_err(|_| corrupt("a page does not decode"))
+    let mut input = In(&bytes);
+    let items = (|| {
+        let count = input.count()?;
+        let mut items = Vec::with_capacity(count.min(bytes.len()));
+        for _ in 0..count {
+            items.push(T::get(&mut input)?);
+        }
+        input.0.is_empty().then_some(items)
+    })();
+    items.ok_or_else(|| corrupt("a page does not decode"))
 }
 
 /// A walk over a projection's scalars from one rank: whole interiors, chunks and leaves before
@@ -556,7 +725,7 @@ impl TextPageReader<'_> {
                     self.skip -= entry.count;
                     continue;
                 }
-                self.leaves = fetch::<Vec<Child>>(self.store, &entry.digest)?.into_iter();
+                self.leaves = fetch::<Child>(self.store, &entry.digest)?.into_iter();
                 continue;
             }
             let Some(child) = self.root.interiors.get(self.next_interior) else {
@@ -567,7 +736,7 @@ impl TextPageReader<'_> {
                 self.skip -= child.count;
                 continue;
             }
-            self.entries = fetch::<Vec<Entry>>(self.store, &child.digest)?.into_iter();
+            self.entries = fetch::<Entry>(self.store, &child.digest)?.into_iter();
         }
     }
 }

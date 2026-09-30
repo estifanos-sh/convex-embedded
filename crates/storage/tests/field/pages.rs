@@ -240,11 +240,7 @@ fn a_corrupt_page_is_refused_not_served() {
     let root = project(&engine, "text", &mut pages);
     let leaf = pages
         .iter()
-        .find(|(_, bytes)| {
-            bytes.first() == Some(&b'[')
-                && bytes.get(1) == Some(&b'{')
-                && bytes.windows(8).any(|window| window == b"\"insert\"")
-        })
+        .find(|(_, bytes)| bytes.contains(&b'x'))
         .map(|(digest, _)| *digest)
         .expect("a leaf page");
     let bytes = pages.get_mut(&leaf).expect("leaf");

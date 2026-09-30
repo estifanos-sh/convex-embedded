@@ -170,6 +170,20 @@ export function App(): ReactElement {
     [],
   );
   const documentsPage = usePages(documentPages);
+  const searchText = searchQuery.trim();
+  const searchPages = useMemo(
+    () =>
+      searchText === ""
+        ? null
+        : new Pages<DocumentSummary>(
+            (paginationOpts) =>
+              client.watch(api.documents.search, { query: searchText, paginationOpts }),
+            pageSize,
+            documentKey,
+          ),
+    [searchText],
+  );
+  const searchPage = usePages(searchPages ?? documentPages);
   const documentsQuery: QueryState<unknown>["query"] =
     documentsPage.error !== undefined
       ? "failed"
@@ -559,15 +573,15 @@ export function App(): ReactElement {
     }
   }, [flushBody, preview, refreshHistory, selectedDocument, settleTitle]);
 
-  const filteredDocuments = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return query
-      ? documents.filter((document) => document.title.toLowerCase().includes(query))
-      : documents;
-  }, [documents, searchQuery]);
+  const filteredDocuments = searchPages === null ? documents : searchPage.results;
   const documentListRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  useLoadMore(documentListRef, loadMoreRef, documentPages.loadMore, documentsPage.status);
+  useLoadMore(
+    documentListRef,
+    loadMoreRef,
+    (searchPages ?? documentPages).loadMore,
+    searchPages === null ? documentsPage.status : searchPage.status,
+  );
   const uploadBusy = uploadNotice?.phase === "queued";
 
   return (

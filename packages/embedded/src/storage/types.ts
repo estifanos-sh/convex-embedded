@@ -45,6 +45,8 @@ export interface TableDef {
   localFields?: LocalFieldDef[];
   document?: ValidatorJSON;
   indexes: IndexDef[];
+  /** Full-text indexes: the first field is the one searched, the rest the filter fields. */
+  searchIndexes?: IndexDef[];
 }
 
 export interface LocalFieldDef {
@@ -317,6 +319,43 @@ export interface CountSpec {
   bounds?: Bound[];
 }
 
+/** A result's place in relevance order: its score, then its creation time, then its id. */
+export interface SearchKey {
+  score: number;
+  creationTime: number;
+  id: string;
+}
+
+/**
+ * A search read: `index`'s rows matching `query` and every equality filter, in relevance order,
+ * strictly past `after`, at most `limit`, with a mutation's staged rows laid over the store's.
+ */
+export interface SearchSpec {
+  table: string;
+  index: string;
+  query: string;
+  filters: ReadonlyArray<{ field: string; value: ColValue }>;
+  after?: SearchKey;
+  limit: number;
+  merge?: readonly string[];
+  /** The mutation's staged rows of the table, and the ids it staged deletes of. */
+  staged: readonly StoredDoc[];
+  deleted: readonly string[];
+}
+
+/**
+ * A search read's ranked ids with each one's score, the page of the stored rows among them in that
+ * order (a staged row is the caller's own), whether ranked rows follow, and whether a read from
+ * the start reached the cap.
+ */
+export interface SearchPage {
+  page: DocPage;
+  ids: string[];
+  scores: number[];
+  more: boolean;
+  capped: boolean;
+}
+
 /** One read of a document batch. */
 export type DocRead =
   | { kind: "doc"; table: string; id: string; merge?: readonly string[] }
@@ -337,6 +376,7 @@ export interface DocSurface {
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
+  search?: { read(spec: SearchSpec): Promise<SearchPage> };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
   /** The one-document fast path; a store without it commits the write as a batch. */
   commit?: (commit: OneDocWriteCommit, options?: CommitOptions) => Promise<CommitResult>;
