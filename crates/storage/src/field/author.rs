@@ -130,15 +130,13 @@ const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 /// The scalars one insert may write, and so the furthest a run into it may reach.
 const MAX_RUN_SCALARS: usize = 32_768;
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug)]
 pub struct MergeAuthorPlan {
     commands: Vec<MergeAuthorCommand>,
     result: MergeAuthorProjection,
     /// A visibility plan's one assignment, `{ target, visible }`: read from the JSON value the
     /// commands' values already parse as, since a derived struct here costs the shipped binary a
     /// deserializer of its own.
-    #[serde(default)]
     visibility: Option<serde_json::Value>,
 }
 
@@ -295,8 +293,21 @@ impl MergeAuthorPlan {
         if json.len() > AUTHOR_PLAN_MAX_BYTES {
             return Err(author_error("plan exceeds its byte limit"));
         }
-        let plan = serde_json::from_str::<Self>(json)
+        let value = serde_json::from_str::<serde_json::Value>(json)
             .map_err(|error| author_error(format!("invalid author plan: {error}")))?;
+        let serde_json::Value::Object(map) = value else {
+            return Err(author_error("invalid author plan: not an object"));
+        };
+        let mut fields = Fields::open(map, &["commands", "result", "visibility"])?;
+        let commands: Vec<serde_json::Value> = fields.take("commands")?;
+        let plan = Self {
+            commands: commands
+                .into_iter()
+                .map(MergeAuthorCommand::decode)
+                .collect::<Result<_, _>>()?,
+            result: fields.take("result")?,
+            visibility: fields.maybe("visibility")?,
+        };
         if plan.commands.len() > AUTHOR_PLAN_MAX_COMMANDS {
             return Err(author_error("plan exceeds its command limit"));
         }
@@ -304,8 +315,442 @@ impl MergeAuthorPlan {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+impl MergeAuthorCommand {
+    /// A command as the plan's JSON spells it, `type` naming the variant; a field the variant does
+    /// not name refuses.
+    fn decode(value: serde_json::Value) -> Result<Self, StorageError> {
+        let serde_json::Value::Object(map) = value else {
+            return Err(author_error(
+                "invalid author plan: a command is not an object",
+            ));
+        };
+        let kind = map
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let command = if kind.ends_with("Require") {
+            Self::requirements(&kind, map)?
+        } else if kind.starts_with("text") {
+            Self::texts(&kind, map)?
+        } else if kind.starts_with("sequence") || kind.starts_with("tree") {
+            Self::orders(&kind, map)?
+        } else {
+            Self::values(&kind, map)?
+        };
+        command.ok_or_else(|| {
+            author_error(format!(
+                "invalid author plan: unknown command type `{kind}`"
+            ))
+        })
+    }
+
+    /// A command writing a container, cell, count, set or map.
+    fn values(
+        kind: &str,
+        map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Self>, StorageError> {
+        Ok(Some(match kind {
+            "containerCreate" => {
+                let mut fields = Fields::open(map, &["type", "slot", "kind"])?;
+                Self::ContainerCreate {
+                    slot: fields.take("slot")?,
+                    kind: fields.take("kind")?,
+                }
+            }
+            "cellAssign" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "value", "basis"])?;
+                Self::CellAssign {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                    basis: fields.maybe("basis")?,
+                }
+            }
+            "countAdd" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "delta"])?;
+                Self::CountAdd {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    delta: fields.take("delta")?,
+                }
+            }
+            "setAdd" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "value"])?;
+                Self::SetAdd {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                }
+            }
+            "setRetract" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "value"])?;
+                Self::SetRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                }
+            }
+            "mapAssign" => {
+                let mut fields =
+                    Fields::open(map, &["type", "slot", "target", "key", "value", "basis"])?;
+                Self::MapAssign {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    key: fields.take("key")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                    basis: fields.maybe("basis")?,
+                }
+            }
+            "mapRetract" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "key"])?;
+                Self::MapRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    key: fields.take("key")?,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A command requiring what a container holds.
+    fn requirements(
+        kind: &str,
+        map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Self>, StorageError> {
+        Ok(Some(match kind {
+            "cellRequire" => {
+                let mut fields =
+                    Fields::open(map, &["type", "slot", "target", "holds", "evidence"])?;
+                Self::CellRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    holds: fields.take("holds")?,
+                    evidence: fields.maybe("evidence")?,
+                }
+            }
+            "mapRequire" => {
+                let mut fields =
+                    Fields::open(map, &["type", "slot", "target", "key", "holds", "evidence"])?;
+                Self::MapRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    key: fields.take("key")?,
+                    holds: fields.take("holds")?,
+                    evidence: fields.maybe("evidence")?,
+                }
+            }
+            "setRequire" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "value", "holds", "evidence"],
+                )?;
+                Self::SetRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                    holds: fields.take("holds")?,
+                    evidence: fields.maybe("evidence")?,
+                }
+            }
+            "treeRequire" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "node", "holds", "evidence"],
+                )?;
+                Self::TreeRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    node: fields.take("node")?,
+                    holds: fields.take("holds")?,
+                    evidence: fields.maybe("evidence")?,
+                }
+            }
+            "sequenceRequire" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "element", "holds", "evidence"],
+                )?;
+                Self::SequenceRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    element: fields.take("element")?,
+                    holds: fields.take("holds")?,
+                    evidence: fields.maybe("evidence")?,
+                }
+            }
+            "sequenceRangeRequire" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "from", "to", "holds", "members"],
+                )?;
+                Self::SequenceRangeRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    from: fields.take("from")?,
+                    to: fields.take("to")?,
+                    holds: fields.take("holds")?,
+                    members: fields.take("members")?,
+                }
+            }
+            "textRangeRequire" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "from", "to", "holds", "members"],
+                )?;
+                Self::TextRangeRequire {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    from: fields.take("from")?,
+                    to: fields.take("to")?,
+                    holds: fields.take("holds")?,
+                    members: fields.take("members")?,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A command placing or retracting in a sequence or tree.
+    fn orders(
+        kind: &str,
+        map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Self>, StorageError> {
+        Ok(Some(match kind {
+            "sequenceInsert" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "anchor", "value"])?;
+                Self::SequenceInsert {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    anchor: fields.take("anchor")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                }
+            }
+            "sequenceMove" => {
+                let mut fields =
+                    Fields::open(map, &["type", "slot", "target", "element", "anchor"])?;
+                Self::SequenceMove {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    element: fields.take("element")?,
+                    anchor: fields.take("anchor")?,
+                }
+            }
+            "sequenceRetract" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "element"])?;
+                Self::SequenceRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    element: fields.take("element")?,
+                }
+            }
+            "treeInsert" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "parent", "anchor", "value"],
+                )?;
+                Self::TreeInsert {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    parent: fields.maybe("parent")?,
+                    anchor: fields.take("anchor")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                }
+            }
+            "treeMove" => {
+                let mut fields =
+                    Fields::open(map, &["type", "slot", "target", "node", "parent", "anchor"])?;
+                Self::TreeMove {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    node: fields.take("node")?,
+                    parent: fields.maybe("parent")?,
+                    anchor: fields.take("anchor")?,
+                }
+            }
+            "treeRetract" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "node"])?;
+                Self::TreeRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    node: fields.take("node")?,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A command inserting, marking or retracting in a text.
+    fn texts(
+        kind: &str,
+        map: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Self>, StorageError> {
+        Ok(Some(match kind {
+            "textInsert" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "anchor", "text"])?;
+                Self::TextInsert {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    anchor: fields.take("anchor")?,
+                    text: fields.take("text")?,
+                }
+            }
+            "textMarkAssign" => {
+                let mut fields = Fields::open(
+                    map,
+                    &[
+                        "type", "slot", "target", "scalars", "key", "value", "affinity", "basis",
+                    ],
+                )?;
+                Self::TextMarkAssign {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    scalars: fields.take("scalars")?,
+                    key: fields.take("key")?,
+                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
+                    affinity: fields.take("affinity")?,
+                    basis: fields.maybe("basis")?,
+                }
+            }
+            "textRetract" => {
+                let mut fields = Fields::open(map, &["type", "slot", "target", "scalars"])?;
+                Self::TextRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    scalars: fields.take("scalars")?,
+                }
+            }
+            "textMarkRetract" => {
+                let mut fields = Fields::open(
+                    map,
+                    &["type", "slot", "target", "scalars", "key", "affinity"],
+                )?;
+                Self::TextMarkRetract {
+                    slot: fields.take("slot")?,
+                    target: fields.take("target")?,
+                    scalars: fields.take("scalars")?,
+                    key: fields.take("key")?,
+                    affinity: fields.take("affinity")?,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+}
+
+impl MergeAuthorPlanValue {
+    /// A plan value as its JSON spells it, `type` naming the variant.
+    fn decode(value: serde_json::Value) -> Result<Self, StorageError> {
+        let serde_json::Value::Object(map) = value else {
+            return Err(author_error(
+                "invalid author plan: a value is not an object",
+            ));
+        };
+        let kind = map
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let named = match kind.as_str() {
+            "null" => &["type"][..],
+            "boolean" | "string" | "integer" => &["type", "value"][..],
+            "float" => &["type", "bits"][..],
+            "bytes" => &["type", "base64"][..],
+            "container" => &["type", "kind", "ref"][..],
+            "array" => &["type", "items"][..],
+            "object" => &["type", "entries"][..],
+            _ => {
+                return Err(author_error(format!(
+                    "invalid author plan: unknown value type `{kind}`"
+                )))
+            }
+        };
+        let mut fields = Fields::open(map, named)?;
+        Ok(match kind.as_str() {
+            "null" => Self::Null,
+            "boolean" => Self::Boolean {
+                value: fields.take("value")?,
+            },
+            "string" => Self::String {
+                value: fields.take("value")?,
+            },
+            "integer" => Self::Integer {
+                value: fields.take("value")?,
+            },
+            "float" => Self::Float {
+                bits: fields.take("bits")?,
+            },
+            "bytes" => Self::Bytes {
+                base64: fields.take("base64")?,
+            },
+            "container" => Self::Container {
+                kind: fields.take("kind")?,
+                reference: fields.take("ref")?,
+            },
+            "array" => Self::Array {
+                items: fields
+                    .take::<Vec<serde_json::Value>>("items")?
+                    .into_iter()
+                    .map(Self::decode)
+                    .collect::<Result<_, _>>()?,
+            },
+            _ => {
+                let mut entries = Vec::new();
+                for entry in fields.take::<Vec<serde_json::Value>>("entries")? {
+                    let serde_json::Value::Object(entry) = entry else {
+                        return Err(author_error(
+                            "invalid author plan: an entry is not an object",
+                        ));
+                    };
+                    let mut entry = Fields::open(entry, &["key", "value"])?;
+                    entries.push(MergeAuthorPlanObjectEntry {
+                        key: entry.take("key")?,
+                        value: Self::decode(entry.take("value")?)?,
+                    });
+                }
+                Self::Object { entries }
+            }
+        })
+    }
+}
+
+/// A JSON object's fields, taken one by one; it names no field outside the ones allowed.
+struct Fields(serde_json::Map<String, serde_json::Value>);
+
+impl Fields {
+    fn open(
+        map: serde_json::Map<String, serde_json::Value>,
+        allowed: &[&str],
+    ) -> Result<Self, StorageError> {
+        if let Some(unknown) = map.keys().find(|key| !allowed.contains(&key.as_str())) {
+            return Err(author_error(format!(
+                "invalid author plan: unknown field `{unknown}`"
+            )));
+        }
+        Ok(Self(map))
+    }
+
+    /// The field `name`, `None` when it is absent or null.
+    fn maybe<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<T>, StorageError> {
+        match self.0.remove(name) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(value) => serde_json::from_value(value)
+                .map(Some)
+                .map_err(|error| author_error(format!("invalid author plan: {name}: {error}"))),
+        }
+    }
+
+    fn take<T: for<'de> Deserialize<'de>>(&mut self, name: &str) -> Result<T, StorageError> {
+        self.maybe(name)?
+            .ok_or_else(|| author_error(format!("invalid author plan: missing field `{name}`")))
+    }
+}
+
+#[derive(Debug)]
 enum MergeAuthorCommand {
     ContainerCreate {
         slot: u32,
@@ -315,7 +760,6 @@ enum MergeAuthorCommand {
         slot: u32,
         target: MergeAuthorTarget,
         value: MergeAuthorPlanValue,
-        #[serde(default)]
         basis: Option<String>,
     },
     CountAdd {
@@ -338,7 +782,6 @@ enum MergeAuthorCommand {
         target: MergeAuthorTarget,
         key: String,
         value: MergeAuthorPlanValue,
-        #[serde(default)]
         basis: Option<String>,
     },
     MapRetract {
@@ -445,7 +888,6 @@ enum MergeAuthorCommand {
         key: String,
         value: MergeAuthorPlanValue,
         affinity: TextMarkAffinity,
-        #[serde(default)]
         basis: Option<String>,
     },
     TextRetract {
@@ -535,8 +977,7 @@ enum MergeAuthorSlotOutput {
     Operation,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug)]
 enum MergeAuthorPlanValue {
     Null,
     Boolean {
@@ -556,7 +997,6 @@ enum MergeAuthorPlanValue {
     },
     Container {
         kind: ContainerKind,
-        #[serde(rename = "ref")]
         reference: MergeAuthorReference,
     },
     Array {
@@ -610,8 +1050,7 @@ struct MergeAuthorProjectionObjectEntry {
     value: MergeAuthorProjection,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct MergeAuthorPlanObjectEntry {
     key: String,
     value: MergeAuthorPlanValue,

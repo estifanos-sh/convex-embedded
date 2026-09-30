@@ -167,31 +167,14 @@ impl TryFrom<SearchSpec> for storage::SearchSpec {
             table: spec.table,
             index: spec.index,
             query: spec.query,
-            filters: {
-                let Value::Object(values) = spec.filter_values else {
-                    return Err(invalid("search filter values"));
-                };
-                let mut filters = Vec::with_capacity(spec.filter_fields.len());
-                for (at, field) in spec.filter_fields.into_iter().enumerate() {
-                    // Keyed `f0` to `f7`: Convex takes at most eight filters.
-                    let key = [
-                        b'f',
-                        b'0'.saturating_add(u8::try_from(at).unwrap_or(u8::MAX)),
-                    ];
-                    let value = std::str::from_utf8(&key)
-                        .ok()
-                        .and_then(|key| values.get(key))
-                        .cloned();
-                    filters.push((field, value));
-                }
-                filters
-            },
+            filters: spec.filter_fields,
+            filter_values: Some(spec.filter_values),
             after: spec.after.map(|after| storage::SearchKey {
                 score: after.score,
                 creation_time: after.creation_time,
                 id: after.id,
             }),
-            limit: usize::try_from(spec.limit).map_err(|_| invalid("search limit"))?,
+            limit: usize::try_from(spec.limit).unwrap_or(usize::MAX),
             merge: spec.merge,
             staged: spec
                 .staged

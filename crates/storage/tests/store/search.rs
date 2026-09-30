@@ -362,10 +362,16 @@ fn spec(
         query: query.text.clone(),
         filters: match query.team {
             Filter::Any => Vec::new(),
-            Filter::Team(team) => vec![(
-                "team".to_owned(),
-                team.map(|team| Value::String(team.to_owned())),
-            )],
+            Filter::Team(_) => vec!["team".to_owned()],
+        },
+        filter_values: match query.team {
+            Filter::Team(Some(team)) => Some(
+                Value::decode(&storage::testkit::data(
+                    &serde_json::json!({ "f0": team }).to_string(),
+                ))
+                .expect("filter values"),
+            ),
+            _ => None,
         },
         after,
         limit,

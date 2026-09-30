@@ -57,13 +57,17 @@ impl Txn<'_> {
             .find(|index| index.name == spec.index)
             .ok_or_else(|| unsatisfiable("unknown search index", &spec.index))?;
         let mut wanted = Vec::with_capacity(spec.filters.len());
-        for (field, value) in &spec.filters {
+        for (nth, field) in spec.filters.iter().enumerate() {
             let at = layout
                 .filters
                 .iter()
                 .position(|held| held == field)
                 .ok_or_else(|| unsatisfiable("no search filter field", field))?;
-            wanted.push((at, search::filter_key(value.as_ref())));
+            let value = match &spec.filter_values {
+                Some(value::Value::Object(values)) => values.get(format!("f{nth}").as_str()),
+                _ => None,
+            };
+            wanted.push((at, search::filter_key(value)));
         }
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {

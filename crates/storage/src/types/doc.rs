@@ -1098,8 +1098,10 @@ pub struct SearchSpec {
     pub table: String,
     pub index: String,
     pub query: String,
-    /// Each equality filter's field and value, `None` naming a missing field.
-    pub filters: Vec<(String, Option<value::Value>)>,
+    /// Each equality filter's field, in order.
+    pub filters: Vec<String>,
+    /// An object holding the `n`th filter's value under `f<n>`, absent for a missing field.
+    pub filter_values: Option<value::Value>,
     pub after: Option<SearchKey>,
     pub limit: usize,
     pub merge: Option<Vec<String>>,
