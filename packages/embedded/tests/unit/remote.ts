@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { commitSpan, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
@@ -7,7 +9,7 @@ import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Commit } from "../../src/runtime/change";
 import type { Runner } from "../../src/runtime/runner";
 import { Trace, type Span } from "../../src/runtime/trace";
-import type { Recovery, RecoveryLane } from "../../src/browser/recovery";
+import { Recovery, RECOVERY_IDLE_MS, type RecoveryLane } from "../../src/browser/recovery";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
@@ -1063,6 +1065,58 @@ describe("the browser loop over the shared remote schedule", () => {
 
     expect(lifecycle).toEqual(["active", "settled"]);
   });
+
+  // A deployment that answers every turn with an error (a page mutation that keeps failing on
+  // OCC under a burst of writes) leaves the loop backing off with the error on the connection;
+  // only a turn that never answers is a wedged store instance.
+  test("a store whose pull turns keep failing backs off in error and is never declared wedged; a turn that never answers is", async () => {
+    await hegel.testAsync(
+      async (tc) => {
+        const failures = tc.draw(gs.integers({ minValue: 1, maxValue: 6 }));
+        const hangs = tc.draw(gs.booleans());
+        const frames: ConnectionFrame[] = [];
+        let turns = 0;
+        const state = workerState({
+          frames,
+          pull: async () => {
+            turns += 1;
+            if (hangs && turns > failures) return new Promise<RemoteTick>(() => undefined);
+            throw new Error("embedded:page failed: documents changed on every retry");
+          },
+        });
+        const dead: Error[] = [];
+        let rested: ConnectionFrame | undefined;
+        vi.useFakeTimers({
+          toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
+        });
+        try {
+          state.recovery = new Recovery(state, (error) => void dead.push(error));
+          state.remote.observe(tick({ pending: OWED_PENDING, received: 1 }), 0);
+          state.remote.loop();
+          let waited = 0;
+          while (turns <= failures || (hangs && waited < 2 * RECOVERY_IDLE_MS)) {
+            await vi.advanceTimersByTimeAsync(1_000);
+            waited = turns > failures ? waited + 1_000 : 0;
+          }
+          await vi.advanceTimersByTimeAsync(2 * RECOVERY_IDLE_MS);
+          rested = frames.at(-1);
+          state.remote.stop();
+          state.recovery.close();
+        } finally {
+          vi.useRealTimers();
+        }
+        if (hangs) {
+          expect(dead.map(({ message }) => message)).toEqual([
+            "embedded store instance wedged on pull lane",
+          ]);
+          return;
+        }
+        expect(dead).toEqual([]);
+        expect(rested?.replication?.status).toBe("error");
+      },
+      { testCases: 30, derandomize: true, database: hegel.Database.disabled },
+    );
+  }, 60_000);
 
   test("offline then online cannot idle until a socket opens again", async () => {
     const sockets = stubWebSocket();

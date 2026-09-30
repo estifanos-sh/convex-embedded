@@ -19,7 +19,8 @@ interface ReplicationOptions {
   terminal?: (error: unknown) => boolean;
   /** Called once the loop has stopped on a terminal error, after that error was reported. */
   ended?: (error: unknown) => void;
-  lifecycle?: { active: () => void; settled: () => void };
+  /** A turn starts, and ends: `failed` when it threw and the loop now waits out a backoff. */
+  lifecycle?: { active: () => void; settled: (failed: boolean) => void };
 }
 
 /**
@@ -191,6 +192,7 @@ export class Replication {
     this.attempt += 1;
     this.options.lifecycle?.active();
     let nextDelay: number | undefined;
+    let failed = false;
     const requestedWakes = this.wakes;
     this.wakes = 0;
     const live = this.runner.trace.open("remote.tick", {
@@ -228,6 +230,7 @@ export class Replication {
       })
       .catch((error: unknown) => {
         if (this.stale()) return;
+        failed = true;
         if (progress) this.progress = true;
         if (this.options.terminal?.(error) === true) {
           this.state = "stopped";
@@ -257,7 +260,7 @@ export class Replication {
       .finally(() => {
         this.runner.trace.close(live);
         if (this.state === "pull") this.state = "idle";
-        this.options.lifecycle?.settled();
+        this.options.lifecycle?.settled(failed);
         if (this.paused()) return;
         if (this.woken) {
           this.schedule(Math.max(0, this.notBefore - getTimerTime()));

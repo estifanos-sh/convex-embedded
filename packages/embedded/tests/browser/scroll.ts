@@ -12,6 +12,7 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import {
   openDemoPage,
   pollFor,
+  readDemoProbe,
   requireDemoDeployment,
   startDemoBrowser,
   startDemoHost,
@@ -103,20 +104,29 @@ class Scroll {
 
   async offline(value: boolean): Promise<void> {
     await this.context.setOffline(value);
-    await this.page.waitForFunction(
-      (value) =>
-        ((
-          globalThis as unknown as {
-            __convexEmbeddedDemoClient?: {
-              connection: { get(): { replication: { status: string } } };
-            };
-          }
-        ).__convexEmbeddedDemoClient?.connection.get().replication.status ===
-          "online") !==
-        value,
-      value,
-      { timeout: 60_000 },
+    const status = await pollFor(
+      async () =>
+        await this.page.evaluate(
+          () =>
+            (
+              globalThis as unknown as {
+                __convexEmbeddedDemoClient?: {
+                  connection: { get(): { replication: { status: string } } };
+                };
+              }
+            ).__convexEmbeddedDemoClient?.connection.get() ?? null,
+        ),
+      (state) => (state?.replication.status === "online") !== value,
+      60_000,
     );
+    expect(
+      (status?.replication.status === "online") !== value,
+      JSON.stringify({
+        status,
+        probe: await readDemoProbe(this.page),
+        state: await this.state(),
+      }),
+    ).toBe(true);
   }
 }
 

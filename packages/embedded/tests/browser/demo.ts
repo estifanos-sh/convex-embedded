@@ -608,12 +608,9 @@ describe("browser demo pressure", () => {
     await reader
       .locator(`button.documentRowSelect[title=${JSON.stringify(doomed)}]`)
       .waitFor({ state: "hidden", timeout: 60_000 });
-    // The capability the reader held on the deleted document is refused once, as the deployment
-    // says it: that one report is the whole cost of the deletion to this device.
-    const refused = (await readDemoProbe(reader)).errors;
-    expect(refused).toHaveLength(1);
-    expect(refused[0]).toContain("Document not found");
-    diagnosedErrors.set(reader, refused.length);
+    // The capability the reader held on the deleted document is refused on its own watch alone:
+    // the deletion costs this device's connection nothing.
+    expectNoFault(reader, await readDemoProbe(reader));
     await selectDemoDocument(reader, survivor);
     const afterwards = ` ${runId} typed after the deletion`;
     await writeDemoBody(reader, afterwards);

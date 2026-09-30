@@ -98,6 +98,8 @@ export class WorkerRemote {
   private connectTimeoutMs = 30_000;
   private localStop?: () => void;
   private pullDisarm?: () => void;
+  /** Whether the loop's last turn failed and it now waits out the backoff before the next. */
+  private backoff = false;
   private wakeTimer?: ReturnType<typeof setTimeout>;
   private startImmediate = false;
   private startAttempt = 0;
@@ -753,9 +755,13 @@ export class WorkerRemote {
     return remotePendingIsEmpty(this.pending) ? "idle" : "tick";
   }
 
-  /** Holds the pull lane for exactly as long as the actor's own pending owes scope work. */
+  /**
+   * Holds the pull lane for exactly as long as the actor's own pending owes scope work and a turn
+   * can deliver it. A loop waiting out a failed turn's backoff has nothing in flight to supervise:
+   * the failure is on the connection, and its next turn holds the lane with a fresh deadline.
+   */
   private arm(): void {
-    if (this.networkOnline !== false && remotePendingOwesPull(this.pending)) {
+    if (this.networkOnline !== false && !this.backoff && remotePendingOwesPull(this.pending)) {
       this.pullDisarm ??= this.host.recovery?.arm("pull");
       return;
     }
@@ -778,6 +784,7 @@ export class WorkerRemote {
         "Browser remote replication requires a WASM artifact with remote support.",
       );
     }
+    this.backoff = false;
     const control = new Replication(
       remote,
       host.runner,
@@ -797,9 +804,14 @@ export class WorkerRemote {
       {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
-          active: () => host.recovery?.busy(true),
-          settled: () => {
+          active: () => {
+            host.recovery?.busy(true);
+            this.backoff = false;
+            this.arm();
+          },
+          settled: (failed) => {
             host.recovery?.busy(false);
+            this.backoff = failed;
             this.arm();
           },
         },
