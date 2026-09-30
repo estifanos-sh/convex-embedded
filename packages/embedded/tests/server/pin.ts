@@ -115,6 +115,8 @@ test("a page opened with a drawn pinned end holds its start through that end, th
         .filter((row) => startRow === undefined || after(row, startRow))
         .filter((row) => endRow === undefined || !after(row, endRow))
         .map((row) => row.id);
+    // What one open leaves pending, the inbox lists and a re-run takes up.
+    await drain(app, chain);
     expect(await held(app, chain)).toEqual(expected(before));
     const writes = draw(1, 4);
     for (let at = 0; at < writes; at += 1) {
@@ -141,4 +143,16 @@ test("opening a page pinned at a drawn row reads the same at 1x and 10x the rows
     }
     expect(costs[1]?.documentsRead).toBe(costs[0]?.documentsRead);
   }, settings(5));
+}, 600_000);
+
+test("opening a page pinned at the end of a drawn range reads what one re-run does at 1x and 10x the range", async () => {
+  await hegel.testAsync(async (tc) => {
+    const numItems = tc.draw(gs.integers({ minValue: 16, maxValue: 64 }));
+    const costs: Cost[] = [];
+    for (const size of [600, 6_000]) {
+      const app = await seeded(size);
+      costs.push((await open(app, "asc", numItems, undefined, null)).cost);
+    }
+    expect(costs[1]?.documentsRead).toBe(costs[0]?.documentsRead);
+  }, settings(3));
 }, 600_000);

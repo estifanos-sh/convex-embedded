@@ -242,7 +242,8 @@ export class Page {
       ctx,
       ended ?? span,
       ended === undefined && typeof numItems === "number" ? numItems : undefined,
-      OPEN_PIECES,
+      // A pinned page may already be far longer than its count: it opens as a re-run tiles it.
+      ended === undefined ? OPEN_PIECES : MAX_PIECES,
     );
     const ids = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
