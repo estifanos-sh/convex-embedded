@@ -241,8 +241,7 @@ impl Projector<'_> {
                 for value in observed
                     .get("values")
                     .and_then(JsonValue::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .map_or_default(Vec::as_slice)
                 {
                     values.push(self.scalar(value, depth + 1)?);
                 }
@@ -253,8 +252,7 @@ impl Projector<'_> {
                 for entry in observed
                     .get("entries")
                     .and_then(JsonValue::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .map_or_default(Vec::as_slice)
                 {
                     let Some(key) = entry.get("key").and_then(JsonValue::as_str) else {
                         continue;
@@ -346,8 +344,7 @@ impl Projector<'_> {
                 for item in value
                     .get("items")
                     .and_then(JsonValue::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .map_or_default(Vec::as_slice)
                 {
                     items.push(self.scalar(item, depth + 1)?);
                 }
@@ -358,8 +355,7 @@ impl Projector<'_> {
                 for entry in value
                     .get("entries")
                     .and_then(JsonValue::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
+                    .map_or_default(Vec::as_slice)
                 {
                     if let Some(key) = entry.get("key").and_then(JsonValue::as_str) {
                         let inner = match entry.get("value") {

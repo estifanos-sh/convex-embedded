@@ -189,7 +189,7 @@ fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
             .page_id,
         page_id
     );
-    assert!(trace.lock().unwrap().sent.is_empty());
+    assert_eq!(trace.lock().unwrap().sent, []);
     drop(driver);
 
     let reopened_again =
@@ -203,7 +203,7 @@ fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
     );
     driver.resolve_attempts().unwrap();
     assert!(driver.fenced);
-    assert!(trace.lock().unwrap().sent.is_empty());
+    assert_eq!(trace.lock().unwrap().sent, []);
 }
 
 /// A driver that starts over the store instance an earlier driver left an attempt in, as a host
@@ -227,7 +227,7 @@ fn a_driver_resolves_an_attempt_left_on_its_own_store_instance() {
     );
     driver.resolve_attempts().unwrap();
     assert!(driver.fenced);
-    assert!(trace.lock().unwrap().sent.is_empty());
+    assert_eq!(trace.lock().unwrap().sent, []);
 }
 
 #[test]
@@ -491,7 +491,10 @@ fn a_reopened_driver_replays_offline_writes_only_after_the_uncertain_page_is_rew
                 }
             }
 
-            assert!(reopened.remote().envelope().list(1).unwrap().is_empty());
+            assert_eq!(
+                reopened.remote().envelope().list(1).unwrap(),
+                Vec::<String>::new()
+            );
             let mutation_ids = device
                 .model()
                 .sent

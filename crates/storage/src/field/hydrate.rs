@@ -177,18 +177,15 @@ fn seed_operations(
                 delta: format!("{}", whole(value, "count seed")?),
             }],
         },
-        MergeFieldKind::Set => seed
-            .as_array()
-            .map(|members| {
-                members
-                    .iter()
-                    .map(|member| AuthoredOperation::SetAdd {
-                        container: None,
-                        value: canonical(member),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        MergeFieldKind::Set => seed.as_array().map_or_default(|members| {
+            members
+                .iter()
+                .map(|member| AuthoredOperation::SetAdd {
+                    container: None,
+                    value: canonical(member),
+                })
+                .collect()
+        }),
         MergeFieldKind::Doc => {
             let JsonValue::Object(entries) = seed else {
                 return Err(StorageError::Unsatisfiable(

@@ -140,14 +140,13 @@ fn author_view(scenario: &Scenario, dependencies: &[String]) -> View {
                 view.sequence = state
                     .get("elements")
                     .and_then(Value::as_array)
-                    .map(|items| {
+                    .map_or_default(|items| {
                         items
                             .iter()
                             .filter_map(|item| item.get("id").and_then(Value::as_str))
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
             }
             Some("tree") => {
                 let mut nodes = Vec::new();
@@ -158,14 +157,13 @@ fn author_view(scenario: &Scenario, dependencies: &[String]) -> View {
                 view.text = state
                     .get("scalars")
                     .and_then(Value::as_array)
-                    .map(|items| {
+                    .map_or_default(|items| {
                         items
                             .iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
             }
             _ => {}
         }
@@ -1010,7 +1008,7 @@ fn text_marks_converge_on_every_delivery_order() {
             .map(|group| group.id.clone())
             .collect();
         let expected = protocol::evaluate(&scenario, &ids).expect("generated history");
-        let mut order = ids.clone();
+        let mut order = ids;
         permute(&mut order, 0, &mut |order| {
             assert_eq!(
                 protocol::evaluate(&scenario, order).expect("generated history"),

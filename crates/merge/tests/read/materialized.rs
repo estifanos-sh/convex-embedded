@@ -66,7 +66,7 @@ fn every_prefix_of_a_drawn_history_reads_text_plain_as_rich_and_trees_at_real_pl
                 ContainerKind::Text => assert_plain_text_matches_rich(&engine, "", "drawn"),
                 _ => {
                     for entry in engine.materialized().tree("").into_iter().flatten() {
-                        assert!(!entry.position_id.is_empty());
+                        assert_ne!(entry.position_id, "");
                     }
                 }
             }

@@ -841,7 +841,7 @@ fn retained(device: &mut Device, entry: &RemoteSubscription) -> Vec<String> {
         .result()
         .read(&entry.result_cache_key)
         .unwrap()
-        .map(|result| {
+        .map_or_default(|result| {
             let paths: JsonValue = serde_json::from_slice(&result.paths).unwrap();
             paths["rows"]
                 .as_array()
@@ -850,7 +850,6 @@ fn retained(device: &mut Device, entry: &RemoteSubscription) -> Vec<String> {
                 .map(|row| row["rowId"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
 }
 
 /// Opens the first page of `items` over `rows` rows at the deployment's own bound, and checks
@@ -1039,14 +1038,16 @@ fn rebase(groups: u8) -> (usize, usize, usize, usize) {
         assert_eq!(device.held(id), expected);
     }
     for key in before {
-        assert!(device
-            .driver()
-            .db()
-            .remote()
-            .member()
-            .list(&RowsLane::key(&key))
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            device
+                .driver()
+                .db()
+                .remote()
+                .member()
+                .list(&RowsLane::key(&key))
+                .unwrap(),
+            []
+        );
     }
     let counters = &device.model().counters;
     (
@@ -1117,7 +1118,10 @@ fn a_replica_the_store_left_is_removed_once() {
     let mut expected = vec![hex(cleared), hex(rotated)];
     expected.sort_unstable();
     assert_eq!(removed, expected);
-    assert!(store.remote().retired().list(8).unwrap().is_empty());
+    assert_eq!(
+        store.remote().retired().list(8).unwrap(),
+        Vec::<Vec<u8>>::new()
+    );
 }
 
 /// The rows `entries`' retained results name, one after another: the query as the app renders
@@ -1251,7 +1255,7 @@ fn a_lone_local_cursor_opens_the_rows_past_its_row_with_no_first_page_held() {
     let rows = group_rows(&device, 0);
     let entry = local(0, 4, &rows[5]);
     let tick = device.watch(entry.clone());
-    assert!(tick.refusals.is_empty());
+    assert_eq!(tick.refusals, []);
     assert_eq!(retained(&mut device, &entry), rows[6..10].to_vec());
     let model = device.model();
     assert_eq!((model.counters.opens, model.counters.lone), (1, 1));
@@ -1275,7 +1279,7 @@ fn a_lone_hosted_cursor_opens_the_rows_past_it_with_no_first_page_held() {
     let rows = group_rows(&device, 0);
     let entry = later(0, 3, &rows[3]);
     let tick = device.watch(entry.clone());
-    assert!(tick.refusals.is_empty());
+    assert_eq!(tick.refusals, []);
     assert_eq!(retained(&mut device, &entry), rows[4..7].to_vec());
     let model = device.model();
     assert_eq!((model.counters.opens, model.counters.lone), (1, 1));
@@ -1707,7 +1711,7 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
                     0 => None,
                     1 => Some(serde_json::json!({ "boundary": null })),
                     _ => Some(serde_json::json!({ "boundary": {
-                        "rowId": tc.draw(gs::sampled_from(rows.clone())),
+                        "rowId": tc.draw(gs::sampled_from(rows)),
                         "values": [],
                     } })),
                 };
@@ -1750,7 +1754,7 @@ fn a_moved_pin_reopens_the_page_where_the_device_pinned_it_and_keeps_its_rows() 
             let expected = match &entry.end {
                 None => rows.iter().take(items).cloned().collect::<Vec<_>>(),
                 Some(pin) => match pin["boundary"]["rowId"].as_str() {
-                    None => rows.clone(),
+                    None => rows,
                     Some(row) => rows
                         .iter()
                         .filter(|id| id.as_str() <= row)

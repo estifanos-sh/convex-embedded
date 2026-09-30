@@ -48,8 +48,7 @@ impl Data {
             })
             .and_then(|document| document.get("value"))
             .and_then(serde_json::Value::as_object)
-            .map(|fields| fields.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|fields| fields.keys().cloned().collect::<Vec<_>>());
         Self {
             shape: Shape::new(names),
         }

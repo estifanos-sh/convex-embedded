@@ -444,7 +444,7 @@ fn a_rejected_write_under_a_later_pending_write_keeps_its_own_version() {
             "the later write still stands on the row"
         );
         if !retain {
-            assert!(reroots.is_empty());
+            assert_eq!(reroots, []);
             continue;
         }
         let [revision] = reroots.as_slice() else {

@@ -67,7 +67,7 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
         .upload()
         .complete("_storage|local", "worker", "_storage|server", 70)
         .unwrap());
-    assert!(store.upload().list().unwrap().is_empty());
+    assert_eq!(store.upload().list().unwrap(), []);
     assert_eq!(store.remote().pending().read().unwrap().uploads, 0);
     let uploaded = store
         .id()

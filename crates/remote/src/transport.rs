@@ -113,7 +113,7 @@ impl HostIngress {
         }
         if self
             .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|held| *held <= self.limit_bytes)
             })

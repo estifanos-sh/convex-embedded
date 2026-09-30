@@ -70,7 +70,7 @@ pub(crate) fn places(ops: &[Op]) -> impl Iterator<Item = Option<(usize, u32)>> +
 
 /// The bytes a varint of `value` takes.
 fn width(value: usize) -> usize {
-    (usize::BITS - (value | 1).leading_zeros()).div_ceil(7) as usize
+    (value | 1).bit_width().div_ceil(7) as usize
 }
 
 pub(crate) fn varint(out: &mut Vec<u8>, mut value: usize) {

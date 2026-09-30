@@ -128,15 +128,12 @@ pub(crate) fn attempt(kind: &str, path: &str, accepted: &[Vec<u8>], attempt: &[V
         Ok(value) => value,
         Err(error) => return json!({ "error": format!("reopened field unreadable: {error}") }),
     };
-    let inert = field
-        .inert(kind)
-        .map(|inert| {
-            inert
-                .iter()
-                .filter_map(|(_, reason)| serde_json::to_value(reason).ok())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let inert = field.inert(kind).map_or_default(|inert| {
+        inert
+            .iter()
+            .filter_map(|(_, reason)| serde_json::to_value(reason).ok())
+            .collect::<Vec<_>>()
+    });
     let code = match &admitted {
         Err(crate::StorageError::Inadmissible(refusal)) => Value::from(refusal.code()),
         Err(error) => Value::from(error.to_string()),

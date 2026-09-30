@@ -709,18 +709,15 @@ mod tests {
             origin_payload_references(blob_kind, ORIGIN_FLAGS_NONE, &blob).unwrap(),
             vec![hash.to_vec()]
         );
-        assert!(
-            origin_payload_references(blob_kind, ORIGIN_FLAG_DISCARDED, &blob)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            origin_payload_references(blob_kind, ORIGIN_FLAG_DISCARDED, &blob).unwrap(),
+            Vec::<Vec<u8>>::new()
         );
         let field = serde_json::to_vec(&serde_json::json!({})).unwrap();
-        assert!(origin_payload_references(
-            OriginKind::LocalField as i64,
-            ORIGIN_FLAGS_NONE,
-            &field
-        )
-        .unwrap()
-        .is_empty());
+        assert_eq!(
+            origin_payload_references(OriginKind::LocalField as i64, ORIGIN_FLAGS_NONE, &field)
+                .unwrap(),
+            Vec::<Vec<u8>>::new()
+        );
     }
 }

@@ -271,23 +271,19 @@ impl SetState {
             return self
                 .live
                 .get(&key)
-                .map(|ids| ids.iter().cloned().collect())
-                .unwrap_or_default();
+                .map_or_default(|ids| ids.iter().cloned().collect());
         };
-        self.held
-            .get(&key)
-            .map(|ids| {
-                ids.iter()
-                    .filter(|id| {
-                        self.adds.get(*id).is_some_and(|add| author.saw(add))
-                            && !self.coverers.get(*id).is_some_and(|coverers| {
-                                coverers.iter().any(|coverer| author.saw(coverer))
-                            })
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.held.get(&key).map_or_default(|ids| {
+            ids.iter()
+                .filter(|id| {
+                    self.adds.get(*id).is_some_and(|add| author.saw(add))
+                        && !self.coverers.get(*id).is_some_and(|coverers| {
+                            coverers.iter().any(|coverer| author.saw(coverer))
+                        })
+                })
+                .cloned()
+                .collect()
+        })
     }
 
     pub(super) fn observe(&self) -> Value {

@@ -354,7 +354,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
             if let Some((identity, rows)) = page {
                 let def = schema.tables.iter().find(|def| def.name == table);
-                let data = def.map(crate::data::Data::of).unwrap_or_default();
+                let data = def.map_or_default(crate::data::Data::of);
                 return Ok(Some((table.to_owned(), identity, rows, data)));
             }
         }

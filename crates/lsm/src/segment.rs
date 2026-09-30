@@ -762,8 +762,7 @@ impl Segment {
             ];
         self.file.read(start, &mut buffer)?;
         let mut first = None;
-        for at in number..=last {
-            let place = &table.index[at];
+        for (at, place) in (number..).zip(&table.index[number..=last]) {
             let from = usize::try_from(place.at - start).unwrap_or(0);
             let bytes = buffer
                 .get(from..from + place.size as usize)

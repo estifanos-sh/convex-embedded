@@ -39,7 +39,10 @@ fn identity_switch_preserves_and_isolates_each_partition() {
 
     store.identity().write("identity:b", None).unwrap();
     assert!(store.doc().read("issues", id).unwrap().is_none());
-    assert!(store.remote().envelope().list(1).unwrap().is_empty());
+    assert_eq!(
+        store.remote().envelope().list(1).unwrap(),
+        Vec::<String>::new()
+    );
     store
         .doc()
         .commit(

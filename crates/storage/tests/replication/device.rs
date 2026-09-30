@@ -69,7 +69,7 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         )
         .unwrap();
     assert_eq!(result.changed_tables, ["issues"]);
-    assert!(store.probe().dirty_heads().unwrap().is_empty());
+    assert_eq!(store.probe().dirty_heads().unwrap(), []);
     assert!(store
         .doc()
         .read("issues", "i1")
@@ -182,7 +182,7 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
         .commit(doc_writes(vec![row]), &device_options())
         .unwrap();
     assert!(store.doc().read("preferences", "p1").unwrap().is_some());
-    assert!(store.probe().dirty_heads().unwrap().is_empty());
+    assert_eq!(store.probe().dirty_heads().unwrap(), []);
 }
 
 #[test]

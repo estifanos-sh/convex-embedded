@@ -702,7 +702,10 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         driver.receive_once(Duration::ZERO).await.unwrap();
         driver.receive_once(Duration::ZERO).await.unwrap();
 
-        assert!(store.remote().envelope().list(10).unwrap().is_empty());
+        assert_eq!(
+            store.remote().envelope().list(10).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(
             store
                 .merge()

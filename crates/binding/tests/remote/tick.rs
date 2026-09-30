@@ -201,5 +201,5 @@ fn a_tick_keeps_store_write_count_internal() {
 fn a_tick_keeps_the_required_settlement_vector() {
     let js = Tick::from(remote::RemoteTick::default());
 
-    assert!(js.settlements.is_empty());
+    assert_eq!(js.settlements, []);
 }

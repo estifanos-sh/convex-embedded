@@ -6,6 +6,7 @@ pub(crate) mod corpus;
 mod cursor;
 mod hydrate;
 mod limits;
+mod materialized;
 mod member;
 mod project;
 mod read;

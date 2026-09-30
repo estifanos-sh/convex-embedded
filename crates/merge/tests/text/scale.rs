@@ -355,11 +355,11 @@ fn hidden_bulk_resurrects_between_affinity_marked_ends_exactly() {
             ["k0", "k1"]
         );
     }
-    assert!(at(&interior[101]).marks.is_empty());
+    assert_eq!(at(&interior[101]).marks, []);
     for named in &interior[102..107] {
         assert_eq!(at(named).marks.len(), 1);
     }
-    assert!(at(&interior[107]).marks.is_empty());
+    assert_eq!(at(&interior[107]).marks, []);
     let replayed = doc.replay();
     assert_eq!(agree(replayed.state()), whole);
     assert_eq!(replayed.engine.observe(), doc.engine.observe());

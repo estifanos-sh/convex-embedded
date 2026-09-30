@@ -28,7 +28,7 @@ impl RemoteExit {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("non-string panic payload");
-        let location = location.map(|at| format!(" at {at}")).unwrap_or_default();
+        let location = location.map_or_default(|at| format!(" at {at}"));
         Self {
             code: "EMBEDDED_REPLICATION",
             message: format!("remote actor panicked: {reason}{location}"),

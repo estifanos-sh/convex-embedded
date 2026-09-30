@@ -130,6 +130,6 @@ fn text_fork_and_one_edit_scale_with_group_history() {
             clone.as_micros(),
             edited.as_micros()
         );
-        black_box(fork);
+        black_box((base, fork));
     }
 }

@@ -26,6 +26,7 @@ use merge::{
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::error::StorageError;
+use crate::field::materialized::Materialized;
 use crate::field::project::{project, project_container, InertReason};
 use crate::types::MergeFieldKind;
 
@@ -57,7 +58,7 @@ pub(crate) struct MergeField {
     /// checkpoint nobody can verify.
     frames: PersistentVector<Arc<[u8]>>,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
-    engine: RefCell<Option<(MergeFieldKind, Engine)>>,
+    engine: RefCell<Option<(MergeFieldKind, Materialized)>>,
     /// What an author sees of this field: every container and the order of everything ever
     /// placed in it, kept beside the groups and extended as they arrive. Built on first use, so a
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
@@ -296,7 +297,7 @@ impl MergeField {
             let engine = Engine::new(&group.epoch, &[root_container(kind)])
                 .map_err(|error| engine_error(&error))?
                 .scoped(self.lineage);
-            *self.engine.get_mut() = Some((kind, engine));
+            *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         } else {
             self.materialized(kind)?;
         }
@@ -641,7 +642,7 @@ impl MergeField {
         Ref::filter_map(self.engine.borrow(), |slot| {
             slot.as_ref()
                 .filter(|(cached, _)| *cached == kind)
-                .map(|(_, engine)| engine)
+                .map(|(_, engine)| &**engine)
         })
         .map_err(|_| StorageError::Unsatisfiable("merge field engine is not installed".to_owned()))
     }
@@ -665,7 +666,7 @@ impl MergeField {
         self.unverified
             .borrow_mut()
             .retain(|at| !engine.applied(&self.groups[*at].id));
-        *self.engine.borrow_mut() = Some((kind, engine));
+        *self.engine.borrow_mut() = Some((kind, Materialized::new(engine)));
         Ok(())
     }
 

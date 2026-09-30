@@ -1421,7 +1421,7 @@ mod tests {
             .read(|txn| txn.merge_change_page_read(&FieldAt::new("issues", "one", "body"), 1, None))
             .expect("read first baseline page");
         assert_eq!(first.page.len(), 1);
-        assert!(!first.continue_cursor.is_empty());
+        assert_ne!(first.continue_cursor, "");
         let merge::change::ChangeItem::Map(item) = &first.page[0] else {
             panic!("expected map baseline item");
         };
@@ -1779,7 +1779,7 @@ mod tests {
             .expect("read bounded tokenized page");
         assert_eq!(page.page.len(), 1);
         assert!(!page.is_done);
-        assert!(!page.continue_cursor.is_empty());
+        assert_ne!(page.continue_cursor, "");
         assert!(
             tokenized_change_page_bytes(&page).expect("serialize page")
                 <= CHANGE_VERSION_BYTE_LIMIT

@@ -120,7 +120,7 @@ fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
         assert_eq!(settlement.function, "documents:write");
         assert_eq!(settlement.outcome.as_str(), "conflict");
         assert_eq!(settlement.outcome.code(), Some("EMBEDDED_CONFLICT"));
-        assert!(settlement.retained_revisions.is_empty());
+        assert_eq!(settlement.retained_revisions, []);
         assert!(driver.pushes.replay.is_invalidated());
         assert_eq!(driver.pushes.inflight.len(), 1);
         assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);

@@ -224,8 +224,10 @@ fn a_checkpoint_folds_a_log_holding_only_a_range_deletion() {
     engine.checkpoint().expect("fold the range");
     assert_eq!(engine.backlog().expect("backlog"), 0);
     let reopened = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
-    assert!(reopened
-        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
-        .expect("scan")
-        .is_empty());
+    assert_eq!(
+        reopened
+            .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+            .expect("scan"),
+        []
+    );
 }

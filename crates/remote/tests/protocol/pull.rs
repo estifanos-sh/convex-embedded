@@ -193,7 +193,7 @@ fn decode_reads_the_retained_result_and_its_rows() {
         .result
         .unwrap();
     assert_eq!(scalar.skeleton, json!(42.0));
-    assert!(scalar.rows.is_empty());
+    assert_eq!(scalar.rows, []);
     let null = page(json!({ "members": [], "changes": [], "merge": [], "result": null }))
         .unwrap()
         .result

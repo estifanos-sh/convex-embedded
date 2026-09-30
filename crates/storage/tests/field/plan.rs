@@ -66,7 +66,7 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
             .unwrap(),
         )
         .unwrap();
-    assert!(!execution.update.is_empty());
+    assert_ne!(execution.update, b"");
     let manifest = store
         .merge()
         .manifest()

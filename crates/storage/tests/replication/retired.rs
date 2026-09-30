@@ -27,7 +27,10 @@ fn sorted(mut ids: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 fn a_clear_and_a_rotation_retire_the_replica_they_leave_until_it_is_forgotten() {
     let store = open("retired_replicas.db");
     let first = store.replica().id().unwrap();
-    assert!(store.remote().retired().list(8).unwrap().is_empty());
+    assert_eq!(
+        store.remote().retired().list(8).unwrap(),
+        Vec::<Vec<u8>>::new()
+    );
 
     store.identity().clear().unwrap();
     let second = store.replica().id().unwrap();
@@ -106,5 +109,5 @@ fn a_held_page_keeps_its_record_and_epoch_until_its_subscription_is_deleted() {
         .subscription()
         .delete(subscription, 2)
         .unwrap();
-    assert!(store.remote().held().list().unwrap().is_empty());
+    assert_eq!(store.remote().held().list().unwrap(), []);
 }

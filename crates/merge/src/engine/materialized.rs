@@ -530,8 +530,7 @@ impl<'a> Materialized<'a> {
         scalars: &[String],
     ) -> Vec<MaterializedTextScalar> {
         self.text_state(container_id)
-            .map(|state| state.marked_span(scalars))
-            .unwrap_or_default()
+            .map_or_default(|state| state.marked_span(scalars))
     }
 
     /// The rendered scalars either side of the run `first..=last` in `container_id`, or `None`

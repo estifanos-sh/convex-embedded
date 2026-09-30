@@ -32,7 +32,7 @@ fn every_drawn_frame_and_bundle_decodes() {
         let frames = drawn(&tc);
         for frame in &frames {
             let group = decode_group(frame).expect("an authored frame decodes");
-            assert!(!group.operations.is_empty());
+            assert_ne!(group.operations, []);
         }
         let page = Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode();
         if frames.is_empty() {

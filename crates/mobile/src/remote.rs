@@ -462,10 +462,7 @@ mod tests {
         ready.wait();
         events.cancel();
 
-        assert!(thread
-            .join()
-            .expect("event waiter should not panic")
-            .is_empty());
+        assert_eq!(thread.join().expect("event waiter should not panic"), []);
     }
 
     #[test]
@@ -513,7 +510,7 @@ mod tests {
         let error = block_on((fetcher.as_ref())(false)).expect_err("auth after close must fail");
 
         assert!(error.to_string().contains("closed"));
-        assert!(events.next().is_empty());
+        assert_eq!(events.next(), []);
     }
 
     #[test]

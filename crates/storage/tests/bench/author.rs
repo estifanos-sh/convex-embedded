@@ -384,7 +384,10 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
             // The first page after a change derives the text once, which costs its length; the
             // next page is the same text and must cost the page alone.
             let read = text_page(&store, &text, None);
-            assert!(!read["page"].as_array().expect("runs").is_empty());
+            assert_ne!(
+                read["page"].as_array().expect("runs"),
+                &Vec::<serde_json::Value>::new()
+            );
             let (cost, _) = counted(|| text_page(&store, &text, None));
             page.push(cost.allocations);
             let (cost, changes) = counted(|| journal_page(&store, cursor.as_deref()));
@@ -499,7 +502,10 @@ fn deleting_a_pasted_document_costs_one_run() {
         );
         commit(&store, update, "delete");
         let page = text_page(&store, &text, None);
-        assert!(page["page"].as_array().expect("runs").is_empty());
+        assert_eq!(
+            page["page"].as_array().expect("runs"),
+            &Vec::<serde_json::Value>::new()
+        );
         cost
     };
     let small = measure(1_250);

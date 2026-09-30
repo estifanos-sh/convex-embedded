@@ -162,7 +162,7 @@ fn a_bounded_read_takes_a_queued_frame_without_waiting() {
         event,
         TransportEvent::ServerMessage(ServerMessage::Ping)
     ));
-    assert!(host.calls().is_empty());
+    assert_eq!(host.calls(), []);
 }
 
 #[test]

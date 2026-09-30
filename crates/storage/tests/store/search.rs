@@ -1091,7 +1091,7 @@ fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
                 team: None,
                 created: 1.0,
             };
-            let model: Model = [("t0".to_owned(), row.clone())].into_iter().collect();
+            let model: Model = [("t0".to_owned(), row)].into_iter().collect();
             // Each letter's query scores every term it starts, so the index's whole term set and
             // length are read back.
             for letter in ["a", "b", "q", "é", "9"] {

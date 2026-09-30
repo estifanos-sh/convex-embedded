@@ -86,7 +86,10 @@ fn a_truncated_or_overrun_checkpoint_does_not_decode() {
     let encoded = Checkpoint::new(vec![frame.as_slice()]).encode();
     assert!(Checkpoint::decode(&encoded[..3]).is_err());
     assert!(Checkpoint::decode(&encoded[..encoded.len() - 1]).is_err());
-    assert!(Checkpoint::decode(&[]).expect("empty").frames().is_empty());
+    assert_eq!(
+        Checkpoint::decode(&[]).expect("empty").frames(),
+        Vec::<&[u8]>::new()
+    );
     assert!(Checkpoint::decode(&[0, 0, 0, 0])
         .expect("one empty frame")
         .rekey(1)

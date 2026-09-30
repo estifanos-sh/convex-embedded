@@ -65,7 +65,6 @@ insta = "1.48.0"
 jni = { version = "0.22", default-features = false }
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
-mobile = { path = "crates/mobile" }
 napi = "3"
 napi-build = "2"
 napi-derive = "3"

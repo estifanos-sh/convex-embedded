@@ -94,8 +94,7 @@ impl Contributions {
         let above: Vec<OpRef> = self
             .replacers
             .remove(&op.key())
-            .map(|replacers| replacers.values().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|replacers| replacers.values().cloned().collect());
         for replacer in &above {
             self.unlink(replacer);
             self.link(replacer);
@@ -665,7 +664,7 @@ mod tests {
         assert_eq!(replacers(&cell, &root), ids(&[right.clone(), left.clone()]));
         assert_eq!(replacers(&cell, &left), ids(&[skip.clone(), join.clone()]));
         assert_eq!(replacers(&cell, &right), ids(std::slice::from_ref(&join)));
-        assert!(replacers(&cell, &join).is_empty());
+        assert_eq!(replacers(&cell, &join), Vec::<String>::new());
         let (count, first) = cell.contributions().replacers(&left, 1, 1);
         assert_eq!((count, ids(&first)), (2, ids(std::slice::from_ref(&join))));
 
@@ -687,7 +686,7 @@ mod tests {
             replacers(&cell, &ops[500]),
             ids(std::slice::from_ref(&ops[501]))
         );
-        assert!(replacers(&cell, &ops[99_999]).is_empty());
+        assert_eq!(replacers(&cell, &ops[99_999]), Vec::<String>::new());
     }
 
     /// Counted causal comparisons, not wall time: undoing a maximal contribution derives the
@@ -732,7 +731,7 @@ mod tests {
         cell.add(&late);
         let work = super::SAW.with(std::cell::Cell::get);
         assert_eq!(cell.disposition(&late), Some(Disposition::Concurrent));
-        assert!(replacers(&cell, &late).is_empty());
+        assert_eq!(replacers(&cell, &late), Vec::<String>::new());
         assert_eq!(
             replacers(&cell, &ops[0]),
             ids(std::slice::from_ref(&ops[1]))

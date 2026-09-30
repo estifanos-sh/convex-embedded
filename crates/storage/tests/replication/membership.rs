@@ -411,7 +411,7 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
     assert_eq!(attempt.subscription, "issues:list");
     assert_eq!(attempt.page_id, receipt.page_id);
     assert_eq!(attempt.previous_page_id, None);
-    assert!(rows(&reopened).is_empty());
+    assert_eq!(rows(&reopened), Vec::<serde_json::Value>::new());
     assert_eq!(
         reopened
             .remote()
@@ -878,7 +878,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
             &CommitOptions::default(),
         )
         .unwrap();
-    assert!(rows(&store).is_empty());
+    assert_eq!(rows(&store), Vec::<serde_json::Value>::new());
     assert_eq!(
         store.id().local().read("issues", SERVER_ID).unwrap(),
         Some(local_id.clone()),
@@ -1442,7 +1442,7 @@ fn a_member_that_leaves_every_page_leaves_its_projection() {
         .page()
         .write(&snapshot("issues:exit", Vec::new(), Vec::new(), 2))
         .unwrap();
-    assert!(rows(&store).is_empty());
+    assert_eq!(rows(&store), Vec::<serde_json::Value>::new());
     assert_eq!(
         store
             .remote()

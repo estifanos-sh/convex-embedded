@@ -431,8 +431,7 @@ fn value(store: &EmbeddedStore) -> String {
         .value()
         .read(&AT, &[])
         .unwrap()
-        .map(MergeProjectedValue::into_json)
-        .unwrap_or_default()
+        .map_or_default(MergeProjectedValue::into_json)
 }
 
 fn merge_child(dir: &Path, edge: MergeEdge) -> ! {

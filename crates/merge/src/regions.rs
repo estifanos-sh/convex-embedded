@@ -135,8 +135,7 @@ impl Regions {
     #[must_use]
     pub fn container(&self) -> String {
         self.text
-            .map(|container| operation_text(container.operation()))
-            .unwrap_or_default()
+            .map_or_default(|container| operation_text(container.operation()))
     }
 
     /// The text container's identity when the map publishes it.

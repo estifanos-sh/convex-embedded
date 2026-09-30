@@ -137,8 +137,7 @@ pub(crate) fn commit(tc: &TestCase, store: &EmbeddedStore, model: &mut Model, ne
             data: document(drawn.as_ref(), *next),
             cols: drawn
                 .clone()
-                .map(|value| vec![("v".to_owned(), value)])
-                .unwrap_or_default(),
+                .map_or_default(|value| vec![("v".to_owned(), value)]),
             creation_time: created,
         });
         model.insert(

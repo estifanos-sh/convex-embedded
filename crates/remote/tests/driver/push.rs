@@ -540,7 +540,10 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
     );
     let host = serde_json::to_value(&tick).unwrap();
     assert_eq!(host["settlements"][0]["refusal"], "requirementNotHeld");
-    assert!(store.remote().envelope().list(1).unwrap().is_empty());
+    assert_eq!(
+        store.remote().envelope().list(1).unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -663,7 +666,10 @@ fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
         driver.dispatch().await.unwrap();
-        assert!(store.remote().envelope().list(1).unwrap().is_empty());
+        assert_eq!(
+            store.remote().envelope().list(1).unwrap(),
+            Vec::<String>::new()
+        );
 
         storage::testkit::envelope_write(
             &store,

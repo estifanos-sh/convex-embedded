@@ -450,6 +450,7 @@ impl<'a> MergeMaterializedReader<'a> {
     }
 
     /// Reads of a cell, count, set, or map.
+    #[inline(never)]
     fn unordered_read(
         &self,
         kind: ContainerKind,
@@ -476,23 +477,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 decode_args::<EmptyArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.count_get(address)?)
             }
-            (ContainerKind::Set, "has") => {
-                let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                MergeMaterializedReadResult::encode(&self.set_has(address, &value)?)
-            }
-            (ContainerKind::Set, "get") => {
-                let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                let entry = self.set_get(address, &value)?.map(|(operation_id, value)| {
-                    serde_json::json!({ "operationId": operation_id, "value": value })
-                });
-                MergeMaterializedReadResult::encode(&entry)
-            }
-            (ContainerKind::Set, "list") => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.set_list(address, args.pagination_opts)?)
-            }
+            (ContainerKind::Set, _) => self.set_read(address, method, args),
             (ContainerKind::Map, "get") => {
                 let args = decode_args::<KeyArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.map_get(address, &args.key)?)
@@ -502,6 +487,36 @@ impl<'a> MergeMaterializedReader<'a> {
                 MergeMaterializedReadResult::encode(&self.map_list(address, args.pagination_opts)?)
             }
             _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+        }
+    }
+
+    /// Reads of a set.
+    #[inline(never)]
+    fn set_read(
+        &self,
+        address: &MergeReadContainer,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
+        match method {
+            "has" => {
+                let args = decode_args::<ValueArgs>(args)?;
+                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
+                MergeMaterializedReadResult::encode(&self.set_has(address, &value)?)
+            }
+            "get" => {
+                let args = decode_args::<ValueArgs>(args)?;
+                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
+                let entry = self.set_get(address, &value)?.map(|(operation_id, value)| {
+                    serde_json::json!({ "operationId": operation_id, "value": value })
+                });
+                MergeMaterializedReadResult::encode(&entry)
+            }
+            "list" => {
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.set_list(address, args.pagination_opts)?)
+            }
+            _ => Err(read_error(format!("unsupported read Set.{method}"))),
         }
     }
 
@@ -3635,7 +3650,7 @@ mod tests {
             )
             .expect("whole text page");
         assert!(whole.is_done);
-        assert!(whole.continue_cursor.is_empty());
+        assert_eq!(whole.continue_cursor, "");
         assert_eq!(whole.page.len(), 1, "unmarked scalars are one run");
         assert_eq!(whole.page[0].text.len(), 133);
         assert_eq!(

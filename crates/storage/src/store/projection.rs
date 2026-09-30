@@ -127,11 +127,14 @@ thread_local! {
 }
 
 /// Whether a read may be answered from a paged projection.
+#[cfg(feature = "testkit")]
 pub(super) fn paged_reads() -> bool {
-    #[cfg(feature = "testkit")]
-    if PAGED_OFF.with(std::cell::Cell::get) {
-        return false;
-    }
+    !PAGED_OFF.with(std::cell::Cell::get)
+}
+
+/// Whether a read may be answered from a paged projection.
+#[cfg(not(feature = "testkit"))]
+pub(super) const fn paged_reads() -> bool {
     true
 }
 

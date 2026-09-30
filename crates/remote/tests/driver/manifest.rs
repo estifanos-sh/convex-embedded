@@ -135,7 +135,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     let change = unheld;
     assert_eq!(change.epoch, 4);
     assert!(change.checkpoint.is_none());
-    assert!(change.effects.is_empty());
+    assert_eq!(change.effects, []);
     assert!(change.accepted_cursor.is_none());
 
     storage::testkit::manifest_write(
@@ -198,7 +198,7 @@ fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
     assert_eq!(change.lineage, [0x2d; 32]);
     assert!(!change.lazy);
     assert!(change.checkpoint.is_none());
-    assert!(change.effects.is_empty());
+    assert_eq!(change.effects, []);
     assert!(change.accepted_cursor.is_none());
 }
 
