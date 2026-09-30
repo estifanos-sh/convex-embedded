@@ -7,7 +7,7 @@ packages:
 catalogMode: prefer
 
 catalog:
-  "@types/node": ^25.9.1
+  "@types/node": ^26.6.3
   typescript: ~7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@^0.3.0
   vitest: ^4.1.11
@@ -15,16 +15,16 @@ catalog:
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the browser
   # lane fails at config load without it.
   "@vitest/browser-playwright": ^4.1.11
-  playwright: ^1.56.0
-  ws: ^8.21.0
-  "@types/ws": ^8.18.1
+  playwright: ^1.63.0
+  ws: ^8.22.0
+  "@types/ws": ^8.18.2
   convex: ^1.46.0
-  unplugin: ^2.3.10
+  unplugin: ^3.4.0
   "@napi-rs/cli": ^3.10.5
   # Required by @napi-rs/cli for the wasm32-wasip1-threads build; they arrived transitively before
   # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
   # must resolve to the same version or napi refuses the build, so their ranges stay equal.
-  binaryen: ^130.0.0
+  binaryen: ^132.0.0
   expo: ~54.0.34
   expo-crypto: ^15.0.7
   # Expo SDK 54 fixes these to the minors `expo install --check` accepts.
@@ -40,22 +40,22 @@ catalog:
   react-native-screens: ~4.16.0
   react-native-web: ~0.21.0
   "@convex-dev/static-hosting": ^0.1.4
-  tsx: ^4.20.6
+  tsx: ^4.23.15
   tailwindcss: ^4.3.0
   "@tailwindcss/vite": ^4.3.0
   "@fontsource-variable/inter": ^5.2.8
   "@tailwindcss/forms": ^0.5.11
-  "@tanstack/devtools": ^0.12.2
+  "@tanstack/devtools": ^0.15.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2
   "@codemirror/lint": ^6.9.7
   solid-js: ^1.9.13
-  convex-test: ^0.0.59
+  convex-test: ^0.0.60
   "@convex-dev/migrations": ^0.3.5
-  fallow: ^3.14.0
-  prosemirror-model: ^1.25.9
+  fallow: ^3.30.0
+  prosemirror-model: ^1.25.12
   prosemirror-state: ^1.4.4
-  oxc-parser: ^0.146.0
+  oxc-parser: ^0.152.0
   "@ast-grep/cli": ^0.45.3
   "@hegeldev/hegel": ^0.4.7
 overrides:
@@ -86,4 +86,4 @@ minimumReleaseAgeExclude:
   - convex
   - "@hegeldev/hegel"
 patchedDependencies:
-  convex-test@0.0.59: patches/convex-test@0.0.59.patch
+  convex-test@0.0.60: patches/convex-test@0.0.60.patch

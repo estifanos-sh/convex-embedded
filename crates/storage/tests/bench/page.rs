@@ -263,7 +263,11 @@ mod rows {
                 hash.update(b"\n");
             }
         }
-        format!("{:x}", hash.finalize())
+        hash.finalize()
+            .iter()
+            .flat_map(|byte| [byte >> 4, byte & 15])
+            .map(|nibble| char::from(b"0123456789abcdef"[usize::from(nibble)]))
+            .collect()
     }
 }
 

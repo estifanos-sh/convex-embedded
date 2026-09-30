@@ -500,7 +500,10 @@ impl TextState {
     fn child_above(&self, parent: Option<&ScalarKey>, bound: &Priority) -> Option<ScalarKey> {
         let external = self.external(parent).and_then(|children| {
             children
-                .range((std::ops::Bound::Excluded(bound), std::ops::Bound::Unbounded))
+                .range::<_, Priority>((
+                    std::ops::Bound::Excluded(bound),
+                    std::ops::Bound::Unbounded,
+                ))
                 .next()
         });
         let continuation = parent.and_then(|parent| {

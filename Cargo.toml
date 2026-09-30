@@ -53,34 +53,34 @@ missing_panics_doc = "allow"
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 binding = { path = "crates/binding" }
 value = { path = "crates/value" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
-hegeltest = "0.47.0"
+hegeltest = "0.48.1"
 imbl = "7"
 insta = "1.48.0"
-jni = { version = "0.21", default-features = false }
+jni = { version = "0.22", default-features = false }
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
 mobile = { path = "crates/mobile" }
 napi = "2"
 napi-build = "2"
 napi-derive = "2"
-num-bigint = "0.4"
+num-bigint = "0.5"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
 serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = "0.11"
 storage = { path = "crates/storage" }
 testkit = { path = "crates/testkit" }
 thiserror = "2"
-uuid = "1.6"
+uuid = "1.26"
 visibility = "0.1"
 
 [profile.release]

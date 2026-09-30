@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index d73d7382d4ec08d1fc378cd565f4f266c5bcf684..feb006e1e39a21b66fbdceb8e57cede1065121d0 100644
+index a47e615f487430160d2539b7d5605e913ccefc9e..feba71b468274c3a8b616e793a309db6a8ba3591 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -27,6 +27,214 @@ class NestedLock {
