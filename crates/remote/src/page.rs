@@ -129,6 +129,12 @@ pub enum PageRequest {
 }
 
 impl PageRequest {
+    /// Whether the request is a read a watching replica asks `embedded:pull` for.
+    #[must_use]
+    pub const fn reads(&self) -> bool {
+        matches!(self, Self::Open { .. } | Self::Rerun { .. })
+    }
+
     pub fn args(
         &self,
         runtime: &RuntimeWireIdentity,
@@ -203,6 +209,91 @@ impl PageRequest {
         codec::args(&Envelope {
             request: JsonValue::Object(request),
         })
+    }
+}
+
+/// What `embedded:pull` read for a watching replica's open or re-run: each page's rows as of one
+/// snapshot, and the registration `embedded:page` then holds them by, which names each in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRead {
+    pages: Vec<JsonValue>,
+    registration: JsonValue,
+}
+
+impl PageRead {
+    pub fn decode(value: Value) -> RemoteResult<Answered<Self>> {
+        let JsonValue::Object(mut fields) = JsonValue::from(value) else {
+            return Err(RemoteError::protocol(
+                "embedded:pull page read must be an object",
+            ));
+        };
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(epoch));
+        }
+        let (Some(JsonValue::Array(pages)), Some(registration)) =
+            (fields.remove("pages"), fields.remove("registration"))
+        else {
+            return Err(RemoteError::protocol(
+                "embedded:pull page read needs pages and a registration",
+            ));
+        };
+        if !fields.is_empty() {
+            return Err(RemoteError::protocol(
+                "embedded:pull page read carries unknown fields",
+            ));
+        }
+        Ok(Answered::Pages(Self {
+            pages,
+            registration,
+        }))
+    }
+
+    /// The `embedded:page` request that holds what this read answered.
+    pub fn hold(
+        &self,
+        runtime: &RuntimeWireIdentity,
+        replica_id: &str,
+        epoch: i64,
+    ) -> RemoteResult<ConvexArgs> {
+        codec::args(&Envelope {
+            request: serde_json::json!({
+                "kind": "hold",
+                "replicaId": replica_id,
+                "epoch": codec::Number::encode(epoch),
+                "runtime": runtime,
+                "registration": self.registration,
+            }),
+        })
+    }
+
+    /// Each page this read answered, named by the registration `held` answered.
+    pub fn answers(self, held: Value) -> RemoteResult<Answered<Vec<PageAnswer>>> {
+        let JsonValue::Object(mut fields) = JsonValue::from(held) else {
+            return Err(RemoteError::protocol(
+                "embedded:page registration must be an object",
+            ));
+        };
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(epoch));
+        }
+        let Some(JsonValue::Array(mut slots)) = fields.remove("held") else {
+            return Err(RemoteError::protocol(
+                "embedded:page registration names no pages",
+            ));
+        };
+        if !fields.is_empty() || slots.len() != self.pages.len() {
+            return Err(RemoteError::protocol(
+                "embedded:page registration does not name the pages read",
+            ));
+        }
+        for (slot, page) in slots.iter_mut().zip(self.pages) {
+            if let (JsonValue::Object(answer), None) = (page, slot.get("closed")) {
+                let page_id = slot.get("pageId").cloned().unwrap_or(JsonValue::Null);
+                *slot = JsonValue::Object(answer);
+                slot["pageId"] = page_id;
+            }
+        }
+        PageAnswer::pages(slots)
     }
 }
 
@@ -317,6 +408,10 @@ impl PageAnswer {
                 "embedded:page result carries unknown fields",
             ));
         }
+        Self::pages(pages)
+    }
+
+    fn pages(pages: Vec<JsonValue>) -> RemoteResult<Answered<Vec<Self>>> {
         pages
             .into_iter()
             .map(Self::decode_one)

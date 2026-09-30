@@ -361,7 +361,10 @@ class Loopback {
           deliver({
             ...APPLIED,
             requestId: parsed.requestId ?? 0,
-            result: { pages: this.answer(page) },
+            result:
+              page.kind === "hold"
+                ? { held: (page.registration?.pageIds ?? []).map((pageId) => ({ pageId })) }
+                : { pages: this.answer(page) },
             ts: encodeTs(end),
           });
           deliver(transition(this.querySet, this.querySet, end - 1, end, []));
@@ -423,13 +426,7 @@ class Loopback {
                   queryId: modification.queryId,
                   type: "QueryUpdated",
                   // A watch answers its page as held, empty; the inbox lists no dirty page.
-                  value:
-                    modification.args?.[0]?.request?.kind === "watch"
-                      ? (this.answer({
-                          kind: "rerun",
-                          pageIds: [modification.args[0].request.pageId ?? ""],
-                        })[0] ?? { pageIds: [] })
-                      : { pageIds: [] },
+                  value: this.query(modification.args?.[0]?.request),
                 },
               ]),
             );
@@ -452,6 +449,22 @@ class Loopback {
 
   close(): void {
     this.open = false;
+  }
+
+  /**
+   * The deployment's answer to one query: a watching replica's read of an open or re-run, with the
+   * registration that names its pages; a watch of a page held empty; or the inbox, empty.
+   */
+  private query(request: PageRequest | undefined): unknown {
+    if (request?.kind === "open" || request?.kind === "rerun") {
+      const pages = this.answer(request);
+      const pageIds = pages.map((page) => (page as { pageId: string }).pageId);
+      return { pages, registration: { pageIds } };
+    }
+    if (request?.kind === "watch") {
+      return this.answer({ kind: "rerun", pageIds: [request.pageId ?? ""] })[0] ?? { pageIds: [] };
+    }
+    return { pageIds: [] };
   }
 
   /** The deployment's answer to one `embedded:page` request: every page it names held empty. */
@@ -486,12 +499,13 @@ class Loopback {
 }
 
 /** The `embedded:page` request kinds; a push request's `kind` is `mutation` or `progress`. */
-const PAGE_KINDS = new Set(["open", "rerun", "close"]);
+const PAGE_KINDS = new Set(["open", "rerun", "hold", "close"]);
 
 interface PageRequest {
   kind?: string;
   pageId?: string;
   pageIds?: string[];
+  registration?: { pageIds?: string[] };
 }
 
 interface ReplayRequest {

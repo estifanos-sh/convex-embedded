@@ -315,6 +315,33 @@ impl Model {
         );
     }
 
+    /// A watching replica's read of an open or re-run. The model holds what it reads at once, and
+    /// the registration it answers names those pages for the hold that follows.
+    fn read(&mut self, request: &JsonValue) -> JsonValue {
+        let answered = self.serve(request);
+        let Some(pages) = answered["pages"].as_array() else {
+            return answered;
+        };
+        let slots = pages
+            .iter()
+            .map(|page| match page["closed"] {
+                JsonValue::Bool(true) => json!({ "pageId": page["pageId"], "closed": true }),
+                _ => json!({ "pageId": page["pageId"] }),
+            })
+            .collect::<Vec<_>>();
+        json!({ "pages": pages, "registration": { "slots": slots } })
+    }
+
+    /// A read's answer, as the transition for its one-shot query carries it.
+    fn answered(&mut self, query_id: QueryId, request: &JsonValue) -> StateModification {
+        StateModification::QueryUpdated {
+            query_id,
+            value: Value::try_from(self.read(request)).unwrap(),
+            log_lines: LogLinesMessage(Vec::new()),
+            journal: None,
+        }
+    }
+
     /// Takes up a replica's watch of a page and answers it as the page reads now.
     fn watched(&mut self, query_id: QueryId, request: &JsonValue) -> StateModification {
         self.counters.watches += 1;
@@ -428,6 +455,12 @@ impl Model {
     }
 
     fn serve(&mut self, request: &JsonValue) -> JsonValue {
+        if request["kind"] == "hold" {
+            if request["epoch"].as_f64().and_then(remote::Number::decode) != Some(self.epoch) {
+                return self.rebase();
+            }
+            return json!({ "held": request["registration"]["slots"] });
+        }
         if request["kind"] == "remove" {
             self.removed
                 .push(request["replicaId"].as_str().unwrap().to_owned());
@@ -686,6 +719,9 @@ impl Model {
                                     self.inbox = Some(query.query_id);
                                     self.delivered = None;
                                     added = true;
+                                }
+                                Some("open" | "rerun") => {
+                                    answered.push(self.answered(query.query_id, &request));
                                 }
                                 Some("watch") => {
                                     answered.push(self.watched(query.query_id, &request));

@@ -17,7 +17,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Answered, Inbox, PageAnswer, PageRequest, Watch, Watched, PAGE_BATCH},
+    page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, SubscriberId, Timestamp},
@@ -1459,15 +1459,36 @@ impl RowsLane {
     ) -> Step<'a, (Vec<PageAnswer>, RemoteTick)> {
         Box::pin(async move {
             let replica = session.replica()?;
-            let args = request.request(
-                &session.config.runtime,
-                replica.as_str(),
-                self.epoch,
-                session.config.watch,
-            )?;
-            let (result, tick) = session
+            let watch = session.config.watch;
+            let args =
+                request.request(&session.config.runtime, replica.as_str(), self.epoch, watch)?;
+            let mut tick = RemoteTick::default();
+            let (read, args) = if watch && request.reads() {
+                let (result, read_tick) = session
+                    .query(pushes, protocol::pull_function()?, args)
+                    .await?;
+                tick.merge(read_tick);
+                let FunctionResult::Value(value) = result else {
+                    return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
+                };
+                match PageRead::decode(value)? {
+                    Answered::Pages(read) => {
+                        let hold =
+                            read.hold(&session.config.runtime, replica.as_str(), self.epoch)?;
+                        (Some(read), hold)
+                    }
+                    Answered::Rebase(epoch) => {
+                        self.rebase(session, epoch);
+                        return Ok((Vec::new(), tick));
+                    }
+                }
+            } else {
+                (None, args)
+            };
+            let (result, held_tick) = session
                 .mutation(pushes, protocol::page_function()?, args)
                 .await?;
+            tick.merge(held_tick);
             if let InboxState::Open {
                 observed, fence, ..
             } = &mut self.inbox
@@ -1478,7 +1499,11 @@ impl RowsLane {
             let FunctionResult::Value(value) = result else {
                 return Err(function_result_error(PAGE_ENDPOINT, &result));
             };
-            match PageAnswer::decode(value)? {
+            let answered = match read {
+                Some(read) => read.answers(value)?,
+                None => PageAnswer::decode(value)?,
+            };
+            match answered {
                 Answered::Pages(answers) => Ok((answers, tick)),
                 Answered::Rebase(epoch) => {
                     self.rebase(session, epoch);

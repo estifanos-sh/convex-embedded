@@ -197,7 +197,17 @@ impl Session {
         self.deadline_after(self.config.timing.operation_timeout)
     }
 
-    pub async fn query(
+    /// One query round trip, boxed so each lane that reads one shares one compiled body.
+    pub fn query<'a>(
+        &'a mut self,
+        pushes: &'a mut PushLane,
+        path: RemoteFunction,
+        args: ConvexArgs,
+    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick)> {
+        Box::pin(self.query_once(pushes, path, args))
+    }
+
+    async fn query_once(
         &mut self,
         pushes: &mut PushLane,
         path: RemoteFunction,
