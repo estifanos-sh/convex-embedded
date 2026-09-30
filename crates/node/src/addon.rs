@@ -12,14 +12,14 @@ use std::task::{Context, Poll};
 use binding::{Mode, Reply};
 use futures_util::task::noop_waker_ref;
 use futures_util::FutureExt;
-use napi::bindgen_prelude::{ToNapiValue, Uint8Array};
-use napi::{Env, JsFunction, JsObject, JsUnknown, NapiValue};
+use napi::bindgen_prelude::{Either, Object, Uint8Array};
+use napi::Env;
 use napi_derive::napi;
 use storage::EmbeddedStore;
 
 use crate::jobs::Job;
 use crate::lane::{store_closed, Inner, Lane};
-use crate::remote::Host;
+use crate::remote::{Host, HostFunction};
 
 #[napi(js_name = "bindingContractId")]
 #[must_use]
@@ -43,12 +43,12 @@ impl Store {
     /// One call of the table, answered by its encoded reply: a store job on the storage lane, a
     /// sync call on this thread, or the replication client's once it settles.
     #[napi(ts_return_type = "Promise<Uint8Array> | Uint8Array")]
-    pub fn call(&self, env: Env, request: Uint8Array) -> napi::Result<JsUnknown> {
+    pub fn call<'env>(&self, env: &'env Env, request: Uint8Array) -> napi::Result<Answer<'env>> {
         match binding::route(&request) {
-            Some(Mode::Lane) => self.lane_call(env, &request),
-            Some(Mode::Sync) => reply(env, binding::answer(&*self.lane.store()?, &request)),
+            Some(Mode::Lane) => Ok(Either::B(self.lane.run(env, request.to_vec())?)),
+            Some(Mode::Sync) => Ok(reply(binding::answer(&*self.lane.store()?, &request))),
             Some(Mode::Remote) => self.remote_call(env, &request),
-            None => reply(env, Reply::refused(binding::Refusal::operation())),
+            None => Ok(reply(Reply::refused(binding::Refusal::operation()))),
         }
     }
 
@@ -64,22 +64,18 @@ impl Store {
     /// The function the store calls its host through: an encoded host call in, the encoded reply
     /// (or nothing, for a posted one) out.
     #[napi]
-    pub fn host(&self, handler: JsFunction) -> napi::Result<()> {
-        let host = Host::new(&handler)?;
+    pub fn host(&self, handler: HostFunction) -> napi::Result<()> {
+        let host = Host::new(handler);
         self.lane.lock().as_mut().ok_or_else(store_closed)?.host = Some(host);
         Ok(())
     }
 
-    fn lane_call(&self, env: Env, request: &[u8]) -> napi::Result<JsUnknown> {
-        Ok(self.lane.run(env, request.to_vec())?.into_unknown())
-    }
-
     /// A remote call's reply: on this thread when it settles at once, as a frame handed to the
     /// actor does; otherwise a promise the executor settles.
-    fn remote_call(&self, env: Env, request: &[u8]) -> napi::Result<JsUnknown> {
+    fn remote_call<'env>(&self, env: &'env Env, request: &[u8]) -> napi::Result<Answer<'env>> {
         let call = match binding::RemoteCall::decode(request) {
             Ok(call) => call,
-            Err(refusal) => return reply(env, Reply::refused(refusal)),
+            Err(refusal) => return Ok(reply(Reply::refused(refusal))),
         };
         let lane = Lane::clone(&self.lane);
         let mut answer = async move { call.answer(&lane).await }.boxed();
@@ -87,7 +83,7 @@ impl Store {
             .as_mut()
             .poll(&mut Context::from_waker(noop_waker_ref()))
         {
-            return reply(env, answer);
+            return Ok(reply(answer));
         }
         let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
         remote::executor::spawn(
@@ -97,18 +93,17 @@ impl Store {
             }
             .boxed(),
         );
-        Ok(promise.into_unknown())
+        Ok(Either::B(promise))
     }
 }
 
+/// A call's reply: its bytes when it settled on this thread, else the promise that settles it.
+pub type Answer<'env> = Either<Uint8Array, Object<'env>>;
+
 /// The reply itself, answered on this thread as a `Uint8Array` (the browser's N-API has no
 /// `Buffer`).
-fn reply(env: Env, reply: Vec<u8>) -> napi::Result<JsUnknown> {
-    // SAFETY: the value is created in `env`, the environment the returned handle belongs to.
-    unsafe {
-        let raw = Uint8Array::to_napi_value(env.raw(), Uint8Array::from(reply))?;
-        Ok(JsUnknown::from_raw_unchecked(env.raw(), raw))
-    }
+fn reply<'env>(reply: Vec<u8>) -> Answer<'env> {
+    Either::A(Uint8Array::from(reply))
 }
 
 #[napi]
@@ -116,11 +111,11 @@ impl Store {
     /// Opens the store on a thread of its own, answering once it has.
     #[napi(ts_return_type = "Promise<Store>")]
     pub fn open(
-        env: Env,
+        env: &Env,
         path: String,
         selector_key: Option<String>,
         default_identity_key: Option<String>,
-    ) -> napi::Result<JsObject> {
+    ) -> napi::Result<Object<'_>> {
         let (deferred, promise) = env.create_deferred()?;
         std::thread::Builder::new()
             .name("convex-embedded-open".to_owned())
@@ -143,13 +138,13 @@ impl Store {
 
     /// Close the store. Jobs already posted drain first, then the storage thread is joined.
     #[napi(ts_return_type = "Promise<void>")]
-    pub fn close(&self, env: Env) -> napi::Result<JsObject> {
+    pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         let (deferred, promise) = env.create_deferred()?;
         let lane = Lane::clone(&self.lane);
         std::thread::Builder::new()
             .name("convex-embedded-close".to_owned())
             .spawn(move || match close_lane(&lane) {
-                Ok(()) => deferred.resolve(|env| env.get_undefined()),
+                Ok(()) => deferred.resolve(|_| Ok(())),
                 Err(error) => deferred.reject(error),
             })
             .map_err(|e| napi::Error::from_reason(format!("failed to spawn close thread: {e}")))?;

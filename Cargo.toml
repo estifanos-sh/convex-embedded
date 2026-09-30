@@ -66,9 +66,9 @@ jni = { version = "0.22", default-features = false }
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
 mobile = { path = "crates/mobile" }
-napi = "2"
+napi = "3"
 napi-build = "2"
-napi-derive = "2"
+napi-derive = "3"
 num-bigint = "0.5"
 remote = { path = "crates/remote" }
 rustc-hash = "2"

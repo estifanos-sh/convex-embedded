@@ -7,8 +7,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use napi::bindgen_prelude::Object;
 use napi::bindgen_prelude::Uint8Array;
-use napi::{Env, JsObject};
+use napi::Env;
 use storage::{EmbeddedStore, StorageError};
 
 use binding::Resident;
@@ -52,7 +53,7 @@ impl Lane {
     }
 
     /// Post the call to the storage thread and hand JavaScript the promise its reply settles.
-    pub(crate) fn run(&self, env: Env, request: Vec<u8>) -> napi::Result<JsObject> {
+    pub(crate) fn run<'env>(&self, env: &'env Env, request: Vec<u8>) -> napi::Result<Object<'env>> {
         let jobs = self
             .lock()
             .as_ref()

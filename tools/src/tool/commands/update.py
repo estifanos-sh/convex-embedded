@@ -52,9 +52,6 @@ class Update(Command):
         "vitest",
         "@vitest/*",
     )
-    # napi 3 replaced the binding surface the node crate is written against (`JsObject`,
-    # `CallContext`, threadsafe functions); these move once that crate is ported.
-    CRATES: ClassVar[tuple[str, ...]] = ("napi", "napi-derive")
     SECTIONS: ClassVar[tuple[str, ...]] = (
         "dependencies",
         "devDependencies",
@@ -69,8 +66,7 @@ class Update(Command):
     def run(self) -> None:
         self.javascript()
         shell = self.shell
-        held = (argument for name in self.CRATES for argument in ("--exclude", name))
-        shell.run("cargo", "upgrade", "--incompatible", "allow", *held)
+        shell.run("cargo", "upgrade", "--incompatible", "allow")
         shell.run("cargo", "update")
         shell.run("uv", "lock", "--upgrade")
         self.nightly()
