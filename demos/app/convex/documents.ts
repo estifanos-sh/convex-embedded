@@ -1,14 +1,13 @@
-import { docField, textField, type TextEditor } from "@estifanos-sh/convex-embedded/server";
 import {
   paginationOptsValidator,
   paginationResultValidator,
   type PaginationOptions,
 } from "convex/server";
-import { type GenericId, type Infer, type Value, v } from "convex/values";
+import { type GenericId, type Infer, type Validator, type Value, v } from "convex/values";
 
 import { replicated } from "./embedded";
-import { editResultValidator, editValidator, Script, tokenValidator } from "./lib/edits";
 import { read as readTime } from "./time";
+import { placed, rebase } from "../lib/title";
 
 const summaryValidator = v.object({
   _creationTime: v.number(),
@@ -20,38 +19,10 @@ const summaryValidator = v.object({
 
 export type DocumentSummary = Infer<typeof summaryValidator>;
 
-const docFieldValidator = v.object({
-  field: v.string(),
-  kind: v.literal("docField"),
-  rowId: v.string(),
-  table: v.string(),
-});
-
 const textSpliceValidator = v.object({
   delete: v.number(),
   index: v.number(),
   insert: v.string(),
-});
-
-const scalarRunValidator = v.object({
-  operationId: tokenValidator,
-  scalarOffset: v.number(),
-  count: v.number(),
-});
-
-const textAnchorValidator = v.union(
-  v.object({ type: v.union(v.literal("start"), v.literal("end")) }),
-  v.object({
-    type: v.union(v.literal("before"), v.literal("after")),
-    anchor: v.object({ operationId: tokenValidator, scalarOffset: v.number() }),
-  }),
-);
-
-const textFieldValidator = v.object({
-  field: v.string(),
-  kind: v.literal("textField"),
-  rowId: v.string(),
-  table: v.string(),
 });
 
 /**
@@ -186,7 +157,7 @@ function documentLimit(value: number | undefined): number {
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
  * existing title changes through `splices` here or through {@link editTitle} — and `body` never
- * travels here at all; it moves through {@link editBody}.
+ * travels here at all; it moves through {@link saveBody}.
  */
 export const write = replicated.mutation({
   // A title splice reads the title it edits; the body never shapes it.
@@ -225,8 +196,10 @@ export const write = replicated.mutation({
       );
     }
     if (args.splices !== undefined) {
-      await splice(ctx.db.field("documents", args.id, "title"), existing.title, args.splices);
-      await ctx.db.patch(args.id, { updatedAt: readTime() });
+      await ctx.db.patch(args.id, {
+        title: spliced(existing.title, args.splices),
+        updatedAt: readTime(),
+      });
     } else if (args.slug !== undefined) {
       await ctx.db.patch(args.id, { slug: args.slug });
     } else if (args.updatedAt !== undefined) {
@@ -240,66 +213,211 @@ export const write = replicated.mutation({
   },
 });
 
-/** The open title holds `title` live; its edits go through `editTitle`. */
-export const title = replicated.query({
-  merge: { documents: [] },
-  args: { id: v.id("documents") },
-  returns: textFieldValidator,
-  handler: async (ctx, args) => {
-    requireCanEdit(await ctx.db.get(args.id));
-    return textField("documents", args.id, "title");
-  },
-});
-
 /**
- * One edit of the title, in stable positions the client read: retract `scalars`, then insert
- * `text` at `at`. Returns the insertion's identity, which names its scalars as
- * `{ operationId, scalarOffset }`, or `null` when nothing was inserted.
+ * One edit of the title: the change from `base`, the text the editor showed, to `next`, rebased
+ * onto the title as it stands and written back; the engine merges the write with every concurrent
+ * one.
  */
 export const editTitle = replicated.mutation({
-  merge: { documents: [] },
+  merge: { documents: ["title"] },
+  args: { id: v.id("documents"), base: v.optional(v.string()), next: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    requireCanEdit(document);
+    await ctx.db.patch(args.id, { title: rebase(document.title, args.base, args.next) });
+    return null;
+  },
+});
+
+const markValidator = v.object({
+  from: v.number(),
+  to: v.number(),
+  key: v.string(),
+  value: v.any(),
+});
+
+const blockValidator = v.object({
+  _id: v.id("blocks"),
+  _creationTime: v.number(),
+  children: v.object({ blocks: v.optional(v.array(v.id("blocks"))) }),
+  content: v.object({ text: v.string(), marks: v.array(markValidator) }),
+  documentId: v.id("documents"),
+  props: v.record(v.string(), v.any()),
+  table: v.optional(v.any()),
+  type: v.string(),
+});
+
+/**
+ * A block as the editor writes it: its row's id when it has one, and the editor's own key;
+ * for a row, `base` is the block as the editor last read it, so only what the editor changed is
+ * written and a concurrent writer's change to anything else stays.
+ */
+export type BlockWrite = {
+  id?: string;
+  key: string;
+  base?: { content: boolean; text?: string; children: string[] };
+  type: string;
+  props: Record<string, unknown>;
+  content: { text: string; marks: { from: number; to: number; key: string; value: Value }[] };
+  table?: unknown;
+  children: BlockWrite[];
+};
+
+/** How deep a body's writes nest blocks, each level typed so a replay maps every row id in it. */
+const NESTING = 8;
+
+/**
+ * A block write whose children are typed `depth` more levels down: a replay maps the row ids a
+ * write names through its validator, which an untyped child would hide from it.
+ */
+function blockWrite(depth: number): Validator<BlockWrite, "required", string> {
+  return v.object({
+    id: v.optional(v.id("blocks")),
+    key: v.string(),
+    base: v.optional(
+      v.object({
+        content: v.boolean(),
+        text: v.optional(v.string()),
+        children: v.array(v.id("blocks")),
+      }),
+    ),
+    type: v.string(),
+    props: v.record(v.string(), v.any()),
+    content: v.object({ text: v.string(), marks: v.array(markValidator) }),
+    table: v.optional(v.any()),
+    children: depth === 0 ? v.array(v.any()) : v.array(blockWrite(depth - 1)),
+  });
+}
+
+const blockWriteValidator = blockWrite(NESTING);
+
+/** The order of a document's top-level blocks. */
+export const outline = replicated.query({
+  args: { id: v.id("documents") },
+  returns: v.array(v.id("blocks")),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    requireCanEdit(document);
+    return document.body.blocks ?? [];
+  },
+});
+
+/** A document's blocks, a page at a time: each its type, props, rich text and child order. */
+export const blocks = replicated.query({
+  args: { id: v.id("documents"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(blockValidator),
+  handler: async (ctx, args) =>
+    await ctx.db
+      .query("blocks")
+      .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
+      .paginate(args.paginationOpts),
+});
+
+type Content = BlockWrite["content"];
+
+/** The text `next` adds to `base`: all of `next` when there is no base. */
+function typedSince(base: string | undefined, next: string): string {
+  if (base === undefined) return next;
+  const was = Array.from(base);
+  const now = Array.from(next);
+  let prefix = 0;
+  while (prefix < was.length && prefix < now.length && was[prefix] === now[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix + prefix < was.length &&
+    suffix + prefix < now.length &&
+    was[was.length - suffix - 1] === now[now.length - suffix - 1]
+  )
+    suffix++;
+  return now.slice(prefix, now.length - suffix).join("");
+}
+
+/**
+ * The content a write leaves: the editor's own edit since `base`, the text it last showed, laid
+ * onto what the row holds now. A whole value written from a view older than the row would put
+ * back what another writer removed; with no base, or with the row as the editor last showed it,
+ * the editor's content stands.
+ */
+function rebasedContent(current: Content, base: string | undefined, next: Content): Content {
+  if (base === undefined || base === current.text) return next;
+  const { text, from, to, inserted } = placed(current.text, base, next.text);
+  const shift = inserted - (to - from);
+  const marks = current.marks.flatMap((mark) => {
+    if (mark.to <= from) return [mark];
+    if (mark.from >= to) return [{ ...mark, from: mark.from + shift, to: mark.to + shift }];
+    const end = Math.max(from + inserted, mark.to + shift);
+    return end > mark.from ? [{ ...mark, to: end }] : [];
+  });
+  return { text, marks };
+}
+
+/**
+ * Writes the editor's blocks: each block the device holds is patched to what the editor shows,
+ * each new one inserted as a row, each the editor removed deleted, and every order written as
+ * the list of ids it shows. A new block's marks and children land with the next write, since a
+ * row's collaborative fields are written by a later mutation than the one that inserts it.
+ * Returns each new block's row id, by the id the editor gave it.
+ */
+export const saveBody = replicated.mutation({
   args: {
     id: v.id("documents"),
-    scalars: v.array(scalarRunValidator),
-    at: textAnchorValidator,
-    text: v.string(),
+    blocks: v.array(blockWriteValidator),
+    base: v.array(v.id("blocks")),
+    removed: v.array(v.id("blocks")),
   },
-  returns: v.union(tokenValidator, v.null()),
+  returns: v.record(v.string(), v.id("blocks")),
   handler: async (ctx, args) => {
-    requireCanEdit(await ctx.db.get(args.id));
-    const title = ctx.db.field("documents", args.id, "title");
-    if (args.scalars.length > 0) await title.retract({ scalars: args.scalars });
-    const written =
-      args.text.length > 0 ? await title.insert({ at: args.at, text: args.text }) : null;
-    return written === null ? null : { bytes: written.id.bytes, key: written.id.key };
-  },
-});
-
-/**
- * The open editor holds `body` live and sends its edits through `editBody`; both check the
- * document exists first. This demo has no accounts, so that is the whole authorization.
- */
-export const body = replicated.query({
-  merge: { documents: [] },
-  args: { id: v.id("documents") },
-  returns: docFieldValidator,
-  handler: async (ctx, args) => {
-    requireCanEdit(await ctx.db.get(args.id));
-    return docField<Record<string, Value>>("documents", args.id, "body");
-  },
-});
-
-/**
- * Runs one script of body edits as one group, and returns what each edit returned: the
- * identities the client binds and anchors its next edit on.
- */
-export const editBody = replicated.mutation({
-  merge: { documents: [] },
-  args: { id: v.id("documents"), edits: v.array(editValidator) },
-  returns: v.array(editResultValidator),
-  handler: async (ctx, args) => {
-    requireCanEdit(await ctx.db.get(args.id));
-    return await new Script(ctx.db.field("documents", args.id, "body")).run(args.edits);
+    const document = await ctx.db.get(args.id);
+    requireCanEdit(document);
+    const created: Record<string, GenericId<"blocks">> = {};
+    const write = async (blocks: readonly BlockWrite[]): Promise<GenericId<"blocks">[]> => {
+      const ids: GenericId<"blocks">[] = [];
+      for (const block of blocks) {
+        const children = block.children;
+        const known = block.id === undefined ? null : ctx.db.normalizeId("blocks", block.id);
+        const existing = known === null ? null : await ctx.db.get(known);
+        if (existing === null || existing.documentId !== args.id) {
+          const id = await ctx.db.insert("blocks", {
+            documentId: args.id,
+            type: block.type,
+            props: block.props,
+            ...(block.table === undefined ? {} : { table: block.table }),
+            // A row another writer removed under the editor comes back holding only what the
+            // editor typed since it last showed the row, never the text that writer removed.
+            content: { text: typedSince(block.base?.text, block.content.text), marks: [] },
+            children: {},
+          });
+          created[block.key] = id;
+          ids.push(id);
+          continue;
+        }
+        const nested = await write(children);
+        const order = rebased(() => existing.children.blocks ?? [], block.base?.children, nested);
+        await ctx.db.patch(existing._id, {
+          ...(block.base?.content === false
+            ? {}
+            : {
+                type: block.type,
+                props: block.props,
+                table: block.table,
+                content: rebasedContent(existing.content, block.base?.text, block.content),
+              }),
+          ...(order === undefined ? {} : { children: { blocks: order } }),
+        });
+        ids.push(existing._id);
+      }
+      return ids;
+    };
+    const top = await write(args.blocks);
+    const order = rebased(() => document.body.blocks ?? [], args.base, top);
+    // A body edit leaves the document's plain fields alone, as an edit of the body's text does.
+    if (order !== undefined) await ctx.db.patch(args.id, { body: { blocks: order } });
+    for (const removed of args.removed) {
+      const block = await ctx.db.get(removed);
+      if (block?.documentId === args.id) await ctx.db.delete(removed);
+    }
+    return created;
   },
 });
 
@@ -322,59 +440,47 @@ export const del = replicated.mutation({
   },
 });
 
-type Selector = { operationId: { bytes: ArrayBuffer; key: string }; scalarOffset: number };
-
 /**
- * Applies index splices, each against the title the previous one left, as stable positions: a
- * scalar the title held before this mutation is found by `locate` at its original index, and one
- * an earlier splice inserted is named by the identity that insertion returned.
+ * An order the editor changed from `base` to `next`, laid over the order the row holds now: what
+ * the editor removed goes, what it added or moved lands after the block before it in `next`, and
+ * a block another writer added stays. `undefined` when the editor changed nothing.
  */
-async function splice(
-  title: TextEditor,
-  before: string,
-  splices: readonly Infer<typeof textSpliceValidator>[],
-): Promise<void> {
-  const current: (number | Selector)[] = Array.from(before, (_, index) => index);
-  const resolve = async (entry: number | Selector): Promise<Selector> => {
-    if (typeof entry !== "number") return entry;
-    const located = await title.locate({ index: entry });
-    if (located === null) throw new Error("The title changed under the splice.");
-    return located.id;
-  };
+function rebased<Id extends string>(
+  current: () => readonly Id[],
+  base: readonly string[] | undefined,
+  next: readonly Id[],
+): Id[] | undefined {
+  const prior = base ?? [];
+  // An order the editor left alone is never read: a read of a collaborative field witnesses it,
+  // and a replay whose witness moved under a concurrent writer is rebased.
+  if (prior.length === next.length && prior.every((id, at) => next[at] === id)) return undefined;
+  const at = new Map(prior.map((id, index) => [id, index]));
+  const kept = new Set<string>(next);
+  // A block whose predecessor changed was placed anew, so it is placed again.
+  const placed = new Set(
+    next.filter((id, index) => {
+      const was = at.get(id);
+      return was !== undefined && prior[was - 1] !== next[index - 1];
+    }),
+  );
+  const result = current().filter((id) => (kept.has(id) || !at.has(id)) && !placed.has(id));
+  const present = new Set<string>(result);
+  for (const [index, id] of next.entries()) {
+    if (present.has(id)) continue;
+    const previous = next.slice(0, index).findLast((candidate) => present.has(candidate));
+    result.splice(previous === undefined ? 0 : result.indexOf(previous) + 1, 0, id);
+    present.add(id);
+  }
+  return result;
+}
+
+/** The title each splice leaves, each against the title the previous one left. */
+function spliced(title: string, splices: readonly Infer<typeof textSpliceValidator>[]): string {
+  const current = Array.from(title);
   for (const { index, delete: count, insert } of splices) {
     if (index < 0 || count < 0 || index + count > current.length)
       throw new Error("A splice lies outside the title.");
-    const removed = await Promise.all(current.slice(index, index + count).map(resolve));
-    if (removed.length > 0) await title.retract({ scalars: runs(removed) });
-    const inserted = Array.from(insert);
-    let written: Selector[] = [];
-    if (inserted.length > 0) {
-      const next = current[index + count];
-      const previous = current[index - 1];
-      const at =
-        previous !== undefined
-          ? { type: "after" as const, anchor: await resolve(previous) }
-          : next !== undefined
-            ? { type: "before" as const, anchor: await resolve(next) }
-            : { type: "start" as const };
-      const { id } = await title.insert({ at, text: insert });
-      written = inserted.map((_, scalarOffset) => ({ operationId: id, scalarOffset }));
-    }
-    current.splice(index, count, ...written);
+    current.splice(index, count, ...Array.from(insert));
   }
-}
-
-function runs(scalars: readonly Selector[]) {
-  const result: (Selector & { count: number })[] = [];
-  for (const scalar of scalars) {
-    const last = result.at(-1);
-    if (
-      last &&
-      last.operationId.key === scalar.operationId.key &&
-      last.scalarOffset + last.count === scalar.scalarOffset
-    )
-      last.count++;
-    else result.push({ ...scalar, count: 1 });
-  }
-  return result;
+  return current.join("");
 }

@@ -7,6 +7,7 @@
  *
  * @packageDocumentation
  */
+import { nestedShape } from "./shape";
 import { EmbeddedDefinitionError, EmbeddedInvariantError, hostedError } from "../lib/error";
 import {
   defineSchema,
@@ -37,7 +38,6 @@ import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from
 import { sha256Text } from "../lib/sha";
 import { omitFields, sortJson } from "../lib/hash";
 import type { StoreSchema, TableDef } from "../storage/types";
-import type { DocFieldCapability } from "./document";
 
 /** Placement assigned to a table materialized by an embedded client. */
 export type EmbeddedTablePlacement = "replicated" | "local";
@@ -81,11 +81,6 @@ export function localTable<DocumentSchema extends EmbeddedFields>(
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
-type IsPaged<Value> = Value extends GenericValidator
-  ? Exclude<Value["type"], undefined> extends DocFieldCapability
-    ? true
-    : false
-  : false;
 type TableFields<Table> =
   Table extends TableDefinition<
     VObject<unknown, infer Fields, OptionalProperty, string>,
@@ -108,11 +103,7 @@ type TablePlacementType<Table> =
     : never;
 type ServerFields<Fields extends EmbeddedFields> = {
   [
-    Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
-      ? IsPaged<Fields[Field]> extends true
-        ? Field
-        : never
-      : Field
+    Field in keyof Fields as IsCollaborative<Fields[Field]> extends true ? never : Field
   ]: Fields[Field];
 };
 type ProjectTable<Table, Fields extends EmbeddedFields> =
@@ -298,6 +289,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       const meta = fieldMeta.decode(validator);
       if (placement === "local" && meta !== undefined) {
         throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
+      }
+      if (nestedShape.decode(validator) !== undefined) {
+        throw new EmbeddedDefinitionError(
+          `${field} declares a kind that lives inside a document: declare it inside e.doc`,
+        );
       }
       if (hasNestedEmbeddedAnnotation(validator)) {
         throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
@@ -534,21 +530,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       // A searched collaborative text keeps its rendered text in the row for Convex's index.
       if (meta.merge.kind === "text" && searched.has(fieldName))
         return [[fieldName, v.optional(v.string())]];
-      return meta.merge.kind === "doc" && meta.merge.paged === true
-        ? [
-            [
-              fieldName,
-              v
-                .object({
-                  field: v.string(),
-                  kind: v.literal("docField"),
-                  rowId: v.string(),
-                  table: v.string(),
-                })
-                .optional(),
-            ],
-          ]
-        : [];
+      return [];
     }),
   );
   let result: TableDefinition = defineTable(projected);
@@ -581,13 +563,20 @@ function tryObjectFields(table: TableDefinition): Record<string, GenericValidato
   return validator.kind === "object" ? validator.fields : undefined;
 }
 
+// A document declares its nested kinds with the same helpers, so a text, count or set inside an
+// `e.doc` is a nested kind rather than a misplaced field annotation.
 function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
   const seen = new WeakSet<object>();
+  const document = fieldMeta.decode(validator) !== undefined;
   const visit = (value: unknown, root: boolean): boolean => {
     if (typeof value !== "object" || value === null || seen.has(value)) return false;
     seen.add(value);
     const meta = fieldMeta.decode(value);
-    if (!root && meta !== undefined) return true;
+    const nested =
+      document &&
+      meta !== undefined &&
+      (meta.merge.kind === "text" || meta.merge.kind === "count" || meta.merge.kind === "set");
+    if (!root && meta !== undefined && !nested) return true;
     for (const child of Object.values(value)) {
       if (typeof child === "function") continue;
       if (visit(child, false)) return true;

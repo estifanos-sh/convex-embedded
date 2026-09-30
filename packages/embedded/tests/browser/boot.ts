@@ -251,7 +251,6 @@ async function temporary(request: TemporaryRequest): Promise<TemporaryResult> {
         if (frame.local?.status === "ready") persistence = frame.local.persistence;
       },
       observed: () => true,
-      settled: () => undefined,
       span: (span) => {
         if (span.name === "runtime.open" && span.end !== undefined) open = span;
       },
@@ -390,7 +389,6 @@ async function boot(request: BootRequest): Promise<BootResult> {
     page: {
       frame: () => undefined,
       observed: () => true,
-      settled: () => undefined,
       span: (span) => {
         if (span.name === "runtime.open" && span.end !== undefined) open = span;
       },
@@ -469,7 +467,6 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
         if (request.stage === "open" && milestones === 3) announce();
       },
       observed: () => false,
-      settled: () => undefined,
       span: () => undefined,
     },
     storagePath: path,

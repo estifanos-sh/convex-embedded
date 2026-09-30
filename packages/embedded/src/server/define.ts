@@ -10,8 +10,6 @@ import { ConvexError, v, type Infer } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component";
 import { currentRuntime } from "../contract/wire";
 import type { EmbeddedSchema, MergeField, ReplicatedDataModel } from "../schema/define";
-import { Editor } from "../merge/editor";
-import { Recovery } from "../merge/recovery";
 import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
@@ -180,10 +178,9 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           // never have held, and the restore is what answers it.
           const revision = await ctx.runMutation(rev.restore, at);
           if (revision.origin === "conflict" || revision.origin === "rejected") {
-            // A refused write is written again as a new one: its plain value through the row, its
-            // groups' edits through each field's editor, judged on the field as it stands now.
-            // A row with collaborative fields is written by patch: the fields the value leaves
-            // out are cleared, and the collaborative ones are the groups' to write.
+            // A refused write is written again as a new one: a patch of the values it left, every
+            // plain field it leaves out cleared, and each collaborative value diffed against the
+            // field as it stands now, so what landed since stays where the value does not touch it.
             if (revision.deleted) {
               await ctx.db.delete(args.id);
               return { ...revision, rowId: args.id };
@@ -197,15 +194,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
                 ),
                 ...revision.value,
               });
-            for (const group of await ctx.runQuery(rev.restoreRead, at)) {
-              const editor = ctx.db.field(table, args.id, group.field);
-              if (!(editor instanceof Editor))
-                throw hostedError(
-                  "EMBEDDED_INVARIANT",
-                  "A field's editor is not the merge editor.",
-                );
-              await new Recovery(editor).author(group.bytes);
-            }
             return { ...revision, rowId: args.id };
           }
           if (revision.deleted)

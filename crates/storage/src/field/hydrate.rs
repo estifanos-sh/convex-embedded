@@ -9,7 +9,7 @@ use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
-use crate::field::state::{actor_id_bytes, empty_value, hex, MergeField, SEED_ACTOR};
+use crate::field::state::{actor_id_bytes, empty_shaped, hex, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
@@ -169,7 +169,10 @@ fn seed_operations(
     seed: &JsonValue,
 ) -> Result<Vec<AuthoredOperation>, StorageError> {
     Ok(match kind {
-        MergeFieldKind::Text => seed.as_str().map_or_else(Vec::new, text_seed),
+        MergeFieldKind::Text => seed
+            .as_str()
+            .or_else(|| seed.get("text").and_then(JsonValue::as_str))
+            .map_or_else(Vec::new, text_seed),
         MergeFieldKind::Count => match seed.as_f64().filter(|value| *value != 0.0) {
             None => Vec::new(),
             Some(value) => vec![AuthoredOperation::CountAdd {
@@ -427,11 +430,12 @@ pub(crate) fn update_positions(frames: &[&[u8]]) -> std::collections::HashMap<St
 pub(crate) fn merge_doc_value(
     field: &MergeField,
     kind: MergeFieldKind,
+    shape: Option<&JsonValue>,
 ) -> Result<JsonValue, StorageError> {
     if field.is_empty() {
-        return Ok(empty_value(kind));
+        return Ok(empty_shaped(kind, shape));
     }
-    field.value_json(kind)
+    field.value_json_shaped(kind, shape)
 }
 
 // 2^63: the first magnitude i64 cannot hold, and the bound f64 can state exactly.
@@ -498,7 +502,7 @@ mod field_tests {
     }
 
     fn value(field: &MergeField, kind: MergeFieldKind) -> JsonValue {
-        merge_doc_value(field, kind).expect("materialize field value")
+        merge_doc_value(field, kind, None).expect("materialize field value")
     }
 
     #[test]

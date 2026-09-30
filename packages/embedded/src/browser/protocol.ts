@@ -43,8 +43,6 @@ export interface RuntimeIdentity {
   packageVersion: string;
   contractId: string;
   schemaHash: string;
-  setupGraphHash?: string;
-  setupReference?: string;
   storageId: string;
   storageBindingId: string;
 }
@@ -66,7 +64,6 @@ export interface InitRequest {
   op: "init";
   remote?: RemoteInit;
   runnerId: string;
-  setup?: { graphHash: string; reference: string };
   storagePath: string;
   storageOwner?: boolean;
   /** The owner page compiles the artifact's module and posts it in a `program` frame after this. */
@@ -120,7 +117,6 @@ export type WorkerResponse =
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
-  | { op: "settled"; rejected: boolean }
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
   | { error: SerializedError; op: "terminal" };
 

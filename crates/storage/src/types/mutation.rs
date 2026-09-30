@@ -25,7 +25,6 @@ pub struct MergeWireOp {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub paged: bool,
     pub payload: Vec<u8>,
     pub hash: String,
     pub intent: JsonValue,

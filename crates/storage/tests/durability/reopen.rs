@@ -4,9 +4,8 @@
 use crate::disposition::open_merge;
 use crate::support;
 use hegel::{generators as gs, TestCase};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::sync::Mutex;
 use storage::*;
 
 /// A pull delivering `frames` in order into `list-1`, as the deployment's accepted tail.
@@ -59,36 +58,9 @@ fn pull(frames: &[Vec<u8>]) -> RemotePageWrite {
     }
 }
 
-/// Every operation the field holds inert, with its reason, a page at a time.
-fn inert(store: &EmbeddedStore, at: &FieldAt<'_>) -> Vec<Value> {
-    let mut entries = Vec::new();
-    let mut cursor = Value::Null;
-    loop {
-        let result = store
-            .merge()
-            .materialized()
-            .read(
-                at,
-                MergeMaterializedReadRequest::from_json(
-                    &json!({"address": {"kind": "map"}, "method": "inert.list",
-                            "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}}})
-                    .to_string(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        let page: Value = serde_json::from_str(&result.into_json()).unwrap();
-        entries.extend(page["page"].as_array().unwrap().iter().cloned());
-        if page["isDone"] == true {
-            return entries;
-        }
-        cursor = page["continueCursor"].clone();
-    }
-}
-
 /// The field's rendered value, its full observation (every live container's state, element and
-/// node order, so every resolved anchor and cycle placement), and its inert operations.
-fn state(store: &EmbeddedStore) -> (Option<String>, Value, Vec<Value>) {
+/// node order, so every resolved anchor and cycle placement).
+fn state(store: &EmbeddedStore) -> (Option<String>, Value) {
     let page = store
         .doc()
         .page()
@@ -115,7 +87,6 @@ fn state(store: &EmbeddedStore) -> (Option<String>, Value, Vec<Value>) {
             .unwrap()
             .observation
             .clone(),
-        inert(store, &at),
     )
 }
 
@@ -126,7 +97,6 @@ fn state(store: &EmbeddedStore) -> (Option<String>, Value, Vec<Value>) {
 /// edit in at least one case.
 #[test]
 fn inert_anchor_and_cycle_state_survive_a_reopen_for_every_kind() {
-    let seen = Mutex::new(std::collections::BTreeSet::new());
     let cases = std::sync::atomic::AtomicUsize::new(0);
     hegel::Hegel::new(|tc: TestCase| {
         let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -139,9 +109,6 @@ fn inert_anchor_and_cycle_state_survive_a_reopen_for_every_kind() {
         let store = open_merge(&dir);
         store.remote().page().write(&pull(&frames)).unwrap();
         let before = state(&store);
-        if !before.2.is_empty() {
-            seen.lock().unwrap().insert(format!("{kind:?}"));
-        }
         if tc.draw(gs::booleans()) {
             store.close().unwrap();
         }
@@ -153,10 +120,4 @@ fn inert_anchor_and_cycle_state_survive_a_reopen_for_every_kind() {
     })
     .settings(support::settings(70))
     .run();
-    let seen = seen.into_inner().unwrap();
-    assert_eq!(
-        seen.len(),
-        support::history::KINDS.len(),
-        "kinds whose drawn history held an inert edit: {seen:?}"
-    );
 }

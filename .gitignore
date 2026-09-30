@@ -67,3 +67,4 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 __pycache__/
 .ruff_cache/
 .fallow/
+packages/embedded/.hegel/

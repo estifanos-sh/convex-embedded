@@ -21,9 +21,9 @@ fn field(name: &str, kind: MergeFieldKind, member: Option<Value>) -> MergeFieldD
         field: name.to_owned(),
         kind,
         optional: false,
-        paged: false,
         projection: None,
         member: member.map(|member| serde_json::from_value(member).expect("member validator")),
+        shape: None,
     }
 }
 
@@ -164,26 +164,6 @@ fn reads(entries: usize, page: usize) -> Vec<(&'static str, &'static str, Value)
             "map list",
             "outline",
             json!({"address": {"kind": "map", "ref": null}, "method": "list", "args": {"paginationOpts": pagination}}),
-        ),
-        (
-            "map operation.list",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "operation.list", "args": {"key": key, "paginationOpts": pagination}}),
-        ),
-        (
-            "map maximal",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "operation.list", "args": {"key": key, "maximal": true, "paginationOpts": pagination}}),
-        ),
-        (
-            "map activity",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "activity", "args": {}}),
-        ),
-        (
-            "map inert.list",
-            "outline",
-            json!({"address": {"kind": "map", "ref": null}, "method": "inert.list", "args": {"paginationOpts": pagination}}),
         ),
         (
             "set has",

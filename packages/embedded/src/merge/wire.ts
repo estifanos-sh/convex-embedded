@@ -1,18 +1,10 @@
 import type {
   CellEntry,
-  ChangedContainer,
   ContainerRef,
-  Contribution,
-  ContributionListArgs,
-  ContributionPage,
-  Disposition,
   ElementId,
   FieldValue,
   Identity,
-  InertEntry,
-  InertReason,
   MapEntry,
-  MaterializedChange,
   NodeId,
   OperationId,
   Page,
@@ -51,7 +43,6 @@ type Range<S, K extends "sequence" | "text"> = {
   from: Position<S, K>;
   to: Position<S, K>;
 };
-type Activity = "active" | "dormant" | null;
 type TextScalar<S> = { id: ScalarId<S>; value: string };
 type TextMark<S> = {
   key: string;
@@ -60,12 +51,10 @@ type TextMark<S> = {
 };
 type Value<S> = FieldValue<S>;
 /** One operation of the field; a mark names the scalar its disposition is decided on. */
-type Operation<S> = { id: OperationId<S>; scalarId?: ScalarSelector<S> };
 
 interface Kinds<S> {
   cell: {
     get: Read<Empty, CellEntry<S, Value<S>> | null>;
-    "operation.list": Read<ContributionListArgs, ContributionPage<S, Value<S>>>;
   };
   count: { get: Read<Empty, bigint> };
   set: {
@@ -76,14 +65,9 @@ interface Kinds<S> {
   map: {
     get: Read<{ key: string }, MapEntry<S, Value<S>> | null>;
     list: Read<Paged, Page<MapEntry<S, Value<S>>>>;
-    "operation.list": Read<ContributionListArgs & { key: string }, ContributionPage<S, Value<S>>>;
   };
   sequence: {
     get: Read<{ id: ElementId<S> }, SequenceEntry<S, Value<S>> | null>;
-    "operation.list": Read<
-      ContributionListArgs & { id: ElementId<S> },
-      ContributionPage<S, Value<S>>
-    >;
     list: Read<Paged & Placed<S, "sequence">, Page<SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, Position<S, "sequence">>;
     locate: Read<Locate, SequenceEntry<S, Value<S>> | null>;
@@ -91,7 +75,6 @@ interface Kinds<S> {
   };
   tree: {
     get: Read<{ id: NodeId<S> }, TreeEntry<S, Value<S>> | null>;
-    "operation.list": Read<ContributionListArgs & { id: NodeId<S> }, ContributionPage<S, Value<S>>>;
     list: Read<
       { parentNodeId: NodeId<S> | null } & Paged & Placed<S, "tree">,
       Page<TreeEntry<S, Value<S>>>
@@ -104,20 +87,10 @@ interface Kinds<S> {
     "position.capture": Read<Capture, Position<S, "text">>;
     locate: Read<Locate, TextScalar<S> | null>;
     "mark.list": Read<{ scalarId: ScalarSelector<S> } & Paged, Page<TextMark<S>>>;
-    "operation.list": Read<
-      ContributionListArgs & { scalarId: ScalarSelector<S>; key: string },
-      ContributionPage<S, Value<S>>
-    >;
     range: Read<Range<S, "text">, readonly ScalarId<S>[]>;
   };
 }
-interface Common<S> {
-  activity: Read<Empty, Activity>;
-  "inert.list": Read<Paged, Page<InertEntry<S>>>;
-  "operation.get": Read<Operation<S>, Contribution<S, Value<S>> | null>;
-  "operation.replacement.list": Read<Operation<S> & Paged, Page<Contribution<S, Value<S>>>>;
-}
-type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
+type Methods<S, K extends ContainerKind> = Kinds<S>[K];
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
 export type Args<S, K extends ContainerKind, M extends Method<K>> =
   Methods<S, K>[M] extends Read<infer A, unknown> ? A : never;
@@ -403,237 +376,32 @@ const textRun = <S>(input: unknown): TextRun<S> =>
     ...changedText<S>(input),
     marks: list(textMark<S>, "text marks")(fields(input, "text run").marks),
   });
-const activity = (input: unknown): Activity =>
-  input === null || input === "active" || input === "dormant" ? input : invalid("activity");
-
-const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
-  const object = fields(input, "changed container");
-  const containerKind = kind(object.kind);
-  const ref = object.ref === null || object.ref === undefined ? null : fields(object.ref, "ref");
-  return Object.freeze({
-    kind: containerKind,
-    ref:
-      ref === null
-        ? null
-        : Object.freeze({ id: decodeIdentity<S, never>(ref.id), kind: kind(ref.kind) }),
-  });
-};
-const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
-  const object = fields(input, "change origin");
-  switch (object.type) {
-    case "authoring":
-    case "import": {
-      const groupId = decodeIdentity<S, "group">(object.groupId);
-      if (object.groupKind === "ordinary")
-        return Object.freeze({ type: object.type, groupId, groupKind: "ordinary" });
-      if (object.groupKind !== "visibility") invalid("change origin");
-      return Object.freeze({
-        type: object.type,
-        groupId,
-        groupKind: "visibility",
-        targetGroupId: decodeIdentity<S, "group">(object.targetGroupId),
-        visible: boolean(object.visible, "change origin"),
-      });
-    }
-    case "recovery":
-      if (object.action !== "refusalRemove") invalid("change origin");
-      return Object.freeze({
-        type: "recovery",
-        groupId: decodeIdentity<S, "group">(object.groupId),
-        action: "refusalRemove",
-      });
-    case "restore":
-      return Object.freeze({
-        type: "restore",
-        previousEpoch: integer(object.previousEpoch, "epoch"),
-        epoch: integer(object.epoch, "epoch"),
-      });
-    case "baseline":
-      return Object.freeze({ type: "baseline" });
-    default:
-      return invalid("change origin");
-  }
-};
-function change<S>(input: unknown): MaterializedChange<S> {
-  const object = fields(input, "change");
-  const base = {
-    version: integer(object.version, "change version"),
-    isLast: boolean(object.isLast, "change"),
-    origin: origin<S>(object.origin),
-    container: changedContainer<S>(object.container),
-    owners: list(changedContainer<S>, "change owners")(object.owners),
-  };
-  const element = (id: unknown) => decodeIdentity<S, "element">(id);
-  switch (object.type) {
-    case "reset":
-      return Object.freeze({ ...base, type: "reset" });
-    case "cell":
-      return Object.freeze({
-        ...base,
-        type: "cell",
-        value: nullable(cellEntry<S>)(object.value),
-      });
-    case "count":
-      return Object.freeze({ ...base, type: "count", value: integer(object.value, "count") });
-    case "set":
-      return Object.freeze({
-        ...base,
-        type: "set",
-        value: decodeFieldValue<S>(object.value),
-        present: boolean(object.present, "set change"),
-      });
-    case "map":
-      return Object.freeze({
-        ...base,
-        type: "map",
-        key: string(object.key, "map key"),
-        value: nullable(mapEntry<S>)(object.value),
-      });
-    case "sequence":
-      return Object.freeze({
-        ...base,
-        type: "sequence",
-        left: nullable(element)(object.left),
-        right: nullable(element)(object.right),
-        removed: list(element, "removed elements")(object.removed),
-        values: list(sequenceEntry<S>, "sequence values")(object.values),
-      });
-    case "text":
-      return Object.freeze({
-        ...base,
-        type: "text",
-        left: nullable((id) => scalarId<S>(id))(object.left),
-        right: nullable((id) => scalarId<S>(id))(object.right),
-        removed: list(scalarRun<S>, "removed scalars")(object.removed),
-        values: list(changedText<S>, "text values")(object.values),
-      });
-    case "textMark": {
-      const markKey = string(object.key, "mark key");
-      const entry = nullable(cellEntry<S>)(object.value);
-      return Object.freeze({
-        ...base,
-        type: "textMark",
-        key: markKey,
-        scalars: list(scalarRun<S>, "marked scalars")(object.scalars),
-        value: entry === null ? null : Object.freeze({ key: markKey, ...entry }),
-      });
-    }
-    case "tree":
-      return Object.freeze({
-        ...base,
-        type: "tree",
-        nodeId: decodeIdentity<S, "node">(object.nodeId),
-        previous: nullable(treeEntry<S>)(object.previous),
-        value: nullable(treeEntry<S>)(object.value),
-      });
-    case "container":
-      return Object.freeze({
-        ...base,
-        type: "container",
-        state:
-          object.state === "active" || object.state === "dormant"
-            ? object.state
-            : invalid("container state"),
-      });
-    default:
-      return invalid("change");
-  }
-}
-
-export function changes<S>(input: unknown): Page<MaterializedChange<S>> {
-  return page(change<S>)(input);
-}
-
-const INERT_REASON_LIST: readonly InertReason[] = [
-  "unknownReference",
-  "ownershipCycle",
-  "limitExceeded",
-  "targetNotLive",
-  "structuralIdentityNotLive",
-  "treeCycle",
-  "invalidTextMarkRange",
-];
-const INERT_REASONS: ReadonlyMap<string, InertReason> = new Map(
-  INERT_REASON_LIST.map((reason) => [reason, reason]),
-);
-const inertEntry = <S>(input: unknown): InertEntry<S> => {
-  const object = fields(input, "inert entry");
-  const reason = string(object.reason, "inert reason");
-  return Object.freeze({
-    operationId: decodeIdentity<S, "operation">(object.operationId),
-    reason: INERT_REASONS.get(reason) ?? invalid("inert reason"),
-  });
-};
-
-const DISPOSITION_LIST: readonly Disposition[] = [
-  "current",
-  "concurrent",
-  "replaced",
-  "retracted",
-  "discarded",
-];
-const DISPOSITIONS: ReadonlyMap<string, Disposition> = new Map(
-  DISPOSITION_LIST.map((disposition) => [disposition, disposition]),
-);
-const contribution = <S>(input: unknown): Contribution<S, Value<S>> => {
-  const object = fields(input, "contribution");
-  return Object.freeze({
-    operationId: decodeIdentity<S, "operation">(object.operationId),
-    groupId: decodeIdentity<S, "group">(object.groupId),
-    key: nullable((key) => string(key, "contribution key"))(object.key),
-    value: nullable((value) => decodeFieldValue<S>(value))(object.value),
-    disposition:
-      DISPOSITIONS.get(string(object.disposition, "disposition")) ?? invalid("disposition"),
-  });
-};
-const contributions = <S>(input: unknown): ContributionPage<S, Value<S>> => {
-  const object = fields(input, "contribution page");
-  const total = integer(object.total, "contribution total");
-  return Object.freeze({
-    ...page(contribution<S>)(input),
-    basis: string(object.basis, "contribution basis"),
-    total: total >= 0n ? total : invalid("contribution total"),
-  });
-};
 
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
-  const shared = {
-    activity,
-    "inert.list": page(inertEntry<S>),
-    "operation.get": nullable(contribution<S>),
-    "operation.replacement.list": page(contribution<S>),
-  };
   const position = { "position.capture": (id: unknown) => decodeIdentity<S, never>(id) };
   return {
-    cell: { get: nullable(cellEntry<S>), "operation.list": contributions<S>, ...shared },
-    count: { get: (input) => integer(input, "count"), ...shared },
+    cell: { get: nullable(cellEntry<S>) },
+    count: { get: (input) => integer(input, "count") },
     set: {
       get: nullable(cellEntry<S>),
       has: (input) => boolean(input, "membership"),
       list: page((value) => decodeFieldValue<S>(value)),
-      ...shared,
     },
     map: {
       get: nullable(mapEntry<S>),
       list: page(mapEntry<S>),
-      "operation.list": contributions<S>,
-      ...shared,
     },
     sequence: {
       get: nullable(sequenceEntry<S>),
-      "operation.list": contributions<S>,
       list: page(sequenceEntry<S>),
       locate: nullable(sequenceEntry<S>),
       range: list((input) => decodeIdentity<S, "position:sequence">(input), "range members"),
       ...position,
-      ...shared,
     },
     tree: {
       get: nullable(treeEntry<S>),
-      "operation.list": contributions<S>,
       list: page(treeEntry<S>),
       ...position,
-      ...shared,
     },
     text: {
       get: nullable(textScalar<S>),
@@ -641,9 +409,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       list: page(textRun<S>),
       ...position,
       "mark.list": page(textMark<S>),
-      "operation.list": contributions<S>,
       range: list((input) => scalarId<S>(input), "range members"),
-      ...shared,
     },
   };
 };

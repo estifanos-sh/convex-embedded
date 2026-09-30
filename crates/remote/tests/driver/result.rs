@@ -280,9 +280,16 @@ fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted
         );
 
         let steady = assemble_result_pull(&mut driver, repull);
-        assert_eq!(
-            steady.projections.len(),
-            0,
+        assert!(
+            driver
+                .db()
+                .remote()
+                .page()
+                .write(&steady)
+                .unwrap()
+                .projection
+                .committed
+                .is_empty(),
             "acceptance derived from the store still skips a change the store already holds",
         );
     });
@@ -525,10 +532,16 @@ fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_ac
         );
 
         let steady = assemble_result_pull(&mut driver, point_get_page("srv1", true));
-        assert_eq!(
-            steady.projections.len(),
-            0,
-            "once the member is disclosed locally the unchanged projection stays filtered",
+        assert!(
+            store
+                .remote()
+                .page()
+                .write(&steady)
+                .unwrap()
+                .projection
+                .committed
+                .is_empty(),
+            "once the member is disclosed locally the unchanged projection writes nothing",
         );
 
         let local_id = store
@@ -648,6 +661,41 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         assert_eq!(
             rows[0]["title"], "settled",
             "an older page does not regress a row a later settlement placed"
+        );
+    });
+}
+
+/// A page is prepared before its write commits, and a staged write ahead of it may release the
+/// subscription that held a row the page carries. The page still lands that row: the store judges
+/// whether it holds a carried row when the page commits, never from what it held when the page
+/// was prepared, so the row the page discloses is never missing (`EMBEDDED_DESYNC`).
+#[test]
+fn a_row_released_between_a_page_s_prepare_and_its_commit_still_lands() {
+    crate::task::block_on(async move {
+        let (mut driver, key) = undisclosed_member_driver("remote-page-held-race.db");
+        let first = assemble_result_pull(&mut driver, point_get_page("srv1", true));
+        driver.db().remote().page().write(&first).unwrap();
+        let page = remote::pull::PullPage::decode(point_get_page("srv1", true)).unwrap();
+        let RemoteWrite::Held(held) = prepare(&driver, page, Vec::new(), "page:other").write else {
+            panic!("a pulled page prepares a page write");
+        };
+        driver.db().remote().subscription().delete(&key, 2).unwrap();
+        driver.db().remote().page().write(&held.page).unwrap();
+        let local_id = driver
+            .db()
+            .id()
+            .local()
+            .read("documents", "srv1")
+            .unwrap()
+            .expect("the row keeps its mapping");
+        assert!(
+            driver
+                .db()
+                .doc()
+                .read("documents", &local_id)
+                .unwrap()
+                .is_some(),
+            "the page's row lands though the store held it when the page was prepared",
         );
     });
 }

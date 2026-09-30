@@ -496,7 +496,6 @@ impl CommitResult {
                     row_id: op.row_id,
                     field: op.field,
                     kind: named(op.kind),
-                    paged: op.paged,
                     payload: base64::engine::general_purpose::STANDARD.encode(&op.payload),
                     hash: op.hash,
                     intent: op.intent.to_string(),
@@ -542,9 +541,14 @@ impl TryFrom<Schema> for storage::StoreSchema {
             let mut merge_fields = Vec::new();
             for field in table.merge_fields.unwrap_or_default() {
                 merge_fields.push(match field {
-                    crate::MergeFieldDef::Text { field, optional } => {
-                        merge_field(field, storage::MergeFieldKind::Text, optional)
-                    }
+                    crate::MergeFieldDef::Text {
+                        field,
+                        optional,
+                        shape,
+                    } => storage::MergeFieldDef {
+                        shape: value(shape)?,
+                        ..merge_field(field, storage::MergeFieldKind::Text, optional)
+                    },
                     crate::MergeFieldDef::Count { field, optional } => {
                         merge_field(field, storage::MergeFieldKind::Count, optional)
                     }
@@ -552,10 +556,10 @@ impl TryFrom<Schema> for storage::StoreSchema {
                         field,
                         optional,
                         projection,
-                        paged,
+                        shape,
                     } => storage::MergeFieldDef {
                         projection: value(Some(projection))?,
-                        paged,
+                        shape: value(shape)?,
                         ..merge_field(field, storage::MergeFieldKind::Doc, optional)
                     },
                     crate::MergeFieldDef::Set {
@@ -606,8 +610,8 @@ fn merge_field(
         kind,
         optional,
         projection: None,
-        paged: false,
         member: None,
+        shape: None,
     }
 }
 
@@ -642,6 +646,7 @@ impl From<storage::StoreSchema> for Schema {
                                 storage::MergeFieldKind::Text => crate::MergeFieldDef::Text {
                                     field: field.field,
                                     optional: field.optional,
+                                    shape: text(field.shape),
                                 },
                                 storage::MergeFieldKind::Count => crate::MergeFieldDef::Count {
                                     field: field.field,
@@ -652,7 +657,7 @@ impl From<storage::StoreSchema> for Schema {
                                     optional: field.optional,
                                     projection: text(field.projection)
                                         .unwrap_or_else(|| "null".to_owned()),
-                                    paged: field.paged,
+                                    shape: text(field.shape),
                                 },
                                 storage::MergeFieldKind::Set => crate::MergeFieldDef::Set {
                                     field: field.field,

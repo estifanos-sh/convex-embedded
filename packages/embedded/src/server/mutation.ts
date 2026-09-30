@@ -106,10 +106,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       ) {
         capture.rejectHostedMerge();
         const edits = new Edits(ctx, capture, installation);
-        const result = await handler(
-          hostedIntentCtx(ctx, capture, installation, edits),
-          authoredArgs,
-        );
+        const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
         await edits.author();
         await new Mirror(ctx, installation).write([...edits.edited(), ...capture.initializers()]);
         // A direct call has no commit to detach through; the rows it deleted are reported
@@ -139,6 +136,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       );
       const mutationId = replay.mutationId;
       const effects = new EffectCursor(ctx, installation, capture, replay.merge);
+      await effects.prepare();
       const schedules = new Allocations(
         mutationId,
         replay.schedules,
@@ -154,10 +152,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const revisions = new RevisionCapture(capture, ctx, installation, replay);
       const appCtx: MutationCtx = {
         ...ctx,
-        db: effects.writer(),
-        runQuery: replicatedRunQuery(
-          installation,
-          revisions.runQuery((reference, args) => ctx.runQuery(reference, args)),
+        db: capture,
+        runQuery: replicatedRunQuery(installation, (reference, args) =>
+          ctx.runQuery(reference, args),
         ),
         runMutation: revisions.runMutation,
         scheduler: {
@@ -187,6 +184,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           [],
           error instanceof Error ? error.message : String(error),
         );
+      }
+      for (const insert of capture.inserts()) {
+        const lineage = replay.inserts[insert.ordinal]?.localId;
+        if (lineage !== undefined) capture.lineages.inserted(insert.table, insert.id, lineage);
       }
       await effects.initializers(capture.initializers());
       const verified = await effects.finish();
@@ -261,12 +262,17 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
                 : {
                     kind: "ready",
                     witnesses: witnessState.merge.filter(
-                      ({ table, rowId }) => !revisions.hasRestore(table, rowId),
+                      ({ table, rowId, field }) =>
+                        !revisions.hasRestore(table, rowId) &&
+                        !effects.carries(table, rowId, field),
                     ),
                   },
             settlement,
             changes: authoritative,
             merge: effects.all(),
+            lineages: replay.inserts.flatMap(({ ordinal, localId }) =>
+              localId === undefined ? [] : [{ ordinal, lineage: localId }],
+            ),
           },
         })
         .catch(async (error: unknown) => {
@@ -312,13 +318,10 @@ function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   capture: Capture,
   installation: Installation,
-  edits: Edits,
 ): MutationCtx {
   return {
     ...ctx,
-    db: Object.assign(capture, {
-      field: (table: string, id: string, field: string) => edits.editor(table, id, field),
-    }),
+    db: capture,
     runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };

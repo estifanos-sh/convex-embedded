@@ -13,15 +13,8 @@ type Harness = {
   createDocument: () => Promise<{ _id: string; title: string }>;
   read: (id: string) => Promise<Record<string, unknown> | undefined>;
   renameDirectly: (id: string, title: string) => Promise<void>;
-  bodyCapability: (id: string) => Promise<BodyCapability>;
+  outline: (id: string) => Promise<string[]>;
   title: (id: string) => Promise<{ title: Title; close: () => Promise<void> }>;
-};
-
-type BodyCapability = {
-  field: string;
-  kind: "docField";
-  rowId: string;
-  table: string;
 };
 
 let harness: Harness | undefined;
@@ -59,16 +52,12 @@ async function openHarness(path: string): Promise<Harness> {
     renameDirectly: async (id, title) => {
       await client.mutation(api.documents.write, { id: rowId(id), title });
     },
-    bodyCapability: async (id) => await client.query(api.documents.body, { id: rowId(id) }),
+    outline: async (id) => await client.query(api.documents.outline, { id: rowId(id) }),
     title: async (id) => {
-      const handle = await client.text({
-        query: api.documents.title,
-        args: { id: rowId(id) },
-      });
-      const title = new Title(handle, (edit) =>
+      const title = new Title((edit) =>
         client.mutation(api.documents.editTitle, { id: rowId(id), ...edit }),
       );
-      return { title, close: () => handle.close() };
+      return { title, close: async () => undefined };
     },
   };
 }
@@ -150,10 +139,7 @@ void describe("collaborative title against the embedded engine", () => {
     const row = await engine.read(created._id);
 
     assert.equal(row !== undefined && "body" in row, false);
-    const capability = await engine.bodyCapability(created._id);
-    assert.equal(capability.field, "body");
-    assert.equal(capability.kind, "docField");
-    assert.equal(capability.rowId, created._id);
-    assert.equal(capability.table, "documents");
+    // The body is its block rows, read in the order the document lists them: a new one is empty.
+    assert.deepEqual(await engine.outline(created._id), []);
   });
 });

@@ -24,6 +24,8 @@ export const changeValidator = v.union(
     rowId: v.string(),
     fields: v.any(),
     plainHash: v.string(),
+    /** The id the replica that inserted the row minted for it, which a pulling replica adopts. */
+    lineage: v.optional(v.string()),
   }),
   v.object({ op: v.literal("del"), table: v.string(), rowId: v.string(), plainHash: v.string() }),
 );
@@ -36,7 +38,6 @@ export const rowInputValidator = v.object({
   /** The kind of each `mergeFields` entry, in order, so a field with no history still names one. */
   mergeKinds: v.array(mergeKindValidator),
   disclosedFields: v.array(v.string()).optional(),
-  openedFields: v.array(v.string()).optional(),
 });
 
 export const snapshotValidator = v.object({
@@ -90,7 +91,6 @@ export const mergeEffectValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
-  paged: v.boolean(),
   payload: v.bytes(),
   hash: v.string(),
   intent: v.union(
@@ -145,6 +145,22 @@ export const locateRequestValidator = v.object({
   ...writerRequestValidator.fields,
   container: v.union(v.null(), v.object({ bytes: v.bytes(), key: v.string() })),
   index: v.number(),
+});
+
+/** A carried group's base: the field at its context, and the scalar at each index asked. */
+export const cutRequestValidator = v.object({
+  ...writerRequestValidator.fields,
+  update: v.optional(v.bytes()),
+  indexes: v.array(v.number()),
+  shape: v.optional(v.any()),
+});
+
+export const cutValidator = v.object({
+  value: v.any(),
+  scalars: v.array(v.union(v.bytes(), v.null())),
+  structure: v.optional(
+    v.object({ table: v.any(), placements: v.any(), epoch: v.number(), lineage: v.bytes() }),
+  ),
 });
 
 /** The scalar a text renders at an index, and its value. */
@@ -297,6 +313,8 @@ export const commitRequestValidator = v.union(
     ),
     settlement: appliedSettlementInputValidator,
     merge: v.array(mergeEffectValidator),
+    /** The id the replica minted for each row the replay inserted, by insert ordinal. */
+    lineages: v.optional(v.array(v.object({ ordinal: v.number(), lineage: v.string() }))),
   }),
   v.object({
     ...commitFields,
@@ -304,10 +322,7 @@ export const commitRequestValidator = v.union(
     settlement: failureSettlementInputValidator,
     /** When the device ran the refused write: the time its kept revisions carry on both sides. */
     mutationTime: v.number().optional(),
-    /**
-     * The device's version of each row the refused replay wrote or whose field it edited: its
-     * after-image, or none where it only edited fields, with the bytes of each group it authored.
-     */
+    /** The device's after-image of each row the refused replay wrote, collaborative values included. */
     revisions: v.array(
       v.union(
         v.object({
@@ -315,13 +330,6 @@ export const commitRequestValidator = v.union(
           table: v.string(),
           rowId: v.string(),
           value: v.any(),
-          snapshots: v.array(snapshotValidator),
-        }),
-        v.object({
-          content: v.literal("fields"),
-          table: v.string(),
-          rowId: v.string(),
-          snapshots: v.array(snapshotValidator),
         }),
         v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
       ),

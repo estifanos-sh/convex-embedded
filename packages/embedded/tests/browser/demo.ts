@@ -191,7 +191,7 @@ describe("browser demo durability", () => {
     const second = await openPage();
     await selectDemoDocument(second, title);
     await writeDemoBody(first, `${runId} seed line`);
-    await waitForSettlements(first, "documents:editBody", 1);
+    await waitForSettlements(first, "documents:saveBody", 1);
     await waitForDemoBody(second, "seed line");
 
     const firstLines = ["alpha one", "alpha two", "alpha three"];
@@ -255,18 +255,18 @@ describe("browser demo durability", () => {
     const firstText = `${runId} first-to-second`;
     const secondText = `${runId} second-to-first`;
     const firstSettlements = (await readDemoProbe(first)).settlements.filter(
-      ({ functionName }) => functionName === "documents:editBody",
+      ({ functionName }) => functionName === "documents:saveBody",
     ).length;
 
     await writeDemoBody(first, firstText);
-    await waitForSettlements(first, "documents:editBody", firstSettlements + 1);
+    await waitForSettlements(first, "documents:saveBody", firstSettlements + 1);
     expect(await waitForDemoBody(second, firstText)).toContain(firstText);
     const secondSettlements = (await readDemoProbe(second)).settlements.filter(
-      ({ functionName }) => functionName === "documents:editBody",
+      ({ functionName }) => functionName === "documents:saveBody",
     ).length;
 
     await writeDemoBody(second, secondText);
-    await waitForSettlements(second, "documents:editBody", secondSettlements + 1);
+    await waitForSettlements(second, "documents:saveBody", secondSettlements + 1);
     expect(await waitForDemoBody(first, secondText)).toContain(secondText);
     expect(await readDemoBody(first)).toContain(firstText);
     expect(await readDemoBody(second)).toContain(secondText);
@@ -311,7 +311,7 @@ describe("browser demo durability", () => {
     );
     const settlements = (await readDemoProbe(page)).settlements
       .slice(settledBeforeBurst)
-      .filter(({ functionName }) => functionName === "documents:editBody");
+      .filter(({ functionName }) => functionName === "documents:saveBody");
     expect(settlements.length).toBeGreaterThan(0);
     witness({ kind: "burst-settlements", settlements: (await readDemoProbe(page)).settlements });
     expect(settlements.map(({ outcome }) => outcome)).toEqual(settlements.map(() => "applied"));
@@ -342,17 +342,45 @@ describe("browser demo durability", () => {
     const id = await create(page, title);
     const body = `${runId} body survives refresh`;
     const settledBeforeWrite = (await readDemoProbe(page)).settlements.filter(
-      ({ functionName }) => functionName === "documents:editBody",
+      ({ functionName }) => functionName === "documents:saveBody",
     ).length;
 
     await writeDemoBody(page, body);
     expect(await readDemoBody(page)).toContain(body);
-    await waitForSettlements(page, "documents:editBody", settledBeforeWrite + 1);
+    await waitForSettlements(page, "documents:saveBody", settledBeforeWrite + 1);
     await page.reload();
     await waitForDemoReady(page);
     await selectDemoDocument(page, title);
     expect(await waitForDemoBody(page, body)).toContain(body);
     await expectNoLoss(page, id);
+  }, 300_000);
+
+  // A space typed at the end of a block is a character like any other: the editor, the row the
+  // write leaves, the editor after the write's answer lands, and the editor after a reload all hold
+  // it. Each stage is reported, so a failure names the step that dropped it.
+  test("keeps a leading space typed at the end of a block through a write and a reload", async () => {
+    const page = await openPage();
+    const title = titleFor("space");
+    const id = await create(page, title);
+    await writeDemoBody(page, `${runId} first`);
+    await waitForDemoSynced(page);
+    const typed = ` ${runId} second`;
+    await writeDemoBody(page, typed);
+    const stages: Record<string, string> = { typed: await readDemoBody(page) };
+    await waitForDemoSynced(page);
+    stages.answered = await readDemoBody(page);
+    stages.stored = (await deployment.blockTexts(id)).join("\n");
+    await page.reload();
+    await waitForDemoReady(page);
+    await selectDemoDocument(page, title);
+    stages.reloaded = await waitForDemoBody(page, `${runId} second`);
+    const kept = typed;
+    expect(
+      Object.fromEntries(
+        Object.entries(stages).map(([stage, text]) => [stage, text.includes(kept)]),
+      ),
+      JSON.stringify(stages),
+    ).toEqual({ typed: true, answered: true, stored: true, reloaded: true });
   }, 300_000);
 
   // A restored body is the one history shape a fresh device meets cold: frames written under an
@@ -665,13 +693,23 @@ describe("browser demo pressure", () => {
     expect(body).not.toContain("lost");
     expect(await readDemoBody(typist)).toContain(settled);
     // Input typed against the epoch the restore replaced cannot stand on the restored history:
-    // the deployment refuses those groups, the device keeps them as refusals rather than
-    // rewriting the restored document with them, and it carries on at the new epoch.
+    // the deployment refuses those groups as `foreignEpoch`, the device keeps them as refusals
+    // rather than rewriting the restored document with them, and it carries on at the new epoch.
+    // A later write naming a block only a refused write inserted names a row the deployment never
+    // held, which settles `EMBEDDED_REJECTED` as any unresolved row does.
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
+    if (displaced.length > 0)
+      expect(displaced[0], JSON.stringify(displaced)).toMatchObject({
+        functionName: "documents:saveBody",
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "foreignEpoch",
+      });
     for (const settlement of displaced) {
-      expect(settlement.functionName).toBe("documents:editBody");
-      expect(settlement).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "foreignEpoch" });
+      expect(settlement.functionName).toBe("documents:saveBody");
+      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_REJECTED"]).toContain(settlement.code);
+      if (settlement.code === "EMBEDDED_INADMISSIBLE")
+        expect(settlement.refusal).toBe("foreignEpoch");
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);

@@ -15,6 +15,8 @@ import {
   editedValidator,
   locateRequestValidator,
   locatedValidator,
+  cutRequestValidator,
+  cutValidator,
   writerRequestValidator,
   writerValidator,
   changeValidator,
@@ -92,6 +94,27 @@ export const locate = query({
   args: locateRequestValidator.fields,
   returns: v.union(locatedValidator, v.null()),
   handler: (ctx, { container, index, ...at }) => new Writer(ctx).locate(at, container, index),
+});
+
+export const cut = query({
+  args: cutRequestValidator.fields,
+  returns: cutValidator,
+  handler: (ctx, { update, indexes, shape, ...at }) =>
+    new Writer(ctx).cut(at, update, indexes, shape),
+});
+
+/** Each row's lineage id, which names it inside collaborative values. */
+export const lineages = query({
+  args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
+  returns: v.array(v.string()),
+  handler: (ctx, { rows }) => new Fields(ctx).lineageOf(rows),
+});
+
+/** The hosted id each lineage id names, or `null` for one no replay has inserted yet. */
+export const hosted = query({
+  args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
+  returns: v.array(v.union(v.string(), v.null())),
+  handler: (ctx, { rows }) => new Fields(ctx).hostedOf(rows),
 });
 
 export const preview = query({
@@ -197,7 +220,14 @@ export const checkpointRead = query({
 
 export const materialize = query({
   args: {
-    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+    rows: v.array(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        fields: v.array(v.string()),
+        shapes: v.optional(v.any()),
+      }),
+    ),
   },
   returns: v.array(v.object({ table: v.string(), rowId: v.string(), values: v.any() })),
   handler: (ctx, args) => new Materialize(ctx).read(args.rows),

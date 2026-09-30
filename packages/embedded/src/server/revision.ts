@@ -8,7 +8,6 @@ import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
-import { Revisions } from "../component/revision";
 import type { ReplayRequest } from "./replay";
 
 type Checkpoint = ReplayRequest["revisionCheckpoints"][number];
@@ -38,10 +37,6 @@ export class RevisionCapture {
   private readonly expectations: RevisionExpectation[] = [];
   private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
-  private readonly restored = new Map<
-    string,
-    { revId: string; snapshots: Checkpoint["snapshots"] }
-  >();
 
   constructor(
     private readonly capture: Capture,
@@ -143,27 +138,6 @@ export class RevisionCapture {
   });
 
   /**
-   * A `runQuery` that answers a restored refused write's groups from the revision its device
-   * carried, and every other read from the deployment.
-   */
-  readonly runQuery = (
-    call: (
-      ref: FunctionReference<"query", "public" | "internal", Record<string, unknown>, unknown>,
-      args: Record<string, unknown>,
-    ) => Promise<unknown>,
-  ): typeof call => {
-    return async (ref, args) => {
-      const groups =
-        componentPath(ref)?.endsWith("/rev/restoreRead") === true
-          ? this.restored.get(Revisions.subject(String(args.table), String(args.rowId)))
-          : undefined;
-      return groups !== undefined && groups.revId === args.revId
-        ? groups.snapshots
-        : await call(ref, args);
-    };
-  };
-
-  /**
    * The revision a replay carried for this restore, taken as its next checkpoint when that is a
    * restore of this row's revision.
    */
@@ -175,14 +149,10 @@ export class RevisionCapture {
         "EMBEDDED_INVALID_ARGUMENT",
         `Revision checkpoint ${next.ordinal} restores another revision.`,
       );
-    const snapshots = this.captured("restore", {
+    this.captured("restore", {
       table: String(args.table),
       rowId: String(args.rowId),
       deleted: next.revision.deleted,
-    });
-    this.restored.set(Revisions.subject(String(args.table), String(args.rowId)), {
-      revId: next.revision.revId,
-      snapshots: snapshots ?? [],
     });
     return { ...next.revision, table: args.table, rowId: args.rowId };
   }

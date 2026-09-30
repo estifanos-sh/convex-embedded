@@ -28,16 +28,16 @@ const schema = defineEmbeddedSchema({
 const embedded = defineEmbedded({ component: jobComponent, schema });
 const row = { _id: at.rowId, _creationTime: 1, owner: "o", body: "" };
 
-/** A job splicing the text as an application does: it locates what it retracts and anchors on. */
+/** A job splicing the text as an application does: it reads the text, splices it and patches it. */
 const splice = embedded.replicated.internalMutation({
   args: { index: v.number(), remove: v.number(), insert: v.string() },
   handler: async (ctx, args) => {
-    await Job.splice(
-      ctx.db.field("documents", branded("documents", at.rowId), "body"),
-      args.index,
-      args.remove,
-      args.insert,
-    );
+    const id = branded("documents", at.rowId);
+    const document = await ctx.db.get(id);
+    if (document === null) throw new Error("missing");
+    const body = Array.from(document.body);
+    body.splice(args.index, args.remove, ...Array.from(args.insert));
+    await ctx.db.patch(id, { body: body.join("") });
     return null;
   },
 });

@@ -54,8 +54,9 @@ export const scheduledRetitle = replicated.internalMutation({
   args: { id: v.id("documents") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    if (!(await ctx.db.get(args.id))) return null;
-    await ctx.db.field("documents", args.id, "title").insert({ at: { type: "start" }, text: "!" });
+    const document = await ctx.db.get(args.id);
+    if (!document) return null;
+    await ctx.db.patch(args.id, { title: `!${document.title}` });
     return null;
   },
 });

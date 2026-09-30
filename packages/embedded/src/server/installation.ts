@@ -18,6 +18,8 @@ export class Installation {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   /** The collaborative texts of each table that a search index searches, mirrored in the row. */
   readonly mirrored: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Each replicated table's document validator, which says where its values hold ids. */
+  readonly documents: ReadonlyMap<string, unknown>;
 
   constructor({ component, manifest, schema }: DefineEmbeddedOptions<EmbeddedSchema>) {
     this.component = component;
@@ -38,6 +40,7 @@ export class Installation {
           : [[table.name, new Map(table.mergeFields.map((field) => [field.field, field]))]],
       ),
     );
+    this.documents = new Map(storeSchema.tables.map((table) => [table.name, table.document]));
     this.mirrored = new Map(
       storeSchema.tables.map((table) => [
         table.name,

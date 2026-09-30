@@ -1,56 +1,8 @@
-import { defineSchema, defineTable, type DataModelFromSchemaDefinition } from "convex/server";
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { fieldMeta } from "../../src/schema/meta";
-import type { DocFieldCapability } from "../../src/schema/document";
-import type { EmbeddedMutationCtx } from "../../src/server/replicated";
 import { e } from "../../src/schema/values";
-
-const capability = () => e.doc(v.object({ title: v.string().optional() }), { storage: "paged" });
-
-const insertSchema = defineSchema({
-  docs: defineTable({
-    body: capability(),
-    profile: v.object({ body: capability(), title: v.string() }),
-  }),
-});
-
-type InsertDataModel = DataModelFromSchemaDefinition<typeof insertSchema>;
-
-function insertContract(ctx: EmbeddedMutationCtx<InsertDataModel>): void {
-  void ctx.db.insert("docs", { profile: { title: "nested" } });
-  void ctx.db.insert("docs", {
-    // @ts-expect-error Generated capabilities are not accepted on insert.
-    body: { field: "body", kind: "docField", rowId: "forged", table: "docs" },
-    profile: { title: "nested" },
-  });
-  void ctx.db.insert("docs", {
-    profile: {
-      // @ts-expect-error Nested generated capabilities are not accepted on insert.
-      body: { field: "profile.body", kind: "docField", rowId: "forged", table: "docs" },
-      title: "nested",
-    },
-  });
-  // @ts-expect-error Ordinary required fields remain required after recursive projection.
-  void ctx.db.insert("docs", { profile: {} });
-}
-
-void insertContract;
-
-function optionalPagedContract(): void {
-  // @ts-expect-error A generated paged address is required on every stored row.
-  capability().asOptional();
-}
-
-void optionalPagedContract;
-
-function capabilityContract(value: DocFieldCapability): void {
-  // @ts-expect-error Capabilities do not admit arbitrary public properties.
-  void value.foo;
-}
-
-void capabilityContract;
 
 function json(value: unknown) {
   return (value as { json: unknown }).json;
@@ -81,6 +33,7 @@ describe("embedded values", () => {
     expect(fieldMeta.decode(document)).toEqual({
       merge: {
         kind: "doc",
+        shape: expect.objectContaining({ kind: "map" }),
         projection: {
           type: "object",
           value: {
@@ -93,41 +46,6 @@ describe("embedded values", () => {
       merge: { kind: "set", member: { type: "string" } },
     });
     expect(fieldMeta.decode(v.string())).toBeUndefined();
-  });
-
-  test("paged documents expose a capability while retaining their field projection", () => {
-    const document = e.doc(v.object({ body: v.string().optional() }), {
-      storage: "paged",
-    });
-
-    expect(json(document)).toEqual(
-      json(
-        v.object({
-          field: v.string(),
-          kind: v.literal("docField"),
-          rowId: v.string(),
-          table: v.string(),
-        }),
-      ),
-    );
-    expect(fieldMeta.decode(document)).toEqual({
-      merge: {
-        paged: true,
-        kind: "doc",
-        projection: {
-          type: "object",
-          value: {
-            body: { fieldType: { type: "string" }, optional: true },
-          },
-        },
-      },
-    });
-  });
-
-  test("paged document fields cannot be optional", () => {
-    expect(() => v.optional(capability())).toThrow(
-      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
-    );
   });
 
   test("annotations cannot be combined", () => {

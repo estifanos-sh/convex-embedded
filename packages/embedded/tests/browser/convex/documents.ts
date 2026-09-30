@@ -1,19 +1,12 @@
-import { v, type Infer } from "convex/values";
+import { v, type GenericId, type Infer } from "convex/values";
 
 import { replicated } from "./embedded";
 import {
-  body as documentsBody,
-  editBody as documentsEditBody,
   del as documentsDel,
   read as documentsRead,
+  saveBody as documentsSaveBody,
   write as documentsWrite,
 } from "../../../../../demos/app/convex/documents";
-import {
-  type EditResult,
-  editResultValidator,
-  editValidator,
-  Script,
-} from "../../../../../demos/app/convex/lib/edits";
 
 /** Mirrors the demo's own (unexported) summary shape: metadata without the document `body`. */
 const documentSummaryValidator = v.object({
@@ -49,13 +42,6 @@ const textSpliceValidator = v.object({
   insert: v.string(),
 });
 
-const documentFieldCapabilityValidator = v.object({
-  field: v.string(),
-  kind: v.literal("docField"),
-  rowId: v.string(),
-  table: v.string(),
-});
-
 export const read = replicated.query({
   // Mirrors the demo's own declaration: `body` is not disclosed through the metadata list.
   merge: { documents: ["title"] },
@@ -87,48 +73,27 @@ export const del = replicated.mutation({
   handler: (ctx, args): Promise<null> => delegate(documentsDel, ctx, args),
 });
 
-export const body = replicated.query({
-  merge: { documents: [] },
-  args: { id: v.id("documents") },
-  returns: documentFieldCapabilityValidator,
-  handler: (ctx, args): Promise<Infer<typeof documentFieldCapabilityValidator>> =>
-    delegate(documentsBody, ctx, args),
-});
-
-export const editBody = replicated.mutation({
-  // The edit discloses no merge field, so the body is never rendered.
-  merge: { documents: [] },
-  args: { id: v.id("documents"), edits: v.array(editValidator) },
-  returns: v.array(editResultValidator),
-  handler: (ctx, args): Promise<EditResult[]> => delegate(documentsEditBody, ctx, args),
-});
-
-/**
- * One mutation editing the body and the title together: both fields' groups commit, settle and
- * roll back as one. Neither discloses a merge field.
- */
-export const edit = replicated.mutation({
-  merge: { documents: [] },
-  args: { id: v.id("documents"), body: v.array(editValidator), title: v.string() },
-  returns: v.array(editResultValidator),
-  handler: async (ctx, args) => {
-    const results = await new Script(ctx.db.field("documents", args.id, "body")).run(args.body);
-    await ctx.db
-      .field("documents", args.id, "title")
-      .insert({ at: { type: "end" }, text: args.title });
-    return results;
+export const saveBody = replicated.mutation({
+  args: {
+    id: v.id("documents"),
+    blocks: v.array(v.any()),
+    base: v.array(v.string()),
+    removed: v.array(v.id("blocks")),
   },
+  returns: v.record(v.string(), v.id("blocks")),
+  handler: (ctx, args): Promise<Record<string, GenericId<"blocks">>> =>
+    delegate(documentsSaveBody, ctx, args),
 });
 
 /** The title's own edit: `text` appended at its end. */
 export const appendTitle = replicated.mutation({
-  merge: { documents: [] },
+  merge: { documents: ["title"] },
   args: { id: v.id("documents"), text: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.db
-      .field("documents", args.id, "title")
-      .insert({ at: { type: "end" }, text: args.text });
+    const document = await ctx.db.get(args.id);
+    if (document === null) throw new Error("Document not found.");
+    await ctx.db.patch(args.id, { title: document.title + args.text });
     return null;
   },
 });

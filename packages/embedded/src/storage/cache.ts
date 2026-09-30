@@ -177,16 +177,10 @@ export class ReadCache {
       for (const [id, doc] of rows) this.pages.reach(table, id, doc, reached);
       for (const key of reached) this.delete(this.page, key);
       const merge = this.schema?.tables.find((def) => def.name === table)?.mergeFields ?? [];
-      const paged = merge.some((field) => field.kind === "doc" && field.paged === true);
       for (const [id, doc] of rows) {
         // The doc slot holds the row with every merge field rendered. A writer stages only the
-        // merge fields its function disclosed, so a written row missing one is read through, and
-        // a paged field is never held whole, so its row is always read through.
-        if (
-          doc === undefined ||
-          paged ||
-          merge.some(({ field }) => fieldValue(doc, field) === undefined)
-        )
+        // merge fields its function disclosed, so a written row missing one is read through.
+        if (doc === undefined || merge.some(({ field }) => fieldValue(doc, field) === undefined))
           this.delete(this.doc, `${table}\0${id}`);
         else this.writeDoc(this.docSlot(table, id), doc);
       }

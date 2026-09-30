@@ -59,11 +59,7 @@ export const guarded = replicated.mutation({
     if (!document) throw new Error("Document not found.");
     if (document.slug.startsWith("locked")) throw new ConvexError("locked");
     await ctx.db.patch(args.id, { slug: args.slug });
-    if (args.text !== "")
-      await ctx.db.field("documents", args.id, "title").insert({
-        at: { type: "start" },
-        text: args.text,
-      });
+    if (args.text !== "") await ctx.db.patch(args.id, { title: args.text + document.title });
     return null;
   },
 });

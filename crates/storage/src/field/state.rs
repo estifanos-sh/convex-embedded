@@ -27,7 +27,9 @@ use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::error::StorageError;
 use crate::field::materialized::Materialized;
-use crate::field::project::{project, project_container, InertReason};
+use crate::field::project::project_container;
+#[cfg(feature = "testkit")]
+use crate::field::project::{project, InertReason};
 use crate::types::MergeFieldKind;
 
 /// The reserved actor for the deterministic seed group.
@@ -45,14 +47,8 @@ pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
 const ROOT: &str = "";
 
 /// A field's inert operations, each with why, in identity order.
+#[cfg(feature = "testkit")]
 pub(crate) type InertList = Arc<[([u8; 25], InertReason)]>;
-
-#[derive(Clone)]
-struct Inert {
-    kind: MergeFieldKind,
-    held: usize,
-    listed: InertList,
-}
 
 #[derive(Clone)]
 pub(crate) struct MergeField {
@@ -74,10 +70,6 @@ pub(crate) struct MergeField {
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
     /// while it works copies rather than moves under it.
     history: RefCell<Option<Arc<merge::AuthorHistory>>>,
-    /// The field's inert operations as [`Self::inert`] lists them, for the root kind and the count
-    /// of groups held they were derived at: deriving them walks the whole field, so each page of
-    /// an inert listing reads them from here rather than walking it again.
-    inert: RefCell<Option<Inert>>,
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
     counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
@@ -102,7 +94,6 @@ impl Default for MergeField {
             frames: PersistentVector::new(),
             engine: RefCell::new(None),
             history: RefCell::new(None),
-            inert: RefCell::new(None),
             counters: Some(PersistentOrdMap::new()),
             unverified: RefCell::new(PersistentSet::new()),
             projected: Cell::new(None),
@@ -294,7 +285,6 @@ impl MergeField {
         self.frames.truncate(held);
         self.unverified.get_mut().retain(|at| *at < held);
         *self.history.get_mut() = None;
-        *self.inert.get_mut() = None;
     }
 
     fn admit_frame(
@@ -816,22 +806,12 @@ impl MergeField {
     /// follow, edits whose container a concurrent group retired, and tree operations that hold no
     /// place. Sorted by identity bytes, then
     /// reason, so the device and the component list one field the same way.
+    #[cfg(feature = "testkit")]
     pub(crate) fn inert(&self, kind: MergeFieldKind) -> Result<InertList, StorageError> {
-        let held = self.groups.len();
-        if let Some(cached) = self.inert.borrow().as_ref() {
-            if cached.kind == kind && cached.held == held {
-                return Ok(Arc::clone(&cached.listed));
-            }
-        }
-        let listed: InertList = self.inert_derive(kind)?.into();
-        *self.inert.borrow_mut() = Some(Inert {
-            kind,
-            held,
-            listed: Arc::clone(&listed),
-        });
-        Ok(listed)
+        Ok(self.inert_derive(kind)?.into())
     }
 
+    #[cfg(feature = "testkit")]
     fn inert_derive(
         &self,
         kind: MergeFieldKind,
@@ -901,12 +881,24 @@ impl MergeField {
         })
     }
 
+    #[cfg(feature = "testkit")]
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
+        self.value_json_shaped(kind, None)
+    }
+
+    /// The field's value as its shape declares it: a text the shape marks rich reads as
+    /// `{ text, marks }`.
+    pub(crate) fn value_json_shaped(
+        &self,
+        kind: MergeFieldKind,
+        shape: Option<&JsonValue>,
+    ) -> Result<JsonValue, StorageError> {
         if self.groups.is_empty() {
-            return Ok(empty_value(kind));
+            return Ok(empty_shaped(kind, shape));
         }
         // A text's value is its rendered string alone; the observation would name every scalar.
-        if kind == MergeFieldKind::Text {
+        // A rich text reads its marks too, so it renders through the observation.
+        if kind == MergeFieldKind::Text && shape.is_none() {
             let text = self
                 .materialized(kind)?
                 .materialized()
@@ -916,9 +908,9 @@ impl MergeField {
         }
         let observed = self.observation(kind)?;
         if observed.get(ROOT).is_none() {
-            return Ok(empty_value(kind));
+            return Ok(empty_shaped(kind, shape));
         }
-        let projected = project_container(&observed, ROOT);
+        let projected = project_container(&observed, ROOT, shape);
         super::project::drop_json_iteratively(observed);
         projected
     }
@@ -972,6 +964,18 @@ fn engine_error(error: &merge::EngineError) -> StorageError {
 }
 
 /// The value a field of each kind reads as while it holds nothing.
+/// A field's empty value as its shape declares it: a rich text's is `{ text: "", marks: [] }`.
+pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&JsonValue>) -> JsonValue {
+    let rich = shape
+        .and_then(|shape| shape.get("marks"))
+        .and_then(JsonValue::as_bool)
+        == Some(true);
+    if kind == MergeFieldKind::Text && rich {
+        return json!({ "text": "", "marks": [] });
+    }
+    empty_value(kind)
+}
+
 pub(crate) fn empty_value(kind: MergeFieldKind) -> JsonValue {
     match kind {
         MergeFieldKind::Text => JsonValue::String(String::new()),

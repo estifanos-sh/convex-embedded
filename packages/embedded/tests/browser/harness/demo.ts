@@ -155,7 +155,20 @@ export class DemoDeployment {
   }
 
   async createRev(id: string): Promise<{ revId: string }> {
-    return await this.call<{ revId: string }>("mutation", "rev:create", { id });
+    // A document's savepoint spans its blocks, whose rows hold the body's text.
+    return await this.call<{ revId: string }>("mutation", "rev:create", {
+      id,
+    });
+  }
+
+  /** The text of each block row the deployment holds for one document. */
+  async blockTexts(id: string): Promise<string[]> {
+    const result = await this.call<{ page: Array<{ content: { text: string } }> }>(
+      "query",
+      "documents:blocks",
+      { id, paginationOpts: { cursor: null, numItems: 64 } },
+    );
+    return result.page.map((block) => block.content.text);
   }
 
   async restoreRev(id: string, revId: string): Promise<void> {

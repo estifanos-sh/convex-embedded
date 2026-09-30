@@ -5,9 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../src/contract/generated";
 import { bytesHash } from "../../src/lib/hash";
-import { Recovery } from "../../src/merge/recovery";
 import { Host, type Address, type Cost } from "../testkit/hosted";
-import { ACTOR, frame } from "../testkit/merge/requirement";
 import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -57,8 +55,7 @@ describe("revisions", () => {
       const drawn = Array.from({ length: 3 }, () => ({
         origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
         owner: tc.draw(gs.text({ maxSize: 16 })),
-        group: new TextEncoder().encode(tc.draw(gs.text({ minSize: 1, maxSize: 64 }))).slice()
-          .buffer,
+        views: tc.draw(gs.integers({ minValue: 0, maxValue: 9 })),
       }));
       const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
       const listed = async (others: number) => {
@@ -66,23 +63,20 @@ describe("revisions", () => {
         const kept = async (rowId: string, index: number) => {
           const entry = drawn[index % drawn.length];
           if (entry === undefined) throw new Error("three drawn revisions");
-          const { origin, owner, group } = entry;
+          const { origin, owner, views } = entry;
           await host.convex.mutation(api.rev.retain, {
             table: row.table,
             rowId,
-            value: { owner },
+            value: { owner, views },
             deleted: false,
             origin,
-            snapshots: [
-              { field: "views", kind: "count", bytes: group, hash: await bytesHash(group) },
-            ],
           });
         };
         for (let index = 0; index < drawn.length; index += 1) await kept(row.rowId, index);
         for (let other = 0; other < others; other += 1)
           await kept(`documents:other${other}`, other);
-        // A page's run discloses each revision it answers as the row a replica holds it as,
-        // with its groups' bytes, and reads nothing more for it.
+        // A page's run discloses each revision it answers as the row a replica holds it as, its
+        // collaborative values in its value, and reads nothing more for it.
         const page = await host.measure((ctx) =>
           ctx.runQuery(api.rev.list, {
             where: row,
@@ -95,7 +89,7 @@ describe("revisions", () => {
           expect(revision.row?.fields).toMatchObject({
             revId: revision.revId,
             rowId: row.rowId,
-            groups: [{ field: "views", kind: "count" }],
+            value: { views: expect.any(Number) },
           });
         }
         return page.cost;
@@ -142,44 +136,6 @@ describe("revisions", () => {
       expect(Number(read?.values.views ?? 0)).toBe((named ? before : after) + later);
       expect(await host.failed()).toEqual([]);
     }, settings(20));
-  });
-
-  test("a refused write's groups are authored again on the epoch they were written at, and refused foreignEpoch once a restore moved it", async () => {
-    await hegel.testAsync(async (tc) => {
-      const moved = tc.draw(gs.booleans());
-      const deltas = tc.draw(
-        gs.arrays(gs.integers({ minValue: 1, maxValue: 5 }), { minSize: 1, maxSize: 3 }),
-      );
-      const host = new Host();
-      await added(host, 1);
-      if (moved) {
-        const saved = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
-        await host.convex.mutation(api.rev.restore, { ...row, revId: saved.revId });
-      }
-      const kept = frame(
-        ACTOR,
-        0n,
-        [],
-        deltas.map((delta) => ({ type: "countAdd" as const, address: null, delta: BigInt(delta) })),
-      ).bytes.slice().buffer;
-      const [before] = await host.convex.query(api.protocol.materialize, {
-        rows: [{ ...row, fields: ["views"] }],
-      });
-      const authored = host.edit(views, "count", (editor) => new Recovery(editor).author(kept));
-      if (moved) {
-        await expect(authored).rejects.toMatchObject({
-          data: { code: "EMBEDDED_INADMISSIBLE", refusal: "foreignEpoch" },
-        });
-      } else await authored;
-      await host.folds();
-      const [read] = await host.convex.query(api.protocol.materialize, {
-        rows: [{ ...row, fields: ["views"] }],
-      });
-      const sum = deltas.reduce((total, delta) => total + delta, 0);
-      expect(Number(read?.values.views ?? 0)).toBe(
-        moved ? Number(before?.values.views ?? 0) : 1 + sum,
-      );
-    }, settings(10));
   });
 
   test("a row's revisions page and read in work linear in what they return at 1x and 10x of them, and a removal's passes linear in its snapshot", async () => {

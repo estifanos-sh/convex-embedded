@@ -121,8 +121,15 @@ export class Commit {
     }
 
     if (request.kind === "apply") {
+      const lineages = new Map(
+        (request.lineages ?? []).map(({ ordinal, lineage }) => [ordinal, lineage]),
+      );
       for (const insert of request.settlement.inserts) {
-        await this.#fields.insert(insert, request.settlement.mutationId);
+        await this.#fields.insert(
+          insert,
+          request.settlement.mutationId,
+          lineages.get(insert.ordinal),
+        );
       }
       if (request.verification.kind === "unsupported") {
         throw new ConvexError({
@@ -226,7 +233,6 @@ export class Commit {
         rowId: request.rowId,
         field: request.field,
         kind: request.kind,
-        paged: next.found?.paged === true,
         payload,
         hash,
         intent: { op: "merge", updateHash: hash },
@@ -416,10 +422,9 @@ export class Commit {
         "merge initialization must use the reserved seed actor.",
       );
     }
-    // `paged` and `kind` come from the schema-bound push artifact whose runtime digest this
-    // protocol verified; the first effect fixes both on the field row and later effects may not
-    // change either.
-    if (found && (found.kind !== effect.kind || (found.paged === true) !== effect.paged)) {
+    // `kind` comes from the schema-bound push artifact whose runtime digest this protocol
+    // verified; the first effect fixes it on the field row and later effects may not change it.
+    if (found && found.kind !== effect.kind) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "merge field kind, storage, or epoch does not match the active field.",
@@ -432,7 +437,6 @@ export class Commit {
       found ??
       (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0, {
         slots: true,
-        paged: effect.paged,
       }));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
@@ -459,9 +463,8 @@ export class Commit {
     }
     if (!("groups" in placement)) throw placement.error;
     const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
-    // Rows bound the projection from above; only a field they cannot clear is measured exactly. A
-    // paged field is never projected into its row, so no projection bound applies to it.
-    if (field.paged !== true && slots instanceof Slots && !slots.within) {
+    // Rows bound the projection from above; only a field they cannot clear is measured exactly.
+    if (slots instanceof Slots && !slots.within) {
       const folded = await this.#fields.fold(field);
       folded.engine.replay(effect.payload);
       if (!fits(folded.engine.materialize(effect.kind))) throw inadmissible("limitExceeded");
@@ -603,7 +606,6 @@ export class Commit {
         ...(mutationTime === undefined
           ? {}
           : { replay: { createdAt: mutationTime, mutationId: settlement.mutationId, ordinal } }),
-        snapshots: revision.content === "deleted" ? [] : revision.snapshots,
       });
       retained.push({ table: revision.table, rowId: revision.rowId, revId });
     }

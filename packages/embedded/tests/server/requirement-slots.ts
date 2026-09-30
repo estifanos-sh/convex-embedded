@@ -212,7 +212,7 @@ const keys = (from: number, to: number): AuthoredOperation[] =>
     value: { kind: "string" as const, value: "v" },
   }));
 
-async function effect(authored: Frame, id: string, paged = false): Promise<MergeEffect> {
+async function effect(authored: Frame, id: string): Promise<MergeEffect> {
   const payload = authored.bytes.slice().buffer;
   const hash = await bytesHash(payload);
   return {
@@ -220,16 +220,15 @@ async function effect(authored: Frame, id: string, paged = false): Promise<Merge
     actorId: authored.group.actorId,
     ...at,
     kind: "doc",
-    paged,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
   };
 }
 
-async function push(host: Host, authored: Frame, id: string, paged = false): Promise<string> {
+async function push(host: Host, authored: Frame, id: string): Promise<string> {
   try {
-    const pushed = await host.push([await effect(authored, id, paged)]);
+    const pushed = await host.push([await effect(authored, id)]);
     return pushed.result.outcome;
   } catch (error) {
     if (!(error instanceof ConvexError)) throw error;
@@ -300,14 +299,13 @@ describe("a push whose field would project past a Convex document's bounds is re
   async function chain(
     host: Host,
     groups: ReadonlyArray<(counter: bigint) => AuthoredOperation[]>,
-    paged = false,
   ): Promise<string[]> {
     const leaves: ContextLeaf[] = [];
     const outcomes: string[] = [];
     for (const [index, operations] of groups.entries()) {
       const counter = BigInt(index);
       const authored = frame(ACTOR, counter, leaves, operations(counter));
-      const outcome = await push(host, authored, `chain:${index}`, paged);
+      const outcome = await push(host, authored, `chain:${index}`);
       outcomes.push(outcome);
       if (outcome !== "applied") break;
       leaves.splice(0, leaves.length, { actor: ACTOR, counter, height: counter + 1n });
@@ -349,12 +347,6 @@ describe("a push whose field would project past a Convex document's bounds is re
         error.data.code === "EMBEDDED_INADMISSIBLE" &&
         error.data.refusal === "limitExceeded",
     );
-  }, 120_000);
-
-  test("a paged field is never projected into its row, so no projection bound refuses it", async () => {
-    const outcomes = await chain(new Host(), batches(2_048), true);
-    expect(outcomes.every((outcome) => outcome === "applied")).toBe(true);
-    expect(outcomes).toHaveLength(Math.ceil(2_048 / 204));
   }, 120_000);
 });
 

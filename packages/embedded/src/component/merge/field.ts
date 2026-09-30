@@ -517,14 +517,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     at: Address,
     kind: MergeKind,
     epoch: number,
-    { slots = false, paged = false }: { readonly slots?: boolean; readonly paged?: boolean } = {},
+    { slots = false }: { readonly slots?: boolean } = {},
   ): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
       table: at.table,
       rowId: at.rowId,
       field: at.field,
       kind,
-      ...(paged ? { paged: true as const } : {}),
       epoch,
       detached: false,
       ...(slots ? { slotsEpoch: epoch } : {}),
@@ -623,6 +622,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     this: Fields<MutationCtx>,
     row: { table: string; id: string; ordinal: number },
     mutationId: string,
+    lineage?: string,
   ): Promise<void> {
     const existing = await this.ctx.db
       .query("insertions")
@@ -636,7 +636,37 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       identityKey: identity.slice(3),
       mutationId,
       ordinal: row.ordinal,
+      ...(lineage === undefined ? {} : { lineage }),
     });
+  }
+
+  /**
+   * Each row's lineage id: the id the replica that inserted it minted, or its hosted id for a row
+   * no replica inserted.
+   */
+  async lineageOf(rows: readonly { table: string; id: string }[]): Promise<string[]> {
+    return await Promise.all(
+      rows.map(async ({ table, id }) => {
+        const insertion = await this.ctx.db
+          .query("insertions")
+          .withIndex("by_table_and_rowid", (q) => q.eq("table", table).eq("rowId", id))
+          .unique();
+        return insertion?.lineage ?? id;
+      }),
+    );
+  }
+
+  /** The hosted id each lineage id names, or `null` for one no replay has inserted yet. */
+  async hostedOf(rows: readonly { table: string; lineage: string }[]): Promise<(string | null)[]> {
+    return await Promise.all(
+      rows.map(async ({ table, lineage }) => {
+        const insertion = await this.ctx.db
+          .query("insertions")
+          .withIndex("by_table_and_lineage", (q) => q.eq("table", table).eq("lineage", lineage))
+          .unique();
+        return insertion?.rowId ?? null;
+      }),
+    );
   }
 
   /** The provisional key a replica-inserted row's field is canonical under, or `undefined`. */

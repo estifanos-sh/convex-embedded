@@ -71,7 +71,15 @@ const replayValidator = v.object({
   resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),
-  inserts: v.array(v.object({ mutationId: v.string(), ordinal: v.number(), table: v.string() })),
+  inserts: v.array(
+    v.object({
+      mutationId: v.string(),
+      ordinal: v.number(),
+      table: v.string(),
+      /** The id the device minted for the row, which names it inside collaborative values. */
+      localId: v.optional(v.string()),
+    }),
+  ),
   reads: v.array(readWitnessValidator),
   schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
@@ -106,6 +114,8 @@ const afterImagesValidator = v.array(
       table: v.string(),
       rowId: v.string(),
       value: v.any(),
+      /** The collaborative values the write left, which a refused write's revision restores. */
+      collaborative: v.optional(v.record(v.string(), v.any())),
     }),
     v.object({
       content: v.literal("deleted"),
@@ -172,6 +182,15 @@ export function assertWireAfterImages(
         code: "EMBEDDED_AFTER_IMAGE",
         message: `After-image contains non-replicated fields for ${candidate.table}.`,
       });
+    }
+    const merge = placements.merge[candidate.table] ?? [];
+    for (const field of Object.keys(candidate.collaborative ?? {})) {
+      if (!merge.includes(field)) {
+        throw new ConvexError({
+          code: "EMBEDDED_AFTER_IMAGE",
+          message: `After-image names ${candidate.table}.${field} as collaborative.`,
+        });
+      }
     }
   }
 }

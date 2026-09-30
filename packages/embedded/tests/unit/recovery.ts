@@ -181,7 +181,6 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
         if (frame.replication?.status === "error") calls.push("reconnect");
       },
       observed: () => false,
-      settled: () => undefined,
       span: () => undefined,
     },
     store: {
@@ -359,7 +358,6 @@ describe("Recovery", () => {
       page: {
         frame: () => undefined,
         observed: () => true,
-        settled: () => undefined,
         span: (span) => {
           if (span.name === "store.checkpoint" && span.end !== undefined)
             spans.push(span.attributes);

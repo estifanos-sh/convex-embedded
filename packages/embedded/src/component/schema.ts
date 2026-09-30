@@ -110,7 +110,11 @@ export default defineSchema({
     identityKey: v.string(),
     mutationId: v.string(),
     ordinal: v.number(),
-  }).index("by_table_and_rowid", ["table", "rowId"]),
+    /** The id the replica minted for the row: its lineage id inside collaborative values. */
+    lineage: v.optional(v.string()),
+  })
+    .index("by_table_and_rowid", ["table", "rowId"])
+    .index("by_table_and_lineage", ["table", "lineage"]),
 
   lineages: defineTable({
     key: v.string(),
@@ -128,7 +132,6 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
-    paged: v.literal(true).optional(),
     epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),
@@ -375,13 +378,6 @@ export default defineSchema({
     deleted: v.boolean(),
     fingerprint: v.string(),
     createdAt: v.number(),
-    /**
-     * The groups a refused write authored, as a device's store lists its own archive of that write
-     * in the settlement's transaction; the deployment keeps the same bytes as `snapshots`.
-     */
-    groups: v.optional(
-      v.array(v.object({ field: v.string(), kind: mergeKindValidator, bytes: v.bytes() })),
-    ),
   })
     .index("by_revid", ["revId"])
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])

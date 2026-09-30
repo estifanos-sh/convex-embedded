@@ -153,7 +153,6 @@ export interface MergeWireOp {
   rowId: string;
   field: string;
   kind: MergeFieldKind;
-  paged: boolean;
   payload: string;
   hash: string;
   intent: string;
@@ -218,9 +217,9 @@ export interface IndexDef {
 }
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
-  | { kind: "text"; field: string; optional?: boolean }
+  | { kind: "text"; field: string; optional?: boolean; shape?: string }
   | { kind: "count"; field: string; optional?: boolean }
-  | { kind: "doc"; field: string; optional?: boolean; projection: string; paged?: boolean }
+  | { kind: "doc"; field: string; optional?: boolean; projection: string; shape?: string }
   | { kind: "set"; field: string; optional?: boolean; member: string };
 export interface TableDef {
   name: string;
@@ -1219,7 +1218,6 @@ function writeMergeWireOp(out: Writer, value: MergeWireOp): void {
   out.str(value.rowId);
   out.str(value.field);
   writeMergeFieldKind(out, value.kind);
-  out.bool(value.paged);
   out.str(value.payload);
   out.str(value.hash);
   out.str(value.intent);
@@ -1231,7 +1229,6 @@ function readMergeWireOp(input: Reader): MergeWireOp {
   const $rowId = input.str();
   const $field = input.str();
   const $kind = readMergeFieldKind(input);
-  const $paged = input.bool();
   const $payload = input.str();
   const $hash = input.str();
   const $intent = input.str();
@@ -1242,7 +1239,6 @@ function readMergeWireOp(input: Reader): MergeWireOp {
     rowId: $rowId,
     field: $field,
     kind: $kind,
-    paged: $paged,
     payload: $payload,
     hash: $hash,
     intent: $intent,
@@ -1594,6 +1590,11 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.u32(0);
       out.str(value.field);
       out.bool(value.optional === true);
+      if (value.shape === undefined || value.shape === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.shape);
+      }
       return;
     case "count":
       out.u32(1);
@@ -1605,7 +1606,11 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.str(value.field);
       out.bool(value.optional === true);
       out.str(value.projection);
-      out.bool(value.paged === true);
+      if (value.shape === undefined || value.shape === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.shape);
+      }
       return;
     case "set":
       out.u32(3);
@@ -1620,7 +1625,9 @@ function readMergeFieldDef(input: Reader): MergeFieldDef {
     case 0: {
       const $field = input.str();
       const $optional = input.bool();
+      const $shape = input.bool() ? input.str() : undefined;
       const result: Extract<MergeFieldDef, { kind: "text" }> = { kind: "text", field: $field };
+      if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
       return result;
     }
@@ -1635,14 +1642,14 @@ function readMergeFieldDef(input: Reader): MergeFieldDef {
       const $field = input.str();
       const $optional = input.bool();
       const $projection = input.str();
-      const $paged = input.bool();
+      const $shape = input.bool() ? input.str() : undefined;
       const result: Extract<MergeFieldDef, { kind: "doc" }> = {
         kind: "doc",
         field: $field,
         projection: $projection,
       };
+      if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
-      if ($paged) result.paged = true;
       return result;
     }
     default: {

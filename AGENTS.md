@@ -143,71 +143,78 @@ protocols, and tool configuration keep their native spelling.
 `merge` is the subsystem that replicates one collaborative field. A field has one typed root and
 container kinds `cell`, `count`, `set`, `map`, `sequence`, `text`, and `tree`. A `group` is one
 actor-authored atomic unit; an `operation` belongs to one group. A `position` is a stable causal
-gap, never a mutable index. An `epoch` is a restorable field generation.
+gap, never a mutable index. An `epoch` is a restorable field generation. Text indexes count Unicode
+scalar values. None of these nouns is application surface: there is no standalone field API.
 
-Authoring verbs: `assign` (cell, map, text-mark), `add` (count, set), `insert` (sequence, text,
-tree), `move` (a new ordered placement, keeping identity), `retract` (causal absence). `capture`,
-`locate`, and `subscribe` are local and never author. Text indexes count Unicode scalar values.
-Every growing read takes `paginationOpts` with a safe-integer `numItems` from 1 to 64 and an opaque
-cursor. `bigint` carries exact counts and ordered indexes.
+A collaborative field is a plain value of its row. A query returns it as Convex returns any column,
+and a mutation writes it with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`, as it writes any
+column; there is no `ctx.db.field`, no verb, no position, no `locate`, and no `client.doc`. The
+schema kind decides only how concurrent writes merge. The engine turns each write into the group it
+authors by diffing the value the mutation wrote against the base, the field as the mutation found
+it, per kind:
 
-A mutation edits a field with `ctx.db.field(table, id, field)`: the field's editor, typed by the
-schema, whose verbs are the root kind's authoring verbs (`insert`, `retract` and `mark.assign` on
-text; `add` on count; `add` and `retract` on set; `assign` and `retract` on a document's root map,
-beside a noun per container kind that creates one and edits one it targets) and
-`group.visibility.assign`, which shows or hides an earlier group of the field's writer. It is the
-one write path: there is no client-side authoring, no staged transaction, and no update bytes an
-application forwards. Every `ctx.db.field` of one field in one mutation answers the same editor.
-A verb returns the identities it names, as `ctx.db.insert` returns an id: the group is fixed at the
-editor's first verb, so an identity is final once returned, a later verb of the same mutation
-targets or anchors on it, and the mutation may return it. The client's mutation result carries the
-committed identity; offline it resolves at once, and the deployment's replay returns the same one.
+| Kind                | Value                                                                        | A write authors                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`              | a string                                                                     | a scalar diff: the common prefix and suffix are trimmed, and the window between is diffed minimally (Myers) into hunks; each hunk retracts the base scalars it removes and inserts its text after the base scalar before it (the start when there is none)                                                                                                                                |
+| `text` with marks   | `{ text, marks: { from, to, key, value }[] }`, `from`/`to` character offsets | the text diff, then each mark whose `(key, value)` covers a character the base's does not, or no longer covers one it did, as `mark.assign` / `mark.retract` over the runs that changed, its ends mapped through the text diff                                                                                                                                                            |
+| `count`             | a number                                                                     | `add` of the written value minus the base, an integer (`EMBEDDED_INVALID_ARGUMENT` otherwise); nothing when equal                                                                                                                                                                                                                                                                         |
+| `set`               | an array of members                                                          | `add` of each member the base lacks and `retract` of each it held that the value drops, members compared by canonical JSON, in canonical order                                                                                                                                                                                                                                            |
+| `map`, `doc`        | an object                                                                    | per key: `assign` of each key whose value changed (canonical JSON), `retract` of each key the value drops; a plain value is replaced whole, and a key the schema declares a nested kind is diffed by that kind's law                                                                                                                                                                      |
+| `cell`              | any value                                                                    | `assign` of the written value when it differs from the base                                                                                                                                                                                                                                                                                                                               |
+| `list` (`sequence`) | an array of plain objects                                                    | each item carries the engine's element identity under the reserved key `_id`, as a Convex document does: an item with no `_id` is inserted after the item before it (the start when there is none), an `_id` the value drops is retracted, and a reorder moves only the items outside the longest run the base already orders (LIS, O(n log n)); an item's other keys are diffed as a map |
+| `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                              |
 
-Every write names stable positions only: `start`, `end`, or `before` / `after` a scalar, element or
-placement. An index is never an argument to a write. An application that holds an index turns it
-into a position with the field's read API: `locate` answers the scalar a text, or the element a
-sequence, renders at an index, from the field as it stood before the mutation. `ctx.db.field` in a
-query is that read API alone.
+A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
+value is retracted, a new one inserted after the value before it, and only values outside the
+longest run the base already orders move; a value held twice is told apart by its occurrence.
+An `_id` a list or tree value names that the base does not hold is `EMBEDDED_INVALID_ARGUMENT`;
+the engine assigns every `_id` when the mutation commits, and the next read of the row carries it.
+A document declares its nested kinds in its projection validator (`e.doc(v.object({ blocks:
+e.tree(v.object({ type: v.string(), content: e.text({ marks: true }) })) }))`): a key or item field
+the schema types as a kind is that container, and every other value is plain.
 
-A mutation's edits to a field are one group: the device engine authors it under the field's writer
-when the mutation commits, with the plan's bases and requirements judged there. It holds at most 256
-commands on the device and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that). A mutation that
-throws authors nothing and spends no counter. A read of the row later in the same mutation sees
-the edits made so far, as Convex reads a mutation's writes: the device previews the field with
-the plan so far, and the deployment asks `protocol.preview` for it with a hosted job's plan or the
-first operations of the carried group placed on it. A row the mutation itself inserts has no lineage yet, so its fields are edited by a later
-mutation (`EMBEDDED_INVALID_ARGUMENT`). The group is carried with the replayed mutation as an effect
-`{ op: "merge", updateHash }` in the order the mutation first took each editor; the deployment's
-replay of the same handler consumes it for each edited field and admits its bytes as they are,
-never authoring it again, so its identities and counters are the device's. It admits them only as
-the group the handler's verbs author: each operation the deployment can compile from the plan is
-the carried one byte for byte, in order, and the plan's requirements are the frame's in number;
-what the device read from its own order (a container's end, the unit before another) and the
-marks and moves it placed are taken as carried. Any other group is refused
-`EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a replay whose own reads moved settles
-as the conflict or rebase they are, since the device's run of the handler authored it from what
-the device held then. A replay whose handler
-edits a field no carried effect answers is refused `EMBEDDED_MERGE_EFFECT`; an identity the plan
-names outside the field and epoch it edits is `EMBEDDED_INVALID_ARGUMENT`. A `locate` records the
-field as a read of the mutation, so a replay whose field moved since is `EMBEDDED_REBASE`.
+Every kind above is written this way: `e.list`, `e.tree`, `e.cell` and `e.text({ marks: true })`
+declare nested kinds inside an `e.doc` projection (declaring one outside a document is
+`EMBEDDED_DEFINITION`), and `e.text`, `e.count` and `e.set` nest the same way. A mark a write
+assigns is fixed at both ends, so text inserted beside it later stays unmarked. A rich text renders
+by its field's shape in both projections, so a document holding one reads through a fold on the
+deployment, since the arena's view holds no marks. `e.text({ marks: true })` is also a field of its
+own, read and written as `{ text, marks }`; its insert seeds its characters alone, so a rich text's
+initial value carries no marks (`EMBEDDED_INVALID_ARGUMENT` otherwise).
 
-A mutation no device ran (an internal or scheduled mutation, a cron, or an action through
-`ctx.runMutation`) edits with the same `ctx.db.field`, and locates a text's scalars the same way (a sequence's
-`locate` is answered on a device only). Its group is fixed by the component's `protocol.writer` (the field epoch's hosted writer
-at its next counter); when the handler returns, `protocol.edit` authors each edited field's plan as
-that group, reading its anchors from the field's order and tail, in the mutation's own transaction,
-and places it through the same admission as a device's group. A mark, a move, a requirement, a
-basis, an insertion before a tree node, and the end of a tree the plan did not create are
-`EMBEDDED_UNSUPPORTED` there, as is an anchor while the field's order cannot answer it. A replayed
-device mutation never authors as the hosted writer.
+There are no paged fields. A large document is normalized as Convex normalizes one: its blocks are
+rows of their own table, each with its own rich text, its order is an `e.list(v.id("blocks"))` on
+the parent row (and on each block for its children), and it is read with an ordinary paginated
+query over the blocks. A group holds at most 256 commands, so one write creates a bounded number of
+list items with nested containers; rows hold the rest.
 
-Authorization is ordinary code in the application's query and mutation handlers. A client opens a
-field to read it with `client.doc({ query, args })` (`text`, `count`, and `set` alike): the query
-checks access and returns the field's capability. Every edit is the application's own mutation,
-which checks access again. The component's admission is the one judge of what a group contains;
-the hosted mutation alone holds the application schema, so a set member outside the declared
-member validator is refused there as `memberSchemaMismatch`, and the device store refuses it the
-same way.
+The base is the field as the mutation found it, read or not: a write with no read (a blind
+`patch`) diffs against the same base as a read-then-write, so both author the same group. On the
+device that is the field's value when the mutation commits, which is exactly the cut its group's
+context names. A mutation that writes a field more than once authors one group, from the base to
+the last value written, and a read of the row later in the same mutation returns the value written
+(Convex's read-your-writes, with no preview). A write that leaves the value equal to its base
+authors nothing. A `replace` names every collaborative field (`EMBEDDED_INVALID_ARGUMENT`
+otherwise, as Convex refuses a missing field), so no field is dropped by a writer that never read
+it. A row's insert carries its initial values as its seed; a write in the mutation that inserts
+the row replaces the value it seeds. A group holds at most 256 commands on the device
+and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that); a text window whose minimal
+diff needs more than `DIFF_HUNKS` hunks is one hunk. A mutation that throws authors nothing and
+spends no counter.
+
+The group is carried with the replayed mutation as an effect `{ op: "merge", updateHash }` keyed by
+its field. The deployment admits it only as exactly the group the handler writes from the cut the
+device provably held:
+
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context: the cut its context names, which admission proves its author held (a root digests its leaves). Every other read, plain fields included, answers the deployment's state and is witnessed as today.                                                                                                                           |
+| Exactness | The deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. |
+| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries, or an effect no write consumes, is `EMBEDDED_MERGE_EFFECT`.                                                                                                                                                                                                             |
+| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                          |
+| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field epoch's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction. A replay never authors as it.                                                                                 |
+
+The rest of the hosted job laws hold unchanged:
 
 | Law         | Guarantee                                                                                                                                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -218,39 +225,45 @@ same way.
 | Concurrency | Two jobs authoring one field serialize under OCC; a group derived from a stale snapshot is refused `duplicateIdentity` at placement, never forks the writer's chain. |
 | Convergence | A job's group merges with concurrent device groups exactly as a device's would.                                                                                      |
 
+A write's cost is linear in the value, never quadratic: the handler holds and writes the whole
+value, as Convex rewrites the whole row, so the prefix and suffix scan is `O(|base| + |value|)`
+comparisons, the window's diff `O(window × min(D, DIFF_HUNKS))`, and the engine work (locates,
+operations, bytes) is bounded by the scalars, members or keys that changed times a logarithmic
+factor. A keystroke in a large text is therefore one scan and one hunk; a counted gate asserts it
+at 1× and 10× the text (`tests/unit/diff.ts`). A replay whose group's context covers everything the
+field holds (the common case) reads its base from the projection at that cost; one racing
+concurrent groups rebuilds the cut by folding the field within the fold source bounds, linear in
+the epoch's retained history: the one path linear in history, until a cut is rebuilt from the
+newest checkpoint inside it.
+
+Authorization is ordinary code in the application's query and mutation handlers: a query returns
+the fields it may, and every write is the application's own mutation, which checks access again.
+The component's admission is the one judge of what a group contains; the hosted mutation alone
+holds the application schema, so a set member outside the declared member validator is refused
+there as `memberSchemaMismatch`, and the device store refuses it the same way.
+
 ### Conflicts
 
-A `contribution` is one retained assignment to a slot (a cell, or one map key). `operation.list`
-pages a slot's contributions in the default projection's priority order, each with its own
-`disposition`: `current` (rendered), `concurrent` (no live contribution's author saw it, and the
-projection prefers another), `replaced` (a live contribution's author saw it), or `retracted`.
-A retraction covers every contribution to its slot that its author saw and had not seen covered —
-the groups its context names and its own group's earlier operations, since a group applies in
-order — whether or not that contribution rendered, so a replaced one and one publishing a dormant
-container are covered too; a container published and retracted in one group is never live, and
-the slot reads the same under every delivery order.
-`operation.list({ maximal: true })` pages the slot's conflict: its `current` and `concurrent`
-contributions. `field.operation.get` answers one operation token, and
-`field.operation.replacement.list` pages the contributions that directly replaced it. Every page
-carries a sealed `basis` naming the slot's maximal contributions and a `total`; a page is complete
-when it holds `total` entries. A resolution is an `assign` naming the `basis` it read; authoring
-refuses it unless the slot's maximal set is still that basis, and a contribution arriving later
-stays maximal beside it. A contribution's provenance is its `groupId`, never an actor or replica,
-and a rejected group's contributions leave every listing. A placement slot is one element or node,
-listed by `operation.list({ id })`; a tree placement the cycle law refused, a move of an element or
-node no insert introduces, and a sequence placement whose anchor left the field are `discarded`
-(a discarded placement no live placement saw stays maximal). A placement slot's conflict always
-holds the placement its element or node renders at, even when a refused placement saw it; every
-placement of an element or node a retraction took out — its own, or for a node an ancestor's,
-which takes the subtree with it — is `retracted`, and its conflict is empty. A text-mark slot is one scalar and one
-key, listed by `operation.list({ scalarId, key })`: every mark naming the scalar or covering it
-unseen, derived per scalar from the mark index and never stored; its dispositions are decided per
-scalar and never `retracted`. A mark basis seals the key and its maximal marks, so one basis holds
-across a run with the same conflict, and `assign({ basis })` on marks is refused unless every scalar
-it names still has that maximal set. Conflict facts never change the projection's priority.
+There is no conflict inspection surface. A read of a collaborative field returns its merged value
+and nothing else: no listing of a slot's contributions, no `basis`, no resolution that names one,
+and no listing of inert operations. An application that wants to show or settle a conflict keeps
+the facts it needs in its own rows. These engine laws decide the merged value:
 
-`field.inert.list` pages the operations a field holds but cannot render, each with its
-`InertReason`. Inertness is not a settlement and never blocks fold, read, or recovery.
+- A `contribution` is one retained assignment to a slot (a cell, or one map key). The slot renders
+  its highest-priority live contribution; a contribution its author saw is replaced, never
+  rendered again. Provenance is a contribution's `groupId`, and a rejected group's contributions
+  never render.
+- A retraction covers every contribution to its slot that its author saw and had not seen covered
+  (the groups its context names and its own group's earlier operations, since a group applies in
+  order), whether or not that contribution rendered, so a container published and retracted in
+  one group is never live, and the slot reads the same under every delivery order.
+- A placement slot is one element or node. A tree placement the cycle law refused, a move of an
+  element or node no insert introduces, and a sequence placement whose anchor left the field
+  hold no place; an element or node renders at its winning placement, and a retraction of it (or
+  of a tree ancestor) takes every placement out.
+- A text mark covers the scalars it names; per scalar and key, the highest-priority mark renders.
+- An operation the field holds but cannot render (an `InertReason`) renders nothing. Inertness is
+  not a settlement and never blocks fold, read, or recovery.
 
 ### Identity and lifecycle laws
 
@@ -277,6 +290,19 @@ rejects.
   to it. A token minted under a superseded key is `scopeMismatch`; there are no aliases. A field
   neither this replica's insert nor a pull has disclosed is `EMBEDDED_LINEAGE_PENDING`: nothing
   authors, commits, hydrates, or restores into it, and no group names the unscoped key.
+- Row lineage: an id inside a collaborative value (a `v.id` its validator declares, in a cell, a
+  list, a set, a nested object, or a tree node's `children`) is written into the group's bytes as
+  the row's lineage id: the id the replica that inserted the row offline minted for it, else its
+  hosted id. Bytes never change after authoring. The replay carries each insert's minted id, the
+  deployment records it beside the hosted row it inserts, and every pull discloses it, so a
+  pulling replica adopts it as the row's local id. Each side renders a collaborative value through
+  its own ids: the deployment maps lineage ids to hosted ids before a handler reads them, and
+  compiles the hosted ids a handler writes back to lineage ids before it authors or verifies a
+  group, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
+  as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
+  inserted yet stays as it is in what the deployment renders, and is never refused: a device's
+  replays run in order, so the replay that inserts a row it names always runs first
+  (`tests/runtime/lineage.ts`).
 - Field scope: a group belongs to one field and epoch, and an actor writes one field at one epoch.
   Every group frame names its field's canonical lineage key beside its epoch. A token from another
   field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path
@@ -299,8 +325,7 @@ rejects.
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
   A projection that crosses one anyway (a device's pending groups merged with pulled ones, or a
   hosted field whose slot rows a restore or visibility group ended) reads and stages as
-  `limitExceeded`, never as an untyped error. A paged field is never projected into
-  its row, so it has no projection bound; its reads are paged. A row is one Convex document and
+  `limitExceeded`, never as an untyped error. A row is one Convex document and
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
   `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
@@ -378,7 +403,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   row's creation time and filter values; a write of the row's plain fields moves those and keeps
   the text's terms. The deployment keeps the rendered text as a plain copy in the app row (the
   field is `v.optional(v.string())` in the hosted schema), written in the transaction that lands
-  the group — a replayed device mutation, a hosted `ctx.db.field` edit, or the row's insert — so
+  the group — a replayed device mutation, a hosted job's patch, or the row's insert — so
   Convex's own index covers it; a hosted read never sees the copy, and plain-read witnesses skip
   it as they skip every collaborative field. A device search and a hosted search over the same
   rendered titles agree (`packages/embedded/tests/browser/search.ts`, offline and online).
@@ -474,16 +499,16 @@ handoffs").
 
 A refused write is never lost, and it is recovered through revisions alone:
 
-| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Archive  | A replay settled `EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_DIVERGENCE` keeps, on its device, one revision per row it wrote or whose field it edited: the row's after-image (none for a row whose fields alone it edited) and the bytes of every group it authored there.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Origin   | The revision's origin is `conflict` for a conflict and `rejected` for every other refusal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Conflict | A conflict is an authorized write that lost the race, so the deployment keeps it too, in the settlement's transaction, for every row its own run of the handler wrote, except a version the deployment's row already holds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Denial   | A write the application's handler, admission or a divergence refused is never stored on the deployment, which would hold what it denied: its revision stays on its device alone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| One id   | The deployment names the revision it kept to the device, which lists its own copy under that `revId` in the transaction that settles the write; a revision the deployment never kept is listed under the device's archive id. A replica holds one row per `revId`, whichever copy reached it first.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Replicas | A revision the deployment holds replicates like any row: a page of the application's replicated query that reads a row's revisions (`revisions(table).list` or `get`) discloses each one it returns, with its groups' bytes, and every revision the row gains, changes or loses re-runs that page. So every replica whose query reads the row's history pulls it, holds it offline and lists it under the one `revId`, and nothing is disclosed that the query would not return.                                                                                                                                                                                                                                                                  |
-| Restore  | `restore` of a `conflict` or `rejected` revision is an ordinary replicated mutation: it marks the revision `active` where it is held, writes its value over the row (or deletes it) through the ordinary write path, and authors each kept group's operations through `ctx.db.field` as the field's one fresh group, judged on the field as it stands. Its replay carries the revision and its groups, so the deployment replays a restore of a write it never held; an id the table types in the value names the restoring replica's row on the device and the hosted row on replay. The refused bytes are never offered again. A kept group of an epoch a restore has since replaced is refused `foreignEpoch` and the restore authors nothing. |
-| Empty    | A savepoint restores exactly the fields it names; a field it names empty, or one the deployment never held, restores as empty on both sides, and an empty field has no checkpoint.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive  | A replay settled `EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_DIVERGENCE` keeps, on its device, one revision per row it wrote: the row's after-image, collaborative values included, as the device rendered it after the write.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Origin   | The revision's origin is `conflict` for a conflict and `rejected` for every other refusal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Conflict | A conflict is an authorized write that lost the race, so the deployment keeps it too, in the settlement's transaction, for every row its own run of the handler wrote, except a version the deployment's row already holds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Denial   | A write the application's handler, admission or a divergence refused is never stored on the deployment, which would hold what it denied: its revision stays on its device alone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| One id   | The deployment names the revision it kept to the device, which lists its own copy under that `revId` in the transaction that settles the write; a revision the deployment never kept is listed under the device's archive id. A replica holds one row per `revId`, whichever copy reached it first.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Replicas | A revision the deployment holds replicates like any row: a page of the application's replicated query that reads a row's revisions (`revisions(table).list` or `get`) discloses each one it returns, and every revision the row gains, changes or loses re-runs that page. So every replica whose query reads the row's history pulls it, holds it offline and lists it under the one `revId`, and nothing is disclosed that the query would not return.                                                                                                                                                                                                                                                       |
+| Restore  | `restore` of a `conflict` or `rejected` revision is an ordinary replicated mutation: it marks the revision `active` where it is held, and writes its value over the row (or deletes it) with `ctx.db.patch`: every plain field the value leaves out is cleared, and each collaborative value is diffed against the field as it stands, so it lands as the field's one fresh group and keeps what merged since wherever the value does not touch it. Its replay carries the revision, so the deployment replays a restore of a write it never held; an id the table types in the value names the restoring replica's row on the device and the hosted row on replay. The refused bytes are never offered again. |
+| Empty    | A savepoint restores exactly the fields it names; a field it names empty, or one the deployment never held, restores as empty on both sides, and an empty field has no checkpoint.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Every collaborative group a refused write authored also stays held on its device as `Rejected`,
 bytes and all.

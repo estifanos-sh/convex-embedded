@@ -1,0 +1,203 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { v } from "convex/values";
+import { expect, test, vi } from "vitest";
+
+import { LocalRunner } from "../../src/runtime/runner";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { e } from "../../src/schema/values";
+import { defineEmbedded } from "../../src/server/define";
+import { child, component as componentApi, protocol } from "../testkit/component";
+import { settings } from "../testkit/merge/history";
+import { nativeModule, openNativeStore } from "../testkit/native";
+import { temporaryPath } from "../testkit/runtime";
+import { forged, text } from "../testkit/value";
+
+vi.setConfig({ testTimeout: 600_000 });
+
+/**
+ * An app's savepoint that spans a document and its blocks, on a device: a revision of the document
+ * and its blocks' values, taken in one mutation and put back in one. Whatever was edited, added
+ * or reordered since, the restore leaves the document's order and every saved block's text as
+ * they were, and no block added since.
+ */
+
+const schema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) })),
+  }),
+  blocks: replicatedTable({
+    doc: v.id("documents"),
+    content: e.text({ marks: true }),
+  }).index("by_doc", ["doc"]),
+  savedBlocks: replicatedTable({
+    revId: v.string(),
+    block: v.id("blocks"),
+    doc: v.id("documents"),
+    content: v.object({ text: v.string(), marks: v.array(v.any()) }),
+  }).index("by_revId", ["revId"]),
+});
+const revisions = {
+  create: child<"mutation">("rev/create"),
+  get: child("rev/get"),
+  list: child("rev/list"),
+  restore: child<"mutation">("rev/restore"),
+  restoreRead: child("rev/restoreRead"),
+  remove: child("rev/remove"),
+};
+const embedded = defineEmbedded({
+  component: componentApi({
+    protocol: { commit: protocol("commit") },
+    rows: { changed: child("rows/changed") },
+    rev: revisions,
+  }),
+  schema,
+});
+const { mutation, query } = embedded.replicated;
+
+const documents = {
+  create: mutation({
+    args: {},
+    handler: async (ctx) => await ctx.db.insert("documents", { body: {} }),
+  }),
+  add: mutation({
+    args: { id: v.id("documents"), text: v.string() },
+    handler: async (ctx, { id, text: typed }) => {
+      const document = await ctx.db.get(id);
+      if (document === null) throw new Error("missing");
+      const block = await ctx.db.insert("blocks", {
+        doc: id,
+        content: { text: typed, marks: [] },
+      });
+      await ctx.db.patch(id, { body: { blocks: [...(document.body.blocks ?? []), block] } });
+      return block;
+    },
+  }),
+  edit: mutation({
+    args: { block: v.id("blocks"), text: v.string() },
+    handler: async (ctx, { block, text: typed }) => {
+      await ctx.db.patch(block, { content: { text: typed, marks: [] } });
+      return null;
+    },
+  }),
+  reverse: mutation({
+    args: { id: v.id("documents") },
+    handler: async (ctx, { id }) => {
+      const document = await ctx.db.get(id);
+      if (document === null) throw new Error("missing");
+      await ctx.db.patch(id, { body: { blocks: (document.body.blocks ?? []).toReversed() } });
+      return null;
+    },
+  }),
+  get: query({
+    args: { id: v.id("documents") },
+    handler: async (ctx, { id }) => {
+      const document = await ctx.db.get(id);
+      const blocks = await ctx.db
+        .query("blocks")
+        .withIndex("by_doc", (q) => q.eq("doc", id))
+        .collect();
+      return {
+        order: document?.body.blocks ?? [],
+        texts: Object.fromEntries(blocks.map((block) => [block._id, block.content.text])),
+      };
+    },
+  }),
+};
+const rev = {
+  create: mutation({
+    args: { id: v.id("documents") },
+    handler: async (ctx, { id }) => {
+      const document = await ctx.db.get(id);
+      if (document === null) throw new Error("missing");
+      const { _id, _creationTime, ...value } = document;
+      const { revId } = forged<{ revId: string }>(
+        await ctx.runMutation(revisions.create, {
+          table: "documents",
+          rowId: id,
+          value,
+          deleted: false,
+        }),
+      );
+      const blocks = await ctx.db
+        .query("blocks")
+        .withIndex("by_doc", (q) => q.eq("doc", id))
+        .collect();
+      for (const block of blocks)
+        await ctx.db.insert("savedBlocks", {
+          revId,
+          block: block._id,
+          doc: id,
+          content: block.content,
+        });
+      return { revId };
+    },
+  }),
+  restore: mutation({
+    args: { id: v.id("documents"), revId: v.string() },
+    handler: async (ctx, { id, revId }) => {
+      const revision = forged<{ value: Record<string, unknown> }>(
+        await ctx.runMutation(revisions.restore, { table: "documents", rowId: id, revId }),
+      );
+      await ctx.db.replace(id, forged(revision.value));
+      const saved = await ctx.db
+        .query("savedBlocks")
+        .withIndex("by_revId", (q) => q.eq("revId", revId))
+        .collect();
+      const kept = new Set<string>();
+      for (const { block, doc, content } of saved) {
+        kept.add(block);
+        if ((await ctx.db.get(block)) !== null) await ctx.db.replace(block, { doc, content });
+      }
+      const blocks = await ctx.db
+        .query("blocks")
+        .withIndex("by_doc", (q) => q.eq("doc", id))
+        .collect();
+      for (const block of blocks) if (!kept.has(block._id)) await ctx.db.delete(block._id);
+      return null;
+    },
+  }),
+};
+
+type Held = { order: string[]; texts: Record<string, string> };
+
+async function device(name: string) {
+  const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
+  await store.setup(schema.runtime);
+  const runner = new LocalRunner({ documents, rev }, store, schema.runtime);
+  return { runner, store };
+}
+
+const word = gs.text({ alphabet: "abcdef ", minSize: 1, maxSize: 6 });
+
+test("a savepoint spanning a document's blocks puts back its order and every captured block's text, and drops blocks added since", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store } = await device(`savepoint_${run}`);
+    try {
+      const id = text(await runner.mutation("documents:create", {}));
+      for (let count = tc.draw(gs.integers({ minValue: 0, maxValue: 4 })); count > 0; count -= 1)
+        await runner.mutation("documents:add", { id, text: tc.draw(word) });
+      const saved = forged<Held>(await runner.query("documents:get", { id }));
+      const revision = forged<{ revId: string }>(await runner.mutation("rev:create", { id }));
+      for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 5 })); step > 0; step -= 1) {
+        const held = forged<Held>(await runner.query("documents:get", { id }));
+        const action = tc.draw(gs.sampledFrom(["add", "edit", "reverse"] as const));
+        const target =
+          held.order[
+            tc.draw(gs.integers({ minValue: 0, maxValue: 8 })) % Math.max(held.order.length, 1)
+          ];
+        if (action === "add" || target === undefined)
+          await runner.mutation("documents:add", { id, text: tc.draw(word) });
+        else if (action === "edit")
+          await runner.mutation("documents:edit", { block: target, text: tc.draw(word) });
+        else await runner.mutation("documents:reverse", { id });
+      }
+      await runner.mutation("rev:restore", { id, revId: revision.revId });
+      expect(forged<Held>(await runner.query("documents:get", { id }))).toEqual(saved);
+    } finally {
+      await store.close();
+    }
+  }, settings(15));
+});

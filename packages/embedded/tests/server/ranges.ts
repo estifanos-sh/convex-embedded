@@ -66,7 +66,7 @@ interface Applied {
 const scalar = (operation: Uint8Array, offset: number) =>
   concat(operation, Uint8Array.of(offset >> 8, offset & 0xff));
 
-async function effect(authored: Frame, id: string, paged = false): Promise<MergeEffect> {
+async function effect(authored: Frame, id: string): Promise<MergeEffect> {
   const payload = authored.bytes.slice().buffer;
   const hash = await bytesHash(payload);
   return {
@@ -74,7 +74,6 @@ async function effect(authored: Frame, id: string, paged = false): Promise<Merge
     actorId: authored.group.actorId,
     ...at,
     kind: "doc",
-    paged,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
@@ -377,8 +376,7 @@ async function judged(
   let counter = 0n;
   const commit = async (operations: AuthoredOperation[], requirements: Requirement[] = []) => {
     const authored = frame(ACTOR, counter, leaves, operations, requirements);
-    // Paged: an inline field's projection could not hold thousands of containers.
-    const pushed = await host.push([await effect(authored, `cost:${counter}`, true)]);
+    const pushed = await host.push([await effect(authored, `cost:${counter}`)]);
     expect(pushed.result.outcome).toBe("applied");
     leaves.splice(0, leaves.length, { actor: ACTOR, counter, height: counter + 1n });
     counter += 1n;
@@ -424,14 +422,24 @@ async function judged(
       await commit(history());
       continue;
     }
-    const operations: AuthoredOperation[] = [];
+    // Each batch is published under a map of its own: a projected object holds at most 1024 keys.
+    const group = operationId(ACTOR, counter, 0);
+    const operations: AuthoredOperation[] = [
+      { type: "containerCreate", kind: CONTAINER_KINDS.indexOf("map") },
+      {
+        type: "mapAssign",
+        address: null,
+        key: encoder.encode(`g${start}`),
+        value: { kind: "container", operationId: group },
+      },
+    ];
     for (let each = start; each < Math.min(others, start + 16); each += 1) {
       const id = operationId(ACTOR, counter, operations.length);
       operations.push(
         { type: "containerCreate", kind },
         {
           type: "mapAssign",
-          address: null,
+          address: group,
           key: encoder.encode(`o${each}`),
           value: { kind: "container", operationId: id },
         },

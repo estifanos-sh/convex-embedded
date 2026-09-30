@@ -5,9 +5,6 @@ export const REMOTE_PULL_DIAGNOSTIC_ERROR =
   "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.";
 
 export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
-  if (tick.settlements.length) {
-    runner.field?.settled(tick.settlements.some((settlement) => settlement.outcome !== "applied"));
-  }
   const changedTables = remoteTickTables(tick);
   if (changedTables.length) runner.invalidate(changedTables, "remote");
   if (tick.changedResults.length || tick.refusals.length) {

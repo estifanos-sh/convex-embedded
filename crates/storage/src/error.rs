@@ -50,9 +50,13 @@ pub enum StorageError {
     /// The invariant holds at the page-commit boundary, so this names the exact row that broke it
     /// rather than surfacing three layers later as a missing document under a server id.
     #[error(
-        "the deployment's disclosed members cannot be resolved by this replica: {table} {row_id}"
+        "the deployment's disclosed members cannot be resolved by this replica: {table} {row_id} has no {lacks}"
     )]
-    Desync { table: String, row_id: String },
+    Desync {
+        table: String,
+        row_id: String,
+        lacks: &'static str,
+    },
 
     #[error("decode: expected {expected} at column {index}, got {got}")]
     Decode {

@@ -107,8 +107,8 @@ fn pulled_row(row: usize) -> storage::AuthoritativeRow {
     }
 }
 
-/// Store work and allocations to plan a pulled page of `rows` rows the store already holds, one of
-/// which moved.
+/// Store work and allocations to plan and write a pulled page of `rows` rows the store already
+/// holds, one of which moved.
 fn one_moved(rows: usize) -> (u64, u64) {
     let (driver, keys) = subscribed(1);
     driver
@@ -152,31 +152,52 @@ fn one_moved(rows: usize) -> (u64, u64) {
     .unwrap();
     let page = remote::pull::PullPage::decode(value).unwrap();
     let before = driver.db().work();
-    let (usage, prepared) = HEAP.measure(|| prepare(&driver, page, Vec::new(), &keys[0]));
-    assert_eq!(prepared.pull_changes, 1, "only the moved row is planned");
+    let (usage, ()) = HEAP.measure(|| {
+        let RemoteWrite::Held(held) = prepare(&driver, page, Vec::new(), &keys[0]).write else {
+            panic!("a pulled page prepares a page write");
+        };
+        driver.db().remote().page().write(&held.page).unwrap();
+    });
+    let moved = format!("plain:srv{}:moved", rows / 2);
+    let server_id = format!("srv{}", rows / 2);
+    assert_eq!(
+        driver
+            .db()
+            .remote()
+            .projection()
+            .has(&[storage::HeldRow {
+                table: "documents",
+                server_document_id: &server_id,
+                plain_hash: &moved,
+                live: true,
+            }])
+            .unwrap(),
+        vec![true],
+        "the moved row lands",
+    );
     (driver.db().work() - before, usage.blocks)
 }
 
 #[test]
-fn a_pulled_page_with_one_moved_row_plans_the_moved_row() {
+fn a_pulled_page_with_one_moved_row_writes_the_moved_row() {
     let (work_1, blocks_1) = one_moved(200);
     let (work_10, blocks_10) = one_moved(2_000);
     println!(
-        "cost matrix: planning a pulled page with one moved row, 200/2000 rows: work \
+        "cost matrix: planning and writing a pulled page with one moved row, 200/2000 rows: work \
          {work_1}/{work_10} ({}), allocations {blocks_1}/{blocks_10} ({})",
         ratio(work_1, work_10),
         ratio(blocks_1, blocks_10),
     );
     assert!(
         work_10 <= work_1 * 11 && blocks_10 <= blocks_1 * 11,
-        "planning a pulled page grows faster than its rows: work {work_1}/{work_10}, \
+        "planning and writing a pulled page grows faster than its rows: work {work_1}/{work_10}, \
          allocations {blocks_1}/{blocks_10}"
     );
     for (rows, work, blocks) in [(200, work_1, blocks_1), (2_000, work_10, blocks_10)] {
         assert!(
-            work <= 4 * rows && blocks <= 150 * rows,
-            "a held row costs more than one projection read and one document probe: {rows} \
-             rows, work {work}, allocations {blocks}"
+            work <= 10 * rows && blocks <= 150 * rows,
+            "a held row costs more than its projection read, document probe and membership \
+             check: {rows} rows, work {work}, allocations {blocks}"
         );
     }
 }

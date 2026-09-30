@@ -1,225 +1,318 @@
-import type { Block } from "@blocknote/core";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { BlockNoteEditor } from "@blocknote/core";
 
 import { api } from "../../../../app/convex/_generated/api";
 import type { Id } from "../../../../app/convex/_generated/dataModel";
+import { Pages } from "../../../../app/lib/pages";
 
-import { client } from "./client";
-import { bodyOpenPhase, openBodyController, type BodyController } from "./body-controller";
-import {
-  nativeEditorDocument,
-  nativeEditorOptions,
-  replaceNativeEditorBlockContents,
-  replaceNativeEditorDocument,
-  restructureNativeEditor,
-  type NativeEditorView,
-} from "./editor-extension";
+import type { BlockWrite } from "../../../../app/convex/documents";
 
-type EditorView = NativeEditorView;
-type ViewPort = {
-  clear(mounted: EditorView): void;
-  read(): EditorView | null;
-  set(mounted: EditorView): void;
-};
-type BodySession = {
-  controller: BodyController;
-  documentId: Id<"documents">;
-  extension: ReturnType<typeof nativeEditorOptions>;
-  generation: number;
-  key: string;
+import { blocksOf, idsOf, writesOf, writesOfRows, type BlockRow } from "./blocks";
+import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+
+/** Where the body's writes stand, for the save indicator. */
+export type EditorStatus = {
+  lifecycle: "ready" | "closed";
+  /** A write is waiting for its pause. */
+  queued: boolean;
+  /** A write is committed locally and not yet known synced. */
+  draft: boolean;
+  error: { code?: string; message: string } | null;
 };
 
-const noSubscription = () => {};
+const PAGE = 64;
+const PAUSE_MS = 150;
 
-function createBodySession(
-  documentId: Id<"documents">,
-  reopenNonce: number,
-  retryNonce: number,
-  reportError: (message: string) => void,
-  view: ViewPort,
-  onOpened: (key: string) => void,
-  onFailed: (key: string, message: string) => void,
-): BodySession {
-  const key = `${documentId}:${reopenNonce}:${retryNonce}`;
-  const controller = openBodyController({
-    initial: emptyBlocks,
-    open: () =>
-      client.doc({
-        query: api.documents.body,
-        args: { id: documentId },
-      }),
-    write: (edits) =>
-      client.mutation(api.documents.editBody, { id: documentId, edits: [...edits] }),
-    current: () => {
-      const mounted = view.read();
-      if (mounted === null) throw new Error("Body editor view is not mounted.");
-      return mounted.state.doc;
-    },
-    matches: (document) => {
-      const mounted = view.read();
-      return (
-        mounted !== null &&
-        mounted.state.doc.firstChild?.eq(nativeEditorDocument(mounted.state, document)) === true
-      );
-    },
-    replace: (document) => {
-      const mounted = view.read();
-      if (mounted === null) throw new Error("Body editor view is not mounted.");
-      return replaceNativeEditorDocument(mounted, document);
-    },
-    edit: (contents) => {
-      const mounted = view.read();
-      if (mounted === null) throw new Error("Body editor view is not mounted.");
-      return replaceNativeEditorBlockContents(mounted, contents);
-    },
-    restructure: (structure) => {
-      const mounted = view.read();
-      if (mounted === null) throw new Error("Body editor view is not mounted.");
-      return restructureNativeEditor(mounted, structure);
-    },
-    trace: (event) => {
-      const sink = (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace;
-      if (Array.isArray(sink)) sink.push({ at: performance.now(), ...event });
-      if (
-        import.meta.env.DEV &&
-        (event.kind === "commit-failed" || event.kind === "apply-rejected")
-      )
-        console.warn("editor", documentId, event);
-    },
+type Editor = BlockNoteEditor;
+
+/** What the body reads and writes through: the embedded client of any platform. */
+export type BodyClient = Pick<ConvexEmbeddedClient, "watch" | "mutation">;
+
+/**
+ * A document's body bound to one editor: its blocks are rows read a page at a time and ordered
+ * by the document's and each block's list of child ids; the editor's changes are written back by
+ * `documents.saveBody`, whose patches the engine diffs into merges, so two writers' edits join.
+ * A block the editor made is named by the row its first write inserted from then on.
+ */
+export class Body {
+  #status: EditorStatus = { lifecycle: "ready", queued: false, draft: false, error: null };
+  readonly #listeners = new Set<() => void>();
+  /** The row each block the editor made was written as. */
+  readonly #rows = new Map<string, string>();
+  /** The rows the editor last showed: a row it no longer shows was removed by it. */
+  #shown = new Set<string>();
+  #order: string[] | undefined;
+  /** Each row and the top order as the editor last read or wrote them: what a write changes. */
+  #base = new Map<string, BlockWrite>();
+  #baseOrder: string[] = [];
+  #blocks: BlockRow[] | undefined;
+  #applying = false;
+  #pending = false;
+  /** A write is running: the rows lag the editor until it lands. */
+  #writing = false;
+  /** The rows held were read before the last write landed, so they show the editor's past. */
+  #stale = false;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #saving: Promise<void> = Promise.resolve();
+  readonly #stops: (() => void)[] = [];
+  #loaded!: () => void;
+  /** Settles once the editor shows the rows the body first read. */
+  readonly ready = new Promise<void>((resolve) => {
+    this.#loaded = resolve;
   });
-  const extension = nativeEditorOptions({
-    submit: (transaction) => controller.apply(transaction),
-    onError: (cause) => {
-      reportError(cause instanceof Error ? cause.message : String(cause));
-    },
-    onView: (pm, editor) => {
-      let released = false;
-      const mounted: EditorView = {
-        get state() {
-          return pm.state;
-        },
-        dispatch: (transaction) => pm.dispatch(transaction),
-        editor,
-      };
-      view.set(mounted);
-      void controller
-        .open()
-        .then(() => {
-          if (!released) onOpened(key);
-        })
-        .catch((cause) => {
-          if (released) return;
-          const message = cause instanceof Error ? cause.message : String(cause);
-          onFailed(key, message);
-          reportError(message);
-        });
-      return () => {
-        released = true;
-        view.clear(mounted);
-        void controller.close();
-      };
-    },
-  });
-  return { controller, documentId, extension, generation: reopenNonce, key };
-}
 
-export function useBodyDocument(
-  documentId: Id<"documents"> | null,
-  reopenNonce: number,
-  reportError: (message: string) => void,
-) {
-  const view = useRef<EditorView | null>(null);
-  const readView = useCallback(() => view.current, []);
-  const setView = useCallback((mounted: EditorView) => {
-    view.current = mounted;
-  }, []);
-  const clearView = useCallback((mounted: EditorView) => {
-    if (view.current === mounted) view.current = null;
-  }, []);
-  const [openedKey, setOpenedKey] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
-  const [retryNonce, setRetryNonce] = useState(0);
-  const onOpened = useCallback((key: string) => {
-    setOpenedKey(key);
-    setFailure((current) => (current?.key === key ? null : current));
-  }, []);
-  const onFailed = useCallback((key: string, message: string) => {
-    setFailure({ key, message });
-  }, []);
-  const session = useMemo<BodySession | null>(() => {
-    if (documentId === null) return null;
-    return createBodySession(
-      documentId,
-      reopenNonce,
-      retryNonce,
-      reportError,
-      { clear: clearView, read: readView, set: setView },
-      onOpened,
-      onFailed,
-    );
-  }, [
-    clearView,
-    documentId,
-    onFailed,
-    onOpened,
-    readView,
-    reopenNonce,
-    reportError,
-    retryNonce,
-    setView,
-  ]);
-  useEffect(
-    () => () => {
-      void session?.controller.close();
-    },
-    [session],
-  );
-  // A batch held for the push ahead of it is the only input the page has not committed; a page
-  // on its way out commits it now rather than waiting for a settlement it will not see.
-  useEffect(() => {
-    if (session === null) return;
-    const flush = () => void session.controller.flushCommits().catch(() => undefined);
-    window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
-  }, [session]);
+  constructor(
+    private readonly client: BodyClient,
+    private readonly editor: Editor,
+    private readonly documentId: Id<"documents">,
+  ) {}
 
-  const subscribe = useCallback(
-    (notify: () => void) => session?.controller.subscribe(notify) ?? noSubscription,
-    [session],
-  );
-  const getStatus = useCallback(() => session?.controller.status() ?? null, [session]);
-  const status = useSyncExternalStore(subscribe, getStatus, getStatus);
-  const close = useCallback(async () => await session?.controller.close(), [session]);
-  const flush = useCallback(async () => await session?.controller.flush(), [session]);
-  const flushCommits = useCallback(async () => await session?.controller.flushCommits(), [session]);
-  const retry = useCallback(() => setRetryNonce((current) => current + 1), []);
-  const phase =
-    session === null
-      ? "ready"
-      : bodyOpenPhase({
-          failedKey: failure?.key ?? null,
-          openedKey,
-          sessionKey: session.key,
-        });
+  get status(): EditorStatus {
+    return this.#status;
+  }
 
-  return {
-    binding: session,
-    close,
-    error: phase === "failed" ? (failure?.message ?? "The document failed to open.") : null,
-    flush,
-    flushCommits,
-    pending: phase === "pending",
-    retry,
-    status,
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   };
+
+  open(): void {
+    const outline = this.client.watch(api.documents.outline, { id: this.documentId });
+    const readOutline = () => {
+      try {
+        const order = outline.localQueryResult();
+        if (order === undefined) return;
+        this.#order = order;
+        this.#stale = false;
+        this.#remote();
+      } catch (error) {
+        this.#fail(error);
+      }
+    };
+    this.#stops.push(outline.onUpdate(readOutline));
+    readOutline();
+    const pages = new Pages<BlockRow>(
+      (paginationOpts) =>
+        this.client.watch(api.documents.blocks, { id: this.documentId, paginationOpts }),
+      PAGE,
+      (row) => row._id,
+    );
+    const readPages = () => {
+      const { results, status, error } = pages.snapshot;
+      if (error !== undefined) return this.#fail(error);
+      if (status === "CanLoadMore") {
+        pages.loadMore();
+        return;
+      }
+      if (status === "Exhausted") {
+        this.#blocks = [...results];
+        this.#stale = false;
+        this.#remote();
+      }
+    };
+    this.#stops.push(pages.subscribe(readPages));
+    this.#stops.push(this.editor.onChange(() => this.#changed()));
+  }
+
+  /** Waits for every change the editor made to be written. */
+  async flush(): Promise<void> {
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+      this.#saving = this.#saving.then(() => this.#save());
+    }
+    await this.#saving;
+  }
+
+  async close(): Promise<void> {
+    await this.flush();
+    for (const stop of this.#stops.splice(0)) stop();
+    this.#set({ lifecycle: "closed" });
+  }
+
+  /**
+   * The row a block names: the row it was written as, or its own id when it is a row the body read
+   * or showed. A row the body showed stays named so after another writer removes it, so a save
+   * names it and lays only the editor's own edit where it stood.
+   */
+  #row = (id: string): string | undefined =>
+    this.#rows.get(id) ??
+    (this.#shown.has(id) || this.#blocks?.some((row) => row._id === id) ? id : undefined);
+
+  #changed(): void {
+    if (this.#applying) return;
+    this.#pending = true;
+    this.#set({ queued: true });
+    if (this.#timer !== undefined) clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.#saving = this.#saving.then(() => this.#save());
+    }, PAUSE_MS);
+  }
+
+  async #save(): Promise<void> {
+    this.#pending = false;
+    this.#writing = true;
+    const document = this.editor.document;
+    const blocks = this.#based(this.#writes(document));
+    const showing = new Set(idsOf(document).flatMap((id) => this.#row(id) ?? []));
+    const removed = [...this.#shown].filter((id) => !showing.has(id));
+    try {
+      const created = await this.client.mutation(api.documents.saveBody, {
+        id: this.documentId,
+        blocks,
+        base: this.#baseOrder as Id<"blocks">[],
+        removed: removed as Id<"blocks">[],
+      });
+      for (const [made, row] of Object.entries(created)) this.#rows.set(made, row);
+      // The base is what this write saved: typing that landed while it ran is the next write's.
+      this.#remember(this.#writes(document));
+      this.#shown = new Set([...showing, ...Object.values(created)]);
+      this.#set({ queued: this.#pending, draft: true, error: null });
+      // A new block's marks and children are written by the next write, once its row exists. Only
+      // a block that has them owes one: a write owing nothing must not follow itself, or a row
+      // the deployment refuses would be inserted again by every write after it.
+      if (Object.keys(created).length > 0 && owed(blocks)) this.#changed();
+    } catch (error) {
+      this.#fail(error);
+    } finally {
+      this.#writing = false;
+      // The rows read so far predate this write: the next watch answer is the first to hold it.
+      // A write that moved no watched row brings no answer, so the rows held are current again
+      // once the pause a write waits for has passed.
+      this.#stale = true;
+      setTimeout(() => {
+        this.#stale = false;
+        this.#remote();
+      }, PAUSE_MS);
+    }
+  }
+
+  /** The rows as the editor should show them, applied when no change of its own is waiting. */
+  #remote(): void {
+    if (this.#order === undefined || this.#blocks === undefined) return;
+    if (this.#pending || this.#writing || this.#stale || this.#timer !== undefined) return;
+    const rows = new Map(this.#blocks.map((row) => [row._id, row]));
+    const target = blocksOf(this.#order, rows);
+    const current = this.#writes(this.editor.document);
+    const wanted = writesOfRows(this.#order, rows);
+    // A block the editor made keeps its own key once its row exists: the rows show what the
+    // editor shows when everything but the keys agrees, and the editor is left as it is.
+    if (JSON.stringify(unkeyed(current)) === JSON.stringify(unkeyed(wanted))) {
+      this.#remember(wanted);
+      this.#set({ draft: false });
+      this.#loaded();
+      return;
+    }
+    this.#remember(wanted);
+    const cursor = this.#cursor();
+    this.#applying = true;
+    try {
+      this.editor.replaceBlocks(
+        this.editor.document,
+        // The editor always ends in an empty paragraph, as one a user types into does: a caret
+        // placed below the last block lands in it, never in a block's frame, where a typed space
+        // is whitespace the browser drops. `#writes` leaves it out of every write.
+        [...target, { type: "paragraph", content: "" }],
+      );
+      this.#rows.clear();
+      this.#shown = new Set(idsOf(this.editor.document).filter((id) => rows.has(id)));
+      if (cursor !== undefined && this.editor.getBlock(cursor) !== undefined)
+        this.editor.setTextCursorPosition(cursor, "end");
+    } finally {
+      this.#applying = false;
+    }
+    this.#set({ draft: false });
+    this.#loaded();
+  }
+
+  /** The editor's blocks as rows, without the empty paragraph that ends it unless it is a row. */
+  #writes(document: Editor["document"]): BlockWrite[] {
+    const writes = writesOf(document, this.#row);
+    const last = writes.at(-1);
+    const trailing =
+      last !== undefined &&
+      last.id === undefined &&
+      last.type === "paragraph" &&
+      last.content.text === "" &&
+      last.children.length === 0;
+    return trailing ? writes.slice(0, -1) : writes;
+  }
+
+  /** Each written row marked with what the editor last read of it. */
+  #based(blocks: BlockWrite[]): BlockWrite[] {
+    return blocks.map((block) => {
+      const base = block.id === undefined ? undefined : this.#base.get(block.id);
+      const children = this.#based(block.children);
+      if (base === undefined) return { ...block, children };
+      return {
+        ...block,
+        base: {
+          content: JSON.stringify(own(block)) !== JSON.stringify(own(base)),
+          // The text the editor last showed: the save lays only the editor's own edit since then
+          // onto the row, so a removal another writer made is not typed back from a stale view.
+          text: base.content.text,
+          children: base.children.flatMap(({ id }) => (id === undefined ? [] : [id])),
+        },
+        children,
+      };
+    });
+  }
+
+  /** The editor's state as the rows now hold it: the base of its next write. */
+  #remember(blocks: readonly BlockWrite[]): void {
+    this.#base.clear();
+    this.#baseOrder = blocks.flatMap(({ id }) => (id === undefined ? [] : [id]));
+    const pending = [...blocks];
+    for (let block = pending.pop(); block !== undefined; block = pending.pop()) {
+      if (block.id !== undefined) this.#base.set(block.id, block);
+      pending.push(...block.children);
+    }
+  }
+
+  #cursor(): string | undefined {
+    try {
+      const id = this.editor.getTextCursorPosition().block.id;
+      return this.#row(id) ?? id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  #fail(error: unknown): void {
+    this.#set({
+      error: { message: error instanceof Error ? error.message : String(error) },
+      queued: false,
+    });
+  }
+
+  #set(next: Partial<EditorStatus>): void {
+    const status = { ...this.#status, ...next };
+    // A status that did not change is not news: a store that always answers a new object makes
+    // a subscribed view render forever.
+    if (JSON.stringify(status) === JSON.stringify(this.#status)) return;
+    this.#status = status;
+    for (const listener of this.#listeners) listener();
+  }
 }
 
-const emptyBlocks: Block[] = [
-  {
-    content: [],
-    children: [],
-    id: "body",
-    props: { backgroundColor: "default", textAlignment: "left", textColor: "default" },
-    type: "paragraph",
-  },
-];
+/** A block's own fields, without its identity, base or children. */
+function own({ type, props, content, table }: BlockWrite): unknown {
+  return { type, props, content, table };
+}
+
+/** Whether a new block among `blocks` holds marks or children its inserting write left out. */
+function owed(blocks: readonly BlockWrite[]): boolean {
+  return blocks.some(
+    (block) =>
+      (block.id === undefined && (block.content.marks.length > 0 || block.children.length > 0)) ||
+      owed(block.children),
+  );
+}
+
+/** The writes without the editor's keys, which only name blocks to the editor. */
+function unkeyed(blocks: readonly BlockWrite[]): unknown[] {
+  return blocks.map(({ key: _key, children, ...block }) => ({
+    ...block,
+    children: unkeyed(children),
+  }));
+}

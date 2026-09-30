@@ -9,9 +9,10 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { commitRequestValidator, settlementValidator, snapshotValidator } from "../component/model";
+import { commitRequestValidator, settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
-import { bytesHash, hashDocument } from "../lib/hash";
+import { hashDocument } from "../lib/hash";
+import { record } from "../lib/record";
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
 import type { Installation } from "./installation";
@@ -53,7 +54,6 @@ const pushRequestValidator = v.union(
 );
 
 type Change = Awaited<ReturnType<typeof wireChange>>;
-type Snapshot = Infer<typeof snapshotValidator>;
 type RetainedCandidate = Extract<
   Infer<typeof commitRequestValidator>,
   { kind: "failure" }
@@ -308,10 +308,9 @@ function offered(afterImages: RevisionCandidate[], placements: EmbeddedSchemaPla
 }
 
 /**
- * The versions a conflict keeps, one per row the deployment's run of it wrote or whose field it
- * edited: the row's after-image, beside the bytes of every group it authored there. An after-image
- * the deployment's row already holds, with no group beside it, was not lost and is not kept. A row
- * whose fields alone were edited carries no value.
+ * The versions a conflict keeps, one per row the deployment's run of it wrote: the row's
+ * after-image, collaborative values included. An after-image the deployment's row already holds,
+ * with no collaborative edit beside it, was not lost and is not kept.
  */
 async function retainedCandidates(
   written: Array<{ table: string; rowId: string }>,
@@ -322,25 +321,18 @@ async function retainedCandidates(
 ): Promise<RetainedCandidate[]> {
   const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
   const wrote = new Set(written.map(({ table, rowId }) => key(table, rowId)));
-  const afterImages = offeredImages.filter((image) => wrote.has(key(image.table, image.rowId)));
-  const effects = offeredEffects.filter((effect) => wrote.has(key(effect.table, effect.rowId)));
+  const edited = new Set([
+    ...offeredEffects.map((effect) => key(effect.table, effect.rowId)),
+    ...offeredImages
+      .filter((image) => image.content === "value" && image.collaborative !== undefined)
+      .map((image) => key(image.table, image.rowId)),
+  ]);
   const held = new Map(current.map((change) => [key(change.table, change.rowId), change]));
-  const snapshots = new Map<string, Snapshot[]>();
-  for (const effect of effects) {
-    const bytes = effect.payload;
-    const row = key(effect.table, effect.rowId);
-    snapshots.set(row, [
-      ...(snapshots.get(row) ?? []),
-      { field: effect.field, kind: effect.kind, bytes, hash: await bytesHash(bytes) },
-    ]);
-  }
   const retained: RetainedCandidate[] = [];
-  const kept = new Set<string>();
-  for (const candidate of afterImages) {
+  for (const candidate of offeredImages) {
     const row = key(candidate.table, candidate.rowId);
-    const groups = snapshots.get(row) ?? [];
-    kept.add(row);
-    if (groups.length === 0) {
+    if (!wrote.has(row)) continue;
+    if (!edited.has(row)) {
       const change = held.get(row);
       const same =
         candidate.content === "deleted"
@@ -357,21 +349,9 @@ async function retainedCandidates(
             content: "value",
             table: candidate.table,
             rowId: candidate.rowId,
-            value: candidate.value,
-            snapshots: groups,
+            value: { ...record(candidate.value), ...candidate.collaborative },
           },
     );
-  }
-  for (const effect of effects) {
-    const row = key(effect.table, effect.rowId);
-    if (kept.has(row)) continue;
-    kept.add(row);
-    retained.push({
-      content: "fields",
-      table: effect.table,
-      rowId: effect.rowId,
-      snapshots: snapshots.get(row) ?? [],
-    });
   }
   return retained;
 }

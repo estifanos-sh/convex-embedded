@@ -265,8 +265,10 @@ pub struct MergeFieldDef {
     /// [`TableDef::document`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<serde_json::Value>,
-    #[serde(default)]
-    pub paged: bool,
+    /// A `doc` field's nested kinds, key by key, as `e.doc` reads them off its projection: where
+    /// a nested text reads rich.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<serde_json::Value>,
     /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<serde_json::Value>,
@@ -1151,12 +1153,6 @@ impl TableDef {
             if field.field.is_empty() || !merge_fields.insert(field.field.as_str()) {
                 return Err(StorageError::Unsatisfiable(format!(
                     "invalid or duplicate merge field definition {}.{}",
-                    self.name, field.field
-                )));
-            }
-            if field.paged && (field.kind != MergeFieldKind::Doc || field.optional) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "paged merge field {}.{} must be a required document",
                     self.name, field.field
                 )));
             }

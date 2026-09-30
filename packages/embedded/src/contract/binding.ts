@@ -169,7 +169,6 @@ export const BINDING_DECLARATION = {
         rowId: "str",
         field: "str",
         kind: "MergeFieldKind",
-        paged: "bool",
         payload: "str",
         hash: "str",
         intent: "json",
@@ -237,9 +236,9 @@ export const BINDING_DECLARATION = {
     MergeFieldDef: {
       tag: "kind",
       variants: {
-        text: { field: "str", optional: "flag" },
+        text: { field: "str", optional: "flag", shape: "json?" },
         count: { field: "str", optional: "flag" },
-        doc: { field: "str", optional: "flag", projection: "json", paged: "flag" },
+        doc: { field: "str", optional: "flag", projection: "json", shape: "json?" },
         set: { field: "str", optional: "flag", member: "json" },
       },
     },

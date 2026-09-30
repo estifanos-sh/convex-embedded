@@ -280,6 +280,28 @@ describe("embedded:page", () => {
     expect(held?.dirty).toBe(false);
   });
 
+  test("a re-run refused after reading its rows holds none, so the next answer carries every row", async () => {
+    const app = new App();
+    await seed(app, ["a"], 10);
+    const { page } = await open(app, "a");
+    const rerun = async () =>
+      only((await app.page("u", { kind: "rerun", pageIds: [page.pageId] })).answered.pages);
+    const title = async (value: string) =>
+      await app.seed(async (ctx) => {
+        const [first] = page.members.filter((member) => member.table === "issues");
+        const id = ctx.db.normalizeId("issues", first?.rowId ?? "");
+        if (id !== null) await ctx.db.patch("issues", id, { title: value });
+      });
+    await title("refuse");
+    expect((await rerun()).refused).toMatch(/refused/);
+    const [held] = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
+    expect(held?.members).toEqual([]);
+    await title("kept");
+    const answered = await rerun();
+    expect(issues(answered)).toBe(10);
+    expect(answered.changes.filter((change) => change.table === "issues")).toHaveLength(10);
+  });
+
   test("a page belongs to its replica's identity: another identity's rerun or close finds nothing", async () => {
     const app = new App();
     await seed(app, ["a"], 5);

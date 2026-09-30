@@ -96,7 +96,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
       }),
     );
-    return [...linked, ...(await held(row))];
+    return linked;
   }
 
   /**
@@ -117,7 +117,10 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       snapshots?: Snapshot[];
     },
   ) {
-    const snapshots = args.snapshots ?? (await this.#live(args.table, args.rowId));
+    // A refused write keeps its values, collaborative ones included, and is restored by writing
+    // them again; a savepoint keeps its fields' checkpoints.
+    const inline = args.origin === "conflict" || args.origin === "rejected";
+    const snapshots = inline ? [] : (args.snapshots ?? (await this.#live(args.table, args.rowId)));
     if (snapshots.length > MAX_MERGE_FIELDS_PER_ROW)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision has too many merge fields.");
     for (const item of snapshots) {
@@ -148,9 +151,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         : (
             await hashValue({ mutationId: args.replay.mutationId, ordinal: args.replay.ordinal })
           ).slice(0, 32);
-    // A refused write's groups are its own bytes, held inline so the row that lists it carries
-    // them to every replica that pulls it; a savepoint's snapshots are its fields' checkpoints.
-    const inline = args.origin === "conflict" || args.origin === "rejected";
     await this.ctx.db.insert("revisions", {
       revId,
       groupId: args.groupId ?? args.replay?.mutationId ?? crypto.randomUUID(),
@@ -162,14 +162,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       deleted: args.deleted,
       fingerprint,
       createdAt: args.replay?.createdAt ?? readTime(),
-      ...(inline
-        ? { groups: snapshots.map(({ field, kind, bytes }) => ({ field, kind, bytes })) }
-        : {}),
     });
     await this.#changed(args.table, args.rowId);
     const blobs = new Blobs(this.ctx);
     const fields = new Fields(this.ctx);
-    for (const item of inline ? [] : snapshots) {
+    for (const item of snapshots) {
       const blobId = await blobs.write(await Blobs.split(item.bytes), item.hash);
       if (blobId === null) throw hostedError("EMBEDDED_INVARIANT", "Revision blob is unavailable.");
       const field =
@@ -431,7 +428,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
             return { field: link.field, kind: link.kind, hash: blob.hash };
           }),
         )),
-        ...(await held(row)).map(({ field, kind, hash }) => ({ field, kind, hash })),
       ],
     };
   }
@@ -531,13 +527,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         : (opts.endCursor ?? "");
     return { page, isDone: end === undefined ? isDone : false, continueCursor };
   }
-}
-
-/** The groups a revision holds inline, with their digests. */
-async function held(row: Revision): Promise<Snapshot[]> {
-  return await Promise.all(
-    (row.groups ?? []).map(async (group) => ({ ...group, hash: await bytesHash(group.bytes) })),
-  );
 }
 
 /** `run`'s value, with a codec or admission refusal it throws raised as a typed inadmissible one. */

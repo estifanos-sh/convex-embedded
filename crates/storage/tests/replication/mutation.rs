@@ -571,7 +571,7 @@ fn disclose_others(store: &EmbeddedStore, hosted_row: &str, count: usize) {
             "_id": server_id, "_creationTime": 1, "revId": format!("rev:other:{other}"),
             "groupId": "other", "table": "issues", "rowId": hosted_row, "origin": "conflict",
             "status": "retained", "deleted": false, "value": { "title": "other" },
-            "fingerprint": "f", "createdAt": 6, "groups": [],
+            "fingerprint": "f", "createdAt": 6,
         });
         let at = 30 + i64::try_from(other).unwrap_or(0);
         store
@@ -637,7 +637,6 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
                 "value": { "title": title },
                 "fingerprint": "f",
                 "createdAt": 5,
-                "groups": [],
             });
             store
                 .remote()
@@ -808,5 +807,4 @@ fn assert_listed(
     assert_eq!(revision["deleted"], false);
     assert_eq!(revision["value"], serde_json::json!({ "title": title }));
     assert_eq!(revision["createdAt"], created);
-    assert_eq!(revision["groups"], serde_json::json!([]));
 }

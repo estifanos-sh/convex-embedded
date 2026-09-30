@@ -13,10 +13,9 @@ type Remote = NonNullable<Runner["remote"]>;
 
 /** The runner members a test draws; nested receivers merge member by member over the defaults. */
 export interface RunnerDrawn extends Partial<
-  Omit<Runner, "identity" | "field" | "remote" | "trace" | "changes" | "connection" | "merge">
+  Omit<Runner, "identity" | "remote" | "trace" | "changes" | "connection" | "merge">
 > {
   identity?: Partial<Runner["identity"]>;
-  field?: Partial<NonNullable<Runner["field"]>>;
   remote?: Partial<Omit<Remote, "identity" | "scope">> & {
     identity?: Partial<Remote["identity"]>;
     scope?: Partial<Remote["scope"]>;
@@ -38,7 +37,6 @@ export class FakeRunner implements Runner {
   readonly changes: Runner["changes"];
   readonly connection: Runner["connection"];
   readonly remote: Runner["remote"];
-  readonly field: Runner["field"];
   readonly merge: Runner["merge"];
   readonly schema: Runner["schema"];
   readonly rows: Runner["rows"];
@@ -65,11 +63,6 @@ export class FakeRunner implements Runner {
       ...drawn.remote,
       identity: { read: async () => undefined, ...drawn.remote.identity },
       scope: { write: async () => undefined, ...drawn.remote.scope },
-    };
-    this.field = drawn.field && {
-      open: undrawn("field.open"),
-      settled: () => undefined,
-      ...drawn.field,
     };
     this.merge = drawn.merge && {
       manifest: { read: undrawn("merge.manifest.read") },

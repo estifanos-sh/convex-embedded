@@ -23,11 +23,7 @@ const RECENT_TAIL_BYTES = 16 * 1024;
  * bytes to every subscriber's result — a list of documents carries every listed field.
  */
 const RECENT_TAIL_ACTIVE_MS = 30_000;
-/**
- * The whole tail a disclosing result carries: a field a device is opening is worth a large window,
- * a field merely listed a small one, since a list carries many.
- */
-export const OPENED_TAIL = { effects: 512, bytes: 512 * 1024 };
+/** The whole tail a disclosing result carries per field: small, since a list carries many. */
 export const LISTED_TAIL = { effects: 32, bytes: 16 * 1024 };
 
 /**

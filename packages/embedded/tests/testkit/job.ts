@@ -1,8 +1,6 @@
 import type { GenericMutationCtx } from "convex/server";
 
 import { api } from "../../src/component/_generated/api";
-import type { OperationId, ScalarRun } from "../../src/merge/binding";
-import type { TextEditor } from "../../src/merge/editor";
 import type { DataModel } from "../../src/component/_generated/dataModel";
 import { component as componentApi, path, protocol, reference } from "./component";
 
@@ -30,36 +28,6 @@ type Row = { readonly _id: string } & Record<string, unknown>;
  * made, as a Convex mutation and the component calls it makes do.
  */
 export class Job {
-  /**
-   * A splice as an application writes one: it locates the scalars it removes and the one it inserts
-   * after, retracts the ones, and anchors the insertion on the other. It answers its last edit.
-   */
-  static async splice(
-    editor: TextEditor,
-    index: number,
-    remove: number,
-    insert: string,
-  ): Promise<OperationId<unknown> | null> {
-    const scalars: ScalarRun<unknown>[] = [];
-    for (let at = index; at < index + remove; at += 1) {
-      const located = await editor.locate({ index: at });
-      if (located === null) throw new Error(`nothing renders at ${at}`);
-      scalars.push({
-        operationId: located.id.operationId,
-        scalarOffset: located.id.scalarOffset,
-        count: 1,
-      });
-    }
-    const retracted = scalars.length > 0 ? await editor.retract({ scalars }) : null;
-    if (insert === "") return retracted;
-    const before = index === 0 ? null : await editor.locate({ index: index - 1 });
-    const written = await editor.insert({
-      at: before === null ? { type: "start" } : { type: "after", anchor: before.id },
-      text: insert,
-    });
-    return written.id;
-  }
-
   readonly changed: unknown[] = [];
 
   constructor(
@@ -76,6 +44,7 @@ export class Job {
       db: {
         get: async (_table: string, id?: string) =>
           rows.find((row) => row._id === (id ?? _table)) ?? null,
+        patch: async () => undefined,
         normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
       },
       meta: {

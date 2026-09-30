@@ -23,10 +23,8 @@ import {
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
-import { decodeCapability, type MergeFieldCapability } from "../schema/document";
 import { pointerPart } from "../schema/id";
-import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
-import { HostedField } from "./edits";
+import type { EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture, memberKey } from "./capture";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
@@ -116,12 +114,6 @@ const trackedRowValidator = v.object({
    * not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.array(v.string()).optional(),
-  /**
-   * The merge fields the query handed out as capabilities. A device that holds one is about to
-   * open it, so the pull carries the field's whole tail since its checkpoint rather than the
-   * short window a listed field gets.
-   */
-  openedFields: v.array(v.string()).optional(),
 });
 
 const transportResultValidator = v.union(
@@ -210,10 +202,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         capture.bare = transport?.bare === true;
         const appCtx = {
           ...ctx,
-          db: Object.assign(capture, {
-            field: (table: string, id: string, field: string) =>
-              HostedField.reader(ctx, installation, table, id, field),
-          }),
+          db: capture,
           runQuery: replicatedRunQuery(
             installation,
             transport === undefined
@@ -263,7 +252,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           };
         }
         if (transport === undefined) return result;
-        const rows = openFields(capture.read(), decodeCapability(result, "docField"));
+        const rows = capture.read();
         return {
           embeddedResult: "eligible" as const,
           installation: transport.installation,
@@ -569,33 +558,7 @@ export function projectRevision(
     );
   }
   const value = fields.deleted === true ? undefined : record(fields.value);
-  return value === undefined
-    ? fields
-    : { ...fields, value: projectWireDoc(placements, table, value) };
-}
-
-/** A query that answers a document field's capability opens that field on the rows it read. */
-function openFields(
-  rows: QueryRow[],
-  opened: MergeFieldCapability<"docField"> | undefined,
-): QueryRow[] {
-  if (opened === undefined) return rows;
-  return rows.map((row) => {
-    if (row.table !== opened.table) return row;
-    const openedFields = row.mergeFields.filter((field) => field === opened.field);
-    if (openedFields.length === 0) return row;
-    const { disclosedFields } = row;
-    if (disclosedFields === undefined) return { ...row, openedFields };
-    const disclosed = [
-      ...disclosedFields,
-      ...openedFields.filter((field) => !disclosedFields.includes(field)),
-    ];
-    if (disclosed.length === row.mergeFields.length) {
-      const { disclosedFields: _all, ...whole } = row;
-      return { ...whole, openedFields };
-    }
-    return { ...row, disclosedFields: disclosed, openedFields };
-  });
+  return value === undefined ? fields : { ...fields, value };
 }
 
 export async function completeQueryRows(

@@ -203,9 +203,9 @@ fn text_schema() -> StoreSchema {
                     field: field.into(),
                     kind: storage::MergeFieldKind::Text,
                     optional: false,
-                    paged: false,
                     projection: None,
                     member: None,
+                    shape: None,
                 })
                 .collect(),
             document: None,

@@ -83,7 +83,6 @@ class Author {
       actorId: this.actorId,
       ...this.at,
       kind: "doc",
-      paged: false,
       payload,
       hash,
       intent: { op: "merge", updateHash: hash },

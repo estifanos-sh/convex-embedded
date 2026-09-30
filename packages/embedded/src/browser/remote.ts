@@ -657,9 +657,6 @@ export class WorkerRemote {
       host.trace.close(retry, detail.error);
       return;
     }
-    if (tick.settlements.length > 0) {
-      host.page?.settled(tick.settlements.some((settlement) => settlement.outcome !== "applied"));
-    }
   }
 
   // The one derivation of the replication state the page reports, from the loop's lifecycle facts

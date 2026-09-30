@@ -73,7 +73,6 @@ export class Typist {
       actorId: this.actorId,
       ...this.at,
       kind: "text",
-      paged: false,
       payload,
       hash,
       intent: { op: "merge", updateHash: hash },

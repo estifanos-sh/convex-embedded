@@ -1,0 +1,102 @@
+import type { GenericDataModel, GenericQueryCtx } from "convex/server";
+
+import { Pointer } from "../lib/pointer";
+import { validatorIdReferences } from "../schema/id";
+import type { Installation } from "./installation";
+
+type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
+
+/**
+ * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
+ * its groups hold (AGENTS.md, "Identity and lifecycle laws"). A row a replica inserted is named by
+ * the id that replica minted, before and after the deployment inserts it; any other row by its
+ * hosted id. A handler reads and writes hosted ids; the groups it authors or verifies hold lineage
+ * ids, so a replica's bytes and the deployment's compile of the same write are the same bytes.
+ */
+export class Lineages {
+  /** Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet. */
+  readonly #inserted = new Map<string, string>();
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly installation: Installation,
+  ) {}
+
+  /** Names a row this replay inserted by the id its replica minted for it. */
+  inserted(table: string, hosted: string, lineage: string): void {
+    this.#inserted.set(`${table}\u0000${hosted}`, lineage);
+  }
+
+  /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id. */
+  async lineage<T>(table: string, field: string, value: T): Promise<T> {
+    const references = this.#references(table, field, value);
+    if (references.length === 0) return value;
+    const pending = references.filter(
+      ({ table: owner, id }) => !this.#inserted.has(`${owner}\u0000${id}`),
+    );
+    const found =
+      pending.length === 0
+        ? []
+        : await this.ctx.runQuery(this.installation.component.protocol.lineages, {
+            rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
+          });
+    const answered = new Map(
+      pending.map(({ table: owner, id }, index) => [`${owner}\u0000${id}`, found[index] ?? id]),
+    );
+    return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
+      const key = `${owner}\u0000${id}`;
+      return this.#inserted.get(key) ?? answered.get(key) ?? id;
+    });
+  }
+
+  /**
+   * `value`, as `table.field`'s groups hold it, with each lineage id as the hosted id it names. A
+   * lineage id no replay has inserted yet stays as it is: the row it names has not arrived.
+   */
+  async hosted<T>(table: string, field: string, value: T): Promise<T> {
+    const references = this.#references(table, field, value);
+    if (references.length === 0) return value;
+    const local = new Map<string, string>();
+    for (const [key, lineage] of this.#inserted) local.set(lineage, key.split("\u0000")[1] ?? "");
+    const pending = references.filter(({ id }) => !local.has(id));
+    const found =
+      pending.length === 0
+        ? []
+        : await this.ctx.runQuery(this.installation.component.protocol.hosted, {
+            rows: pending.map(({ table: owner, id }) => ({ table: owner, lineage: id })),
+          });
+    const answered = new Map(pending.map(({ id }, index) => [id, found[index] ?? null]));
+    return Lineages.#rewrite(
+      field,
+      value,
+      references,
+      ({ id }) => local.get(id) ?? answered.get(id) ?? id,
+    );
+  }
+
+  #references(table: string, field: string, value: unknown) {
+    const document = this.installation.documents.get(table);
+    if (document === undefined || value === undefined) return [];
+    return validatorIdReferences(document, { [field]: value }).flatMap((reference) => {
+      const id = Pointer.read({ [field]: value }, reference.path);
+      return typeof id === "string" ? [{ ...reference, id }] : [];
+    });
+  }
+
+  static #rewrite<T>(
+    field: string,
+    value: T,
+    references: readonly { path: string; table: string; id: string }[],
+    mapped: (reference: { table: string; id: string }) => string,
+  ): T {
+    // Each reference's path starts at the field, so the copy is wrapped the way it was read; a
+    // cell holding a bare id is the field itself, which the wrapper's slot answers.
+    const copy = structuredClone(value);
+    const root: Record<string, T> = { [field]: copy };
+    for (const reference of references) {
+      const next = mapped(reference);
+      if (next !== reference.id) Pointer.write(root, reference.path, next);
+    }
+    return root[field] ?? copy;
+  }
+}

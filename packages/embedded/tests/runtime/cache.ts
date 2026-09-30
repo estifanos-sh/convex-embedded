@@ -17,7 +17,6 @@ import { describe, expect, test } from "vitest";
 import type { Span } from "../../src/runtime/trace";
 import { EmbeddedError, errorMessage } from "../../src/lib/error";
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
-import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
@@ -104,19 +103,6 @@ const functions = {
   whole: query({
     args: { id: v.id("messages") },
     handler: async (ctx, { id }) => ctx.db.get(id),
-  }),
-  capability: query({
-    args: { channel: v.string() },
-    handler: async (ctx, { channel }) => {
-      const latest = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", channel))
-        .order("desc")
-        .first();
-      if (latest === null) throw new Error("no row to authorize");
-      await ctx.db.query("messages").count();
-      return docField<Record<string, never>>("messages", latest._id, "body");
-    },
   }),
   ordinaryAddress: query({
     args: { channel: v.string() },
@@ -668,31 +654,6 @@ describe("retained-result cache read path", () => {
 
     await evaluate(unresolvable("hash-c"), 3);
     expect(desyncs().length).toBe(2);
-    off();
-  });
-
-  test("a cache-served docField capability recognizes the row's local id", async () => {
-    const store = new CacheStore();
-    const id = localId("messages", "cap");
-    const hosted = hostedId();
-    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" }, hosted);
-    const r = runner(store);
-    const { key, off, updates } = await watchChannel(store, r, "cache:capability");
-    await store.result.write(
-      makeEntry(key, {
-        field: "body",
-        kind: "docField",
-        rowId: hosted,
-        table: "messages",
-      }),
-    );
-    pullResultSkeleton(r, [key]);
-
-    await until(async () => (await cacheStats(r)).cacheServes > 0);
-    expect((await cacheStats(r)).cacheServes).toBe(1);
-    const rowId = at(updates[0], "rowId");
-    expect(rowId).toBeLocalId("messages");
-    expect(rowId).toBe(id);
     off();
   });
 

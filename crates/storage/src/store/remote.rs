@@ -1766,7 +1766,21 @@ impl Txn<'_> {
         &self,
         pull: &RemotePageWrite,
     ) -> Result<RemotePageWriteResult, StorageError> {
-        let mut projection = self.remote_doc_page_write(&pull.projections)?;
+        // Whether the store already holds a carried row is judged here, in the page's own
+        // transaction: a write that committed after the page was prepared may have released it.
+        let mut fresh = Vec::new();
+        for record in &pull.projections {
+            let held = HeldRow {
+                table: &record.table,
+                server_document_id: &record.server_document_id,
+                plain_hash: &record.plain_hash,
+                live: record.row.is_some(),
+            };
+            if !self.remote_projection_held(&held)? {
+                fresh.push(record.clone());
+            }
+        }
+        let mut projection = self.remote_doc_page_write(&fresh)?;
 
         let owning = pull
             .result
@@ -1851,18 +1865,19 @@ impl Txn<'_> {
             if !verified.insert((table, server_document_id)) {
                 continue;
             }
-            let desync = || StorageError::Desync {
+            let desync = |lacks| StorageError::Desync {
                 table: table.clone(),
                 row_id: server_document_id.clone(),
+                lacks,
             };
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
-                return Err(desync());
+                return Err(desync("id mapping"));
             };
             if !self.remote_doc_has(table, &local_id)? {
-                return Err(desync());
+                return Err(desync("projection head"));
             }
             if !self.doc_has(table, &local_id)? && !self.row_has_pending_edit(table, &local_id)? {
-                return Err(desync());
+                return Err(desync("document or pending edit"));
             }
         }
         Ok(())

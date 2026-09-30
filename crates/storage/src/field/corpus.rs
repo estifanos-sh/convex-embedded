@@ -78,7 +78,7 @@ impl Path {
 
 /// The field as a device read projects it.
 fn read(field: &MergeField, kind: MergeFieldKind) -> Result<Value, String> {
-    super::merge_doc_value(field, kind).map_err(|error| error.to_string())
+    super::merge_doc_value(field, kind, None).map_err(|error| error.to_string())
 }
 
 /// Admit `accepted` then `attempt` into a fresh field through `path` (`pull`, `checkpoint` or

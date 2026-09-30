@@ -38,9 +38,9 @@ fn document_store_as(
                     field: "body".to_owned(),
                     kind,
                     optional: false,
-                    paged: false,
                     projection: None,
                     member: None,
+                    shape: None,
                 }],
                 document: None,
                 indexes: Vec::new(),
@@ -181,9 +181,9 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
                 field: "body".to_owned(),
                 kind,
                 optional: false,
-                paged: false,
                 projection: None,
                 member: None,
+                shape: None,
             }],
             document: None,
             indexes: Vec::new(),
@@ -339,9 +339,9 @@ fn gain_title(store: &EmbeddedStore) {
         field: "title".to_owned(),
         kind: MergeFieldKind::Text,
         optional: false,
-        paged: false,
         projection: None,
         member: None,
+        shape: None,
     });
     let candidate = support::prepare_migration(store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
@@ -439,9 +439,9 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         field: "note".to_owned(),
         kind: MergeFieldKind::Doc,
         optional: false,
-        paged: false,
         projection: None,
         member: None,
+        shape: None,
     }];
     let candidate = support::prepare_migration(&store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
@@ -743,9 +743,9 @@ fn titled(hash: char, merge: bool) -> StoreSchema {
                     field: "title".to_owned(),
                     kind: MergeFieldKind::Text,
                     optional: false,
-                    paged: false,
                     projection: None,
                     member: None,
+                    shape: None,
                 }]
             } else {
                 Vec::new()

@@ -5,9 +5,8 @@ import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
 import type { StorageBackend } from "./binding";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
-import { setupWorkspaceSchema } from "./workspace";
 
-export type RunnerMode = "active" | "setup";
+export type RunnerMode = "active";
 
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
@@ -28,10 +27,8 @@ export interface CandidateStep {
 export interface SetupOptions<R> {
   readonly remote: boolean;
   readonly schema: StoreSchema;
-  /** A runner over `schema`: the active one, or a remote-free one the setup action runs on. */
+  /** A runner over `schema`. */
   readonly runner: (spec: { mode: RunnerMode; remote: boolean; schema: StoreSchema }) => Promise<R>;
-  /** The application's setup action, once the workspace holds both schemas' rows. */
-  readonly action?: (runner: R) => Promise<void>;
   readonly progress?: () => void;
 }
 
@@ -83,30 +80,12 @@ export class Setup<R> {
   private async migrate(prepared: StoreSetupCandidate): Promise<void> {
     const { generation } = prepared;
     const { migration } = this.store;
-    const { action, schema } = this.options;
+    const { schema } = this.options;
     try {
       await this.guarded(async () => {
         await this.advance(() => migration.copy(generation));
         await this.advance(() => this.policy(generation));
       });
-      if (!prepared.setupComplete) {
-        if (action === undefined) {
-          throw new EmbeddedError(
-            "EMBEDDED_STORAGE",
-            "The prepared store candidate requires its matching setup action; the active generation was preserved.",
-          );
-        }
-        const workspace = setupWorkspaceSchema(prepared.sourceSchema, schema);
-        await this.guarded(() => this.bind(workspace, generation));
-        await action(
-          await this.options.runner({ mode: "setup", remote: false, schema: workspace }),
-        );
-        await this.guarded(async () => {
-          await migration.complete(generation);
-          this.options.progress?.();
-          await this.unbind();
-        });
-      }
       await this.guarded(async () => {
         await migration.finalize(schema, generation);
         this.options.progress?.();

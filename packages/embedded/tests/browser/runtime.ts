@@ -21,7 +21,6 @@ import schema from "./convex/schema";
 import { first, keyed, nested } from "./local/clone";
 import { documentCount } from "./local/insights";
 import { documentTitles, scope } from "./local/mixed";
-import { failingSetup, otherSetup, setup } from "./local/setup";
 import { timestamp } from "./local/timestamp";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
@@ -229,36 +228,6 @@ describe("browser runtime", () => {
       "constructor",
       "prototype",
     ]);
-  });
-
-  test("opens through a typed setup action and rejects a distinct failing setup", async () => {
-    useIsolatedBrowserStorage("setup-success");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const client = track(new ConvexEmbeddedClient());
-    const initialSetup = setup as unknown as Parameters<typeof client.open>[0];
-    const mismatchSetup = otherSetup as Parameters<typeof client.open>[0];
-    await expect(client.query(documentTitles, {})).rejects.toMatchObject({
-      code: "EMBEDDED_NOT_OPEN",
-    });
-    await Promise.all([client.open(initialSetup), client.open(initialSetup)]);
-    await expect(client.open(mismatchSetup)).rejects.toMatchObject({
-      code: "EMBEDDED_OPEN_MISMATCH",
-    });
-    await expect(client.query(documentTitles, {})).resolves.toEqual([]);
-
-    useIsolatedBrowserStorage("setup-failure");
-    const failing = track(new ConvexEmbeddedClient());
-    await expect(
-      failing.open(failingSetup as unknown as Parameters<typeof failing.open>[0]),
-    ).rejects.toThrow("browser setup failed");
-    await failing.close();
-    clients.delete(failing);
-
-    const reopened = await openClient(new ConvexEmbeddedClient());
-    await expect(reopened.query(documentTitles, {})).resolves.toEqual([]);
   });
 
   test("resolves commit timestamps through packaged WASM and preserves the floor across reopen", async () => {

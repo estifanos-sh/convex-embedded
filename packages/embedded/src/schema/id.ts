@@ -62,12 +62,21 @@ function collect(
     case "object": {
       const object = record(value);
       if (object === undefined) return;
-      for (const [field, child] of Object.entries(record(shape.value) ?? {})) {
+      const fields = record(shape.value) ?? {};
+      for (const [field, child] of Object.entries(fields)) {
         collect(
           record(child)?.fieldType,
           object[field],
           `${path}/${pointerPart(field)}`,
           references,
+        );
+      }
+      // A tree renders each node with the `children` its validator never declares (a validated
+      // object cannot hold an undeclared key), each child a node of the same validator.
+      const children = object.children;
+      if (!Object.hasOwn(fields, "children") && Array.isArray(children)) {
+        children.forEach((child, index) =>
+          collect(validator, child, `${path}/children/${index}`, references),
         );
       }
       return;

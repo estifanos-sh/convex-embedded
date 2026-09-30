@@ -56,7 +56,6 @@ async function reads(shape: Shape, groups: number, recent: number) {
           fields: {},
           mergeFields: [at.field],
           mergeKinds: ["text"],
-          openedFields: [at.field],
         },
       ],
     }),

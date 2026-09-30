@@ -272,14 +272,60 @@ export class Edit {
         });
         return;
       case "textMarkAssign":
-      case "textMarkRetract":
-        this.#stood(command.type, "a mark");
-        this.#slots.push({ type: "operation" });
+      case "textMarkRetract": {
+        if (command.basis !== undefined) {
+          this.#stood(command.type, "a mark naming a basis");
+          this.#slots.push({ type: "operation" });
+          return;
+        }
+        const address = this.#target(command.target, "text");
+        const scalarIds = this.#runs(command.scalars).sort(compareBytes);
+        const markKey = encoder.encode(this.#text(command.key));
+        const affinity = bits(record(command.affinity));
+        this.#operate(
+          command.type === "textMarkAssign"
+            ? {
+                type: "textMarkAssign",
+                address,
+                scalarIds,
+                key: markKey,
+                value: this.#value(command.value),
+                affinity,
+              }
+            : { type: "textMarkRetract", address, scalarIds, key: markKey, affinity },
+        );
         return;
-      case "sequenceMove":
-      case "treeMove":
-        this.#slots.push({ type: "placement", id: this.#stood(command.type, "a move") });
+      }
+      case "sequenceMove": {
+        const address = this.#target(command.target, "sequence");
+        const at = key(address, null);
+        const after = await this.#anchor(at, address, command.anchor, "sequence");
+        const id = this.#push({
+          type: "sequenceMove",
+          address,
+          elementId: this.#ref(command.element, "element"),
+          after,
+        });
+        this.#slots.push({ type: "placement", id });
+        this.#placed(at, after, id);
         return;
+      }
+      case "treeMove": {
+        const address = this.#target(command.target, "tree");
+        const parent = command.parent === null ? null : this.#ref(command.parent, "node");
+        const at = key(address, parent);
+        const after = await this.#anchor(at, address, command.anchor, "tree");
+        const id = this.#push({
+          type: "treeMove",
+          address,
+          nodeId: this.#ref(command.node, "node"),
+          parent,
+          after,
+        });
+        this.#slots.push({ type: "placement", id });
+        this.#placed(at, after, id);
+        return;
+      }
       default:
         if (typeof command.type === "string" && command.type.endsWith("Require")) {
           this.#requirements += 1;
@@ -549,4 +595,13 @@ function unsupported(what: string) {
 
 function invalid(message: string) {
   return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+}
+
+/** A mark's boundary affinity as its operation encodes it: start in the high bit, end in the low. */
+function bits(affinity: Wire | undefined): number {
+  const start = affinity?.["start"];
+  const end = affinity?.["end"];
+  if ((start !== "fixed" && start !== "expand") || (end !== "fixed" && end !== "expand"))
+    throw invalid("A mark names each boundary's affinity.");
+  return (start === "expand" ? 0b10 : 0) | (end === "expand" ? 0b01 : 0);
 }

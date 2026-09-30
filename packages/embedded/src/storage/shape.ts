@@ -34,6 +34,7 @@ import type {
   WriteBatch,
 } from "./types";
 import { Rows } from "./rows";
+import { decodeShape } from "../merge/shape";
 import { pendingColumn } from "./types";
 
 /*
@@ -354,6 +355,12 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
   const optional = field.optional === true ? { optional: true } : {};
   switch (field.kind) {
     case "text":
+      return {
+        kind: "text",
+        field: field.field,
+        ...optional,
+        ...(field.marks === true ? { shape: JSON.stringify({ kind: "text", marks: true }) } : {}),
+      };
     case "count":
       return { kind: field.kind, field: field.field, ...optional };
     case "doc":
@@ -362,7 +369,7 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
         field: field.field,
         projection: JSON.stringify(field.projection),
         ...optional,
-        ...(field.paged === true ? { paged: true } : {}),
+        ...(field.shape === undefined ? {} : { shape: JSON.stringify(field.shape) }),
       };
     case "set":
       return { kind: "set", field: field.field, member: JSON.stringify(field.member), ...optional };
@@ -373,6 +380,12 @@ function decodeField(field: Call.MergeFieldDef): MergeFieldDef {
   const optional = field.optional === true ? { optional: true as const } : {};
   switch (field.kind) {
     case "text":
+      return {
+        kind: "text",
+        field: field.field,
+        ...optional,
+        ...(field.shape === undefined ? {} : { marks: true as const }),
+      };
     case "count":
       return { kind: field.kind, field: field.field, ...optional };
     case "doc":
@@ -381,7 +394,7 @@ function decodeField(field: Call.MergeFieldDef): MergeFieldDef {
         field: field.field,
         projection: decodeJson(field.projection),
         ...optional,
-        ...(field.paged === true ? { paged: true as const } : {}),
+        ...(field.shape === undefined ? {} : { shape: decodeShape(decodeJson(field.shape)) }),
       };
     case "set":
       return { kind: "set", field: field.field, member: decodeJson(field.member), ...optional };

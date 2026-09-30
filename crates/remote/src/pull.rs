@@ -17,6 +17,9 @@ use crate::{
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
+    /// The id the replica that inserted the row minted for it: the local id a pulling replica
+    /// adopts, so an id inside a collaborative value names the row on every replica alike.
+    pub lineage: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +32,8 @@ enum PullChangeWire {
         fields: JsonValue,
         #[serde(default)]
         creation_time: Option<JsonValue>,
+        #[serde(default)]
+        lineage: Option<String>,
     },
     Del {
         table: String,
@@ -48,6 +53,7 @@ impl TryFrom<PullChangeWire> for PullChange {
                 plain_hash,
                 fields,
                 creation_time,
+                lineage,
             } => {
                 let JsonValue::Object(mut json) = fields else {
                     return Err(RemoteError::Protocol(format!(
@@ -66,6 +72,7 @@ impl TryFrom<PullChangeWire> for PullChange {
                         row: Some(serde_json::to_string(&json)?),
                     },
                     plain_hash,
+                    lineage,
                 }
             }
             PullChangeWire::Del {
@@ -80,6 +87,7 @@ impl TryFrom<PullChangeWire> for PullChange {
                     row: None,
                 },
                 plain_hash,
+                lineage: None,
             },
         })
     }

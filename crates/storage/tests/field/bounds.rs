@@ -1,28 +1,26 @@
 //! An inline field past a Convex document's bounds answers the typed `limitExceeded` on the
-//! device's row projection and value read, never a row that no write can stage; a paged field
-//! holding the same history is never projected into its row and reads a bounded page (AGENTS.md,
+//! device's row projection and value read, never a row that no write can stage (AGENTS.md,
 //! "Bounds").
 
 use serde_json::{json, Value};
 use storage::{
     ColValue, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
-    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp,
-    MergeOperation, MutationCall, RowKey, StorageError, StoreSchema, TableDef, TablePlacement,
-    WriteBatch,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MutationCall,
+    RowKey, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 use crate::support::{plan, terminal_options};
 
 const KEYS_PER_GROUP: usize = 128;
 
-fn field(name: &str, paged: bool) -> MergeFieldDef {
+fn field(name: &str) -> MergeFieldDef {
     MergeFieldDef {
         field: name.to_owned(),
         kind: MergeFieldKind::Doc,
         optional: false,
         projection: None,
-        paged,
         member: None,
+        shape: None,
     }
 }
 
@@ -39,7 +37,7 @@ fn store(name: &str) -> EmbeddedStore {
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                merge_fields: vec![field("inline", false), field("paged", true)],
+                merge_fields: vec![field("inline")],
                 document: None,
                 indexes: Vec::new(),
             }],
@@ -64,7 +62,7 @@ fn store(name: &str) -> EmbeddedStore {
                 doc_writes: vec![DocWrite {
                     table: "notes".to_owned(),
                     id: "n1".to_owned(),
-                    data: storage::testkit::data(r#"{"inline":{},"paged":{}}"#),
+                    data: storage::testkit::data(r#"{"inline":{}}"#),
                     cols: Vec::<(String, ColValue)>::new(),
                     creation_time: 1.0,
                 }],
@@ -171,42 +169,4 @@ fn an_inline_field_past_its_key_bound_reads_typed_and_one_at_it_reads_whole() {
             .value()
             .read(&FieldAt::new("notes", "n1", "inline"), &[]),
     );
-}
-
-#[test]
-fn a_paged_field_past_every_inline_bound_reads_its_handle_and_bounded_pages() {
-    let store = store("bounds-paged.db");
-    assign(&store, "paged", 0..2048);
-    let row: Value = storage::json::encode(
-        &store
-            .doc()
-            .read_fields("notes", "n1", Some(&["paged".to_owned()]))
-            .expect("a paged field is never projected")
-            .expect("row")
-            .document()
-            .expect("row"),
-    );
-    assert_eq!(row["paged"]["kind"], "docField");
-    let page: Value = serde_json::from_str(
-        &store
-            .merge()
-            .materialized()
-            .read(
-                &FieldAt::new("notes", "n1", "paged"),
-                MergeMaterializedReadRequest::from_json(
-                    &json!({
-                        "address": {"kind": "map"},
-                        "method": "list",
-                        "args": {"paginationOpts": {"numItems": 64, "cursor": null}},
-                    })
-                    .to_string(),
-                )
-                .expect("request"),
-            )
-            .expect("read")
-            .into_json(),
-    )
-    .expect("json");
-    assert_eq!(page["page"].as_array().map(Vec::len), Some(64));
-    assert_eq!(page["isDone"], false);
 }

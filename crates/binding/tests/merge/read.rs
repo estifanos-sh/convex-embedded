@@ -17,12 +17,12 @@ fn store(name: &str) -> EmbeddedStore {
                 placement: TablePlacement::Replicated,
                 columns: vec![],
                 merge_fields: vec![MergeFieldDef {
-                    paged: false,
                     field: "body".into(),
                     kind: MergeFieldKind::Doc,
                     optional: false,
                     projection: None,
                     member: None,
+                    shape: None,
                 }],
                 document: None,
                 indexes: vec![],

@@ -57,11 +57,13 @@ export const issues = replicated.query({
       .withIndex("by_team_and_user", (q) => q.eq("team", team).eq("user", user))
       .unique();
     if (member === null) throw new ConvexError("not a member");
-    return await ctx.db
+    const page = await ctx.db
       .query("issues")
       .withIndex("by_team", (q) => q.eq("team", team))
       .order(order ?? "asc")
       .paginate(paginationOpts);
+    if (page.page.some((issue) => issue.title === "refuse")) throw new ConvexError("refused");
+    return page;
   },
 });
 
@@ -165,7 +167,9 @@ export const note = replicated.mutation({
 export const retitle = replicated.mutation({
   args: { id: v.id("notes"), text: v.string() },
   handler: async (ctx, { id, text }) => {
-    await ctx.db.field("notes", id, "title").insert({ at: { type: "end" }, text });
+    const note = await ctx.db.get(id);
+    if (note === null) return;
+    await ctx.db.patch(id, { title: `${note.title}${text}` });
   },
 });
 

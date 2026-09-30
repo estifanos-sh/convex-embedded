@@ -178,8 +178,10 @@ const textSeed = (text: string): AuthoredOperation[] => {
 
 const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | null => {
   if (kind === "text") {
-    if (typeof seed !== "string" || seed.length === 0) return [];
-    return textSeed(seed);
+    // A rich text seeds its characters: its marks are written by a later mutation.
+    const text = typeof seed === "string" ? seed : record(seed)?.["text"];
+    if (typeof text !== "string" || text.length === 0) return [];
+    return textSeed(text);
   }
   if (kind === "count") {
     if (typeof seed !== "number" || seed === 0 || !Number.isFinite(seed)) return [];
@@ -297,6 +299,17 @@ const compareInert = (left: Inert | undefined, right: Inert): number => {
   const ordinal = Number(lo) - Number(ro);
   if (ordinal !== 0) return ordinal;
   return INERT_ORDER.indexOf(left.reason) - INERT_ORDER.indexOf(right.reason);
+};
+
+/**
+ * A field at a cut: its value, its text root's scalars in render order, and for a document the
+ * observation of every container with the placement each list element renders at.
+ */
+export type Cut = {
+  readonly value: unknown;
+  readonly scalars: readonly string[];
+  readonly table: Readonly<Record<string, unknown>>;
+  readonly placements: Readonly<Record<string, string>>;
 };
 
 export class FieldEngine implements History {
@@ -558,10 +571,10 @@ export class FieldEngine implements History {
    * A field holding no causal state reads as its kind's empty value rather than as absent: the
    * empty value is what the field holds, not a stand-in for what it does not.
    */
-  materialize(kind: MergeKind): unknown {
+  materialize(kind: MergeKind, shape?: unknown): unknown {
     if (this.#held.size === 0) return emptyValue(kind);
     const materialized = this.materialized(kind);
-    return materialized.has(ROOT) ? materialized.project(ROOT) : emptyValue(kind);
+    return materialized.has(ROOT) ? materialized.project(ROOT, shape) : emptyValue(kind);
   }
 
   /**
@@ -761,6 +774,57 @@ export class FieldEngine implements History {
    */
   authored(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
     return this.#fork().#author(actor, operations);
+  }
+
+  /**
+   * The field as `frame`'s author held it: the cut its context names, which admission proves the
+   * author stood in, with the text root's scalars in the order it renders them. `undefined` while
+   * the context names work this field has not placed.
+   */
+  at(kind: MergeKind, frame?: Frame, shape?: unknown): Cut | undefined {
+    const state = new State({
+      epoch: this.epoch,
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups: this.#groups,
+    });
+    let delivery: readonly string[];
+    if (frame === undefined) delivery = this.#groups.map((group) => group.id);
+    else {
+      const context = this.#clock.resolve(frame.root, frame.context);
+      if (context === undefined) return undefined;
+      delivery = [
+        ...state.dependencies({ ...frame.group, dependencyGroupIds: context.dependencies }),
+      ];
+    }
+    const materialized = state.materialize(delivery);
+    if (!materialized.has(ROOT))
+      return { value: emptyValue(kind), scalars: [], table: {}, placements: {} };
+    const table = materialized.table;
+    // A document's diff anchors on the placement each list element renders at.
+    const placements: Record<string, string> = {};
+    if (kind === "doc")
+      for (const [container, observation] of Object.entries(table)) {
+        if (observation.kind === "sequence")
+          for (const { id } of observation.elements) {
+            const [placement] =
+              state.holders(delivery, container, { kind: "element", element: id }) ?? [];
+            if (placement !== undefined) placements[id] = placement;
+          }
+        if (observation.kind !== "tree") continue;
+        const pending = [...observation.roots];
+        for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+          const [placement] =
+            state.holders(delivery, container, { kind: "node", node: node.id }) ?? [];
+          if (placement !== undefined) placements[node.id] = placement;
+          pending.push(...node.children);
+        }
+      }
+    return {
+      value: materialized.project(ROOT, shape),
+      scalars: kind === "text" ? (materialized.text(ROOT)?.scalars ?? []) : [],
+      table: kind === "doc" || shape !== undefined ? table : {},
+      placements,
+    };
   }
 
   /** The last scalar the text root renders, or `null` for an empty text. */

@@ -67,17 +67,11 @@ const bundleIdentityFields = [
   "storageBindingId",
 ] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
 
-const runtimeIdentityFields = [
-  ...bundleIdentityFields,
-  "setupGraphHash",
-  "setupReference",
-] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
+const runtimeIdentityFields = bundleIdentityFields;
 
 const IDENTITY_FIELD_LABEL: Record<keyof RuntimeIdentity, string> = {
   moduleGraphHash: "app code",
   schemaHash: "schema",
-  setupGraphHash: "setup action",
-  setupReference: "setup action",
   packageVersion: "package",
   contractId: "protocol",
   storageBindingId: "storage runtime",

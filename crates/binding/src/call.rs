@@ -1224,7 +1224,6 @@ pub struct MergeWireOp {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub paged: bool,
     pub payload: String,
     pub hash: String,
     pub intent: String,
@@ -1238,7 +1237,6 @@ impl MergeWireOp {
         out.str(&self.row_id);
         out.str(&self.field);
         self.kind.encode(out);
-        out.bool(self.paged);
         out.str(&self.payload);
         out.str(&self.hash);
         out.str(&self.intent);
@@ -1252,7 +1250,6 @@ impl MergeWireOp {
             row_id: input.str()?,
             field: input.str()?,
             kind: MergeFieldKind::decode(input)?,
-            paged: input.bool()?,
             payload: input.str()?,
             hash: input.str()?,
             intent: input.str()?,
@@ -1268,7 +1265,6 @@ impl MergeWireOp {
             row_id: tc.draw(gs::text().max_size(12)),
             field: tc.draw(gs::text().max_size(12)),
             kind: MergeFieldKind::draw(tc),
-            paged: tc.draw(gs::booleans()),
             payload: tc.draw(gs::text().max_size(12)),
             hash: tc.draw(gs::text().max_size(12)),
             intent: tc.draw(gs::text().max_size(12)),
@@ -1830,6 +1826,7 @@ pub enum MergeFieldDef {
     Text {
         field: String,
         optional: bool,
+        shape: Option<String>,
     },
     Count {
         field: String,
@@ -1839,7 +1836,7 @@ pub enum MergeFieldDef {
         field: String,
         optional: bool,
         projection: String,
-        paged: bool,
+        shape: Option<String>,
     },
     Set {
         field: String,
@@ -1851,10 +1848,17 @@ pub enum MergeFieldDef {
 impl MergeFieldDef {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Text { field, optional } => {
+            Self::Text {
+                field,
+                optional,
+                shape,
+            } => {
                 out.u64(0);
                 out.str(field);
                 out.bool(*optional);
+                out.option(shape.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
             }
             Self::Count { field, optional } => {
                 out.u64(1);
@@ -1865,13 +1869,15 @@ impl MergeFieldDef {
                 field,
                 optional,
                 projection,
-                paged,
+                shape,
             } => {
                 out.u64(2);
                 out.str(field);
                 out.bool(*optional);
                 out.str(projection);
-                out.bool(*paged);
+                out.option(shape.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
             }
             Self::Set {
                 field,
@@ -1891,6 +1897,7 @@ impl MergeFieldDef {
             0 => Self::Text {
                 field: input.str()?,
                 optional: input.bool()?,
+                shape: input.option(&mut |input| input.str())?,
             },
             1 => Self::Count {
                 field: input.str()?,
@@ -1900,7 +1907,7 @@ impl MergeFieldDef {
                 field: input.str()?,
                 optional: input.bool()?,
                 projection: input.str()?,
-                paged: input.bool()?,
+                shape: input.option(&mut |input| input.str())?,
             },
             _ => Self::Set {
                 field: input.str()?,
@@ -1916,6 +1923,9 @@ impl MergeFieldDef {
             0 => Self::Text {
                 field: tc.draw(gs::text().max_size(12)),
                 optional: tc.draw(gs::booleans()),
+                shape: tc
+                    .draw(gs::booleans())
+                    .then(|| tc.draw(gs::text().max_size(12))),
             },
             1 => Self::Count {
                 field: tc.draw(gs::text().max_size(12)),
@@ -1925,7 +1935,9 @@ impl MergeFieldDef {
                 field: tc.draw(gs::text().max_size(12)),
                 optional: tc.draw(gs::booleans()),
                 projection: tc.draw(gs::text().max_size(12)),
-                paged: tc.draw(gs::booleans()),
+                shape: tc
+                    .draw(gs::booleans())
+                    .then(|| tc.draw(gs::text().max_size(12))),
             },
             _ => Self::Set {
                 field: tc.draw(gs::text().max_size(12)),

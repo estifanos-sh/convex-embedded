@@ -92,31 +92,47 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
   return Value.json(omitted.length === 0 ? data : omitFields(data, omitted));
 }
 
+type AfterImage =
+  | {
+      content: "value";
+      table: string;
+      rowId: string;
+      value: unknown;
+      collaborative?: Record<string, unknown>;
+      creationTime: number;
+    }
+  | { content: "deleted"; table: string; rowId: string };
+
+/**
+ * Each row the batch writes as the write left it: its plain fields, and apart from them the
+ * collaborative values the mutation wrote, which a refused write's revision restores.
+ */
 export function afterImages(
   batch: WriteBatch,
   tables: ReadonlyMap<string, TableDef>,
-): Array<
-  | { content: "value"; table: string; rowId: string; value: unknown; creationTime: number }
-  | { content: "deleted"; table: string; rowId: string }
-> {
-  const candidates = new Map<
-    string,
-    | { content: "value"; table: string; rowId: string; value: unknown; creationTime: number }
-    | { content: "deleted"; table: string; rowId: string }
-  >();
-  const mergeOnly = new Set((batch.mergeOnlyIds ?? []).map((row) => `${row.table}\u0000${row.id}`));
+  written: Iterable<{ table: string; id: string; field: string; value: unknown }> = [],
+): AfterImage[] {
+  const key = (table: string, id: string) => `${table}\u0000${id}`;
+  const collaborative = new Map<string, Record<string, unknown>>();
+  for (const { table, id, field, value } of written) {
+    const fields = collaborative.get(key(table, id)) ?? {};
+    fields[field] = Value.json(value);
+    collaborative.set(key(table, id), fields);
+  }
+  const candidates = new Map<string, AfterImage>();
   for (const docWrite of batch.docWrites) {
-    if (mergeOnly.has(`${docWrite.table}\u0000${docWrite.id}`)) continue;
-    candidates.set(`${docWrite.table}\u0000${docWrite.id}`, {
+    const fields = collaborative.get(key(docWrite.table, docWrite.id));
+    candidates.set(key(docWrite.table, docWrite.id), {
       content: "value",
       table: docWrite.table,
       rowId: docWrite.id,
       value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
+      ...(fields === undefined ? {} : { collaborative: fields }),
       creationTime: docWrite.creationTime,
     });
   }
   for (const deleted of batch.deletes) {
-    candidates.set(`${deleted.table}\u0000${deleted.id}`, {
+    candidates.set(key(deleted.table, deleted.id), {
       content: "deleted",
       table: deleted.table,
       rowId: deleted.id,
@@ -132,6 +148,8 @@ export function afterImages(
 export class ReadSet implements ReadTracker {
   private readonly points = new Map<string, Extract<BaseVersion, { id: string }>>();
   private readonly ranges: Extract<BaseVersion, { members: readonly StoredDoc[] }>[] = [];
+  /** Each collaborative field the mutation writes, which no merge witness names. */
+  private readonly unwitnessed = new Set<string>();
 
   constructor(private readonly hosting: Hosting) {}
 
@@ -161,6 +179,10 @@ export class ReadSet implements ReadTracker {
     this.ranges.push(range);
   }
 
+  written(table: string, id: string, field: string): void {
+    this.unwitnessed.add(`${table}\u0000${id}\u0000${field}`);
+  }
+
   /** Every base as the push envelope carries it: one point per row, then every range. */
   async witnesses(): Promise<unknown[]> {
     const { hosting } = this;
@@ -173,7 +195,9 @@ export class ReadSet implements ReadTracker {
           rowId: id,
           plainHash: await hashFields(await hosting.row(table, row), read, omitted),
           ...(read === undefined ? {} : { fields: read }),
-          merge,
+          merge: merge.filter(
+            ({ field }) => !this.unwitnessed.has(`${table}\u0000${id}\u0000${field}`),
+          ),
         };
       }),
     );

@@ -12,6 +12,7 @@
 use base64::Engine as _;
 use rustc_hash::FxHashSet;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
+use std::collections::HashSet;
 
 use crate::error::StorageError;
 
@@ -57,20 +58,46 @@ pub(crate) struct InertReference {
 /// order the walk first met it.
 pub(crate) struct Projection {
     pub(crate) value: JsonValue,
+    #[cfg_attr(
+        not(feature = "testkit"),
+        expect(
+            dead_code,
+            reason = "the inert listing is read by the parity corpus and its cost gate"
+        )
+    )]
     pub(crate) inert: Vec<InertReference>,
     /// Inert references the walk compared or looked up while recording each once: the work a
     /// cost gate counts.
+    #[cfg_attr(
+        not(feature = "testkit"),
+        expect(
+            dead_code,
+            reason = "the inert listing is read by the parity corpus and its cost gate"
+        )
+    )]
     pub(crate) work: u64,
 }
 
 /// One container's observation, resolved into the value an application reads.
+#[cfg(feature = "testkit")]
 pub(crate) fn project(table: &JsonValue, id: &str) -> Result<Projection, StorageError> {
+    project_shaped(table, id, None)
+}
+
+/// A container's value as its field's shape declares it: a text the shape marks rich renders as
+/// `{ text, marks }`, every other one as its string.
+pub(crate) fn project_shaped(
+    table: &JsonValue,
+    id: &str,
+    shape: Option<&JsonValue>,
+) -> Result<Projection, StorageError> {
     let mut projector = Projector {
         table,
         path: Vec::new(),
         inert: Vec::new(),
         seen: FxHashSet::default(),
         work: 0,
+        rich: shape.map_or_default(|shape| rich_texts(table, id, shape)),
     };
     let value = projector.container(id, 1)?;
     Ok(Projection {
@@ -80,8 +107,89 @@ pub(crate) fn project(table: &JsonValue, id: &str) -> Result<Projection, Storage
     })
 }
 
-pub(crate) fn project_container(table: &JsonValue, id: &str) -> Result<JsonValue, StorageError> {
-    project(table, id).map(|projection| projection.value)
+pub(crate) fn project_container(
+    table: &JsonValue,
+    id: &str,
+    shape: Option<&JsonValue>,
+) -> Result<JsonValue, StorageError> {
+    project_shaped(table, id, shape).map(|projection| projection.value)
+}
+
+/// Every text container the shape declares rich, found by walking the table from `root` beside
+/// the shape: a map's keys, a list's elements and a tree's nodes each carry their own.
+fn rich_texts(table: &JsonValue, root: &str, shape: &JsonValue) -> HashSet<String> {
+    let mut rich = HashSet::new();
+    let mut pending = vec![(root.to_owned(), shape)];
+    while let Some((id, shape)) = pending.pop() {
+        let Some(observed) = table.get(id.as_str()) else {
+            continue;
+        };
+        let referenced = |value: Option<&JsonValue>| {
+            value
+                .filter(|value| value.get("type").and_then(JsonValue::as_str) == Some("container"))
+                .and_then(|value| value.get("containerId"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        };
+        match observed.get("kind").and_then(JsonValue::as_str) {
+            Some("text") => {
+                if shape.get("kind").and_then(JsonValue::as_str) == Some("text")
+                    && shape.get("marks").and_then(JsonValue::as_bool) == Some(true)
+                {
+                    rich.insert(id);
+                }
+            }
+            Some("map") => {
+                for entry in observed
+                    .get("entries")
+                    .and_then(JsonValue::as_array)
+                    .map_or_default(Vec::as_slice)
+                {
+                    let key = entry
+                        .get("key")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default();
+                    let child = shape.get("keys").and_then(|keys| keys.get(key));
+                    if let (Some(child), Some(target)) = (child, referenced(entry.get("value"))) {
+                        pending.push((target, child));
+                    }
+                }
+            }
+            Some("sequence") => {
+                let Some(item) = shape.get("item") else {
+                    continue;
+                };
+                for element in observed
+                    .get("elements")
+                    .and_then(JsonValue::as_array)
+                    .map_or_default(Vec::as_slice)
+                {
+                    if let Some(target) = referenced(element.get("value")) {
+                        pending.push((target, item));
+                    }
+                }
+            }
+            Some("tree") => {
+                let Some(item) = shape.get("item") else {
+                    continue;
+                };
+                let mut nodes: Vec<&JsonValue> = observed
+                    .get("roots")
+                    .and_then(JsonValue::as_array)
+                    .map_or_default(|roots| roots.iter().collect());
+                while let Some(node) = nodes.pop() {
+                    if let Some(target) = referenced(node.get("value")) {
+                        pending.push((target, item));
+                    }
+                    if let Some(children) = node.get("children").and_then(JsonValue::as_array) {
+                        nodes.extend(children.iter());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    rich
 }
 
 pub(crate) fn drop_json_iteratively(value: JsonValue) {
@@ -180,6 +288,8 @@ struct Projector<'a> {
     /// What `inert` holds, so recording a reference again costs one lookup, not a scan.
     seen: FxHashSet<InertReference>,
     work: u64,
+    /// The text containers the field's shape declares rich.
+    rich: HashSet<String>,
 }
 
 impl Projector<'_> {
@@ -226,13 +336,20 @@ impl Projector<'_> {
         depth: usize,
     ) -> Result<JsonValue, StorageError> {
         match observed.get("kind").and_then(JsonValue::as_str) {
-            Some("text") => Ok(JsonValue::String(
-                observed
-                    .get("text")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            )),
+            Some("text") => {
+                let text = JsonValue::String(
+                    observed
+                        .get("text")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                if !self.rich.contains(id) {
+                    return Ok(text);
+                }
+                let marks = self.marks(observed, depth)?;
+                Ok(json!({ "text": text, "marks": marks }))
+            }
             Some("count") => {
                 let exact = observed
                     .get("value")
@@ -287,7 +404,11 @@ impl Projector<'_> {
                     let value = element
                         .get("value")
                         .ok_or_else(|| invalid_observation("sequence element value"))?;
-                    projected.push(self.scalar(value, depth + 1)?);
+                    let id = element
+                        .get("id")
+                        .and_then(JsonValue::as_str)
+                        .ok_or_else(|| invalid_observation("sequence element id"))?;
+                    projected.push(item(id, self.scalar(value, depth + 1)?));
                 }
                 Ok(JsonValue::Array(projected))
             }
@@ -304,7 +425,7 @@ impl Projector<'_> {
         }
     }
 
-    /// Tree nodes as `{ id, value, children }` objects at `depth`. A node renders only while its own
+    /// Tree nodes as `{ _id, ...value, children }` objects at `depth`. A node renders only while its own
     /// `children` array fits under the bound too, empty or not; past that it is inert. The bound
     /// is what keeps this recursion shallow.
     fn nodes(
@@ -320,9 +441,15 @@ impl Projector<'_> {
                 continue;
             }
             let (id, value, children) = tree_node_parts(node)?;
-            let mut object = JsonMap::new();
-            object.insert("id".to_owned(), JsonValue::String(id.to_owned()));
-            object.insert("value".to_owned(), self.scalar(value, depth + 1)?);
+            let mut object = match item(id, self.scalar(value, depth + 1)?) {
+                JsonValue::Object(object) => object,
+                other => {
+                    let mut object = JsonMap::new();
+                    object.insert("_id".to_owned(), JsonValue::String(id.to_owned()));
+                    object.insert("value".to_owned(), other);
+                    object
+                }
+            };
             object.insert(
                 "children".to_owned(),
                 JsonValue::Array(self.nodes(tree, children, depth + 2)?),
@@ -330,6 +457,55 @@ impl Projector<'_> {
             projected.push(JsonValue::Object(object));
         }
         Ok(projected)
+    }
+
+    /// A rich text's marks as `{ from, to, key, value }` runs over character offsets: the
+    /// scalars one key holds one value on, consecutively, in order of `from` then `key`.
+    fn marks(&mut self, observed: &JsonValue, depth: usize) -> Result<JsonValue, StorageError> {
+        let at: std::collections::HashMap<&str, usize> = observed
+            .get("scalars")
+            .and_then(JsonValue::as_array)
+            .map_or_default(Vec::as_slice)
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| id.as_str().map(|id| (id, index)))
+            .collect();
+        let mut held: Vec<(String, usize, JsonValue)> = Vec::new();
+        for mark in observed
+            .get("marks")
+            .and_then(JsonValue::as_array)
+            .map_or_default(Vec::as_slice)
+        {
+            let (Some(item), Some(key), Some(value)) = (
+                mark.get("item").and_then(JsonValue::as_str),
+                mark.get("key").and_then(JsonValue::as_str),
+                mark.get("value"),
+            ) else {
+                continue;
+            };
+            if let Some(index) = at.get(item) {
+                held.push((key.to_owned(), *index, self.scalar(value, depth + 2)?));
+            }
+        }
+        held.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+        let mut runs: Vec<(usize, usize, String, JsonValue)> = Vec::new();
+        for (key, index, value) in held {
+            if let Some(open) = runs.last_mut() {
+                if open.2 == key && open.1 == index && open.3 == value {
+                    open.1 = index + 1;
+                    continue;
+                }
+            }
+            runs.push((index, index + 1, key, value));
+        }
+        runs.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(&right.2)));
+        Ok(JsonValue::Array(
+            runs.into_iter()
+                .map(|(from, to, key, value)| {
+                    json!({ "from": from, "to": to, "key": key, "value": value })
+                })
+                .collect(),
+        ))
     }
 
     /// One canonical value as plain JSON at `depth`, with a container reference replaced by what
@@ -382,6 +558,22 @@ impl Projector<'_> {
             _ => Ok(plain(value)),
         }
     }
+}
+
+/// A list item or tree node as it renders: an object value carries its engine identity under the
+/// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
+fn item(id: &str, value: JsonValue) -> JsonValue {
+    let JsonValue::Object(fields) = value else {
+        return value;
+    };
+    let mut object = JsonMap::with_capacity(fields.len() + 1);
+    object.insert("_id".to_owned(), JsonValue::String(id.to_owned()));
+    for (key, entry) in fields {
+        if key != "_id" {
+            object.insert(key, entry);
+        }
+    }
+    JsonValue::Object(object)
 }
 
 fn node_id(node: &JsonValue) -> Result<&str, StorageError> {
@@ -553,7 +745,7 @@ mod tests {
             "a:1:2": { "kind": "count", "value": "7" },
         });
         assert_eq!(
-            project_container(&table, "").expect("projects"),
+            project_container(&table, "", None).expect("projects"),
             json!({ "body": "hello", "meta": { "tags": ["x", 7.0] } })
         );
     }

@@ -12,14 +12,11 @@ import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../sr
 import type { WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
 import type { Runner } from "../../src/runtime/runner";
 import { BundleIdentity } from "../../src/browser/identity";
-import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
 import { at, first as one, forged, text } from "../testkit/value";
 import { FakeRunner } from "../testkit/fake/runner";
 import { FakeTrace } from "../testkit/fake/trace";
 import { answered, FakeWorker } from "../testkit/worker";
-import { defineEmbeddedSchema } from "../../src/schema/define";
-import { v } from "convex/values";
 
 const bundle = new BundleIdentity("modules", "schema");
 
@@ -51,7 +48,7 @@ function pageRunner(
     },
     null,
   );
-  runtime.open(undefined).catch(() => undefined);
+  runtime.open().catch(() => undefined);
   return { runtime, workers };
 }
 
@@ -60,14 +57,6 @@ async function settled(): Promise<void> {
 }
 
 describe("browser page lifecycle", () => {
-  test("ignores field settlement signals without an active worker", async () => {
-    const { runtime } = pageRunner();
-    runtime.suspend();
-    expect(() => runtime.field.settled(false)).not.toThrow();
-    await runtime.close();
-    expect(() => runtime.field.settled(true)).not.toThrow();
-  });
-
   /**
    * The worker builds a push envelope for every mutation that carries a push call: witnesses of
    * each row it reads, a result hash, and the envelope itself. A local mutation never pushes, so
@@ -270,7 +259,7 @@ describe("browser storage ownership", () => {
   test("fails the open when Web Locks are unavailable", async () => {
     const { workers } = pageRunner(answered, { locks: forged(null) });
     const runtime = new WorkerRunner({ bundle }, undefined, {}, () => new FakeWorker(answered));
-    await expect(runtime.open(undefined)).rejects.toThrow(
+    await expect(runtime.open()).rejects.toThrow(
       expect.objectContaining({ code: "EMBEDDED_RUNTIME" }),
     );
     expect(workers).toHaveLength(1);
@@ -286,113 +275,13 @@ describe("browser storage ownership", () => {
       { navigator: { locks } },
       () => new FakeWorker(answered),
     );
-    const opening = runtime.open(undefined);
+    const opening = runtime.open();
     runtime.terminate();
     await expect(opening).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_RUNTIME" }));
   });
 });
 
 describe("browser runtime startup", () => {
-  test("constructing a client or refusing a mismatched setup touches no origin storage", async () => {
-    const local = defineLocal(defineEmbeddedSchema({}));
-    const stale = local.internalAction({
-      args: {},
-      returns: v.null(),
-      handler: () => null,
-    });
-    stampLocal("local/setup", { stale }, "stale-modules");
-    const touches: string[] = [];
-    const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => {
-          touches.push(`get ${key}`);
-          return null;
-        },
-        setItem: (key: string, value: string) => {
-          touches.push(`set ${key}=${value}`);
-        },
-      },
-    });
-    const client = new BrowserClient({}, bundle, undefined);
-    try {
-      expect(touches).toEqual([]);
-      await expect(client.open(stale)).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-      );
-      expect(touches).toEqual([]);
-    } finally {
-      await client.close();
-      if (storageDescriptor) Object.defineProperty(globalThis, "localStorage", storageDescriptor);
-      else Reflect.deleteProperty(globalThis, "localStorage");
-    }
-  });
-
-  test("rejects a setup from another graph before starting a worker generation", async () => {
-    const local = defineLocal(defineEmbeddedSchema({}));
-    const stale = local.internalAction({
-      args: {},
-      returns: v.null(),
-      handler: () => null,
-    });
-    stampLocal("local/setup", { stale }, "stale-modules");
-    let workers = 0;
-    const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
-    Object.defineProperty(globalThis, "Worker", {
-      configurable: true,
-      value: class {
-        constructor() {
-          workers += 1;
-        }
-      },
-    });
-    const client = new BrowserClient({}, bundle, undefined);
-    // The client starts its worker when constructed; a refused setup starts no generation on it.
-    expect(workers).toBe(1);
-    try {
-      await expect(client.open(stale)).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-      );
-      expect(workers).toBe(1);
-    } finally {
-      await client.close();
-      if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
-      else Reflect.deleteProperty(globalThis, "Worker");
-    }
-  });
-
-  test("rejects an unknown same-graph setup reference before starting a worker generation", async () => {
-    const local = defineLocal(defineEmbeddedSchema({}));
-    const missing = local.internalAction({
-      args: {},
-      returns: v.null(),
-      handler: () => null,
-    });
-    stampLocal("local/missing", { missing }, "modules");
-    let workers = 0;
-    const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
-    Object.defineProperty(globalThis, "Worker", {
-      configurable: true,
-      value: class {
-        constructor() {
-          workers += 1;
-        }
-      },
-    });
-    const client = new BrowserClient({}, bundle, { "local/registered": async () => ({}) });
-    // The client starts its worker when constructed; a refused setup starts no generation on it.
-    expect(workers).toBe(1);
-    try {
-      await expect(client.open(missing)).rejects.toThrow("not registered");
-      expect(workers).toBe(1);
-    } finally {
-      await client.close();
-      if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
-      else Reflect.deleteProperty(globalThis, "Worker");
-    }
-  });
-
   test("preserves a worker startup failure when page ownership is still pending", async () => {
     const workers: WorkerStub[] = [];
     class WorkerStub {

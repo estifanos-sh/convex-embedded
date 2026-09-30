@@ -36,7 +36,6 @@ import {
   type EmbeddedConnectionState,
   type EmbeddedRevision,
 } from "@estifanos-sh/convex-embedded/browser";
-import type { TextHandle } from "@estifanos-sh/convex-embedded/browser";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
@@ -44,7 +43,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
-import type { EditorStatus } from "./lib/editor";
+import type { EditorStatus } from "./lib/body";
 import { client } from "./lib/client";
 import { Title } from "../../../app/lib/title";
 import { Pages, type PagesSnapshot, type PagesStatus } from "../../../app/lib/pages";
@@ -240,7 +239,7 @@ export function App(): ReactElement {
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const titleRef = useRef<{ handle: TextHandle; title: Title } | null>(null);
+  const titleRef = useRef<{ title: Title } | null>(null);
   const titleDocIdRef = useRef<Id<"documents"> | null>(null);
   const previewCacheRef = useRef(new Map<string, HistoryPreview>());
   const selectedHistoryRevIdRef = useRef<string | null>(null);
@@ -339,35 +338,13 @@ export function App(): ReactElement {
 
   useEffect(() => {
     if (selectedDocumentId === null) return;
-    let closed = false;
-    let handle: TextHandle | undefined;
-    void client
-      .text({
-        query: api.documents.title,
-        args: { id: selectedDocumentId },
-      })
-      .then(
-        (opened) => {
-          if (closed) {
-            void opened.close();
-            return;
-          }
-          handle = opened;
-          titleRef.current = {
-            handle: opened,
-            title: new Title(opened, (edit) =>
-              client.mutation(api.documents.editTitle, { id: selectedDocumentId, ...edit }),
-            ),
-          };
-        },
-        (error: unknown) => {
-          if (!closed) setAppError(errorMessage(error));
-        },
-      );
+    titleRef.current = {
+      title: new Title((edit) =>
+        client.mutation(api.documents.editTitle, { id: selectedDocumentId, ...edit }),
+      ),
+    };
     return () => {
-      closed = true;
       titleRef.current = null;
-      void handle?.close();
     };
   }, [selectedDocumentId]);
 
@@ -431,7 +408,7 @@ export function App(): ReactElement {
   const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flushCommits(), []);
   useEffect(() => {
     const flush = (): void => {
-      void titleRef.current?.handle.flush();
+      void titleRef.current?.title.settled;
       void flushBodyCommits();
     };
     const onVisibility = (): void => {
@@ -498,7 +475,9 @@ export function App(): ReactElement {
     try {
       await flushBody();
       await settleTitle();
-      const revision = await client.mutation(api.rev.create, { id: selectedDocument._id });
+      const revision = await client.mutation(api.rev.create, {
+        id: selectedDocument._id,
+      });
       const nextPreview = previewFromRevision(revision);
       previewCacheRef.current.set(nextPreview.rev.revId, nextPreview);
       selectedHistoryRevIdRef.current = nextPreview.rev.revId;
@@ -1017,14 +996,14 @@ function RemoteStatus(props: {
     ? "Save failed"
     : body?.queued
       ? "Saving locally"
-      : body?.draft
+      : // A write the deployment has not settled is still syncing, whether or not the body has
+        // seen its rows come back.
+        body?.draft || (replication.status === "online" && replication.sync === "queued")
         ? replication.status === "offline" || replication.status === "closed"
           ? "Saved locally · queued"
           : "Saved locally · syncing"
         : replication.status === "online"
-          ? replication.sync === "idle"
-            ? "Synced"
-            : "Online"
+          ? "Synced"
           : replication.status === "offline"
             ? "Offline"
             : replication.status === "starting"

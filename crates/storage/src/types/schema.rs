@@ -106,9 +106,9 @@ fn table(mut record: Record, table: &TableDef) -> Record {
                 .int(kind_tag(field.kind))
                 .flag(field.optional),
             field.projection.as_ref(),
-        )
-        .flag(field.paged);
+        );
         record = validator(record, field.member.as_ref());
+        record = validator(record, field.shape.as_ref());
     }
     record = validator(record, table.document.as_ref());
     indexes(indexes(record, &table.indexes), &table.search_indexes)
@@ -142,8 +142,8 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
                 },
                 optional: values.flag()?,
                 projection: read_validator(values)?,
-                paged: values.flag()?,
                 member: read_validator(values)?,
+                shape: read_validator(values)?,
             })
         })
         .collect::<Result<_, StorageError>>()?;

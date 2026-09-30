@@ -1068,7 +1068,6 @@ async function commitEffect(input: {
   kind: "text" | "count" | "set" | "doc";
   actorId: string;
   intent: unknown;
-  paged?: boolean;
 }): Promise<CommitEffect> {
   const payload = new Uint8Array([1, 2, 3, 4]).buffer;
   const hash = await bytesHash(payload);
@@ -1079,7 +1078,6 @@ async function commitEffect(input: {
     rowId: "documents:1",
     field: input.field,
     kind: input.kind,
-    paged: input.paged ?? false,
     payload,
     hash,
     intent: input.intent === "merge" ? { op: "merge", updateHash: hash } : input.intent,
@@ -1098,7 +1096,6 @@ async function structuralEffect(input: {
   context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
   field?: string;
   requirements?: readonly Requirement[];
-  paged?: boolean;
 }): Promise<CommitEffect> {
   const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
@@ -1131,7 +1128,6 @@ async function structuralEffect(input: {
     rowId: "documents:1",
     field: input.field ?? "body",
     kind: "doc",
-    paged: input.paged ?? false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
@@ -1146,45 +1142,6 @@ async function settleEffects(effects: CommitEffect[]) {
 }
 
 describe("merge verification engine", () => {
-  test("records paged field updates without deriving the full value", async () => {
-    const store = database({});
-    const before = engines.materialized();
-    const effect = await commitEffect({
-      effectId: "paged:first",
-      field: "body",
-      kind: "doc",
-      paged: true,
-      actorId: SEED_ACTOR,
-      intent: { op: "initialize", value: {} },
-    });
-    await fn.invoke(commit, commitContext(store), { request: commitRequest([effect]) });
-    expect(engines.materialized()).toBe(before);
-    expect(store.table("fields")).toEqual([
-      expect.objectContaining({ field: "body", paged: true }),
-    ]);
-    expect(store.table("fields")[0]).not.toHaveProperty("value");
-    expect(store.table("effects")).toHaveLength(1);
-  });
-
-  test("does not let a later effect change a field's storage placement", async () => {
-    const store = database({});
-    const first = await structuralEffect({
-      effectId: "paged:first",
-      actorId: "00000000000000000000000000000042",
-      counter: 0n,
-      paged: true,
-    });
-    await fn.invoke(commit, commitContext(store), { request: commitRequest([first]) });
-    const next = await structuralEffect({
-      effectId: "inline:next",
-      actorId: "00000000000000000000000000000042",
-      counter: 1n,
-    });
-    await expect(
-      fn.invoke(commit, commitContext(store), { request: commitRequest([next], [], 2) }),
-    ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
-  });
-
   test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
     const fixture = await lineageExample();
     for (const inserted of [false, true]) {

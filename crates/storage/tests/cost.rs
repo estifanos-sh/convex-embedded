@@ -7,8 +7,6 @@ mod support;
 mod backlog;
 #[path = "cost/batch.rs"]
 mod batch;
-#[path = "cost/bounds.rs"]
-mod bounds;
 #[path = "cost/checkpoint.rs"]
 mod checkpoint;
 #[path = "cost/detail.rs"]
@@ -29,6 +27,8 @@ mod ledger;
 mod list;
 #[path = "cost/log.rs"]
 mod log;
+#[path = "cost/marks.rs"]
+mod marks;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]

@@ -2,44 +2,6 @@ import "./globals";
 import { getTimerTime } from "../../../src/lib/time.js";
 import { storeWindow } from "../window.js";
 
-type HostedBodyContainer = { id: unknown; kind: "text" };
-
-type HostedBodyScalar = { operationId: unknown; scalarOffset: number };
-
-/**
- * `count` consecutive scalars one insertion wrote, from `scalarOffset`. Waits on main 663bd0a1
- * (scalar selections spelled as runs) landing in the binding the page drives.
- */
-type HostedBodyRun = HostedBodyScalar & { count: number };
-
-type HostedBodyText = {
-  list(args: { paginationOpts: { cursor: string | null; numItems: number } }): Promise<{
-    continueCursor: string;
-    isDone: boolean;
-    page: Array<{ scalars: HostedBodyRun[]; text: string }>;
-  }>;
-};
-
-type HostedBodyField = {
-  close(): Promise<void>;
-  container: {
-    get(args: {
-      ref: HostedBodyContainer;
-    }): Promise<{ handle: HostedBodyText; state: "active" } | { state: "dormant" } | null>;
-  };
-  author<Result>(
-    operations: (group: {
-      map: { assign(args: { key: string; target: unknown; value: unknown }): unknown };
-      root: unknown;
-      text: (() => unknown) & {
-        insert(args: { at: unknown; target: unknown; text: string }): unknown;
-        retract(args: { scalars: HostedBodyRun[]; target: unknown }): unknown;
-      };
-    }) => Result,
-  ): Promise<{ result: Result }>;
-  root: { get(args: { key: string }): Promise<{ value: unknown } | null> };
-};
-
 export interface HostedDocument {
   _creationTime: number;
   _id: string;
@@ -120,8 +82,6 @@ export interface HostedDeviceState {
   allDevtoolsRows(): Promise<HostedDocument[]>;
   devtoolsRows(): Promise<HostedDocument[]>;
   idMappings(): Promise<Array<Record<string, unknown>>>;
-  readBody(id: string): Promise<string>;
-  reopenBody(id: string): Promise<void>;
   errors: string[];
   events: HostedEventSummary[];
   getSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
@@ -134,7 +94,6 @@ export interface HostedDeviceState {
   snapshot(id: string): Promise<HostedRevEntry | null>;
   setWatchDocument(id: string | null): Promise<void>;
   storageId: string;
-  writeBody(id: string, body: { delete: number; index: number; insert: string }): Promise<void>;
   writeDraft(id: string, title: string): Promise<void>;
 }
 
@@ -194,11 +153,6 @@ export async function installHostedDevicePage(
         };
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
-        doc(options: {
-          mutation: string;
-          args: { id: string };
-          query: string;
-        }): Promise<HostedBodyField>;
         query(name: string, args: Record<string, unknown>): Promise<unknown>;
         watch(
           name: string,
@@ -209,7 +163,6 @@ export async function installHostedDevicePage(
         };
       };
       let client: BrowserClient | undefined;
-      const bodyFields = new Map<string, HostedBodyField>();
       let stopEvents: (() => void) | undefined;
       let stopConnection: (() => void) | undefined;
       let stopWatch: (() => void) | undefined;
@@ -332,70 +285,6 @@ export async function installHostedDevicePage(
         if (!client) throw new Error(`Hosted device ${device} is not open.`);
         return client;
       };
-      const bodyField = async (id: string) => {
-        const cached = bodyFields.get(id);
-        if (cached) return cached;
-        const field = await currentClient().doc({
-          mutation: "documents:updateBody",
-          args: { id },
-          query: "documents:body",
-        });
-        bodyFields.set(id, field);
-        return field;
-      };
-      const reopenBody = async (id: string) => {
-        const field = bodyFields.get(id);
-        await field?.close();
-        bodyFields.delete(id);
-      };
-      const openedTextContainer = async (id: string, create: boolean) => {
-        const field = await bodyField(id);
-        let entry = await field.root.get({ key: "body" });
-        if (entry === null && create) {
-          const created = await field.author((group) => {
-            const text = group.text();
-            group.map.assign({ key: "body", target: group.root, value: text });
-            return text;
-          });
-          entry = { value: { id: created.result, kind: "text" } };
-        }
-        if (entry === null) throw new Error(`Hosted document ${id} body is unavailable.`);
-        const value = entry.value;
-        if (
-          value === null ||
-          typeof value !== "object" ||
-          !("id" in value) ||
-          (value as { kind?: unknown }).kind !== "text"
-        ) {
-          throw new Error(`Hosted document ${id} body is not a text container.`);
-        }
-        const ref = value as HostedBodyContainer;
-        const text = await field.container.get({ ref });
-        if (!text || text.state !== "active") {
-          throw new Error(`Hosted document ${id} body text is unavailable.`);
-        }
-        return { field, ref, text: text.handle };
-      };
-      const bodySnapshot = async (id: string, create = false) => {
-        const opened = await openedTextContainer(id, create);
-        const scalarIds: HostedBodyScalar[] = [];
-        const texts: string[] = [];
-        let cursor: string | null = null;
-        do {
-          const page = await opened.text.list({ paginationOpts: { cursor, numItems: 64 } });
-          for (const run of page.page) {
-            texts.push(run.text);
-            for (const span of run.scalars)
-              for (let index = 0; index < span.count; index++)
-                scalarIds.push({
-                  operationId: span.operationId,
-                  scalarOffset: span.scalarOffset + index,
-                });
-          }
-          cursor = page.isDone ? null : page.continueCursor;
-        } while (cursor !== null);
-        return { ...opened, scalarIds, text: texts.join("") };
-      };
       const revisionEntry = async (
         revision: Record<string, unknown> | null,
       ): Promise<HostedRevEntry | null> => {
@@ -483,8 +372,6 @@ export async function installHostedDevicePage(
         stopEvents = undefined;
         stopConnection?.();
         stopConnection = undefined;
-        await Promise.all([...bodyFields.values()].map((field) => field.close()));
-        bodyFields.clear();
         for (const stop of history.values()) stop();
         history.clear();
         const closing = client;
@@ -539,38 +426,6 @@ export async function installHostedDevicePage(
               ? {}
               : { remoteError: connection.replication.error.message }),
           };
-        },
-        readBody: async (id) => (await bodySnapshot(id)).text,
-        reopenBody,
-        writeBody: async (id, body) => {
-          const snapshot = await bodySnapshot(id, true);
-          const scalars = Array.from(snapshot.text);
-          if (
-            !Number.isSafeInteger(body.index) ||
-            !Number.isSafeInteger(body.delete) ||
-            body.index < 0 ||
-            body.delete < 0 ||
-            body.index > scalars.length ||
-            body.index + body.delete > scalars.length
-          ) {
-            throw new Error(`Hosted document ${id} body splice is out of bounds.`);
-          }
-          const removed = snapshot.scalarIds.slice(body.index, body.index + body.delete);
-          const at =
-            body.index === 0
-              ? { type: "start" }
-              : { type: "after", anchor: snapshot.scalarIds[body.index - 1] };
-          if (body.insert.length === 0 && removed.length === 0) return;
-          await snapshot.field.author((group) => {
-            if (removed.length > 0)
-              group.text.retract({
-                scalars: removed.map((scalar) => ({ ...scalar, count: 1 })),
-                target: snapshot.ref.id,
-              });
-            if (body.insert.length > 0)
-              group.text.insert({ at, target: snapshot.ref.id, text: body.insert });
-            return null;
-          });
         },
         writeDraft: async (id, title) => {
           const [current] = (await currentClient().query("documents:read", {

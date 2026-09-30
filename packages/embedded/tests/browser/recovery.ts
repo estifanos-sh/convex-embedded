@@ -56,7 +56,6 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
         if (frame.local?.status === "failed") degraded = true;
       },
       observed: () => false,
-      settled: () => undefined,
       span: () => undefined,
     },
     storagePath: path,

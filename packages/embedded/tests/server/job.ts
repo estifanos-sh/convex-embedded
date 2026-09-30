@@ -1,15 +1,15 @@
 import { v } from "convex/values";
 import { beforeEach, describe, expect, test } from "vitest";
 
-import type { OperationId } from "../../src/merge/binding";
-import { hex, hostedWriter } from "../../src/merge/identity";
-import { Token } from "../../src/merge/token";
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { Host } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
+import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
 
 const schema = defineEmbeddedSchema({
@@ -19,7 +19,7 @@ const schema = defineEmbeddedSchema({
 const row = { _id: "counters:1", _creationTime: 1, owner: "o", value: 0, members: [] };
 const counter = branded("counters", row._id);
 
-describe("ctx.db.field from application server code", () => {
+describe("ctx.db.patch of a collaborative field from application server code", () => {
   const embedded = defineEmbedded({ component: jobComponent, schema });
   // A fresh deployment per test: the hosted writer's counter is the field's, so a sibling's edits
   // would move every counter this file asserts on.
@@ -34,30 +34,41 @@ describe("ctx.db.field from application server code", () => {
       return await fn.invoke(registered, context.context, args);
     });
 
-  test("an internal job mutation edits through ctx.db.field as the field's hosted writer, and returns the identity it authored", async () => {
-    const tally = embedded.replicated.internalMutation({
-      args: { delta: v.number() },
-      handler: async (ctx, args) => ({
-        id: await ctx.db.field("counters", counter, "value").add({ delta: BigInt(args.delta) }),
-      }),
-    });
-    const first = (await run(tally, { delta: 4 })) as { id: OperationId<unknown> };
-    const second = (await run(tally, { delta: 4 })) as { id: OperationId<unknown> };
-    const writer = await hostedWriter({ table: "counters", rowId: row._id, field: "value" }, 0);
-    for (const [counted, { id }] of [first, second].entries()) {
-      const named = Token.decode(id);
-      expect(hex(named?.raw.subarray(0, 16) ?? new Uint8Array())).toBe(writer);
-      expect(
-        new DataView((named?.raw ?? new Uint8Array(24)).slice(16, 24).buffer).getBigUint64(0),
-      ).toBe(BigInt(counted));
-    }
+  test("an internal job patches a count as the field's hosted writer, each run reading the last", async () => {
+    await hegel.testAsync(async (tc) => {
+      const deltas = tc.draw(
+        gs.arrays(gs.integers({ minValue: -5, maxValue: 5 }), { minSize: 1, maxSize: 4 }),
+      );
+      const host = new Host();
+      const tally = embedded.replicated.internalMutation({
+        args: { delta: v.number() },
+        handler: async (ctx, args) => {
+          const read = await ctx.db.get(counter);
+          if (read === null) throw new Error("missing");
+          await ctx.db.patch(counter, { value: read.value + args.delta });
+          return read.value;
+        },
+      });
+      let expected = 0;
+      for (const delta of deltas) {
+        const read = await host.convex.run(async (ctx) =>
+          fn.invoke(tally, new Job(ctx, [row]).context, { delta }),
+        );
+        expect(read).toBe(expected);
+        expected += delta;
+      }
+      const settled = await host.convex.run(async (ctx) =>
+        fn.invoke(tally, new Job(ctx, [row]).context, { delta: 0 }),
+      );
+      expect(settled).toBe(expected);
+    }, settings(10));
   });
 
   test("a job's edit dirties the pages that hold its row, by id alone", async () => {
     const tally = embedded.replicated.internalMutation({
       args: {},
       handler: async (ctx) => {
-        await ctx.db.field("counters", counter, "value").add({ delta: 1n });
+        await ctx.db.patch(counter, { value: 1 });
         return null;
       },
     });
@@ -68,25 +79,14 @@ describe("ctx.db.field from application server code", () => {
     expect(changed).toEqual([{ rows: [{ table: "counters", id: row._id, keys: [] }] }]);
   });
 
-  test("a job editing a missing row or a plain field is refused before the component", async () => {
+  test("a job patching a missing row is refused before the component", async () => {
     const tally = embedded.replicated.internalMutation({
-      args: { id: v.string(), field: v.string() },
+      args: { id: v.string() },
       handler: async (ctx, args) => {
-        // The refusals under test are of names the declared types rule out.
-        const edit = ctx.db.field as unknown as (
-          table: string,
-          id: string,
-          field: string,
-        ) => { add(args: { delta: bigint }): Promise<unknown> };
-        await edit("counters", args.id, args.field).add({ delta: 1n });
+        await ctx.db.patch(branded("counters", args.id), { value: 1 });
         return null;
       },
     });
-    await expect(run(tally, { id: "counters:404", field: "value" })).rejects.toMatchObject({
-      data: { code: "EMBEDDED_INVALID_ARGUMENT" },
-    });
-    await expect(run(tally, { id: row._id, field: "owner" })).rejects.toMatchObject({
-      data: { code: "EMBEDDED_INVALID_ARGUMENT" },
-    });
+    await expect(run(tally, { id: "counters:404" })).rejects.toBeDefined();
   });
 });

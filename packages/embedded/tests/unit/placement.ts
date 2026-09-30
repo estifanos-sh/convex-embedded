@@ -11,7 +11,6 @@ import {
 } from "../../src/schema/define";
 import { embedded } from "../testkit/schema";
 import { e } from "../../src/schema/values";
-import type { DocFieldCapability } from "../../src/schema/document";
 import { validateJson } from "../../src/runtime/validate";
 import * as fn from "../testkit/registered";
 import { at, fields, pluck } from "../testkit/value";
@@ -34,6 +33,7 @@ describe("embedded schema placement", () => {
       {
         field: "body",
         kind: "doc",
+        shape: expect.objectContaining({ kind: "map" }),
         projection: {
           keys: { type: "string" },
           type: "record",
@@ -41,24 +41,6 @@ describe("embedded schema placement", () => {
         },
       },
     ]);
-  });
-
-  test("stores paged field addresses on hosted rows while keeping them required on reads", () => {
-    const paged = defineEmbeddedSchema({
-      docs: replicatedTable({
-        body: e.doc(v.object({ title: v.string().optional() }), { storage: "paged" }),
-        title: v.string(),
-      }),
-    });
-    type ServerDocument = ServerDataModel<typeof paged>["docs"]["document"];
-
-    expectTypeOf<ServerDocument["body"]>().toMatchTypeOf<DocFieldCapability<{ title?: string }>>();
-    expect(embedded(paged).analysis.storeSchema.tables[0]?.mergeFields).toEqual([
-      expect.objectContaining({ field: "body", kind: "doc", paged: true }),
-    ]);
-
-    const exported: unknown = JSON.parse(fn.exported(paged));
-    expect(at(exported, "tables", 0, "documentType", "value", "body", "optional")).toBe(true);
   });
 
   test("the empty-document guard agrees with the reader that would reject the row", () => {

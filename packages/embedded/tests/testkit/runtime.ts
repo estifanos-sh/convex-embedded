@@ -172,12 +172,11 @@ export function commitSpan(source: "local" | "remote", tables: string[]): Span {
 
 /** A page side that records what the worker sends it. */
 export function workerPage(
-  record: { frames?: ConnectionFrame[]; spans?: Span[]; settled?: boolean[] } = {},
+  record: { frames?: ConnectionFrame[]; spans?: Span[] } = {},
 ): WorkerPage {
   return {
     frame: (frame) => void record.frames?.push(frame),
     observed: () => true,
-    settled: (rejected) => void record.settled?.push(rejected),
     span: (span) => void record.spans?.push(span),
   };
 }

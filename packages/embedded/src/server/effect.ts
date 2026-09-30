@@ -1,23 +1,29 @@
 import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
-import { hostedError } from "../lib/error";
-import type { GenericDataModel, GenericDatabaseWriter, GenericQueryCtx } from "convex/server";
+import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
 import { SEED_ACTOR } from "../merge/identity";
-import { Editor } from "../merge/editor";
+import { Editor, type LocatedScalar } from "../merge/editor";
+import type { Diff } from "../merge/diff";
+import { Patch } from "../merge/patch";
+import { Token } from "../merge/token";
+import type { Value } from "convex/values";
 import { MemberSchema } from "../merge/member";
-import { Refusal } from "../merge/refusal";
+import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import type { Capture } from "./capture";
-import { replayFailure } from "./replay";
+import { convexErrorData, replayFailure } from "./replay";
 import type { MergeFields } from "./define";
 import type { Installation } from "./installation";
 import type { MergeField } from "../schema/define";
 import { Frame } from "../merge/frame";
-import { HostedField } from "./edits";
 import { Edit } from "../component/merge/edit";
+import { diffed, hostedWrite, placements } from "./edits";
+import { Nested } from "../merge/nested";
+import { Structure } from "../merge/structure";
+import { record } from "../lib/record";
+import { documentShape } from "../schema/shape";
 import { rootKind } from "../component/merge/engine";
-import type { MergeIntentWriter } from "../schema/field";
 
 function refused(message: string): ConvexError<{ code: string; message: string }> {
   return new ConvexError({ code: "EMBEDDED_MERGE_EFFECT", message });
@@ -25,19 +31,25 @@ function refused(message: string): ConvexError<{ code: string; message: string }
 
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 
+type Carried = {
+  readonly effect: MergeEffect;
+  readonly frame: Frame;
+  readonly kind: MergeField["kind"];
+  base?: Promise<Value>;
+};
+
 export class EffectCursor {
-  private index = 0;
   private initialized = 0;
   private readonly initializerEffects: MergeEffect[];
   private readonly intentEffects: MergeEffect[];
   private readonly rowBindings = new Map<string, string>();
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
-  private readonly edits = new Map<string, Editor>();
-  /** Each edited field's carried group, with the editor whose verbs must compile to it. */
-  readonly #carried: { editor: Editor; frame: Frame; kind: MergeField["kind"] }[] = [];
+  /** Each carried group by the field it edits, with the base its author held. */
+  readonly #carried = new Map<string, Carried>();
+  /** The editor a revision restore authored a carried group through, by the field it edits. */
   private readonly mergeFields: MergeFields;
-  /** The first carried effect an editor found wrong: the replay fails on it, whatever the handler did. */
+  /** The first carried effect found wrong: the replay fails on it, whatever the handler did. */
   #fault: ConvexError<{ code: string; message: string }> | undefined;
 
   constructor(
@@ -58,6 +70,11 @@ export class EffectCursor {
 
   all(): MergeEffect[] {
     return this.effects.map((effect) => this.hosted(effect));
+  }
+
+  /** Whether a carried group edits the field: the replay reads it at the group's cut, unwitnessed. */
+  carries(table: string, rowId: string, field: string): boolean {
+    return this.#carried.has(JSON.stringify([table, rowId, field]));
   }
 
   async initializers(
@@ -104,33 +121,211 @@ export class EffectCursor {
     }
   }
 
-  /** Throws the carried effect an editor found wrong, if any: a protocol fault, never a rejection. */
+  /** Throws the carried effect found wrong, if any: a protocol fault, never a rejection. */
   faulted(): void {
     if (this.#fault !== undefined) throw this.#fault;
   }
 
   /**
-   * Every carried effect consumed; answers whether each carried group is exactly what the
-   * handler's verbs compile to. A group that is not is refused unless the handler's own reads
-   * moved (`mismatch`): a device's run of the same handler on what it held then authored it.
+   * Takes every carried group before the handler runs: each names one field, and the handler's
+   * reads of that field answer it at the cut the group's context names.
+   */
+  async prepare(): Promise<void> {
+    for (const effect of this.intentEffects) {
+      const declared = this.mergeFields.get(effect.table)?.get(effect.field);
+      const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+      if (
+        declared === undefined ||
+        effect.kind !== declared.kind ||
+        effect.intent.op !== "merge" ||
+        this.#carried.has(key)
+      )
+        throw refused("Missing, repeated, or mismatched merge effect.");
+      if (declared.kind === "set")
+        memberCheck(declared.member, effect.payload, effect.table, effect.rowId);
+      if (
+        effect.effectId.length === 0 ||
+        effect.payload.byteLength === 0 ||
+        effect.hash !== (await bytesHash(effect.payload)) ||
+        ("updateHash" in effect.intent && effect.intent.updateHash !== effect.hash)
+      ) {
+        throw refused("merge effect identity or causal bytes are invalid.");
+      }
+      let frame: Frame;
+      try {
+        frame = Frame.decode(new Uint8Array(effect.payload));
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        throw replayFailure(
+          "EMBEDDED_INADMISSIBLE",
+          [{ table: effect.table, rowId: effect.rowId }],
+          undefined,
+          error.code,
+        );
+      }
+      const carried: Carried = { effect, frame, kind: declared.kind };
+      this.#carried.set(key, carried);
+      this.capture.preview(effect.table, effect.rowId, effect.field, () => this.#base(carried));
+    }
+  }
+
+  /**
+   * Every carried group consumed; answers whether each is exactly the group the handler's write
+   * compiles to against the cut its author held. A group that is not is refused unless the
+   * handler's own reads moved (`mismatch`). A write no group carries changed nothing on the
+   * device, and a device can only withhold its own write, so it authors nothing.
    */
   async finish(): Promise<boolean> {
     this.faulted();
-    if (
-      this.index !== this.intentEffects.length ||
-      this.initialized !== this.initializerEffects.length
-    ) {
+    if (this.initialized !== this.initializerEffects.length)
       throw refused("Mutation did not consume every carried merge effect.");
-    }
-    for (const { editor, frame, kind } of this.#carried) {
+    const written = new Map(
+      this.capture
+        .merged()
+        .map((write) => [JSON.stringify([write.table, write.id, write.field]), write]),
+    );
+    for (const [key, carried] of this.#carried) {
+      const write = written.get(key);
+      if (write === undefined)
+        throw refused("Mutation did not consume every carried merge effect.");
+      const { effect, frame, kind } = carried;
+      const at = { table: effect.table, rowId: effect.rowId, field: effect.field, kind };
+      // The handler wrote hosted ids; the device's group holds lineage ids.
+      const value = await this.capture.lineages.lineage(effect.table, effect.field, write.value);
+      const scope = { lineage: frame.lineage, epoch: frame.epoch };
+      const opened = { group: frame.groupId, scope };
+      let editor: Editor;
+      const declared = this.mergeFields.get(effect.table)?.get(effect.field);
+      const marked = declared?.kind === "text" && declared.marks === true;
+      if (kind === "doc" || marked) {
+        const cut = await this.#cut(carried, []);
+        editor = new Editor(kind, {
+          open: () => Promise.resolve(opened),
+          read: () => Promise.reject(refused("A document's cut answers its diff's reads.")),
+        });
+        const structure = new Structure(
+          record(cut.structure?.table) ?? {},
+          placements(cut.structure?.placements),
+          scope,
+        );
+        const nested = new Nested(editor, structure);
+        await hostedWrite(() =>
+          marked
+            ? nested.text(cut.value, value)
+            : nested.write(
+                documentShape(
+                  { mergeFields: [...(this.mergeFields.get(effect.table)?.values() ?? [])] },
+                  effect.field,
+                ),
+                cut.value,
+                value,
+              ),
+        );
+        if (editor.empty) return false;
+      } else {
+        const diff = diffed(kind, await this.#base(carried), value);
+        if (diff.empty) return false;
+        const located = await this.#located(at, effect.payload, frame, diff);
+        editor = new Editor(kind, {
+          open: () => Promise.resolve(opened),
+          read: (request) => {
+            const index = Number((request.args as { index?: bigint }).index);
+            return Promise.resolve((located.get(index) ?? null) as never);
+          },
+        });
+        await new Patch(editor).write(diff);
+      }
+      this.operated.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
+      await this.capture.writeMerge(this.hosted(effect));
       if (!(await Edit.verify(editor.plan(), frame, rootKind(kind)))) return false;
     }
     return true;
   }
 
-  /** The refusal of a carried group the handler's verbs do not author, its reads unmoved. */
+  /** The refusal of a carried group the handler's write does not author, its reads unmoved. */
   mismatch(): ConvexError<{ code: string; message: string }> {
-    return refused("A carried merge group is not the one the mutation's edits author.");
+    return refused("A carried merge group is not the one the mutation's write authors.");
+  }
+
+  /** The field at the cut the carried group's context names. */
+  #base(carried: Carried): Promise<Value> {
+    carried.base ??= this.#cut(carried, []).then(({ value }) => value);
+    return carried.base;
+  }
+
+  #cut(carried: Carried, indexes: readonly number[]) {
+    const { effect, kind } = carried;
+    const shape = this.mergeFields.get(effect.table)?.get(effect.field);
+    return this.#admitted(
+      this.ctx.runQuery(this.installation.component.protocol.cut, {
+        table: effect.table,
+        rowId: effect.rowId,
+        field: effect.field,
+        kind,
+        update: effect.payload,
+        indexes: [...indexes],
+        ...(shape?.kind === "doc" && shape.shape !== undefined ? { shape: shape.shape } : {}),
+        ...(shape?.kind === "text" && shape.marks === true
+          ? { shape: { kind: "text", marks: true } }
+          : {}),
+      }),
+    );
+  }
+
+  /**
+   * A cut the component cannot build for the carried group is the group's admission verdict, not
+   * the handler's: it settles `EMBEDDED_INADMISSIBLE` with its refusal, never as a rejection.
+   */
+  async #admitted<T>(cut: Promise<T>): Promise<T> {
+    try {
+      return await cut;
+    } catch (error) {
+      const data = convexErrorData(error);
+      const refusal = ADMISSION_CODES.find((code) => code === data?.refusal);
+      if (data?.code === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
+        throw replayFailure("EMBEDDED_INADMISSIBLE", [], undefined, refusal);
+      throw error;
+    }
+  }
+
+  /** The scalar the cut renders at each index a text diff names, as a `locate` answers it. */
+  async #located(
+    at: { table: string; rowId: string; field: string; kind: MergeField["kind"] },
+    payload: ArrayBuffer,
+    frame: Frame,
+    diff: Diff,
+  ): Promise<Map<number, LocatedScalar>> {
+    const indexes = new Set<number>();
+    for (const change of diff.changes) {
+      if (change.type !== "splice") continue;
+      if (change.index > 0 && change.insert !== "") indexes.add(change.index - 1);
+      for (let index = change.index; index < change.index + change.remove; index += 1)
+        indexes.add(index);
+    }
+    const located = new Map<number, LocatedScalar>();
+    if (indexes.size === 0) return located;
+    const asked = [...indexes];
+    const { scalars } = await this.#admitted(
+      this.ctx.runQuery(this.installation.component.protocol.cut, {
+        ...at,
+        update: payload,
+        indexes: asked,
+      }),
+    );
+    const scope = { lineage: frame.lineage, epoch: frame.epoch };
+    asked.forEach((index, at) => {
+      const bytes = scalars[at];
+      if (bytes === null || bytes === undefined) return;
+      const scalar = new Uint8Array(bytes);
+      const operationId = Token.identity("operation", scope, scalar.subarray(0, 25));
+      const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+      const id = Token.scalar(operationId, scalarOffset);
+      located.set(
+        index,
+        Object.freeze({ id: Object.freeze({ ...id, operationId, scalarOffset }), value: "" }),
+      );
+    });
+    return located;
   }
 
   private hosted(effect: MergeEffect): MergeEffect {
@@ -148,110 +343,6 @@ export class EffectCursor {
     this.rowBindings.set(effect.rowId, hostedRowId);
     this.boundRows.add(hostedRowId);
     return true;
-  }
-
-  /**
-   * The editor of one field in the replayed mutation. Its first edit takes the next carried
-   * effect, which must be this field's authored group: the group the device authored from the
-   * same edits, admitted as the bytes it is. The deployment never authors it again, so the
-   * identities its verbs return are the ones the device's returned, and its counters the device's.
-   */
-  writer(): GenericDatabaseWriter<GenericDataModel> & MergeIntentWriter {
-    return Object.assign(this.capture, {
-      field: (table: string, id: string, field: string) => this.editor(table, id, field),
-    });
-  }
-
-  private editor(table: string, id: string, field: string): Editor {
-    const declared = this.mergeFields.get(table)?.get(field);
-    if (declared === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `${table}.${field} is not an embedded merge field`,
-      );
-    const key = JSON.stringify([table, id, field]);
-    const existing = this.edits.get(key);
-    if (existing !== undefined) return existing;
-    const hosted = new HostedField(this.ctx, this.installation, {
-      table,
-      rowId: id,
-      field,
-      kind: declared.kind,
-    });
-    const editor: Editor = new Editor(declared.kind, {
-      open: () => this.open(table, id, field, declared, editor),
-      read: (request) => hosted.read(request),
-    });
-    this.edits.set(key, editor);
-    return editor;
-  }
-
-  private async open(
-    table: string,
-    id: string,
-    field: string,
-    declared: MergeField,
-    editor: Editor,
-  ) {
-    // The device refuses these before it authors a group, so they take no carried effect.
-    if (this.capture.inserted(table, id))
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `field: ${table}.${field} is edited in a mutation after the one that inserts its row`,
-      );
-    if ((await this.capture.known(table, id)) === null)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${id}`);
-    // Taken as the edit is made, so the effects answer the editors in the order they were edited.
-    const effect = this.intentEffects[this.index++];
-    if (
-      !effect ||
-      effect.kind !== declared.kind ||
-      effect.table !== table ||
-      effect.field !== field ||
-      effect.intent.op !== "merge" ||
-      !this.bindRow(effect, table, id)
-    ) {
-      this.#fault ??= refused("Missing, reordered, or mismatched merge effect.");
-      throw this.#fault;
-    }
-    return await this.opened(effect, table, id, declared, editor);
-  }
-
-  private async opened(
-    effect: MergeEffect,
-    table: string,
-    id: string,
-    declared: MergeField,
-    editor: Editor,
-  ) {
-    if (declared.kind === "set") memberCheck(declared.member, effect.payload, table, id);
-    if (
-      effect.effectId.length === 0 ||
-      effect.payload.byteLength === 0 ||
-      effect.hash !== (await bytesHash(effect.payload)) ||
-      ("updateHash" in effect.intent && effect.intent.updateHash !== effect.hash)
-    ) {
-      throw refused("merge effect identity or causal bytes are invalid.");
-    }
-    let frame: Frame;
-    try {
-      frame = Frame.decode(new Uint8Array(effect.payload));
-    } catch (error) {
-      if (!(error instanceof Refusal)) throw error;
-      throw replayFailure("EMBEDDED_INADMISSIBLE", [{ table, rowId: id }], undefined, error.code);
-    }
-    this.operated.add(`${table}\u0000${id}\u0000${effect.field}`);
-    this.#carried.push({ editor, frame, kind: declared.kind });
-    const at = { table, rowId: id, field: effect.field, kind: declared.kind };
-    const payload = effect.payload;
-    this.capture.preview(table, id, effect.field, async () =>
-      this.ctx.runQuery(this.installation.component.protocol.preview, {
-        ...at,
-        source: { update: payload, operations: editor.operations },
-      }),
-    );
-    await this.capture.writeMerge(this.hosted(effect));
-    return { group: frame.groupId, scope: { lineage: frame.lineage, epoch: frame.epoch } };
   }
 }
 

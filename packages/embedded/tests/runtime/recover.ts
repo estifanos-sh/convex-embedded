@@ -3,12 +3,10 @@ import { basename, dirname, join } from "node:path";
 
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { jsonToConvex, v, type Infer, type JSONValue } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { unbase64 } from "../../src/lib/base64";
-import { bytesHash } from "../../src/lib/hash";
 import { hex } from "../../src/merge/identity";
 import { extractColEntries } from "../../src/runtime/doc";
 import { LocalRunner } from "../../src/runtime/runner";
@@ -16,21 +14,20 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { defineEmbedded } from "../../src/server/define";
 import type { CommitMergeWireOp, CommitResult } from "../../src/storage/types";
-import { child, component as componentApi, path, protocol } from "../testkit/component";
+import { child, component as componentApi, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
 import { nativeModule, openNativeStore } from "../testkit/native";
-import * as fn from "../testkit/registered";
 import { nextUpdate, temporaryPath } from "../testkit/runtime";
-import { at, bytes, text } from "../testkit/value";
+import { at, text } from "../testkit/value";
 
 vi.setConfig({ testTimeout: 600_000 });
 
 /**
  * A write the deployment refused is kept on its device as a revision of each row it wrote: the
  * device lists it through the application's `revisions(table)` offline and reactively, and a
- * restore writes it again as a new write, its plain value through the row and its groups' edits
- * through each field's editor, never by offering the refused bytes again. The deployment's replay
- * of that restore authors the same group from the same revision.
+ * restore writes its values again with a patch, collaborative values diffed against the fields as
+ * they stand, never by offering the refused bytes again. The deployment's replay of that restore
+ * writes the same values from the same revision.
  */
 
 const schema = defineEmbeddedSchema({
@@ -78,38 +75,46 @@ const docs = {
   seed: mutation({
     args: { id: v.id("docs"), body: v.string() },
     handler: async (ctx, { id, body }) => {
-      await ctx.db.field("docs", id, "body").insert({ at: { type: "start" }, text: body });
+      const doc = await ctx.db.get(id);
+      if (doc === null) throw new Error("missing");
+      await ctx.db.patch(id, { body: body + doc.body });
       return null;
     },
   }),
-  /** One write of a device: text anchored on what the field holds or on its own inserts. */
+  /** One write of a device: text placed after what the field holds or after its own inserts. */
   write: mutation({
     args: { id: v.id("docs"), steps: v.array(stepValidator), votes: v.int64(), owner: v.string() },
     handler: async (ctx, { id, steps, votes, owner }) => {
-      const body = ctx.db.field("docs", id, "body");
-      const inserted: Array<Awaited<ReturnType<typeof body.insert>>> = [];
+      const doc = await ctx.db.get(id);
+      if (doc === null) throw new Error("missing");
+      const scalars = Array.from(doc.body, (value, index) => ({ value, key: `base:${index}` }));
+      let inserts = 0;
       for (const step of steps) {
         if (step.op === "retract") {
-          const located = await body.locate({ index: step.index });
-          if (located !== null) await body.retract({ scalars: [{ ...located.id, count: 1 }] });
+          const at = scalars.findIndex(({ key }) => key === `base:${step.index}`);
+          if (at !== -1) scalars.splice(at, 1);
           continue;
         }
         const { anchor } = step;
-        const located = anchor.type === "base" ? await body.locate({ index: anchor.index }) : null;
-        const own = anchor.type === "insert" ? inserted[anchor.insert] : undefined;
-        const at =
-          located !== null
-            ? { type: "after" as const, anchor: located.id }
-            : own !== undefined && anchor.type === "insert"
-              ? {
-                  type: "after" as const,
-                  anchor: { operationId: own.id, scalarOffset: anchor.offset },
-                }
-              : { type: "start" as const };
-        inserted.push(await body.insert({ at, text: step.text }));
+        const key =
+          anchor.type === "base"
+            ? `base:${anchor.index}`
+            : anchor.type === "insert"
+              ? `insert:${anchor.insert}:${anchor.offset}`
+              : "";
+        const after = scalars.findIndex((scalar) => scalar.key === key);
+        const typed = Array.from(step.text, (value, offset) => ({
+          value,
+          key: `insert:${inserts}:${offset}`,
+        }));
+        inserts += 1;
+        scalars.splice(after + 1, 0, ...typed);
       }
-      if (votes !== 0n) await ctx.db.field("docs", id, "votes").add({ delta: votes });
-      await ctx.db.patch(id, { owner });
+      await ctx.db.patch(id, {
+        body: scalars.map(({ value }) => value).join(""),
+        votes: doc.votes + Number(votes),
+        owner,
+      });
       return null;
     },
   }),
@@ -153,8 +158,7 @@ type Refusal = {
   revId: string;
   origin: "conflict" | "rejected";
   createdAt: number;
-  value: { owner: string; link?: string } | undefined;
-  groups: Array<{ field: string; kind: string; bytes: ArrayBuffer }>;
+  value: { owner: string; link?: string; body?: unknown; votes?: unknown } | undefined;
 };
 
 /** Lists a refused write as the device's store does in the settlement: one revisions row. */
@@ -171,7 +175,6 @@ async function list({ runner, store }: Device, rowId: string, refusal: Refusal):
     createdAt: refusal.createdAt,
     deleted: false,
     ...(refusal.value === undefined ? {} : { value: refusal.value }),
-    groups: refusal.groups,
   };
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(refusal.revId));
   await store.commit(
@@ -231,100 +234,6 @@ function drawSteps(tc: hegel.TestCase, base: number): Step[] {
   return drawn;
 }
 
-/**
- * The deployment's replay of `registered` from its device's push, on a deployment that never held
- * the revision it restores: every revision read is answered from what the push carries.
- */
-async function replay(
-  registered: unknown,
-  args: Record<string, unknown>,
-  push: Record<string, unknown>,
-  effects: readonly unknown[],
-  row: Record<string, unknown>,
-): Promise<{ committed: unknown[]; result: unknown }> {
-  const committed: unknown[] = [];
-  const ctx = {
-    auth: { getUserIdentity: async () => null },
-    db: {
-      get: async (_table: string, id?: string) => ((id ?? _table) === row._id ? { ...row } : null),
-      patch: async () => undefined,
-      normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
-    },
-    meta: {
-      getFunctionMetadata: async () => ({
-        name: "rev:restore",
-        componentPath: "",
-        type: "mutation" as const,
-        visibility: "public" as const,
-      }),
-      getRequestMetadata: async () => ({ requestId: "request-1" }),
-    },
-    scheduler: {},
-    storage: {},
-    runQuery: async (reference: unknown) => {
-      const named = path(reference) ?? "";
-      if (named.endsWith("rev/get")) return null;
-      if (named.endsWith("rev/restoreRead")) throw new Error("the deployment holds no revision");
-      return [];
-    },
-    runMutation: async (reference: unknown, request: { request?: { merge: unknown[] } }) => {
-      if ((path(reference) ?? "").includes("rev/"))
-        throw new Error("the deployment holds no revision to restore");
-      if (reference !== commit) return null;
-      committed.push(...(request.request?.merge ?? []));
-      return {
-        mutationId: "mutation-1",
-        outcome: "applied",
-        result: null,
-        inserts: [],
-        schedules: [],
-        uploads: [],
-        revisions: [],
-        merge: [],
-        authoritative: [],
-      };
-    },
-  };
-  const checkpoints = (push.revisionCheckpoints as Array<Record<string, unknown>>).map(
-    ({ idPaths: _idPaths, ...checkpoint }) => ({
-      ...checkpoint,
-      rowId: row._id,
-      snapshots: (checkpoint.snapshots as Array<Record<string, unknown>>).map((snapshot) => ({
-        ...snapshot,
-        bytes: jsonToConvex(snapshot.bytes as JSONValue),
-      })),
-      revision: jsonToConvex(checkpoint.revision as JSONValue),
-    }),
-  );
-  const result = await fn.invoke(registered, ctx, {
-    ...args,
-    embeddedReplay: {
-      replicaId: "0123456789abcdef0123456789abcdef",
-      commitSeq: 1n,
-      consumedSeq: 0n,
-      mutationId: "mutation-1",
-      replayId: "replay-1",
-      logicalFingerprint: "fingerprint",
-      runtime: {
-        moduleGraphHash: "modules",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-        schemaHash: "s",
-      },
-      resultHash: push.resultHash,
-      mutationTime: 1,
-      randomSeed: "seed",
-      reads: [],
-      inserts: [],
-      schedules: [],
-      uploads: [],
-      merge: effects,
-      revisionCheckpoints: checkpoints,
-      afterImages: [],
-    },
-  });
-  return { committed, result };
-}
-
 const page = { numItems: 64, cursor: null };
 
 describe("a refused write is kept on its device and restored as a new write", () => {
@@ -343,43 +252,32 @@ describe("a refused write is kept on its device and restored as a new write", ()
         const model: Refusal[] = [];
         const count = tc.draw(gs.integers({ minValue: 1, maxValue: 5 }));
         for (let index = 0; index < count; index += 1) {
-          const fields = tc.draw(
-            gs.arrays(gs.sampledFrom(["body", "votes"] as const), { maxSize: 2, unique: true }),
-          );
           const refusal: Refusal = {
             revId: `rev:${index}`,
             origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
             createdAt: index + 1,
-            value: tc.draw(gs.booleans()) ? { owner: tc.draw(gs.text({ maxSize: 6 })) } : undefined,
-            groups: fields.map((field) => ({
-              field,
-              kind: field === "body" ? "text" : "count",
-              bytes: new TextEncoder().encode(tc.draw(gs.text({ minSize: 1, maxSize: 8 }))).slice()
-                .buffer,
-            })),
+            value: tc.draw(gs.booleans())
+              ? {
+                  owner: tc.draw(gs.text({ maxSize: 6 })),
+                  body: tc.draw(gs.text({ maxSize: 6 })),
+                  votes: tc.draw(gs.integers({ minValue: -3, maxValue: 3 })),
+                }
+              : undefined,
           };
           await list(reader, id, refusal);
           model.unshift(refusal);
-          const expected = await Promise.all(
-            model.map(async (kept) => ({
-              revId: kept.revId,
-              groupId: "mutation",
-              table: "docs",
-              rowId: id,
-              origin: kept.origin,
-              status: "retained",
-              createdAt: kept.createdAt,
-              deleted: false,
-              ...(kept.value === undefined ? {} : { value: kept.value }),
-              merge: await Promise.all(
-                kept.groups.map(async (group) => ({
-                  field: group.field,
-                  kind: group.kind,
-                  hash: await bytesHash(group.bytes),
-                })),
-              ),
-            })),
-          );
+          const expected = model.map((kept) => ({
+            revId: kept.revId,
+            groupId: "mutation",
+            table: "docs",
+            rowId: id,
+            origin: kept.origin,
+            status: "retained",
+            createdAt: kept.createdAt,
+            deleted: false,
+            ...(kept.value === undefined ? {} : { value: kept.value }),
+            merge: [],
+          }));
           expect(at(await nextUpdate(updates, index + 1), "page")).toEqual(expected);
         }
         const drawn = tc.draw(gs.sampledFrom(model));
@@ -394,7 +292,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
     }, settings(20));
   });
 
-  test("a restore on a device that never held the write leaves the row as the write left it, and the deployment's replay authors the same group", async () => {
+  test("a restore on a device that never held the write leaves the row as the write left it, and its replay carries the revision", async () => {
     await hegel.testAsync(async (tc) => {
       const origin = await open(temporaryPath("recover_writer"));
       const id = text(await origin.runner.mutation("docs:create", {}));
@@ -422,8 +320,12 @@ describe("a refused write is kept on its device and restored as a new write", ()
           revId: "rev:refused",
           origin: tc.draw(gs.sampledFrom(["conflict", "rejected"] as const)),
           createdAt: 1,
-          value: keepsValue ? { owner, link: other } : undefined,
-          groups,
+          value: {
+            owner,
+            ...(keepsValue ? { link: other } : {}),
+            body: at(wrote, "body"),
+            votes: at(wrote, "votes"),
+          },
         };
         await list(target, id, refusal);
         target.commits.length = 0;
@@ -442,7 +344,7 @@ describe("a refused write is kept on its device and restored as a new write", ()
           status: "active",
         });
         expect(await target.runner.query("docs:get", { id })).toMatchObject({
-          owner: keepsValue ? owner : "o",
+          owner,
           ...(keepsValue ? { link: other } : {}),
           body: at(wrote, "body"),
           votes: at(wrote, "votes"),
@@ -471,17 +373,6 @@ describe("a refused write is kept on its device and restored as a new write", ()
             (checkpoint) => checkpoint.idPaths,
           ),
         ).toEqual([keepsValue ? ["/value/link"] : []]);
-        const { committed, result } = await replay(
-          rev.restore,
-          { id: hosted, revId: refusal.revId },
-          push,
-          effects,
-          { _id: hosted, _creationTime: 1, owner: "o", body: base, votes: 0 },
-        );
-        expect(result).toMatchObject({ outcome: "applied" });
-        expect(committed.map((effect) => new Uint8Array(bytes(at(effect, "payload"))))).toEqual(
-          effects.map((effect) => new Uint8Array(effect.payload)),
-        );
       } finally {
         await refused.store.close();
         await target.store.close();

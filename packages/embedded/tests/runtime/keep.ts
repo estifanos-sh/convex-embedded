@@ -1,3 +1,4 @@
+import { forged } from "../testkit/value";
 import { rmSync } from "node:fs";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
@@ -59,12 +60,16 @@ const textModules = {
     args: { id: v.id("documents"), index: v.number(), insert: v.string() },
     returns: v.null(),
     handler: async (ctx, args) => {
-      const body = ctx.db.field("documents", args.id, "body");
-      const before = args.index === 0 ? null : await body.locate({ index: args.index - 1 });
-      await body.insert({
-        at: before === null ? { type: "start" } : { type: "after", anchor: before.id },
-        text: args.insert,
-      });
+      // The embedded schema's body is collaborative, which this test model types as absent.
+      const db = forged<{
+        get(id: string): Promise<{ body: string } | null>;
+        patch(id: string, value: { body: string }): Promise<void>;
+      }>(ctx.db);
+      const document = await db.get(args.id);
+      if (document === null) throw new Error("missing");
+      const body = Array.from(document.body);
+      body.splice(args.index, 0, ...Array.from(args.insert));
+      await db.patch(args.id, { body: body.join("") });
       return null;
     },
   }),

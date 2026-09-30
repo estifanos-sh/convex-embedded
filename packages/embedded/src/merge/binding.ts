@@ -96,14 +96,6 @@ export interface Page<T> {
   continueCursor: string;
 }
 /** Current lifecycle and synchronization status for a bound field. */
-export interface FieldStatus {
-  /** `closed` is terminal; all operations subsequently reject. */
-  lifecycle: "ready" | "closed";
-  /** Whether locally authored work has not yet settled. */
-  draft: boolean;
-  /** Last field-level failure, if any. */
-  error: { code?: string; message: string } | null;
-}
 /**
  * Materialized value and winning operation for one map key.
  *
@@ -124,59 +116,7 @@ export type InertReason =
   | "structuralIdentityNotLive"
   | "treeCycle"
   | "invalidTextMarkRange";
-/**
- * One operation of a field that renders nothing, and why. For a reference the render could not
- * follow, `operationId` is the operation the reference names; for an edit whose container a
- * concurrent group retired, or a tree operation that holds no place, it is that operation. A
- * `treeCycle` entry is a placement the cycle law discarded; its node still renders elsewhere. An
- * `invalidTextMarkRange` entry is a mark whose named run skips a scalar its author held; it applies
- * nothing.
- *
- * @typeParam S The field scope.
- */
-export interface InertEntry<S> {
-  readonly operationId: OperationId<S>;
-  readonly reason: InertReason;
-}
-/**
- * How one contribution to a slot stands, decided by that contribution alone: `current` renders,
- * `concurrent` is maximal but not preferred by the default projection, `replaced` was seen by a live
- * contribution's author, `retracted` is covered by a retraction, and `discarded` is a placement that
- * holds no place: a tree placement the cycle law refused, a sequence placement stranded because its
- * anchor left the field, or a move of an element or node no insert introduces. A mark's
- * disposition is decided per scalar.
- */
-export type Disposition = "current" | "concurrent" | "replaced" | "retracted" | "discarded";
-/**
- * One retained contribution to a slot, with the group that authored it.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface Contribution<S, V> {
-  readonly operationId: OperationId<S>;
-  readonly groupId: GroupId<S>;
-  readonly key: string | null;
-  /**
-   * `null` for a move, which places an existing element or node, and for a mark retraction, which
-   * contributes its key's absence.
-   */
-  readonly value: V | null;
-  readonly disposition: Disposition;
-}
-/**
- * A page of a slot's contributions. `basis` seals the snapshot and the whole listing, the same on
- * every page of it; `total` counts the listing, so a page is complete only when it holds `total`.
- */
-export interface ContributionPage<S, V> extends Page<Contribution<S, V>> {
-  readonly basis: string;
-  readonly total: bigint;
-}
 /** Args for a slot's contributions; `maximal` lists only the conflict. */
-export interface ContributionListArgs {
-  paginationOpts: PaginationOpts;
-  maximal?: boolean;
-}
 /**
  * Materialized value and winning operation for one cell.
  *
@@ -275,29 +215,6 @@ export interface TextRangeObservation<S> {
   readonly members: readonly ScalarId<S>[];
 }
 /**
- * The slot `field.observation.get` reads: a cell, one key of a map, one member of a set, one node
- * of a tree, one element of a sequence, or the members of a sequence or text between two captured
- * positions. `null` is the root. A range holds at most a page, sixty-four members; a wider range
- * is refused when observed rather than cut short.
- */
-export type ObservationSelector<S> =
-  | { readonly cell: ContainerRef<S, "cell"> | null }
-  | { readonly map: ContainerRef<S, "map"> | null; readonly key: string }
-  | { readonly set: ContainerRef<S, "set"> | null; readonly member: FieldValue<S> }
-  | { readonly tree: ContainerRef<S, "tree"> | null; readonly node: NodeId<S> }
-  | { readonly sequence: ContainerRef<S, "sequence"> | null; readonly element: ElementId<S> }
-  | {
-      readonly sequence: ContainerRef<S, "sequence"> | null;
-      readonly range: {
-        readonly from: Position<S, "sequence">;
-        readonly to: Position<S, "sequence">;
-      };
-    }
-  | {
-      readonly text: ContainerRef<S, "text"> | null;
-      readonly range: { readonly from: Position<S, "text">; readonly to: Position<S, "text"> };
-    };
-/**
  * A present set member with the live add a requirement names it by: the least by operation bytes,
  * so every replica holding the same adds names the same one.
  *
@@ -319,103 +236,10 @@ export interface SequenceEntry<S, V> {
   positionId: Identity<S, "position:sequence">;
   value: V;
 }
-/**
- * Read surface for a cell container.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface CellHandle<S, V> {
-  /** Reads the current winning value, or `null` when no assignment survives. */
-  get(): Promise<CellEntry<S, V> | null>;
-  readonly operation: {
-    list(args: ContributionListArgs): Promise<ContributionPage<S, V>>;
-  };
-}
 /** Read surface for a set container. @typeParam V The member type the set admits. */
-export interface SetHandle<_S, V> {
-  has(args: { value: V }): Promise<boolean>;
-  list(args: { paginationOpts: PaginationOpts }): Promise<Page<V>>;
-}
-/**
- * Read surface for an ordered sequence container.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface SequenceHandle<S, V> {
-  get(args: { id: ElementId<S> }): Promise<SequenceEntry<S, V> | null>;
-  /** One element's placements: its insert and every move of it. */
-  readonly operation: {
-    list(args: ContributionListArgs & { id: ElementId<S> }): Promise<ContributionPage<S, V>>;
-  };
-  list(args: {
-    position?: Position<S, "sequence">;
-    paginationOpts: PaginationOpts;
-  }): Promise<Page<SequenceEntry<S, V>>>;
-  readonly position: PositionHandle<S, "sequence">;
-}
 /** The container whose materialized state changed, if it remains addressable. @typeParam S The field scope. */
-export interface ChangedContainer<S> {
-  kind: ContainerKind;
-  ref: ContainerRef<S> | null;
-}
 /** Source event that produced a materialized field change. @typeParam S The field scope. */
-export type ChangeOrigin<S> =
-  | { type: "authoring" | "import"; groupId: GroupId<S>; groupKind: "ordinary" }
-  | {
-      type: "authoring" | "import";
-      groupId: GroupId<S>;
-      groupKind: "visibility";
-      targetGroupId: GroupId<S>;
-      visible: boolean;
-    }
-  | { type: "recovery"; groupId: GroupId<S>; action: "refusalRemove" }
-  | { type: "restore"; previousEpoch: bigint; epoch: bigint }
-  | { type: "baseline" };
-type ChangeBase<S> = {
-  version: bigint;
-  isLast: boolean;
-  origin: ChangeOrigin<S>;
-  container: ChangedContainer<S>;
-  owners: readonly ChangedContainer<S>[];
-};
 /** A materialized field delta delivered to change observers. @typeParam S The field scope. */
-export type MaterializedChange<S> = ChangeBase<S> &
-  (
-    | { type: "reset" }
-    | { type: "cell"; value: CellEntry<S, FieldValue<S>> | null }
-    | { type: "count"; value: bigint }
-    | { type: "set"; value: FieldValue<S>; present: boolean }
-    | { type: "map"; key: string; value: MapEntry<S, FieldValue<S>> | null }
-    | {
-        type: "sequence";
-        left: ElementId<S> | null;
-        right: ElementId<S> | null;
-        removed: readonly ElementId<S>[];
-        values: readonly SequenceEntry<S, FieldValue<S>>[];
-      }
-    | {
-        type: "text";
-        left: ScalarId<S> | null;
-        right: ScalarId<S> | null;
-        removed: readonly ScalarRun<S>[];
-        values: readonly { text: string; scalars: readonly ScalarRun<S>[] }[];
-      }
-    | {
-        type: "textMark";
-        key: string;
-        scalars: readonly ScalarRun<S>[];
-        value: MapEntry<S, FieldValue<S>> | null;
-      }
-    | {
-        type: "tree";
-        nodeId: NodeId<S>;
-        previous: TreeEntry<S, FieldValue<S>> | null;
-        value: TreeEntry<S, FieldValue<S>> | null;
-      }
-    | { type: "container"; state: "active" | "dormant" }
-  );
 /**
  * Materialized tree node with its parent and sibling-placement identities.
  *
@@ -428,34 +252,7 @@ export interface TreeEntry<S, V> {
   positionId: Identity<S, "position:tree">;
   value: V;
 }
-type Affinity = "left" | "right";
-interface PositionHandle<S, K extends "sequence" | "text" | "tree"> {
-  capture(
-    args: { index: bigint; affinity: Affinity } & (K extends "tree"
-      ? { parentNodeId: NodeId<S> | null }
-      : object),
-  ): Promise<Position<S, K>>;
-}
-/**
- * Read surface for a map container.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface MapHandle<S, V extends FieldValue<S>> {
-  get(args: { key: string }): Promise<MapEntry<S, V> | null>;
-  list(args: { paginationOpts: PaginationOpts }): Promise<Page<MapEntry<S, V>>>;
-  readonly operation: {
-    list(args: ContributionListArgs & { key: string }): Promise<ContributionPage<S, V>>;
-  };
-}
 /** Read surface for marks attached to text scalars. @typeParam S The field scope. */
-export interface TextMarkHandle<S> {
-  list(args: {
-    scalarId: ScalarSelector<S>;
-    paginationOpts: PaginationOpts;
-  }): Promise<Page<{ key: string; operationId: OperationId<S>; value: FieldValue<S> }>>;
-}
 /**
  * A maximal span of consecutive scalars carrying the same marks, its scalars named as the runs
  * their insertions wrote them in.
@@ -467,66 +264,3 @@ export interface TextRun<S> {
   readonly scalars: readonly ScalarRun<S>[];
   readonly marks: readonly { key: string; operationId: OperationId<S>; value: FieldValue<S> }[];
 }
-interface TextHandle<S> {
-  get(args: { id: ScalarId<S> }): Promise<{ id: ScalarId<S>; value: string } | null>;
-  /**
-   * One scalar's marks on one key: every mark naming the scalar, and every mark whose window covers
-   * it and whose author had not seen its insertion, each with its disposition on this scalar. A
-   * mark basis seals the key and the conflict, not the scalar, so it resolves every scalar of a run
-   * with the same conflict.
-   */
-  readonly operation: {
-    list(
-      args: ContributionListArgs & { scalarId: ScalarSelector<S>; key: string },
-    ): Promise<ContributionPage<S, FieldValue<S>>>;
-  };
-  list(args: {
-    position?: Position<S, "text">;
-    paginationOpts: PaginationOpts;
-  }): Promise<Page<TextRun<S>>>;
-  readonly position: PositionHandle<S, "text">;
-  readonly mark: TextMarkHandle<S>;
-}
-/**
- * Read surface for a rooted ordered tree container.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface TreeHandle<S, V extends FieldValue<S>> {
-  get(args: { id: NodeId<S> }): Promise<TreeEntry<S, V> | null>;
-  /** One node's placements: its insert and every move of it, the cycle law's refusals included. */
-  readonly operation: {
-    list(args: ContributionListArgs & { id: NodeId<S> }): Promise<ContributionPage<S, V>>;
-  };
-  list(args: {
-    parentNodeId: NodeId<S> | null;
-    position?: Position<S, "tree">;
-    paginationOpts: PaginationOpts;
-  }): Promise<Page<TreeEntry<S, V>>>;
-  readonly position: PositionHandle<S, "tree">;
-}
-/**
- * Selects the typed operation surface for a known container kind.
- *
- * @typeParam S The field scope.
- * @typeParam K The container family.
- * @typeParam V The materialized value type.
- */
-export type ContainerHandle<
-  S,
-  K extends ContainerKind,
-  V extends FieldValue<S> = FieldValue<S>,
-> = K extends "cell"
-  ? CellHandle<S, V>
-  : K extends "set"
-    ? SetHandle<S, V>
-    : K extends "sequence"
-      ? SequenceHandle<S, V>
-      : K extends "map"
-        ? MapHandle<S, V>
-        : K extends "text"
-          ? TextHandle<S>
-          : K extends "tree"
-            ? TreeHandle<S, V>
-            : { get(): Promise<bigint> };

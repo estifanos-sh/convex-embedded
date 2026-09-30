@@ -5,11 +5,7 @@ import type { RunnerRoute } from "../../src/runtime/runner";
 import { until, withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
-import {
-  assertSameRuntimeIdentity,
-  runtimeScope,
-  BundleIdentity,
-} from "../../src/browser/identity";
+import { runtimeScope, BundleIdentity } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import {
@@ -689,22 +685,6 @@ describe("browser deployment coordination", () => {
     }
   });
 
-  test("a setup action mismatch is part of browser runtime ownership", () => {
-    const current = identity({ setupGraphHash: "graph-a", setupReference: "local/setup:setup" });
-    expect(() =>
-      assertSameRuntimeIdentity(
-        identity({ setupGraphHash: "graph-b", setupReference: "local/setup:setup" }),
-        current,
-      ),
-    ).toThrow(/setup action/);
-    expect(() =>
-      assertSameRuntimeIdentity(
-        identity({ setupGraphHash: "graph-a", setupReference: "local/setup:other" }),
-        current,
-      ),
-    ).toThrow(/setup action/);
-  });
-
   test("rejects a different deployment without disturbing the existing owner's runners", async () => {
     const channels = new ChannelBus();
     const locks = new LockQueue();
@@ -797,17 +777,10 @@ describe("browser deployment coordination", () => {
 
     const live = runtime.trace.open("storage.author", { table: "documents" });
     runtime.trace.close(live);
-    runtime.page?.settled(true);
     runtime.page?.frame({ local: { persistence: "durable", status: "ready" } });
 
-    expect(pluck(listenerResponses, "op")).toEqual([
-      "result",
-      "span",
-      "span",
-      "settled",
-      "connection",
-    ]);
-    expect(pluck(quietResponses, "op")).toEqual(["settled", "connection"]);
+    expect(pluck(listenerResponses, "op")).toEqual(["result", "span", "span", "connection"]);
+    expect(pluck(quietResponses, "op")).toEqual(["connection"]);
     expect(pluck(localResponses, "op")).toEqual(["connection"]);
     expect(at(listenerResponses, 2, "span")).toMatchObject({
       attributes: { table: "documents" },

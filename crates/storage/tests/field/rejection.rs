@@ -1,10 +1,10 @@
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::Digest;
 use storage::{
     ColValue, CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
-    MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeRestore, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RowKey, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeOp,
+    MergeOperation, MergeRestore, RemoteSettlementOutcome, RemoteSettlementWrite, RowKey,
+    StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 fn store() -> EmbeddedStore {
@@ -24,8 +24,8 @@ fn store() -> EmbeddedStore {
                     kind: MergeFieldKind::Doc,
                     optional: false,
                     projection: None,
-                    paged: false,
                     member: None,
+                    shape: None,
                 }],
                 document: None,
                 indexes: Vec::new(),
@@ -139,111 +139,14 @@ fn title(store: &EmbeddedStore, mutation: &str, value: &str) -> (String, i64) {
     (execution.group_id.key, committed.commit_seq)
 }
 
-fn listing(store: &EmbeddedStore) -> Value {
-    read(
-        store,
-        "operation.list",
-        &json!({ "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } }),
-    )
-}
-
-fn conflict(store: &EmbeddedStore) -> Value {
-    read(
-        store,
-        "operation.list",
-        &json!({ "key": "title", "maximal": true, "paginationOpts": { "numItems": 64, "cursor": null } }),
-    )
-}
-
-fn replacers(store: &EmbeddedStore, id: &Value) -> Value {
-    read(
-        store,
-        "operation.replacement.list",
-        &json!({ "id": id, "paginationOpts": { "numItems": 64, "cursor": null } }),
-    )
-}
-
-fn read(store: &EmbeddedStore, method: &str, args: &Value) -> Value {
-    let request = MergeMaterializedReadRequest::from_json(
-        &json!({
-            "address": { "kind": "map", "ref": null },
-            "method": method,
-            "args": args,
-        })
-        .to_string(),
-    )
-    .expect("request");
-    let answer = store
-        .merge()
-        .materialized()
-        .read(&FieldAt::new("issues", "row-1", "body"), request)
-        .expect("read");
-    serde_json::from_str(&answer.into_json()).expect("json")
-}
-
-fn groups(listing: &Value) -> Vec<String> {
-    listing["page"]
-        .as_array()
-        .expect("page")
-        .iter()
-        .map(|entry| {
-            entry["groupId"]["key"]
-                .as_str()
-                .expect("group key")
-                .to_owned()
-        })
-        .collect()
-}
-
-#[test]
-fn a_rejected_groups_contributions_leave_every_listing() {
-    let store = store();
-    let (kept, _) = title(&store, "kept", "kept");
-    let (refused, commit_seq) = title(&store, "refused", "refused");
-    let before = listing(&store);
-    assert_eq!(before["total"], "2");
-    let conflict_before = conflict(&store)["basis"].clone();
-    assert_eq!(groups(&before), vec![refused.clone(), kept.clone()]);
-    let refused_id = before["page"][0]["operationId"].clone();
-    let kept_id = before["page"][1]["operationId"].clone();
-    assert_eq!(groups(&conflict(&store)), vec![refused.clone()]);
-    assert_eq!(groups(&replacers(&store, &kept_id)), vec![refused]);
-    assert_eq!(
-        read(&store, "operation.get", &json!({ "id": refused_id }))["disposition"],
-        "current"
-    );
-
+/// The field's rendered value.
+fn listing(store: &EmbeddedStore) -> Option<String> {
     store
-        .remote()
-        .settlement()
-        .write(&RemoteSettlementWrite {
-            mutation_id: "refused".to_owned(),
-            expected_commit_seq: commit_seq,
-            now_ms: 20,
-            outcome: RemoteSettlementOutcome::Rejected {
-                rejection: storage::Rejection::Rejected,
-                schedules: Vec::new(),
-                targets: Vec::new(),
-                projections: Vec::new(),
-            },
-        })
-        .expect("settle the refused group rejected");
-
-    let after = listing(&store);
-    assert_eq!(after["total"], "1");
-    assert_eq!(groups(&after), vec![kept.clone()]);
-    assert_eq!(after["page"][0]["disposition"], "current");
-    let after_conflict = conflict(&store);
-    assert_eq!(groups(&after_conflict), vec![kept]);
-    assert_eq!(after_conflict["total"], "1");
-    assert_ne!(after_conflict["basis"], conflict_before);
-    assert_eq!(
-        read(&store, "operation.get", &json!({ "id": refused_id })),
-        Value::Null
-    );
-    let links = replacers(&store, &kept_id);
-    assert_eq!(links["page"], json!([]));
-    assert_eq!(links["isDone"], true);
+        .merge()
+        .value()
+        .read(&FieldAt::new("issues", "row-1", "body"), &[])
+        .expect("value")
+        .map(storage::MergeProjectedValue::into_json)
 }
 
 /// A rejected group is not the field's history, so a revision whose snapshot still holds it cannot

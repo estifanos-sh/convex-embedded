@@ -1,8 +1,15 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
-import { hostedError } from "../lib/error";
+import { EmbeddedError, hostedError } from "../lib/error";
 import type { ContainerRef } from "../merge/binding";
-import { Editor, type EditorPort, type LocatedScalar } from "../merge/editor";
+import { Diff } from "../merge/diff";
+import { Editor, type FieldKind, type LocatedScalar } from "../merge/editor";
+import { Patch } from "../merge/patch";
+import { Nested } from "../merge/nested";
+import { Structure } from "../merge/structure";
+import { documentShape } from "../schema/shape";
+import { record } from "../lib/record";
+import { emptyMergeValue } from "../schema/field";
 import type { ContainerKind } from "../merge/operation";
 import { Token } from "../merge/token";
 import type * as wire from "../merge/wire";
@@ -23,7 +30,7 @@ export class HostedField {
     private readonly at: At,
   ) {}
 
-  /** What a query reads of one field: an editor that answers reads and edits nothing. */
+  /** What a query reads of one document field: an editor that answers reads and edits nothing. */
   static reader(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
     installation: Installation,
@@ -87,11 +94,11 @@ export class HostedField {
 }
 
 /**
- * The fields a mutation no device ran edits through `ctx.db.field`, each with its one editor.
- * When the handler returns, each edited field's plan is authored by the component as one group
- * under the field epoch's hosted writer, the group its editor named its identities by, in the
- * mutation's own transaction: it commits or rolls back with the mutation's row writes, and a
- * mutation that throws authors nothing.
+ * The collaborative fields a mutation no device ran writes. When the handler returns, each written
+ * field's value is diffed against the field as the transaction read it and compiled into a plan
+ * the component authors as one group under the field epoch's hosted writer, in the mutation's own
+ * transaction: it commits or rolls back with the mutation's row writes, and a mutation that throws
+ * authors nothing.
  */
 export class Edits {
   readonly #edits = new Map<string, { at: At; editor: Editor }>();
@@ -102,49 +109,37 @@ export class Edits {
     private readonly installation: Installation,
   ) {}
 
-  editor(table: string, id: string, field: string): Editor {
-    const kind = this.installation.mergeFields.get(table)?.get(field)?.kind;
-    if (kind === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `${table}.${field} is not an embedded merge field`,
-      );
-    const key = JSON.stringify([table, id, field]);
-    const existing = this.#edits.get(key);
-    if (existing !== undefined) return existing.editor;
-    const at: At = { table, rowId: id, field, kind };
-    const hosted = new HostedField(this.ctx, this.installation, at);
-    const preview = (group: Uint8Array) => async () =>
-      this.ctx.runQuery(this.installation.component.protocol.preview, {
-        ...at,
-        source: { plan: editor.plan(), group: group.slice().buffer },
-      });
-    const port: EditorPort = {
-      open: async () => {
-        if (this.capture.inserted(table, id))
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            `field: ${table}.${field} is edited in a mutation after the one that inserts its row`,
-          );
-        if ((await this.capture.known(table, id)) === null)
-          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${id}`);
-        const opened = await hosted.open();
-        this.capture.preview(table, id, field, preview(opened.group));
-        return opened;
-      },
-      read: (request) => hosted.read(request),
-    };
-    const editor = new Editor(kind, port);
-    this.#edits.set(key, { at, editor });
-    return editor;
-  }
-
   /** The fields this mutation's editors edited. */
   edited(): At[] {
     return [...this.#edits.values()].flatMap(({ at, editor }) => (editor.empty ? [] : [at]));
   }
 
   async author(): Promise<void> {
+    for (const { table, id, field, value: written } of this.capture.merged()) {
+      const declared = this.installation.mergeFields.get(table)?.get(field);
+      if (declared === undefined) continue;
+      // The handler wrote hosted ids; the group names each row by its lineage id.
+      const value = await this.capture.lineages.lineage(table, field, written);
+      const at: At = { table, rowId: id, field, kind: declared.kind };
+      if (declared.kind === "doc" || (declared.kind === "text" && declared.marks === true)) {
+        await this.#document(at, value);
+        continue;
+      }
+      const [read] = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
+        rows: [{ table, rowId: id, fields: [field] }],
+      });
+      const stored = record(read?.values)?.[field];
+      const diff = diffed(
+        declared.kind,
+        stored === undefined ? emptyMergeValue(declared.kind) : stored,
+        value,
+      );
+      if (diff.empty) continue;
+      const key = JSON.stringify([table, id, field]);
+      const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
+      this.#edits.set(key, { at, editor });
+      await new Patch(editor).write(diff);
+    }
     for (const { at, editor } of this.#edits.values()) {
       const group = editor.scope?.group;
       if (editor.empty || group === undefined) continue;
@@ -158,4 +153,94 @@ export class Edits {
       await this.capture.writeMerge({ table: at.table, rowId: at.rowId });
     }
   }
+
+  /** A document's write diffed against the field as the transaction reads it. */
+  async #document(at: At, value: unknown): Promise<void> {
+    const declared = this.installation.mergeFields.get(at.table)?.get(at.field);
+    const cut = await this.ctx.runQuery(this.installation.component.protocol.cut, {
+      ...at,
+      indexes: [],
+      ...(declared?.kind === "doc" && declared.shape !== undefined
+        ? { shape: declared.shape }
+        : {}),
+      ...(declared?.kind === "text" && declared.marks === true
+        ? { shape: { kind: "text", marks: true } }
+        : {}),
+    });
+    const key = JSON.stringify([at.table, at.rowId, at.field]);
+    const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
+    this.#edits.set(key, { at, editor });
+    const structure = cut.structure;
+    const scope = {
+      lineage: new Uint8Array(structure?.lineage ?? new ArrayBuffer(0)),
+      epoch: BigInt(structure?.epoch ?? 0),
+    };
+    const shape = documentShape(
+      { mergeFields: [...(this.installation.mergeFields.get(at.table)?.values() ?? [])] },
+      at.field,
+    );
+    const nested = new Nested(
+      editor,
+      new Structure(record(structure?.table) ?? {}, placements(structure?.placements), scope),
+    );
+    await hostedWrite(() =>
+      declared?.kind === "text"
+        ? nested.text(cut.value, value)
+        : nested.write(shape, cut.value, value),
+    );
+  }
+
+  /** An editor whose group is the field's hosted writer's next, its reads the field as it is. */
+  #editor(at: At): Editor {
+    const hosted = new HostedField(this.ctx, this.installation, at);
+    const editor: Editor = new Editor(at.kind, {
+      open: async () => {
+        if (this.capture.inserted(at.table, at.rowId))
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            `field: ${at.table}.${at.field} is edited in a mutation after the one that inserts its row`,
+          );
+        if ((await this.capture.known(at.table, at.rowId)) === null)
+          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${at.rowId}`);
+        const opened = await hosted.open();
+        this.capture.preview(at.table, at.rowId, at.field, async () =>
+          this.ctx.runQuery(this.installation.component.protocol.preview, {
+            ...at,
+            source: { plan: editor.plan(), group: opened.group.slice().buffer },
+          }),
+        );
+        return opened;
+      },
+      read: (request) => hosted.read(request),
+    });
+    return editor;
+  }
+}
+
+/** A write's diff on the deployment, where a value the kind refuses is a typed hosted error. */
+export function diffed(kind: FieldKind, base: unknown, written: unknown): Diff {
+  try {
+    return new Diff(kind, base, written);
+  } catch (error) {
+    if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
+    throw error;
+  }
+}
+
+/** A write compiled on the deployment, where a value its kind refuses is a typed hosted error. */
+export async function hostedWrite(write: () => Promise<void>): Promise<void> {
+  try {
+    await write();
+  } catch (error) {
+    if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
+    throw error;
+  }
+}
+
+/** The placements a cut carries, element id to the placement it renders at. */
+export function placements(value: unknown): Readonly<Record<string, string>> {
+  const found: Record<string, string> = {};
+  for (const [element, placement] of Object.entries(record(value) ?? {}))
+    if (typeof placement === "string") found[element] = placement;
+  return found;
 }

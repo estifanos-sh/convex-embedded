@@ -108,27 +108,12 @@ export interface TextEditor extends Common {
 }
 
 /** What a query reads of a text field: the scalar its text renders at an index. */
-export interface TextReader {
-  locate(args: { index: number | bigint }): Promise<LocatedScalar | null>;
-}
 
 /** What a query reads of a document field: where its texts and sequences render an index. */
-export interface DocReader {
-  readonly root: EditorRoot;
-  readonly text: { locate: TextVerbs["locate"] };
-  readonly sequence: { locate: DocEditor["sequence"]["locate"] };
-}
 
 /** The edits one mutation makes to a count field. */
-export interface CountEditor extends Common {
-  add(args: { delta: bigint }): Op;
-}
 
 /** The edits one mutation makes to a set field whose members are `Member`. */
-export interface SetEditor<Member> extends Common {
-  add(args: { value: Member }): Op;
-  retract(args: { value: Member }): Op;
-}
 
 /**
  * The edits one mutation makes to a document field: its root map's verbs, and a noun per
@@ -367,6 +352,13 @@ export class Editor {
   /** The plan as the engines execute it. */
   plan(): string {
     return JSON.stringify(this.#plan.commands(null));
+  }
+
+  /** One read of the field as it stood before this mutation's edits. */
+  read<K extends ContainerKind, M extends wire.Method<K>>(
+    request: wire.Request<unknown, K, M>,
+  ): Promise<wire.Result<unknown, K, M>> {
+    return this.port.read(request);
   }
 
   require(observation: PointObservation<unknown>, holds: "operation"): Promise<void>;

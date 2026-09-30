@@ -78,6 +78,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
         content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+        collaborative: None,
     });
     let mut prepared = queued.clone();
     prepared.after_images[0].row_id = "j575pnjjhzf95ze91djp5v26b188xreb".to_owned();
@@ -147,6 +148,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
         content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+        collaborative: None,
     });
     let mut prepared = queued.clone();
     prepared.after_images.clear();
@@ -256,11 +258,13 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
         table: "documents".to_owned(),
         row_id: "documents|mixed".to_owned(),
         content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "mixed" })),
+        collaborative: None,
     });
     envelope.after_images.push(remote::push::RevisionCandidate {
         table: "documents".to_owned(),
         row_id: "documents|plain".to_owned(),
         content: remote::push::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
+        collaborative: None,
     });
     envelope.merge.extend([
         remote::push::MergeEffect {
@@ -270,7 +274,6 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             row_id: "documents|mixed".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            paged: false,
             payload: vec![1],
             hash: String::new(),
             intent: serde_json::json!({}),
@@ -282,7 +285,6 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
             row_id: "documents|merge".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            paged: false,
             payload: vec![2],
             hash: String::new(),
             intent: serde_json::json!({}),

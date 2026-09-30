@@ -55,36 +55,33 @@ bytes. Proof: Hegel `crates/remote/tests/driver/loss.rs::every_device_write_is_a
 the same revisions); per-field witnesses: `tests/runtime/witness.ts`, `tests/server/surface.ts` "a
 point witness conflicts only when a plain field it read or wrote moved".
 
-Each such revision holds the row's after-image (none for a row whose fields alone the write
-edited) and the bytes of every group the write authored there. The device lists its copy in the
+Each such revision holds the row's after-image, collaborative values included, as the device
+rendered it after the write. The device lists its copy in the
 transaction that settles the write, so `revisions(table).list` and `get`, which are replicated,
 read it offline and reactively. A revision the deployment holds replicates like any row: a page of
-the application's query that reads a row's revisions discloses each one it returns, with its
-groups' bytes, and any revision of the row written, restored or removed re-runs that page, so every
+the application's query that reads a row's revisions discloses each one it returns, and any revision of the row written, restored or removed re-runs that page, so every
 replica that reads the row's history pulls it and holds one row per `revId` (Hegel
 `crates/storage/tests/replication/mutation.rs::a_disclosed_revision_is_one_row_with_the_replicas_own_copy`;
 `tests/remote/remote.ts` "watches a server-only query through the hosted Convex subscription";
 `tests/browser/protocol.ts` "reconnects an offline mutation, pulls authority, and retains the
 conflict revision", where a second browser pulls the conflict). `restore` of a `conflict` or `rejected` revision is an ordinary
 replicated mutation: it marks the revision `active` on the device and wherever the deployment keeps
-it, writes the revision's value over the row through the ordinary write path, and authors each kept
-group's operations through `ctx.db.field` as the field's one fresh group, judged on the field as it
-stands. Its replay carries the restored revision and its groups as a restore checkpoint, so the
+it, and writes the revision's value over the row with `ctx.db.patch`: plain fields it leaves out are
+cleared, and each collaborative value is diffed against the field as it stands and lands as the
+field's one fresh group. Its replay carries the restored revision as a restore checkpoint, so the
 deployment replays the restore of a rejection it never held; an id the table types in the value
 names the restoring replica's row on the device and is mapped to the hosted row when the push is
 dispatched (Hegel `tests/remote/conflict.ts` "a refused write listed, restored and replayed
 converges on every device": a drawn conflict or rejection, restored online or offline, leaves the
 deployment and both devices on one row, the revision `active` where it is held, and a rejection on
-its device alone). The refused bytes are never offered again, and a kept group
-whose epoch a restore has since replaced is refused `foreignEpoch` (Hegel `tests/server/revision.ts`
-"a refused write's groups are authored again on the epoch they were written at"). A savepoint
+its device alone). The refused bytes are never offered again. A savepoint
 restores exactly the fields it names, an empty one as empty, and an empty field has no checkpoint
 (Hegel `tests/server/revision.ts` "a savepoint of an empty or absent field restores the fields it
-names"). Proof: `tests/server/recover.ts` (a conflict keeps the after-image and every group, row by
-row, but no version the deployment already holds; any other refusal keeps nothing there),
+names"). Proof: `tests/server/recover.ts` (a conflict keeps the after-image row by row, but no
+version the deployment already holds; any other refusal keeps nothing there),
 `crates/storage/tests/replication/mutation.rs::a_refused_write_is_listed_among_its_rows_revisions_as_it_settles`,
 and `tests/runtime/recover.ts` (the device lists each refusal reactively and offline; a restore
-writes the value and authors the groups' edits as one new group).
+writes the value back with a patch).
 
 ## Per-call contract
 
@@ -108,7 +105,7 @@ made.
 | Event                                                    | cell | count | set | map | sequence | text | tree | Proof                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------------------------------- | ---- | ----- | --- | --- | -------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | clean close and reopen keeps accepted bytes              | T    | T     | T   | T   | T        | T    | T    | `tests/storage/native.ts` "native doc fields retain every dynamic container through one publication and reopen"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| OPFS reopen keeps field bytes                            | U    | U     | U   | T   | U        | T    | U    | `tests/browser/paged-field.ts` "1 MiB and bounded-group 4 MiB text author, refuse and retry, transact, reopen, and follow"; `tests/browser/field-author.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| OPFS reopen keeps field bytes                            | U    | U     | U   | U   | U        | U    | U    | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | process kill at a lifecycle edge (rows)                  | —    | —     | —   | —   | —        | —    | —    | `crates/storage/tests/durability/disposition.rs::every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition`; `crates/storage/tests/durability/power.rs` (a kill or power cut after every file operation)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | process kill with a pending, accepted, or rejected group | T    | T     | T   | T   | T        | T    | T    | `crates/storage/tests/durability/disposition.rs::a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writer` (one group creates and publishes a container of every kind)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | process kill with the kind's own operations in flight    | T    | T     | T   | T   | T        | T    | T    | `crates/storage/tests/durability/disposition.rs::a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writer`: the killed group carries a `cellAssign`, `countAdd`, `setAdd`, map `mapAssign`, `sequenceInsert`, `textInsert` and `treeInsert`, and each renders after the reopen                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -174,83 +171,6 @@ made.
 | A replicated query the deployment refuses, one whose page size no query can ask, and a later page whose cursor names nothing it could start from are refused on that query's own watchers, as `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or protocol failure moves it to `error`.                                                                                                                                                                                   | `tests/runtime/cache.ts` "a refused page leaves replication online and answers its refusal on that query alone"; `tests/runtime/connect.ts` "a query's refusal never moves the connection"; `crates/remote/tests/driver/lane.rs::a_permanent_pull_function_failure_settles_under_the_replication_residual`                                                                                                    |
 | Store close fences deferred commits and reports a failed sync or shutdown checkpoint.                                                                                                                                                                                                                                                                                                                                                                                                                                 | Hegel `crates/storage/tests/durability/power.rs::every_cut_of_a_drawn_history_reopens_to_a_fenced_prefix_whose_index_agrees` (a returned close covers every commit before it); `tests/unit/coordinator.ts` "a store close that fails its shutdown sync answers the close request with the error"; `tests/runtime/client.ts` "close rejects with the failure that kept the runtime from closing"               |
 | Fenced row writes survive OPFS worker termination and every OPFS crash image.                                                                                                                                                                                                                                                                                                                                                                                                                                         | `tests/browser/runtime.ts` "keeps every fenced write when its OPFS worker is terminated mid-write"; `tests/browser/durability.ts` "a fenced store survives a kill, a power cut, and a reordered power cut at every OPFS operation"                                                                                                                                                                            |
-
-## Spreadsheet workload
-
-`tests/storage/spreadsheet.ts` runs native devices and a job against the component under
-convex-test, which is the only acknowledger. One `sheet` doc field holds the row and column
-orders as sequences of labelled elements. Cells live in maps keyed `row|column` by those labels.
-A move changes a row's place, never its identity, so its cells follow it.
-
-| Operation           | Sequential law                                                                            | Concurrent pairs                                                                                      | Invariant and retained facts                                                            | Identity and requirements                                                    | Authorization, undo, scope                                      | Measured cost, 100, 1k and 10k rows (host)                                                                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| cell edit           | the cell holds the value                                                                  | two edits of one cell: one current, the other retained; an edit of a row deleted concurrently is kept | no cell is lost: a cell whose row or column is gone is retained and listed as an orphan | keyed by row and column labels; a guarded edit requires its row as placed    | undo is another assignment; one group, all or nothing           | 9 documents; 11.8 KB flat across sizes                                                                                                                                                                                 |
-| row insert          | the row appears after its anchor                                                          | commutes with edits; concurrent inserts at one gap both land in a converged order                     | orders converge on every device and the component                                       | the element's identity is its insert                                         | undo is a retraction                                            | 10 documents; 12.4 KB flat across sizes                                                                                                                                                                                |
-| row move / delete   | the row changes place, or leaves the order                                                | a move during an edit keeps the edit on the row; a delete during an edit leaves an orphaned cell      | the moved row keeps its element identity                                                | a move keeps the element and makes a new placement                           | a delete's undo is a re-insert; the orphan is listed until then | move: 11 documents; 16.4 KB flat across sizes                                                                                                                                                                          |
-| formula             | the cell holds the sum of the range it read                                               | an edit of a read cell, an insert into the range, or a move of a member: the formula is refused       | a formula lands only on the values it was computed from                                 | requires the row range (members) and every cell it read                      | refusal is resolved by re-reading and recomputing               | widest of five ranges: 28 documents, 35 KB at 100 rows (folded); 51 documents, 75 KB at 1k and 55 documents, 84 KB at 10k (walked from the rows' order; the 1k and 10k checkpoints a fold reads are 112 KB and 1.1 MB) |
-| range read          | 64 rows by rank and their cells                                                           | —                                                                                                     | —                                                                                       | positions by rank                                                            | —                                                               | device: 196 port calls, 88 KB flat across sizes                                                                                                                                                                        |
-| undo, recalculation | hiding a cell edit restores the value it replaced; a recomputed formula holds the new sum | a formula computed over the undone value: refused, and a re-read recomputes it                        | the sheet reads as it did before the edit                                               | the formula requires every cell it read, so it cannot land over a hidden one | undo is a visibility assignment                                 | as cell edit and formula                                                                                                                                                                                               |
-
-A refused formula or guarded edit lands nothing: the hosted group count and the device's value are
-unchanged. Without the range requirement, a formula lands over an inserted row. Without the row
-requirement, a guarded edit lands on a deleted row.
-
-**Authorization and transactions.** A role rule refuses a viewer's cell edit: the edit lands
-nothing, and an editor's lands. A formula and the summary cell it feeds, in a second `summary`
-field, commit as one transaction. When a cell the formula read changes, neither field lands; after a
-re-read, both land. Pushing the two fields separately fails that assertion.
-
-**Findings.**
-
-- The `sheet` field is paged, so it never projects into its row and has no projection bound: one
-  sequence holds 10k rows. Edit, insert and move write the same documents, and read at most 2
-  more documents and 1 KiB, at 100, 1k and 10k rows. An inline sheet would stop at the 8192 items
-  a projected array holds.
-- An operation's host reads include the groups it names (its anchor's and its container's) and
-  its actor's previous group. So its bytes follow those groups' sizes, which the group bound caps,
-  not the sheet's size. With the seed chunked alike at every size, edit, insert, and move stay
-  flat at 100, 1k and 10k rows. With 100- and 200-operation seed groups, they appeared to grow.
-- A formula's range requirement is judged from the rows' order in the arena, paged by rank, once
-  the sheet's checkpoint is larger than a walk reads: its reads follow the order's depth and the
-  identities it locates, not the sheet. A smaller sheet is judged by folding it, which reads less.
-
-## Vector-editor workload
-
-`tests/storage/vector.ts` runs native devices and a job against the component under convex-test,
-which is the only acknowledger. Every shape is built from general containers only:
-
-- its geometry is a map in the `canvas` field;
-- its z-order is an element of a layer's sequence;
-- its place in the hierarchy is a node under a frame in a tree;
-- its style is a map in the `style` field.
-
-A selection edit spans both fields as one transaction. Undo hides the undone group with a
-visibility assignment.
-
-| Operation                   | Sequential law                                 | Concurrent pairs                                                                    | Invariant and retained facts                                                                         | Identity and requirements                | Undo and scope                                    | Host cost, 100, 1k and 10k shapes                                                   |
-| --------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| nudge (geometry)            | the key holds the new value                    | two nudges of one key: one current, one retained                                    | an edit of a shape deleted concurrently is inert (`targetNotLive`) and listed, never resurrecting it | the shape's geometry map is its identity | hiding the group restores the prior value exactly | 9 documents, 32.6 KB flat across sizes                                              |
-| bring to front (z-order)    | the element leads its layer                    | reorders converge                                                                   | the element keeps its identity; a new placement                                                      | a move keeps the element                 | hiding the move restores the prior place          | 10 documents, 30.3 KB flat across sizes                                             |
-| regroup, nest frames (tree) | the node moves under the frame                 | frames nested into each other concurrently: the cycle law keeps every node rendered | every frame still renders once                                                                       | a move keeps the node                    | hiding the move                                   | 11 documents, 45.5 KB flat across sizes                                             |
-| delete                      | geometry, element, and node leave in one group | concurrent edits of the shape go inert                                              | no orphan: a shape has geometry, an element, and a node, or none                                     | none                                     | hiding the delete restores all three              | —                                                                                   |
-| selection (two fields)      | every selected shape moves and takes the style | as nudge, per shape                                                                 | both fields land or neither does                                                                     | none                                     | hiding each field's group restores both exactly   | 14 documents, 29.7 KB flat across sizes; 10 documents written                       |
-| align (guarded)             | the moved shape takes the anchor's x           | a concurrent move of either shape: refused `requirementNotHeld`, lands nothing      | lands only on the xs it read                                                                         | requires both x entries as observed      | re-read and align again                           | flat at 100 and 1k shapes: 25 documents, 30 KB (requirements judged from slot rows) |
-
-Red checks:
-
-- Without the align requirements, the guarded edit lands.
-- Without the tree retraction, the deleted shape is listed as an orphan.
-- Without hiding the style group, the selection's fill survives the undo.
-
-**Authorization and transactions.** A role rule refuses a viewer's edit: it lands nothing,
-and an editor's lands. A guarded align with a restyle across both fields lands in both fields or
-neither. A concurrent move refuses the whole transaction. Pushing the fields separately fails that
-assertion.
-
-**Finding.** Both fields are paged, so neither projects into its row document and a canvas holds
-10k shapes. Every operation's host cost is flat at 100, 1k and 10k shapes (+2 documents, +1 KiB,
-equal writes). An inline canvas of this shape stops near 9k shapes, where its projection passes the
-1 MiB a Convex document holds.
 
 ## Structured-editor workload
 

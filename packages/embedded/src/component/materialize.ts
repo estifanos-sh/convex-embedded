@@ -5,6 +5,7 @@ import { Arena } from "./merge/arena";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields, type Tail } from "./merge/field";
 import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
+import { rich } from "../merge/shape";
 import { Projection } from "./merge/projection";
 import { View } from "./merge/view";
 import type { Doc, QueryCtx } from "./server";
@@ -29,9 +30,10 @@ export class Materialize {
    * any other kind its arena's view, each with the unfolded tail, so it costs what renders; a field
    * neither can answer folds.
    */
-  async #read(field: Doc<"fields">, extra?: Frame) {
+  async #read(field: Doc<"fields">, extra?: Frame, shape?: unknown) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
-    if (extra === undefined || tail !== undefined) {
+    // The arena's view never reads a text's marks, so a document with a rich text folds.
+    if ((extra === undefined || tail !== undefined) && !rich(shape)) {
       if (field.kind === "text") {
         const projection = await Projection.open(this.ctx, field, tail);
         const value = await projection?.value();
@@ -48,7 +50,11 @@ export class Materialize {
     }
     const folded = await this.#fields.fold(field);
     if (extra !== undefined) folded.engine.import(extra.bytes.slice().buffer, field.kind);
-    return { value: folded.engine.materialize(field.kind), tail: folded.tail, bytes: folded.bytes };
+    return {
+      value: folded.engine.materialize(field.kind, shape),
+      tail: folded.tail,
+      bytes: folded.bytes,
+    };
   }
 
   /** The field's tail with `frame` placed last, at the height its context gives it. */
@@ -80,14 +86,30 @@ export class Materialize {
     return value;
   }
 
-  async read(rows: readonly { table: string; rowId: string; fields: readonly string[] }[]) {
-    const requests = new Map<string, { table: string; rowId: string; fields: Set<string> }>();
+  async read(
+    rows: readonly {
+      table: string;
+      rowId: string;
+      fields: readonly string[];
+      shapes?: Readonly<Record<string, unknown>>;
+    }[],
+  ) {
+    const requests = new Map<
+      string,
+      {
+        table: string;
+        rowId: string;
+        fields: Set<string>;
+        shapes: Readonly<Record<string, unknown>> | undefined;
+      }
+    >();
     for (const row of rows) {
       const key = JSON.stringify([row.table, row.rowId]);
       const request = requests.get(key) ?? {
         table: row.table,
         rowId: row.rowId,
         fields: new Set(),
+        shapes: row.shapes,
       };
       for (const field of row.fields) request.fields.add(field);
       requests.set(key, request);
@@ -115,7 +137,9 @@ export class Materialize {
         if (held === undefined)
           throw hostedError("EMBEDDED_INVARIANT", "merge materialization row has too many fields.");
         const fields = held.filter((field) => !field.detached && request.fields.has(field.field));
-        const folded = await Promise.all(fields.map((field) => this.#read(field)));
+        const folded = await Promise.all(
+          fields.map((field) => this.#read(field, undefined, request.shapes?.[field.field])),
+        );
         return { request, fields, folded };
       }),
     );

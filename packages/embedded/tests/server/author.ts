@@ -10,11 +10,9 @@ import { groupId, rootKind } from "../../src/component/merge/engine";
 import { Fields } from "../../src/component/merge/field";
 import { Rows } from "../../src/component/merge/rows";
 import { bytesHash } from "../../src/lib/hash";
-import type { OperationId } from "../../src/merge/binding";
 import { Frame } from "../../src/merge/frame";
 import { hex, hostedActor, hostedWriter, unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
-import { Token } from "../../src/merge/token";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
@@ -59,41 +57,31 @@ const jobRow = branded("documents", "documents:job");
 const row = { _id: "documents:job", _creationTime: 1, owner: "o", views: 0, tags: [], title: "" };
 
 /**
- * The job the laws drive: it edits one field as `step` says and returns the identity its last
- * verb returned; `forge` also retracts a scalar of another field, which the component refuses
- * when it authors, rolling back every edit and row write of the mutation.
+ * The job the laws drive: it reads the row and patches one field as `step` says, and answers
+ * whether that changed the field; `forge` also writes a count that is not an integer, which the
+ * deployment refuses after this field's group was authored, rolling back every edit and row write
+ * of the mutation.
  */
 const job = embedded.replicated.internalMutation({
   args: { step: v.any(), forge: v.boolean() },
   handler: async (ctx, args: { step: Step; forge: boolean }) => {
     const { step } = args;
-    let id: OperationId<unknown> | null;
+    const read = await ctx.db.get(jobRow);
+    if (read === null) throw new Error("missing");
     if (step.kind === "count") {
-      id = await ctx.db.field("documents", jobRow, "views").add({ delta: BigInt(step.delta) });
+      await ctx.db.patch(jobRow, { views: read.views + step.delta });
     } else if (step.kind === "set") {
-      const tags = ctx.db.field("documents", jobRow, "tags");
-      id = step.add
-        ? await tags.add({ value: step.member })
-        : await tags.retract({ value: step.member });
+      const tags = new Set(read.tags);
+      if (step.add) tags.add(step.member);
+      else tags.delete(step.member);
+      await ctx.db.patch(jobRow, { tags: [...tags] });
     } else {
-      id = await Job.splice(
-        ctx.db.field("documents", jobRow, "title"),
-        step.index,
-        step.remove,
-        step.insert,
-      );
+      const title = Array.from(read.title);
+      title.splice(step.index, step.remove, ...Array.from(step.insert));
+      await ctx.db.patch(jobRow, { title: title.join("") });
     }
-    if (args.forge) {
-      const forged = Token.identity(
-        "operation",
-        { lineage: new Uint8Array(32).fill(7), epoch: 0n },
-        new Uint8Array(25),
-      );
-      await ctx.db.field("documents", jobRow, "title").retract({
-        scalars: [{ operationId: forged, scalarOffset: 0, count: 1 }],
-      });
-    }
-    return { id };
+    if (args.forge) await ctx.db.patch(jobRow, { views: read.views + 0.5 });
+    return null;
   },
 });
 
@@ -112,9 +100,7 @@ async function outcome<T>(run: Promise<T>): Promise<Answer<T>> {
 }
 
 const invoked = async (ctx: GenericMutationCtx<DataModel>, step: Step, forge = false) =>
-  (await fn.invoke(job, new Job(ctx, [row]).context, { step, forge })) as {
-    id: OperationId<unknown> | null;
-  };
+  await fn.invoke(job, new Job(ctx, [row]).context, { step, forge });
 
 /**
  * What the fields must hold after every step: a count is the sum of every add that landed; a set
@@ -128,6 +114,13 @@ class Model {
   readonly members = new Set<string>();
   readonly counters: Record<Kind, number> = { count: 0, set: 0, text: 0 };
   readonly groups: Record<Kind, number> = { count: 0, set: 0, text: 0 };
+
+  /** Whether a job's `step` changes what the field renders: a write that does not authors nothing. */
+  changes(step: Step): boolean {
+    if (step.kind === "count") return step.delta !== 0;
+    if (step.kind === "set") return this.members.has(step.member) !== step.add;
+    return this.text.slice(step.index, step.index + step.remove) !== step.insert;
+  }
 
   apply(step: Step, hosted: boolean) {
     this.groups[step.kind] += 1;
@@ -144,8 +137,6 @@ class Model {
     }
   }
 }
-
-const empty = (step: Step) => step.kind === "text" && step.remove === 0 && step.insert === "";
 
 class Run {
   readonly host = new Host();
@@ -213,17 +204,14 @@ class Run {
       return;
     }
     if (!("ok" in answer)) throw new Error(`job refused: ${answer.refused}`);
-    if (empty(step)) {
-      expect(answer.ok.id).toBeNull();
-      return;
-    }
-    const id = answer.ok.id;
-    if (id === null) throw new Error("a job's edit returned no identity");
+    if (!this.model.changes(step)) return;
     const hosted = this.hosted[step.kind];
     expect(hostedActor(hosted)).toBe(hosted);
-    const named = Token.decode(id);
-    expect(named?.scope.epoch).toBe(0n);
-    expect(hex(named?.raw.subarray(0, 24) ?? new Uint8Array())).toBe(
+    const latest = await this.host.convex.run((ctx) => this.#latest(ctx, step.kind));
+    if (latest === undefined) throw new Error("a job's write authored no group");
+    const authored = Frame.decode(new Uint8Array(latest));
+    expect(authored.epoch).toBe(0n);
+    expect(hex(authored.groupId)).toBe(
       hex(groupId(unhex(hosted), BigInt(this.model.counters[step.kind]))),
     );
     this.model.apply(step, true);
@@ -256,7 +244,6 @@ class Run {
       actorId: hex(actor),
       ...fields[kind],
       kind,
-      paged: false,
       payload,
       hash,
       intent: { op: "merge", updateHash: hash },
@@ -278,7 +265,7 @@ class Run {
    */
   async stale(kind: Kind) {
     const derived = this.step(kind);
-    if (empty(derived)) return;
+    if (!this.model.changes(derived)) return;
     let stale: ArrayBuffer | undefined;
     await outcome(
       this.host.convex.run(async (ctx) => {
@@ -290,7 +277,7 @@ class Run {
     if (stale === undefined) throw new Error("the stale job authored nothing");
     const bytes = stale;
     const first = this.step(kind);
-    if (empty(first)) return;
+    if (!this.model.changes(first)) return;
     await this.job(first, false);
     const landed = await this.host.convex.run((ctx) => this.#latest(ctx, kind));
     const judged = await this.host.convex.run(async (ctx) => {
@@ -362,7 +349,7 @@ class Run {
 }
 
 describe("a mutation no device ran edits as the field's hosted writer", () => {
-  test("under drawn jobs, refusals, stale snapshots and device pushes, a job authors only as its epoch's hosted writer, one group per edited field at the writer's next counter, returns the identities that group names, lands with its row writes or not at all, spends no counter on a refusal or an empty edit, never forks its chain, and converges with device groups", async () => {
+  test("under drawn jobs, refusals, stale snapshots and device pushes, a job's patch authors only as its epoch's hosted writer, one group per changed field at the writer's next counter, lands with its row writes or not at all, spends no counter on a refusal or an unchanged value, never forks its chain, and converges with device groups", async () => {
     await hegel.testAsync(async (tc) => {
       const run = await Run.open(tc);
       const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
@@ -395,18 +382,22 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
     ["count", { kind: "count", delta: 1 }],
     ["set", { kind: "set", add: true, member: "tag" }],
   ] as const)(
-    "a %s job authors from the checkpoint's clock and the tail, in reads flat at 1x and 10x history",
+    "a %s job patches from the checkpoint's clock and the tail, in reads flat at 1x and 10x history",
     async (kind, step) => {
       const measured = async (history: number) => {
         const host = new Host();
         for (let run = 0; run < history; run += 1) {
           await host.convex.run((ctx) =>
-            invoked(ctx, step.kind === "set" ? { ...step, member: `v${run}` } : step),
+            invoked(
+              ctx,
+              step.kind === "set"
+                ? { kind: "set", add: run % 2 === 0, member: "tag" }
+                : { kind: "count", delta: 1 },
+            ),
           );
         }
         await host.folds();
         const authored = await host.measure((ctx) => invoked(ctx, step));
-        expect(authored.result.id).not.toBeNull();
         return authored.cost;
       };
       const small = await measured(64);
@@ -417,10 +408,9 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
     },
   );
 
-  // Read cost laws: a splice locates the scalars it retracts and the one it anchors after in the
-  // text's projection, and reads the unfolded tail; ten times the history and the text may add an
-  // order page on the path, never what the history holds.
-  test("a job's splice locates and anchors in the text's projection, in reads flat within a log factor at 1x and 10x history and text", async () => {
+  // A patch reads the whole value it writes, so its reads grow with the text, never faster: ten
+  // times the history and the text read at most ten times the documents and bytes.
+  test("a job's patch of a text reads linear in the text, never in its history", async () => {
     const measured = async (history: number) => {
       const host = new Host();
       const typist = new Typist(fields.text);
@@ -433,7 +423,6 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
         insert: "yz",
       } as const;
       const authored = await host.measure((ctx) => invoked(ctx, step));
-      expect(authored.result.id).not.toBeNull();
       const text = "a".repeat(typist.length);
       const value = await host.convex.run(async (ctx) => {
         const field = await ctx.db.get(await host.fieldIdIn(ctx, fields.text));
@@ -446,8 +435,7 @@ describe("a mutation no device ran edits as the field's hosted writer", () => {
     const small = await measured(480);
     const large = await measured(4_800);
     console.log(JSON.stringify({ kind: "text", small, large }));
-    const factor = Math.log(4_800) / Math.log(480);
-    expect(large.documentsRead).toBeLessThanOrEqual(Math.ceil(small.documentsRead * factor));
-    expect(large.bytesRead).toBeLessThanOrEqual(Math.ceil(small.bytesRead * factor));
+    expect(large.documentsRead).toBeLessThanOrEqual(small.documentsRead * 10);
+    expect(large.bytesRead).toBeLessThanOrEqual(small.bytesRead * 10);
   });
 });

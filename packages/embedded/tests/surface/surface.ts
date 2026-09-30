@@ -235,56 +235,26 @@ describe("package entrypoint contract", () => {
 } from "@estifanos-sh/convex-embedded/bundler";
 import { defineEmbeddedSchema } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
-import {
-  countField,
-  docField,
-  setField,
-  textField,
-  type DocEditor,
-  type SetEditor,
-} from "@estifanos-sh/convex-embedded/server";
+import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 import type { Local } from "@estifanos-sh/convex-embedded/local";
-import type {
-  ConvexEmbeddedClient as BrowserClient,
-  CountHandle as BrowserCountHandle,
-  DocHandle as BrowserDocHandle,
-  SetHandle as BrowserSetHandle,
-  TextHandle as BrowserTextHandle,
-} from "@estifanos-sh/convex-embedded/browser";
-import type {
-  ConvexEmbeddedClient as BunClient,
-  CountHandle as BunCountHandle,
-  DocHandle as BunDocHandle,
-  SetHandle as BunSetHandle,
-  TextHandle as BunTextHandle,
-} from "@estifanos-sh/convex-embedded/bun";
-import type {
-  ConvexEmbeddedClient as ExpoClient,
-  CountHandle as ExpoCountHandle,
-  DocHandle as ExpoDocHandle,
-  SetHandle as ExpoSetHandle,
-  TextHandle as ExpoTextHandle,
-} from "@estifanos-sh/convex-embedded/expo";
-import type {
-  ConvexEmbeddedClient as NodeClient,
-  CountHandle as NodeCountHandle,
-  DocHandle as NodeDocHandle,
-  SetHandle as NodeSetHandle,
-  TextHandle as NodeTextHandle,
-} from "@estifanos-sh/convex-embedded/node";
+import type { ConvexEmbeddedClient as BrowserClient } from "@estifanos-sh/convex-embedded/browser";
+import type { ConvexEmbeddedClient as BunClient } from "@estifanos-sh/convex-embedded/bun";
+import type { ConvexEmbeddedClient as ExpoClient } from "@estifanos-sh/convex-embedded/expo";
+import type { ConvexEmbeddedClient as NodeClient } from "@estifanos-sh/convex-embedded/node";
 
 export type LocalContract = Local<any>;
 
 const analysis: EmbeddedSchemaAnalysis = defineEmbeddedSchema({}).analysis;
-const declared = [
-  docField<{ title: string }>("documents", "documents:1", "body"),
-  textField("documents", "documents:1", "text"),
-  countField("documents", "documents:1", "count"),
-  setField<string>("documents", "documents:1", "tags"),
-] as const;
-const schemaValues = [e.doc({ isConvexValidator: true } as never), e.text(), e.count(), e.set({
-  isConvexValidator: true,
-} as never)];
+const schemaValues = [
+  e.doc({ isConvexValidator: true } as never),
+  e.text(),
+  e.text({ marks: true }),
+  e.count(),
+  e.set({ isConvexValidator: true } as never),
+  e.list({ isConvexValidator: true } as never),
+  e.tree({ isConvexValidator: true, kind: "object", fields: {} } as never),
+  e.cell({ isConvexValidator: true } as never),
+];
 
 type Same<Left, Right> =
   (<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2
@@ -292,58 +262,19 @@ type Same<Left, Right> =
     : false;
 type Assert<Value extends true> = Value;
 type RootKeys<Client> = Extract<keyof Client, "doc" | "text" | "count" | "set" | "cell" | "sequence" | "tree">;
-type RootSurface = "doc" | "text" | "count" | "set";
+// A collaborative field is a column a query returns and a mutation patches: no client opens one.
+type RootSurface = never;
 type PlatformRoots = [
   Assert<Same<RootKeys<BrowserClient>, RootSurface>>,
   Assert<Same<RootKeys<NodeClient>, RootSurface>>,
   Assert<Same<RootKeys<BunClient>, RootSurface>>,
   Assert<Same<RootKeys<ExpoClient>, RootSurface>>,
 ];
-type PlatformHandles = [
-  Assert<Same<BrowserDocHandle<Record<string, never>>, NodeDocHandle<Record<string, never>>>>,
-  Assert<Same<BrowserDocHandle<Record<string, never>>, BunDocHandle<Record<string, never>>>>,
-  Assert<Same<BrowserDocHandle<Record<string, never>>, ExpoDocHandle<Record<string, never>>>>,
-  Assert<Same<BrowserTextHandle, NodeTextHandle>>,
-  Assert<Same<BrowserTextHandle, BunTextHandle>>,
-  Assert<Same<BrowserTextHandle, ExpoTextHandle>>,
-  Assert<Same<BrowserCountHandle, NodeCountHandle>>,
-  Assert<Same<BrowserCountHandle, BunCountHandle>>,
-  Assert<Same<BrowserCountHandle, ExpoCountHandle>>,
-  Assert<Same<BrowserSetHandle<string>, NodeSetHandle<string>>>,
-  Assert<Same<BrowserSetHandle<string>, BunSetHandle<string>>>,
-  Assert<Same<BrowserSetHandle<string>, ExpoSetHandle<string>>>,
-];
-async function dynamicContainers(editor: DocEditor): Promise<void> {
-  const cell = await editor.cell();
-  const count = await editor.count();
-  const set = await editor.set();
-  const map = await editor.map();
-  const sequence = await editor.sequence();
-  const text = await editor.text();
-  const tree = await editor.tree();
-  await editor.cell.assign({ target: cell, value: "cell" });
-  await editor.count.add({ target: count, delta: 1n });
-  await editor.set.add({ target: set, value: "set" });
-  await editor.map.assign({ target: map, key: "text", value: text });
-  const sequenceEntry = await editor.sequence.insert({ target: sequence, at: { type: "start" }, value: "sequence" });
-  await editor.sequence.move({ target: sequence, element: sequenceEntry.id, at: { type: "end" } });
-  await editor.sequence.retract({ target: sequence, element: sequenceEntry.id });
-  await editor.text.insert({ target: text, at: { type: "start" }, text: "text" });
-  const treeEntry = await editor.tree.insert({ target: tree, parent: null, at: { type: "start" }, value: map });
-  await editor.tree.move({ target: tree, node: treeEntry.id, parent: null, at: { type: "end" } });
-  await editor.tree.retract({ target: tree, node: treeEntry.id });
-}
-async function typedSetRoot(editor: SetEditor<string>): Promise<void> {
-  await editor.add({ value: "member" });
-  // @ts-expect-error A declared set root rejects values outside its member type.
-  await editor.add({ value: 1 });
-}
 function generate(embedded: EmbeddedSchemaAnalysis) {
   return Bundle.open(new Project({ analysis: embedded }));
 }
-void [analysis, declared, dynamicContainers, generate, schemaValues, typedSetRoot];
+void [analysis, defineEmbedded, generate, schemaValues];
 void (null as unknown as PlatformRoots);
-void (null as unknown as PlatformHandles);
 
 // @ts-expect-error Generated modules, not app code, own the builder factory.
 import { defineLocal } from "@estifanos-sh/convex-embedded/local";

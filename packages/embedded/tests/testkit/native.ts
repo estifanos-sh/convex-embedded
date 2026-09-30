@@ -3,27 +3,13 @@ import { createRequire } from "node:module";
 
 import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/storage/artifact";
 import { Host } from "../../src/storage/host";
-import {
-  AddonTransport,
-  NativeStore,
-  type NativeBinding,
-  type NativeMerge,
-  type NativeWal,
-} from "../../src/storage/native";
+import { AddonTransport, NativeStore, type NativeBinding } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { EmbeddedClient } from "../../src/runtime/client";
 import type { ConvexEmbeddedClientOptions } from "../../src/node/client";
 import { NativeHost } from "../../src/node/host";
-import { unhex } from "../../src/merge/identity";
-import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
+import type { FieldRef } from "../../src/storage/types";
 import { type Drawn, FakeBinding } from "./fake/binding";
-
-type FieldDrawn = Partial<Omit<NativeMerge, "manifestRead">> & {
-  manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
-  fenceWrite?: NativeWal["fenceWrite"];
-  /** One read answered at a time; the batch the port sends is answered request by request. */
-  fieldRead?: (at: FieldRef, requestJson: string) => Promise<string>;
-};
 
 let cached: ArtifactModule | undefined;
 
@@ -39,19 +25,6 @@ export function nativeClient(
   native: unknown,
 ): EmbeddedClient {
   return new EmbeddedClient(NativeHost.options(options, Artifact.decode(native, "native")));
-}
-
-/**
- * Draw every later merge actor the packaged addon mints from `seed`, in order, or at random again
- * without one. A counted gate seeds its actors, since which pages an identity lands in follows
- * its hash, so its costs read alike on every run of the same code.
- */
-export function seedActors(seed?: bigint): void {
-  const { testkitActors } = nativeModule() as unknown as {
-    testkitActors?: (seed?: string) => void;
-  };
-  if (testkitActors === undefined) throw new Error("the addon was built without testkit");
-  testkitActors(seed?.toString());
 }
 
 export function host(explicit?: string): ArtifactHost {
@@ -75,9 +48,6 @@ export const adapter = (inner: Drawn): Store<NativeStore> =>
   new Store(new NativeStore(new FakeBinding(inner)));
 
 /** The merge field port a store exposes. */
-export function native(store: Store): MergeFieldPort {
-  return store.merge;
-}
 
 /** The raw binding a native artifact opens, with storage errors already translated. */
 export async function openBinding(
@@ -166,92 +136,5 @@ export function land(
 }
 
 /** One group a store's field writer would author next, drafted and not committed. */
-export interface Draft {
-  readonly group: Uint8Array;
-  readonly update: ArrayBuffer;
-}
-
-const draft = (json: string): Draft => {
-  const parsed: { groupId: { bytes: number[] }; update: string } = JSON.parse(json);
-  // A group token ends with the 24 bytes of the group it names.
-  return {
-    group: new Uint8Array(parsed.groupId.bytes).slice(-24),
-    update: unhex(parsed.update).slice().buffer,
-  };
-};
-
-/**
- * Drafts the group `plan` authors in one field of `store` without committing it: the update a
- * device hands another replica before its own store holds it. Needs the testkit artifact.
- */
-export function drafted(store: Store<NativeStore>, at: FieldRef, kind: Kind, plan: string): Draft {
-  try {
-    return draft(testkit(store).testkitDraft(at.table, at.rowId, at.field, kind, plan));
-  } catch (error) {
-    throw storageError(error);
-  }
-}
 
 /** Drafts a visibility group as `drafted` drafts a plan's. */
-export function draftedVisibility(
-  store: Store<NativeStore>,
-  at: FieldRef,
-  kind: Kind,
-  target: { readonly bytes: ArrayBuffer; readonly key: string },
-  visible: boolean,
-): Draft {
-  const token = JSON.stringify({ bytes: [...new Uint8Array(target.bytes)], key: target.key });
-  try {
-    return draft(
-      testkit(store).testkitDraftVisibility(at.table, at.rowId, at.field, kind, token, visible),
-    );
-  } catch (error) {
-    throw storageError(error);
-  }
-}
-
-/**
- * A merge field port over a piecemeal native fake: only the operations the test exercises, with
- * a manifest completed to the shape the artifact answers with and no pending work by default.
- */
-export function surface(partial: FieldDrawn): MergeFieldPort {
-  const { manifestRead, fieldRead, fenceWrite, ...drawn } = partial;
-  const merge: Partial<NativeMerge> = { fieldHas: async () => false, ...drawn };
-  if (fieldRead) {
-    merge.fieldReadBatch = (at, requests) =>
-      Promise.all(
-        requests.map(async (request) => {
-          try {
-            return { kind: "value" as const, value: await fieldRead(at, request) };
-          } catch (error) {
-            return {
-              kind: "error" as const,
-              error: error instanceof Error ? error.message : String(error),
-            };
-          }
-        }),
-      );
-  }
-  if (manifestRead) {
-    merge.manifestRead = async (at) => {
-      const manifest = await manifestRead(at);
-      if (manifest === null || manifest === undefined) return null;
-      return {
-        ...at,
-        kind: "doc",
-        epoch: 0,
-        version: 0,
-        frontier: new Uint8Array(),
-        acceptedFrontier: new Uint8Array(),
-        held: true,
-        ...manifest,
-      };
-    };
-  }
-  return new NativeStore(
-    new FakeBinding({
-      merge: () => merge,
-      wal: () => ({ fenceWrite: fenceWrite ?? (async () => undefined) }),
-    }),
-  ).merge;
-}

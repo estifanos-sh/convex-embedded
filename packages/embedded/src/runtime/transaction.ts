@@ -22,6 +22,13 @@ import { Overlay } from "./overlay";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
+export interface FieldPatch {
+  readonly table: string;
+  readonly id: string;
+  readonly field: string;
+  readonly value: unknown;
+}
+
 export interface FieldEdit {
   readonly table: string;
   readonly id: string;
@@ -76,6 +83,8 @@ export class Staged {
   readonly revisionRestores = new Map<string, RevisionRestore>();
   /** Each field this mutation edits, in the order it first edited it, with its one editor. */
   readonly edits = new Map<string, FieldEdit>();
+  /** Each collaborative field this mutation wrote, with the last value written to it. */
+  readonly patches = new Map<string, FieldPatch>();
   private pendingCommitTs = 0;
   private readonly ops = new Map<number, MergeOp>();
   private readonly rowOps = new Map<string, Set<number>>();
@@ -182,6 +191,16 @@ export class Staged {
     this.edits.set(key, { table, id, field, editor });
     this.journal.record(() => this.edits.delete(key));
     return editor;
+  }
+
+  /** The value a write of one collaborative field leaves: the last one written wins. */
+  patch(table: string, id: string, field: string, value: unknown): void {
+    const key = `${rowKey(table, id)}\u0000${field}`;
+    const previous = this.patches.get(key);
+    this.patches.set(key, { table, id, field, value });
+    this.journal.record(() =>
+      previous === undefined ? this.patches.delete(key) : this.patches.set(key, previous),
+    );
   }
 
   revision(id: string, restore: RevisionRestore | undefined): void {

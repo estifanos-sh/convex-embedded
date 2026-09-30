@@ -6,9 +6,8 @@ import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
 import { Program } from "../../src/browser/program";
-import { commitSpan, reported, until } from "../testkit/runtime";
+import { commitSpan, until } from "../testkit/runtime";
 import { locks as pageLocks, type PageLocks } from "../testkit/browser/locks";
-import type { Signal } from "../../src/lib/signal";
 
 interface FakeWorker extends EmbeddedWorker {
   emit(type: "error" | "message" | "messageerror", event: unknown): void;
@@ -77,7 +76,7 @@ function runnerOver(
     () => worker,
     compile,
   );
-  const opened = runner.open(undefined);
+  const opened = runner.open();
   opened.catch(() => undefined);
   return { held: () => held, locks, opened, runner };
 }
@@ -164,7 +163,7 @@ describe("worker runner death surfacing", () => {
     expect(source).toHaveBeenCalledTimes(1);
     expect(compile).toHaveBeenCalledTimes(1);
     expect(worker.requests).toEqual([]);
-    const opened = runner.open(undefined);
+    const opened = runner.open();
     opened.catch(() => undefined);
     await until(() => worker.requests.length > 0);
     expect(worker.requests[0]?.op).toBe("init");
@@ -198,34 +197,6 @@ describe("worker runner death surfacing", () => {
     expect(request?.runnerId).toMatch(/^runner:/);
     expect(request).not.toHaveProperty("clientId");
     expect(request?.op === "init" ? request.remote : undefined).not.toHaveProperty("clientId");
-    runner.terminate();
-  });
-
-  test("a settled frame refreshes every field handle once, refusals first", async () => {
-    const worker = fakeWorker();
-    const { runner } = runnerOver(worker);
-    const order: string[] = [];
-    const { settlements } = runner as unknown as { settlements: Signal<boolean> };
-    settlements.subscribe((rejected) => {
-      order.push(rejected ? "field-rejected" : "field-applied");
-    });
-    settlements.subscribe(() => {
-      throw new Error("field listener failed");
-    });
-    settlements.subscribe(() => order.push("field-after-error"));
-
-    const errors = await reported(() => {
-      worker.emit("message", { data: { op: "settled", rejected: false } });
-      worker.emit("message", { data: { op: "settled", rejected: true } });
-    });
-
-    expect(order).toEqual([
-      "field-applied",
-      "field-after-error",
-      "field-rejected",
-      "field-after-error",
-    ]);
-    expect(errors).toHaveLength(2);
     runner.terminate();
   });
 
@@ -317,7 +288,7 @@ describe("worker runner death surfacing", () => {
     );
     const frames: ConnectionFrame[] = [];
     runner.connection.subscribe((frame) => frames.push(frame));
-    const opened = runner.open(undefined);
+    const opened = runner.open();
     await settled();
     worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
     await opened;
@@ -383,7 +354,7 @@ describe("worker runner death surfacing", () => {
     });
     runner.suspend();
     await runner.resume();
-    await expect(runner.open(undefined)).rejects.toMatchObject({
+    await expect(runner.open()).rejects.toMatchObject({
       code: "EMBEDDED_COMMIT_INDETERMINATE",
     });
     expect(worker.requests.filter((request) => request.op === "init")).toHaveLength(1);

@@ -86,9 +86,7 @@ export const commit = mutation({
         kind: "failure",
         settlement,
         changes: [],
-        revisions: args.revisions.map((revision) =>
-          revision.content === "value" ? { ...revision, snapshots: [] } : revision,
-        ),
+        revisions: args.revisions,
       }),
     });
   },

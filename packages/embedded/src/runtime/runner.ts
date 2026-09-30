@@ -14,8 +14,6 @@ import { Change, type Commit, type CommitSource } from "./change";
 import type { ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Queries, type RunOptions } from "./execute";
-import { Field, type MergeFieldAddress } from "./field";
-import type { ContainerKind } from "../merge/operation";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
 import { Mutations, type RunMutationOptions } from "./mutation";
@@ -79,14 +77,7 @@ export interface Runner {
     clear(): Promise<void>;
   };
   close?(): void;
-  readonly field?: {
-    open<S, K extends ContainerKind, Member>(
-      address: MergeFieldAddress,
-      released?: () => void,
-    ): Promise<Field<S, K, Member>>;
-    settled(rejected: boolean): void;
-  };
-  /** The store's merge port; `field.open` composes it with the store's changes. */
+  /** The store's merge port. */
   readonly merge?: MergeFieldPort;
   invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
@@ -195,14 +186,12 @@ export class LocalRunner implements Runner {
   readonly changes: Source<Commit>;
   readonly rows: Rows;
   readonly schema: Runner["schema"];
-  readonly field: Runner["field"];
   readonly merge: MergeFieldPort | undefined;
   private readonly core: Core;
   private readonly queries: Queries;
   private readonly watches: Watch;
   private readonly mutations: Mutations;
   private readonly pump: Pump | undefined;
-  private readonly settlements = new Signal(false);
   private readonly wakes = new Signal<void>(undefined);
 
   constructor(
@@ -230,22 +219,13 @@ export class LocalRunner implements Runner {
       },
     });
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
-    this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
+    this.pump = core.remoteEnabled ? undefined : new Pump(core, calls);
     this.pump?.wake(0);
     const { manifest, field, change, wal } = store.merge;
     if (field && change && !wal)
       throw new EmbeddedInvariantError("Merge field has no WAL durability port");
     const port = field && change && wal ? { manifest, field, change, wal } : undefined;
     this.merge = port;
-    this.field = port && {
-      open: (address, released) =>
-        Field.open(port, address, {
-          committed: (listener) => this.changes.subscribe(listener),
-          settlements: (listener) => this.settlements.subscribe(listener),
-          released,
-        }),
-      settled: (rejected) => this.settlements.write(rejected),
-    };
   }
 
   readonly identity: Runner["identity"] = {
@@ -333,7 +313,7 @@ export class LocalRunner implements Runner {
     );
   }
 
-  /** Runs a setup action; the client's `open(setup)` is the one caller. */
+  /** Runs a local action. */
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
     return this.act(ref, Value.object(args), this.core.scope, options);
   }

@@ -4,13 +4,14 @@ import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
 import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
-import type { QueryCtx } from "../server";
+import type { Doc, QueryCtx } from "../server";
 import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
 import { Edit } from "./edit";
 import { Materialize } from "../materialize";
 import { Frame } from "../../merge/frame";
 import { Fields } from "./field";
 import { Walk } from "./walk";
+import { rich } from "../../merge/shape";
 
 type At = { table: string; rowId: string; field: string; kind: MergeKind };
 
@@ -121,6 +122,78 @@ export class Writer {
       operations,
     );
     return await materialize.preview(found, at.kind, partial);
+  }
+
+  /**
+   * The field at the cut `update`'s one group was authored from, and the scalar its text renders
+   * at each of `indexes`: the base a replay diffs the handler's write against. A group racing
+   * concurrent work folds the field, so it costs the epoch's retained history.
+   */
+  async cut(at: At, update: ArrayBuffer | undefined, indexes: readonly number[], shape?: unknown) {
+    const frame = update === undefined ? undefined : Frame.decode(new Uint8Array(update));
+    const found = await this.#fields.read(at);
+    // A group authored before a restore names the epoch the restore replaced.
+    if (found !== null && frame !== undefined && frame.epoch !== BigInt(found.epoch))
+      throw inadmissible("foreignEpoch");
+    const current =
+      found === null || frame === undefined || at.kind === "doc" || rich(shape)
+        ? undefined
+        : await this.#current(at, found, frame, indexes);
+    if (current !== undefined) return current;
+    const engine =
+      found === null
+        ? new FieldEngine(
+            frame?.epoch ?? 0n,
+            frame?.lineage ?? unhex(await this.#fields.canonical(at)),
+          )
+        : (await this.#fields.fold(found)).engine;
+    const cut = engine.at(at.kind, frame, shape);
+    if (cut === undefined) throw inadmissible("contextMismatch");
+    const scalars = indexes.map((index) => {
+      const text = cut.scalars[index];
+      const scalar = text === undefined ? undefined : decodeScalarText(text);
+      return scalar === undefined ? null : scalar.slice().buffer;
+    });
+    return {
+      value: cut.value,
+      scalars,
+      ...(at.kind === "doc" || rich(shape)
+        ? {
+            structure: {
+              table: cut.table,
+              placements: cut.placements,
+              epoch: Number(engine.epoch),
+              lineage: unhex(engine.lineage).slice().buffer,
+            },
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * The cut a group stands on when its context is everything the field holds, the common case:
+   * read from the projection and the order at what renders, never by folding the field.
+   * `undefined` when the field holds work the group's author had not seen.
+   */
+  async #current(at: At, found: Doc<"fields">, frame: Frame, indexes: readonly number[]) {
+    const tail = await this.#fields.tail(found);
+    const clock = await this.#fields.clock(found, tail);
+    if (clock === undefined || clock.root !== frame.root) return undefined;
+    const [read] = await new Materialize(this.ctx).read([{ ...at, fields: [at.field] }]);
+    const values: unknown = read?.values;
+    const value =
+      typeof values === "object" && values !== null && at.field in values
+        ? Reflect.get(values, at.field)
+        : new FieldEngine(frame.epoch, frame.lineage).materialize(at.kind);
+    const walk = new Walk(this.ctx, found, tail);
+    const scalars = await Promise.all(
+      indexes.map(async (index) => {
+        const located = await walk.locate(ROOT, index);
+        const scalar = located === null ? undefined : decodeScalarText(located.scalar);
+        return scalar === undefined ? null : scalar.slice().buffer;
+      }),
+    );
+    return { value, scalars };
   }
 
   /**

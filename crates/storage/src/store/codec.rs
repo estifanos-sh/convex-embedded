@@ -302,7 +302,6 @@ fn merge_effect_id(
 
 pub(super) fn merge_wire_op(
     effect: crate::types::MergeEffectRecord,
-    paged: bool,
 ) -> Result<crate::types::MergeWireOp, StorageError> {
     let actor_id = effect.actor_id.ok_or_else(|| {
         StorageError::Unsatisfiable("local pending merge effect is missing its peer id".to_owned())
@@ -317,7 +316,6 @@ pub(super) fn merge_wire_op(
         row_id: effect.row_id,
         field: effect.field,
         kind: effect.kind,
-        paged,
         payload: effect.payload,
         hash: effect.hash,
         intent,
@@ -543,7 +541,6 @@ pub(super) fn merge_effect_reference_encode(
                     "rowId": op.row_id,
                     "field": op.field,
                     "kind": op.kind.as_wire(),
-                    "paged": op.paged,
                     "hash": op.hash,
                     "intent": op.intent,
                 })

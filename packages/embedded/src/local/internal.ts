@@ -1,4 +1,4 @@
-import { EmbeddedDefinitionError, EmbeddedInvalidArgumentError } from "../lib/error";
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { GenericDataModel } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
@@ -160,29 +160,4 @@ function bound(local: LocalRegistration, reference: string, graphHash: string): 
     [EMBEDDED_LOCAL_REFERENCE]: { value: reference },
   });
   return Object.freeze(facade);
-}
-
-export async function validateLocalSetup(
-  setup: { graphHash: string; reference: string },
-  modules: Record<string, () => Promise<unknown>> | undefined,
-  environment: "browser" | "local",
-): Promise<void> {
-  const separator = setup.reference.lastIndexOf(":");
-  const moduleId = separator < 0 ? "" : setup.reference.slice(0, separator);
-  const exportName = separator < 0 ? "" : setup.reference.slice(separator + 1);
-  const load = modules?.[moduleId];
-  if (load === undefined || exportName.length === 0) {
-    throw new EmbeddedInvalidArgumentError(
-      `Candidate setup ${setup.reference} is not registered in the loaded ${environment} module graph.`,
-    );
-  }
-  const local = Local.decode(record(await load())?.[exportName]);
-  if (
-    local?.[EMBEDDED_LOCAL_REFERENCE] !== setup.reference ||
-    local[EMBEDDED_LOCAL_GRAPH_HASH] !== setup.graphHash
-  ) {
-    throw new EmbeddedInvalidArgumentError(
-      `Candidate setup ${setup.reference} does not match the loaded ${environment} module graph.`,
-    );
-  }
 }

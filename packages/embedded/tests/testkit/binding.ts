@@ -448,7 +448,6 @@ export function drawMergeWireOp(tc: TestCase): MergeWireOp {
   const $rowId = tc.draw(TEXT);
   const $field = tc.draw(TEXT);
   const $kind = drawMergeFieldKind(tc);
-  const $paged = tc.draw(gs.booleans());
   const $payload = tc.draw(TEXT);
   const $hash = tc.draw(TEXT);
   const $intent = tc.draw(TEXT);
@@ -459,7 +458,6 @@ export function drawMergeWireOp(tc: TestCase): MergeWireOp {
     rowId: $rowId,
     field: $field,
     kind: $kind,
-    paged: $paged,
     payload: $payload,
     hash: $hash,
     intent: $intent,
@@ -632,7 +630,9 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
     case 0: {
       const $field = tc.draw(TEXT);
       const $optional = tc.draw(gs.booleans());
+      const $shape = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
       const result: Extract<MergeFieldDef, { kind: "text" }> = { kind: "text", field: $field };
+      if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
       return result;
     }
@@ -647,14 +647,14 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
       const $field = tc.draw(TEXT);
       const $optional = tc.draw(gs.booleans());
       const $projection = tc.draw(TEXT);
-      const $paged = tc.draw(gs.booleans());
+      const $shape = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
       const result: Extract<MergeFieldDef, { kind: "doc" }> = {
         kind: "doc",
         field: $field,
         projection: $projection,
       };
+      if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
-      if ($paged) result.paged = true;
       return result;
     }
     default: {

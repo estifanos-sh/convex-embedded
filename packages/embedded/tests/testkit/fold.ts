@@ -72,7 +72,6 @@ export class Writer {
       actorId: this.actorId,
       ...this.at,
       kind: this.kind,
-      paged: false,
       payload,
       hash,
       intent: { op: "merge", updateHash: hash },

@@ -105,6 +105,11 @@ export interface ReadTracker {
   point?(base: Extract<BaseVersion, { id: string }>): void;
   /** Marks `field` of a point-read row as read or written; `undefined` marks the whole row. */
   field?(table: string, id: string, field: string | undefined): void;
+  /**
+   * Marks a collaborative field the function writes: its group merges from the cut its context
+   * names, so no read of it is a witness of the outcome.
+   */
+  written?(table: string, id: string, field: string): void;
   /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
   pinned?(key: string): string | undefined;
   paged?(read: Paged): void;

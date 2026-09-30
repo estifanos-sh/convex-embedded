@@ -2,9 +2,7 @@ import { defineConfig } from "vite-plus";
 
 import { browserProject } from "./config/browser.js";
 import { webkitProject } from "./config/webkit.js";
-import { pagedFieldBrowserProject, pagedFieldWebkitProject } from "./config/paged-field.js";
 import { linearProjects } from "./config/linear.js";
-import { pagedProjects } from "./config/paged.js";
 import {
   costProject,
   defaultProjects,
@@ -29,9 +27,6 @@ export default defineConfig({
       soakProject,
       browserProject,
       webkitProject,
-      pagedFieldBrowserProject,
-      pagedFieldWebkitProject,
-      ...pagedProjects,
       ...linearProjects,
     ],
   },

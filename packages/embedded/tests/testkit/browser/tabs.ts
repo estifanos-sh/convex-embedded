@@ -576,7 +576,7 @@ export class Tab {
   /** Opens the page's client and, as an application page does, watches the documents once open. */
   open(): Probe<void> {
     return new Probe(
-      this.runner.open(undefined).then(() => {
+      this.runner.open().then(() => {
         this.watch();
       }),
     );

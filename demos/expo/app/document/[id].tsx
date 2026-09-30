@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { EmbeddedConnectionState, TextHandle } from "@estifanos-sh/convex-embedded/expo";
+import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -103,7 +103,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const readAbortRef = useRef<AbortController | null>(null);
     const readGenerationRef = useRef(0);
     const readSubscriptionRef = useRef<(() => void) | null>(null);
-    const titleRef = useRef<{ handle: TextHandle; title: Title } | null>(null);
+    const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
 
     const applyDocumentUpdate = useCallback(
@@ -220,38 +220,12 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const openedDocumentId = document?.id;
     useEffect(() => {
       if (openedDocumentId === undefined) return;
-      let closed = false;
-      let handle: TextHandle | undefined;
-      void client
-        .text({
-          query: api.documents.title,
-          args: { id: openedDocumentId as Id<"documents"> },
-        })
-        .then(
-          (opened) => {
-            if (closed) {
-              void opened.close();
-              return;
-            }
-            handle = opened;
-            const id = openedDocumentId as Id<"documents">;
-            titleRef.current = {
-              handle: opened,
-              title: new Title(opened, (edit) =>
-                client.mutation(api.documents.editTitle, { id, ...edit }),
-              ),
-            };
-          },
-          (reason: unknown) => {
-            if (closed) return;
-            setSaveState("error");
-            setSaveError(errorMessage(reason));
-          },
-        );
+      const id = openedDocumentId as Id<"documents">;
+      titleRef.current = {
+        title: new Title((edit) => client.mutation(api.documents.editTitle, { id, ...edit })),
+      };
       return () => {
-        closed = true;
         titleRef.current = null;
-        void handle?.close();
       };
     }, [openedDocumentId]);
 
@@ -281,7 +255,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         writeTitle(titleValueRef.current);
         return;
       }
-      void opened.handle.flush();
+      void opened.title.settled;
     }, [saveError, writeTitle]);
 
     useEffect(() => {

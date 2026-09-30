@@ -45,7 +45,6 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
             "rowId": word(tc),
             "field": word(tc),
             "kind": "text",
-            "paged": false,
             "epoch": tc.draw(gs::integers::<u32>()),
             "payload": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&payload) },
             "hash": remote::codec::sha256_hex(&payload),
@@ -95,7 +94,6 @@ fn a_drawn_push_envelope_decodes_and_every_required_field_is_required() {
             &["uploads", "0", "mutationId"][..],
             &["afterImages", "0", "value"][..],
             &["merge", "0", "hash"][..],
-            &["merge", "0", "paged"][..],
             &["revisionCheckpoints", "0", "rowId"][..],
             &["revisionCheckpoints", "0", "snapshots", "0", "bytes"][..],
         ] {

@@ -113,11 +113,11 @@ export const WIRE_DECLARATION = {
     validators: {
       pageArgs: "sha256:75356c3936a0a49ceb7b487bf1fa721c8d1f546692745a89466795a3e8a6b547",
       pullArgs: "sha256:046c01352360660bbe931b584ec268db278c6a57a94bae9a969710733d5aaf2b",
-      pushArgs: "sha256:b124ace21293fe0ff974323544a1a05df699aa17293a2ca5536cc357368b6d9d",
+      pushArgs: "sha256:d8212c7dc08438ebe99fc8100ac3eefc936430453b7c51ba015852386e2f4112",
       uploadArgs: "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
-      pageReturns: "sha256:72f1343be4358be4c4fb30fe9bdcb7331af81cca167c1a6efd2d0ecc0e5f557c",
-      pullReturns: "sha256:db0a385a5c7406df93a350bf78877460c09a33400c11e391c877d30520a34ddc",
-      pushReturns: "sha256:9da847e7b6d6b7591602390cd50e4966684de9f27030e14f6f8f4bb3d4f46b89",
+      pageReturns: "sha256:c312e6b784cb5641fcb68e6bd95daf6bfd660bca6b6bfc21d3cc4edcc52d4f44",
+      pullReturns: "sha256:fc9bf14a023f6851e3a52f6e8a6bd850cfc90e9089cea64659c15fbf30c0e2b4",
+      pushReturns: "sha256:75474c106a968d6efdc2082911ccba8dabd8496bcf21a27bfc72c026f049e03e",
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
     discriminators: {

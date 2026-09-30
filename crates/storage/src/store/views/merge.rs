@@ -357,8 +357,8 @@ impl ProjectedValue<'_> {
         ops: &[MergeOp],
     ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
         self.store.read(|txn| {
-            let definition = txn.store().def(at.table)?;
-            let Some(definition) = definition
+            let table = txn.store().def(at.table)?;
+            let Some(definition) = table
                 .merge_fields
                 .iter()
                 .find(|candidate| candidate.field == at.field)
@@ -371,8 +371,13 @@ impl ProjectedValue<'_> {
             let replica_id = txn.merge_fork_replica()?;
             txn.merge_forked_field(at.table, at.row_id, definition, ops, &replica_id)?
                 .map(|doc| {
-                    crate::field::merge_doc_value(&doc, definition.kind)
-                        .and_then(crate::field::Bounds::checked)
+                    let mut value = crate::field::merge_doc_value(
+                        &doc,
+                        definition.kind,
+                        definition.shape.as_ref(),
+                    )?;
+                    txn.localize_ids(&table, at.field, &mut value)?;
+                    crate::field::Bounds::checked(value)
                         .map(crate::types::MergeProjectedValue::decode)
                 })
                 .transpose()
@@ -489,7 +494,7 @@ impl Materialized<'_> {
                 // or corrupt page, a mark naming a container — falls back to hydrating the field.
                 let texts = requests
                     .iter()
-                    .map(|request| request.projected(scope))
+                    .map(crate::MergeMaterializedReadRequest::projected)
                     .collect::<Option<Vec<_>>>()
                     .filter(|texts| texts.windows(2).all(|pair| pair[0] == pair[1]));
                 if let Some(&text) = texts

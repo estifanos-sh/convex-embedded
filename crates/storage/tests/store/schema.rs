@@ -71,8 +71,8 @@ fn table(tc: &TestCase) -> TableDef {
                 },
                 optional: tc.draw(gs::booleans()),
                 projection: validator(tc),
-                paged: tc.draw(gs::booleans()),
                 member: validator(tc),
+                shape: validator(tc),
             })
             .collect(),
         document: validator(tc),

@@ -182,13 +182,7 @@ impl Txn<'_> {
         }
         let ids = [id.to_owned()];
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        self.materialize_merge_row_with_manifests(
-            &table.name,
-            fields,
-            (id, stored),
-            &manifests,
-            reader,
-        )
+        self.materialize_merge_row_with_manifests(table, fields, (id, stored), &manifests, reader)
     }
 
     pub(super) fn materialize_merge_rows_fields(
@@ -206,7 +200,7 @@ impl Txn<'_> {
         docs.iter()
             .map(|(id, stored)| {
                 self.materialize_merge_row_with_manifests(
-                    &table.name,
+                    table,
                     fields,
                     (id, stored),
                     &manifests,
@@ -218,7 +212,7 @@ impl Txn<'_> {
 
     fn materialize_merge_row_with_manifests(
         &self,
-        table: &str,
+        table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
         (id, stored): (&str, &str),
         manifests: &super::MergeManifestIndex,
@@ -237,23 +231,14 @@ impl Txn<'_> {
         let by_field = manifests.get(id);
         for field in fields {
             let manifest = by_field.and_then(|fields| fields.get(&field.field));
-            if field.paged {
-                if manifest.is_some() || !field.optional {
-                    set_json_path(
-                        &mut object,
-                        &field.field,
-                        serde_json::json!({
-                            "field": field.field,
-                            "kind": "docField",
-                            "rowId": id,
-                            "table": table,
-                        }),
-                    );
-                }
-                continue;
-            }
             let value = manifest
-                .map(|manifest| self.merge_repository_value_for_manifest(manifest, field.kind))
+                .map(|manifest| {
+                    self.merge_repository_value_for_manifest(
+                        manifest,
+                        field.kind,
+                        field.shape.as_ref(),
+                    )
+                })
                 .transpose()?
                 .flatten()
                 .map(|value| match reader {
@@ -263,15 +248,133 @@ impl Txn<'_> {
                 .transpose()?;
             let Some(value) = value else {
                 if !field.optional && map_json_path(&object, &field.field).is_none() {
-                    let empty = crate::field::merge_doc_value(&MergeField::default(), field.kind)?;
+                    let empty = crate::field::merge_doc_value(
+                        &MergeField::default(),
+                        field.kind,
+                        field.shape.as_ref(),
+                    )?;
                     set_json_path(&mut object, &field.field, empty);
                 }
                 continue;
             };
+            let mut value = value;
+            self.localize_ids(table, &field.field, &mut value)?;
             set_json_path(&mut object, &field.field, value);
         }
         Ok(crate::field::encode_json_iteratively(
             serde_json::Value::Object(object),
         ))
+    }
+
+    /// Rewrites each `v.id` the table declares inside a collaborative value from the row's
+    /// lineage id, as the group holds it, to this replica's id for the row (AGENTS.md, "Row
+    /// lineage"). An id this replica minted, or one it adopted from a pull, is its own; a hosted
+    /// id names the row this replica holds under it, or the id it would give the row on pull.
+    pub(super) fn localize_ids(
+        &self,
+        table: &TableDef,
+        field: &str,
+        value: &mut serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let Some(validator) = table
+            .document
+            .as_ref()
+            .and_then(|document| field_validator(document, field))
+        else {
+            return Ok(());
+        };
+        let mut ids = Vec::new();
+        collect_ids(validator, value, &mut ids);
+        for (owner, id) in ids {
+            if crate::types::LocalDocumentId::decode(owner, id).is_some() {
+                continue;
+            }
+            let local = self
+                .local_id_for_server(owner, id)?
+                .unwrap_or_else(|| super::remote::remote_doc_id_encode(owner, id));
+            *id = local;
+        }
+        Ok(())
+    }
+}
+
+/// The validator of `field`, a dotted path, inside a table's document validator.
+fn field_validator<'a>(
+    document: &'a serde_json::Value,
+    field: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut validator = document;
+    for segment in field.split('.') {
+        validator = validator.get("value")?.get(segment)?.get("fieldType")?;
+    }
+    Some(validator)
+}
+
+/// Each string `value` holds where `validator` declares a `v.id`, with the table it names.
+fn collect_ids<'v>(
+    validator: &'v serde_json::Value,
+    value: &'v mut serde_json::Value,
+    ids: &mut Vec<(&'v str, &'v mut String)>,
+) {
+    let kind = validator.get("type").and_then(serde_json::Value::as_str);
+    match (kind, value) {
+        (Some("id"), serde_json::Value::String(id)) => {
+            if let Some(owner) = validator
+                .get("tableName")
+                .and_then(serde_json::Value::as_str)
+            {
+                ids.push((owner, id));
+            }
+        }
+        (Some("object"), serde_json::Value::Object(object)) => {
+            let Some(fields) = validator
+                .get("value")
+                .and_then(serde_json::Value::as_object)
+            else {
+                return;
+            };
+            for (name, child) in object.iter_mut() {
+                if let Some(inner) = fields.get(name).and_then(|field| field.get("fieldType")) {
+                    collect_ids(inner, child, ids);
+                } else if name == "children" {
+                    // A tree renders each node with the `children` its validator never declares
+                    // (a validated object cannot hold an undeclared key), each a node alike.
+                    if let serde_json::Value::Array(nodes) = child {
+                        for node in nodes {
+                            collect_ids(validator, node, ids);
+                        }
+                    }
+                }
+            }
+        }
+        (Some("array"), serde_json::Value::Array(items)) => {
+            if let Some(inner) = validator.get("value") {
+                for item in items {
+                    collect_ids(inner, item, ids);
+                }
+            }
+        }
+        (Some("record"), serde_json::Value::Object(object)) => {
+            if let Some(inner) = validator
+                .get("values")
+                .and_then(|values| values.get("fieldType"))
+            {
+                for child in object.values_mut() {
+                    collect_ids(inner, child, ids);
+                }
+            }
+        }
+        (Some("union"), value) => {
+            // A union names an id when one member does; the first such member decides.
+            let members = validator.get("value").and_then(serde_json::Value::as_array);
+            if let Some(member) = members
+                .into_iter()
+                .flatten()
+                .find(|member| member.get("type").and_then(serde_json::Value::as_str) == Some("id"))
+            {
+                collect_ids(member, value, ids);
+            }
+        }
+        _ => {}
     }
 }

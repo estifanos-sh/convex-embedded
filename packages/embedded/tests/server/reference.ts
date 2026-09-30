@@ -44,7 +44,6 @@ async function first(at: Address, effectId: string, lineage?: Uint8Array): Promi
     actorId: ACTOR,
     ...at,
     kind: "text",
-    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

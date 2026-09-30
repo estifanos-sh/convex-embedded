@@ -1,3 +1,4 @@
+#[cfg(feature = "testkit")]
 use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
 use crate::field::{PageStore, TextRoot};
@@ -6,7 +7,7 @@ use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
-    engine::{ContainerActivity, Engine, SlotKind, SlotName},
+    engine::{Engine, SlotName},
     protocol::{CanonicalValue, ContainerKind},
     token::{
         IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionContainer,
@@ -48,37 +49,6 @@ pub(crate) enum MergeValue {
 pub(crate) struct MergeObjectEntry {
     pub(crate) key: String,
     pub(crate) value: MergeValue,
-}
-
-/// One operation of the field that renders nothing, and why.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadInertEntry {
-    operation_id: MergeToken,
-    reason: InertReason,
-}
-
-/// One contribution to a cell or map key: its identity, group, payload, and disposition.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadOperationEntry {
-    operation_id: MergeToken,
-    group_id: MergeToken,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
-    value: Option<MergeValue>,
-    disposition: &'static str,
-}
-
-/// A page of a slot's contributions. `basis` seals the snapshot and the whole listing's size, so
-/// no page of it can stand for another listing or cut; `total` is that size.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MergeReadOperationPage {
-    #[serde(flatten)]
-    page: MergeReadPage<MergeReadOperationEntry>,
-    basis: String,
-    total: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -209,20 +179,6 @@ struct ListArgs {
     position: Option<MergeToken>,
 }
 
-struct OperationListArgs {
-    key: Option<String>,
-    id: Option<MergeToken>,
-    scalar_id: Option<MergeScalarSelector>,
-    maximal: bool,
-    pagination_opts: MergeReadPagination,
-}
-
-/// One operation of the field; a mark names the scalar its disposition is decided on.
-struct OperationArgs {
-    id: MergeToken,
-    scalar_id: Option<MergeScalarSelector>,
-}
-
 /// The slot a resolving assignment's basis observes: a cell's own, a map key, or one key's marks
 /// on every scalar a mark names.
 pub(crate) enum BasisSlot {
@@ -232,18 +188,6 @@ pub(crate) enum BasisSlot {
         key: String,
         scalars: Vec<MergeScalarSelector>,
     },
-}
-
-/// The element or node whose placements a sequence or tree listing names.
-enum Placed {
-    Element(OperationId),
-    Node(NodeId),
-}
-
-struct ReplacementListArgs {
-    id: MergeToken,
-    scalar_id: Option<MergeScalarSelector>,
-    pagination_opts: MergeReadPagination,
 }
 
 struct IdentityArgs {
@@ -285,7 +229,7 @@ pub struct MergeMaterializedReadResult(String);
 impl MergeMaterializedReadRequest {
     /// The text whose paged projection answers this request — a text listed from its start, or
     /// one of its scalars read by identity — or `None` when only the field does.
-    pub(crate) fn projected(&self, scope: CausalScope) -> Option<Projected> {
+    pub(crate) fn projected(&self) -> Option<Projected> {
         let answered = self.address.kind == ContainerKind::Text
             && (self.method == "get"
                 || self.method == "list"
@@ -296,17 +240,7 @@ impl MergeMaterializedReadRequest {
         if !answered {
             return None;
         }
-        match &self.address.reference {
-            None => Some(Projected::Root),
-            Some(reference) if reference.kind == ContainerKind::Text => reference
-                .id
-                .identity(scope, IdentityKind::Container)
-                .ok()?
-                .container_id()
-                .ok()
-                .map(Projected::Container),
-            Some(_) => None,
-        }
+        self.address.reference.is_none().then_some(Projected::Root)
     }
 
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
@@ -353,6 +287,24 @@ pub(crate) struct MergeMaterializedReader<'a> {
     cursor_key: [u8; 32],
 }
 
+/// One operation of the field that renders nothing, and why: the parity oracle's listing.
+#[cfg(feature = "testkit")]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeReadInertEntry {
+    operation_id: MergeToken,
+    reason: InertReason,
+}
+
+#[cfg(feature = "testkit")]
+impl BindingResult for MergeReadInertEntry {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_identity(output, &self.operation_id, 25)?;
+        output.push(self.reason as u8);
+        Ok(())
+    }
+}
+
 impl<'a> MergeMaterializedReader<'a> {
     pub(crate) fn new(
         field: &'a MergeField,
@@ -390,62 +342,67 @@ impl<'a> MergeMaterializedReader<'a> {
         }
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn inert_list(
+        &self,
+        address: &MergeReadContainer,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadInertEntry>, StorageError> {
+        let MergeReadContainer::Root { .. } = address else {
+            return Err(read_error(
+                "inert operations are listed for the field's root",
+            ));
+        };
+        let listed = self
+            .field
+            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
+            .inert(self.root_kind)?;
+        self.window(
+            "root:inert.list",
+            listed.len(),
+            pagination,
+            |offset, limit| {
+                Ok(listed
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|(raw_identity, reason)| {
+                        let bytes = IdentityTokenValue {
+                            kind: IdentityKind::Operation,
+                            field_lineage_key: self.scope.lineage_key,
+                            epoch: self.scope.epoch,
+                            raw_identity: *raw_identity,
+                        }
+                        .encode()
+                        .map_err(read_error)?
+                        .to_vec();
+                        Ok(MergeReadInertEntry {
+                            operation_id: MergeToken {
+                                key: IdentityTokenValue::key(&bytes),
+                                bytes,
+                            },
+                            reason: *reason,
+                        })
+                    })
+                    .collect())
+            },
+        )
+    }
+
     pub(crate) fn execute(
         &self,
         request: MergeMaterializedReadRequest,
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         let (kind, address, method, args) = request.into_parts()?;
         match (kind, method.as_str()) {
-            (_, "inert.list" | "operation.get" | "operation.replacement.list" | "activity") => {
-                self.field_read(&address, &method, args)
-            }
+            #[cfg(feature = "testkit")]
+            (_, "inert.list") => MergeMaterializedReadResult::encode(
+                &self.inert_list(&address, decode_args::<ListArgs>(args)?.pagination_opts)?,
+            ),
             (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree, _) => {
                 self.ordered_read(kind, &address, &method, args)
             }
             _ => self.unordered_read(kind, &address, &method, args),
-        }
-    }
-
-    /// Reads of the field as a whole, or of any container regardless of its kind.
-    fn field_read(
-        &self,
-        address: &MergeReadContainer,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<MergeMaterializedReadResult, StorageError> {
-        match method {
-            "inert.list" => {
-                let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(
-                    &self.inert_list(address, args.pagination_opts)?,
-                )
-            }
-            "operation.get" => {
-                let args = decode_args::<OperationArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.operation_get(
-                    address,
-                    &args.id,
-                    args.scalar_id.as_ref(),
-                )?)
-            }
-            "activity" => {
-                decode_args::<EmptyArgs>(args)?;
-                let activity = self.activity(address)?.map(|activity| match activity {
-                    ContainerActivity::Active => "active",
-                    ContainerActivity::Dormant => "dormant",
-                });
-                MergeMaterializedReadResult::encode(&activity)
-            }
-            "operation.replacement.list" => {
-                let args = decode_args::<ReplacementListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.operation_replacement_list(
-                    address,
-                    &args.id,
-                    args.scalar_id.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            _ => Err(read_error(format!("unsupported read {method}"))),
         }
     }
 
@@ -459,13 +416,6 @@ impl<'a> MergeMaterializedReader<'a> {
         args: serde_json::Value,
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         match (kind, method) {
-            (kind @ (ContainerKind::Cell | ContainerKind::Map), "operation.list") => {
-                MergeMaterializedReadResult::encode(&self.operation_list(
-                    address,
-                    kind,
-                    decode_args::<OperationListArgs>(args)?,
-                )?)
-            }
             (ContainerKind::Cell, "get") => {
                 decode_args::<EmptyArgs>(args)?;
                 let value = self.cell_get(address)?.map(|(operation_id, value)| {
@@ -529,14 +479,6 @@ impl<'a> MergeMaterializedReader<'a> {
         args: serde_json::Value,
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         match (kind, method) {
-            (
-                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
-                "operation.list",
-            ) => MergeMaterializedReadResult::encode(&self.operation_list(
-                address,
-                kind,
-                decode_args::<OperationListArgs>(args)?,
-            )?),
             (
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
@@ -604,31 +546,6 @@ impl<'a> MergeMaterializedReader<'a> {
             }
             _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
         }
-    }
-
-    pub(crate) fn activity(
-        &self,
-        address: &MergeReadContainer,
-    ) -> Result<Option<ContainerActivity>, StorageError> {
-        self.with_engine(|engine| match address {
-            MergeReadContainer::Root { kind } => {
-                if engine.container("").kind() != Some(*kind) {
-                    return Err(read_error("container kind mismatch"));
-                }
-                Ok(engine.container("").activity())
-            }
-            MergeReadContainer::Dynamic { id, kind } => {
-                let identity = self.checked_identity(id, IdentityKind::Container)?;
-                let container = identity.container_id().map_err(read_error)?;
-                let Some(name) = engine.names().container(&container) else {
-                    return Ok(None);
-                };
-                if engine.container(name).kind() != Some(*kind) {
-                    return Err(read_error("container kind mismatch"));
-                }
-                Ok(engine.container(name).activity())
-            }
-        })
     }
 
     pub(crate) fn cell_get(
@@ -749,262 +666,6 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("map is not active"))?
                 .map(|entry| self.map_entry(engine, entry).and_then(checked_result))
                 .transpose()
-        })
-    }
-
-    /// Every inert operation of the field, a page at a time. Only the root names the field.
-    pub(crate) fn inert_list(
-        &self,
-        address: &MergeReadContainer,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadInertEntry>, StorageError> {
-        let MergeReadContainer::Root { .. } = address else {
-            return Err(read_error(
-                "inert operations are listed for the field's root",
-            ));
-        };
-        let listed = self
-            .field
-            .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
-            .inert(self.root_kind)?;
-        self.window(
-            "root:inert.list",
-            listed.len(),
-            pagination,
-            |offset, limit| {
-                Ok(listed
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|(raw_identity, reason)| {
-                        let bytes = IdentityTokenValue {
-                            kind: IdentityKind::Operation,
-                            field_lineage_key: self.scope.lineage_key,
-                            epoch: self.scope.epoch,
-                            raw_identity: *raw_identity,
-                        }
-                        .encode()
-                        .map_err(read_error)?
-                        .to_vec();
-                        Ok(MergeReadInertEntry {
-                            operation_id: MergeToken {
-                                key: IdentityTokenValue::key(&bytes),
-                                bytes,
-                            },
-                            reason: *reason,
-                        })
-                    })
-                    .collect())
-            },
-        )
-    }
-
-    /// One operation of the field, when it is a contribution a slot holds now; a mark is read on
-    /// the one scalar `scalar` names. Only the root names the field.
-    fn operation_get(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeToken,
-        scalar: Option<&MergeScalarSelector>,
-    ) -> Result<Option<MergeReadOperationEntry>, StorageError> {
-        let (operation, scalar) = self.operation_slot(address, id, scalar)?;
-        self.with_engine(|engine| {
-            let materialized = engine.materialized();
-            Self::slotted(materialized.slot_kind(&operation), scalar.as_deref())?;
-            materialized
-                .contribution(&operation, scalar.as_deref())
-                .map(|entry| self.operation_entry(engine, entry).and_then(checked_result))
-                .transpose()
-        })
-    }
-
-    /// The operation a root read names, and the engine's name for the scalar a mark is read on.
-    fn operation_slot(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeToken,
-        scalar: Option<&MergeScalarSelector>,
-    ) -> Result<(OperationId, Option<String>), StorageError> {
-        let MergeReadContainer::Root { .. } = address else {
-            return Err(read_error("operations are read through the field's root"));
-        };
-        let operation = self
-            .checked_identity(id, IdentityKind::Operation)?
-            .operation_id()
-            .map_err(read_error)?;
-        let scalar = scalar
-            .map(|scalar| scalar_name(&self.checked_scalar_selector(scalar)?))
-            .transpose()?;
-        Ok((operation, scalar))
-    }
-
-    /// A mark has no disposition apart from a scalar, and nothing else is read on one.
-    fn slotted(kind: Option<SlotKind>, scalar: Option<&str>) -> Result<(), StorageError> {
-        match (kind, scalar) {
-            (Some(SlotKind::Unslotted), _) => Err(read_error(
-                "operation contributes to no cell, map key, placement, or mark",
-            )),
-            (Some(SlotKind::Mark), None) => Err(read_error(
-                "a mark's disposition is decided per scalar: name the scalar",
-            )),
-            (Some(SlotKind::Slot), Some(_)) => Err(read_error("only a mark is read on a scalar")),
-            _ => Ok(()),
-        }
-    }
-
-    /// The contributions that directly replaced one, a page at a time; a mark's are those on the
-    /// one scalar `scalar` names. Only the root names the field.
-    fn operation_replacement_list(
-        &self,
-        address: &MergeReadContainer,
-        id: &MergeToken,
-        scalar: Option<&MergeScalarSelector>,
-        pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadOperationEntry>, StorageError> {
-        let (operation, scalar) = self.operation_slot(address, id, scalar)?;
-        let selector = match &scalar {
-            Some(scalar) => format!(
-                "root:operation.replacement.list:{}:{}:{scalar}",
-                id.key,
-                scalar.len()
-            ),
-            None => format!("root:operation.replacement.list:{}", id.key),
-        };
-        self.with_engine(|engine| {
-            let materialized = engine.materialized();
-            Self::slotted(materialized.slot_kind(&operation), scalar.as_deref())?;
-            let (total, _) = materialized
-                .replacers(&operation, scalar.as_deref(), 0, 0)
-                .ok_or_else(|| read_error("operation is no contribution a slot holds"))?;
-            self.window(&selector, total, pagination, |offset, limit| {
-                let (_, entries) = materialized
-                    .replacers(&operation, scalar.as_deref(), offset, limit)
-                    .ok_or_else(|| read_error("operation is no contribution a slot holds"))?;
-                Ok(entries
-                    .into_iter()
-                    .map(|entry| self.operation_entry(engine, entry))
-                    .collect())
-            })
-        })
-    }
-
-    /// The contributions to one slot, or only the maximal ones, a page at a time: a cell's own, a
-    /// map key's, an element's or node's placements, or one text scalar's marks on a key.
-    fn operation_list(
-        &self,
-        address: &MergeReadContainer,
-        kind: ContainerKind,
-        args: OperationListArgs,
-    ) -> Result<MergeReadOperationPage, StorageError> {
-        let OperationListArgs {
-            key,
-            id,
-            scalar_id,
-            maximal,
-            pagination_opts,
-        } = args;
-        if key.is_some() != matches!(kind, ContainerKind::Map | ContainerKind::Text)
-            || id.is_some() != matches!(kind, ContainerKind::Sequence | ContainerKind::Tree)
-            || scalar_id.is_some() != (kind == ContainerKind::Text)
-        {
-            return Err(read_error(
-                "a map lists one key's contributions, a sequence or tree one element's or node's \
-                 placements, a text one scalar's marks on one key, and a cell its own",
-            ));
-        }
-        let placed = id.as_ref().map(|id| self.placed(kind, id)).transpose()?;
-        let scalar = scalar_id
-            .as_ref()
-            .map(|scalar| scalar_name(&self.checked_scalar_selector(scalar)?))
-            .transpose()?;
-        self.with_engine(|engine| {
-            let (container, selector) = self.resolve_kind(engine, address, kind)?;
-            let materialized = engine.materialized();
-            let named = match &placed {
-                Some(Placed::Element(element)) => Some(
-                    engine
-                        .names()
-                        .operation(element.as_bytes())
-                        .ok_or_else(|| read_error("unknown element"))?
-                        .to_owned(),
-                ),
-                Some(Placed::Node(node)) => Some(
-                    engine
-                        .names()
-                        .node(node)
-                        .ok_or_else(|| read_error("unknown node"))?
-                        .to_owned(),
-                ),
-                None => key,
-            };
-            let slot = match (&scalar, named.as_deref()) {
-                (Some(scalar), Some(key)) => SlotName::Mark { scalar, key },
-                (None, Some(key)) => SlotName::Key(key),
-                _ => SlotName::Cell,
-            };
-            let (total, _) = materialized
-                .contributions(container, slot, maximal, 0, 0)
-                .ok_or_else(|| read_error("container is not active"))?;
-            let (sealed, count) = Self::basis_parts(engine, container, &selector, slot)?;
-            let listed = match slot {
-                SlotName::Cell => "0:".to_owned(),
-                SlotName::Key(key) => format!("{}:{key}", key.len()),
-                SlotName::Mark { scalar, key } => format!("{}:{scalar}:{key}", scalar.len()),
-            };
-            let selector = format!("{selector}:operation.list:{maximal}:{listed}");
-            let page = self.window(&selector, total, pagination_opts, |offset, limit| {
-                let (_, entries) = materialized
-                    .contributions(container, slot, maximal, offset, limit)
-                    .ok_or_else(|| read_error("container is not active"))?;
-                Ok(entries
-                    .into_iter()
-                    .map(|entry| self.operation_entry(engine, entry))
-                    .collect())
-            })?;
-            Ok(MergeReadOperationPage {
-                page,
-                basis: self
-                    .basis_codec()
-                    .encode(&sealed, count)
-                    .map_err(read_error)?,
-                total: total.to_string(),
-            })
-        })
-    }
-
-    fn placed(&self, kind: ContainerKind, id: &MergeToken) -> Result<Placed, StorageError> {
-        Ok(if kind == ContainerKind::Tree {
-            Placed::Node(
-                self.checked_identity(id, IdentityKind::Node)?
-                    .node_id()
-                    .map_err(read_error)?,
-            )
-        } else {
-            Placed::Element(
-                *self
-                    .checked_identity(id, IdentityKind::Element)?
-                    .element_id()
-                    .map_err(read_error)?
-                    .operation(),
-            )
-        })
-    }
-
-    fn operation_entry(
-        &self,
-        engine: &Engine,
-        entry: merge::engine::MaterializedContribution,
-    ) -> Result<MergeReadOperationEntry, StorageError> {
-        let operation = required(entry.production_operation_id, &entry.operation_id)?;
-        Ok(MergeReadOperationEntry {
-            operation_id: self.operation_token(&operation)?,
-            group_id: super::group_token(self.scope, &operation.group())?,
-            key: entry.key,
-            value: entry
-                .value
-                .map(|value| self.value(Some(engine), value))
-                .transpose()?,
-            disposition: entry.disposition.name(),
         })
     }
 
@@ -2230,27 +1891,6 @@ impl BindingResult for MergeValue {
     }
 }
 
-impl BindingResult for MergeReadInertEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.operation_id, 25)?;
-        output.push(self.reason as u8);
-        Ok(())
-    }
-}
-
-impl BindingResult for MergeReadOperationEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.operation_id, 25)?;
-        push_identity(output, &self.group_id, 24)?;
-        push_string(output, self.key.as_deref().unwrap_or_default())?;
-        match &self.value {
-            None => output.push(0),
-            Some(value) => value.encode_binding(output)?,
-        }
-        push_string(output, self.disposition)
-    }
-}
-
 impl BindingResult for MergeReadMapEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.key)?;
@@ -2500,40 +2140,6 @@ impl Arguments for ListArgs {
     }
 }
 
-impl Arguments for OperationListArgs {
-    const FIELDS: &'static [&'static str] = &["key", "id", "scalarId", "maximal", "paginationOpts"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            key: args.optional("key")?,
-            id: args.optional("id")?,
-            scalar_id: args.optional("scalarId")?,
-            maximal: args.optional("maximal")?.unwrap_or(false),
-            pagination_opts: args.required("paginationOpts")?,
-        })
-    }
-}
-
-impl Arguments for OperationArgs {
-    const FIELDS: &'static [&'static str] = &["id", "scalarId"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            id: args.required("id")?,
-            scalar_id: args.optional("scalarId")?,
-        })
-    }
-}
-
-impl Arguments for ReplacementListArgs {
-    const FIELDS: &'static [&'static str] = &["id", "scalarId", "paginationOpts"];
-    fn take(args: &mut Args) -> Result<Self, StorageError> {
-        Ok(Self {
-            id: args.required("id")?,
-            scalar_id: args.optional("scalarId")?,
-            pagination_opts: args.required("paginationOpts")?,
-        })
-    }
-}
-
 impl Arguments for IdentityArgs {
     const FIELDS: &'static [&'static str] = &["id"];
     fn take(args: &mut Args) -> Result<Self, StorageError> {
@@ -2697,552 +2303,6 @@ mod tests {
 
     fn operation_name(actor: [u8; 16], counter: u64, ordinal: u8) -> String {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
-    }
-
-    fn title(value: &str) -> [AuthoredOperation; 1] {
-        [AuthoredOperation::MapAssign {
-            container: None,
-            key: "title".to_owned(),
-            value: CanonicalValue::String {
-                value: value.to_owned(),
-            },
-        }]
-    }
-
-    /// A doc whose `title` key holds `writers` concurrent assignments over one each had seen.
-    fn contested(writers: u8) -> MergeField {
-        let mut field = MergeField::default();
-        field
-            .author(MergeFieldKind::Doc, [200; 16], 7, &title("base"))
-            .expect("author the base title");
-        let groups: Vec<Vec<u8>> = (0..writers)
-            .map(|writer| {
-                field
-                    .fork()
-                    .author(
-                        MergeFieldKind::Doc,
-                        [writer + 1; 16],
-                        7,
-                        &title(&writer.to_string()),
-                    )
-                    .expect("author a concurrent title")
-            })
-            .collect();
-        for group in &groups {
-            field
-                .admit(MergeFieldKind::Doc, group)
-                .expect("admit a concurrent title");
-        }
-        field
-    }
-
-    fn root_map() -> MergeReadContainer {
-        MergeReadContainer::Root {
-            kind: ContainerKind::Map,
-        }
-    }
-
-    fn contributions(
-        reader: &MergeMaterializedReader<'_>,
-        maximal: bool,
-    ) -> (Vec<MergeReadOperationEntry>, Vec<MergeReadOperationPage>) {
-        let mut entries = Vec::new();
-        let mut pages = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = reader
-                .operation_list(
-                    &root_map(),
-                    ContainerKind::Map,
-                    OperationListArgs {
-                        key: Some("title".to_owned()),
-                        id: None,
-                        scalar_id: None,
-                        maximal,
-                        pagination_opts: MergeReadPagination {
-                            num_items: MAX_PAGE_ITEMS,
-                            cursor: cursor.take(),
-                        },
-                    },
-                )
-                .expect("list contributions");
-            entries.extend(page.page.page.iter().cloned());
-            let done = page.page.is_done;
-            cursor = Some(page.page.continue_cursor.clone());
-            pages.push(page);
-            if done {
-                return (entries, pages);
-            }
-        }
-    }
-
-    #[test]
-    fn more_than_a_page_of_concurrent_contributions_lists_exactly_with_independent_dispositions() {
-        let field = contested(70);
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32]);
-        let (maximal, pages) = contributions(&reader, true);
-        assert_eq!(pages.len(), 2);
-        assert!(
-            !pages[0].page.is_done,
-            "a first page never claims the whole listing"
-        );
-        assert_eq!(pages[0].page.page.len(), 64);
-        assert!(pages.iter().all(|page| page.total == "70"));
-        assert_eq!(
-            pages[0].basis, pages[1].basis,
-            "the basis names the listing, not a page"
-        );
-        assert_eq!(maximal.len(), 70);
-        assert_eq!(maximal[0].disposition, "current");
-        assert!(maximal[1..]
-            .iter()
-            .all(|entry| entry.disposition == "concurrent"));
-        let groups: std::collections::HashSet<_> = maximal
-            .iter()
-            .map(|entry| entry.group_id.key.clone())
-            .collect();
-        assert_eq!(groups.len(), 70);
-        for entry in &maximal {
-            let alone = reader
-                .operation_get(&root_map(), &entry.operation_id, None)
-                .expect("get a listed contribution")
-                .expect("a listed contribution is held");
-            assert_eq!(alone.disposition, entry.disposition);
-            assert_eq!(alone.group_id.key, entry.group_id.key);
-        }
-        let (all, pages) = contributions(&reader, false);
-        assert_eq!(all.len(), 71);
-        assert_eq!(all[70].disposition, "replaced");
-        assert_eq!(
-            pages[0].basis,
-            reader_basis(&reader, true),
-            "every listing of a slot names its one maximal set"
-        );
-    }
-
-    fn reader_basis(reader: &MergeMaterializedReader<'_>, maximal: bool) -> String {
-        contributions(reader, maximal).1[0].basis.clone()
-    }
-
-    #[test]
-    fn a_later_group_resolves_what_its_author_saw_and_an_unseen_third_stays_concurrent() {
-        let mut field = contested(3);
-        let before_resolution = field.fork();
-        field
-            .author(MergeFieldKind::Doc, [100; 16], 7, &title("resolved"))
-            .expect("author the resolution");
-        let unseen = before_resolution
-            .fork()
-            .author(MergeFieldKind::Doc, [101; 16], 7, &title("late"))
-            .expect("author a contribution the resolver never saw");
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 4, [0x55; 32]);
-        let (maximal, _) = contributions(&reader, true);
-        assert_eq!(maximal.len(), 1);
-        assert_eq!(maximal[0].disposition, "current");
-        field
-            .admit(MergeFieldKind::Doc, &unseen)
-            .expect("admit the unseen contribution");
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 5, [0x55; 32]);
-        let (maximal, _) = contributions(&reader, true);
-        assert_eq!(
-            maximal.len(),
-            2,
-            "the resolution did not see the late contribution"
-        );
-        let (all, _) = contributions(&reader, false);
-        assert_eq!(
-            all.iter()
-                .filter(|entry| entry.disposition == "replaced")
-                .count(),
-            4
-        );
-    }
-
-    #[test]
-    fn forged_cross_field_wrong_epoch_and_wrong_selector_tokens_reject() {
-        let field = contested(2);
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32]);
-        let (entries, _) = contributions(&reader, false);
-        let id = entries[0].operation_id.clone();
-        let mut forged = id;
-        let last = forged.bytes.len() - 1;
-        forged.bytes[last] ^= 1;
-        assert!(
-            reader.operation_get(&root_map(), &forged, None).is_err(),
-            "forged"
-        );
-        for other in [
-            CausalScope {
-                lineage_key: [0xee; 32],
-                epoch: 7,
-            },
-            CausalScope {
-                lineage_key: [0xed; 32],
-                epoch: 8,
-            },
-        ] {
-            let foreign =
-                MergeMaterializedReader::new(&field, MergeFieldKind::Doc, other, 3, [0x55; 32]);
-            let (foreign_entries, _) = contributions(&foreign, false);
-            assert!(
-                reader
-                    .operation_get(&root_map(), &foreign_entries[0].operation_id, None)
-                    .is_err(),
-                "a token of another field or epoch"
-            );
-        }
-        let one = |maximal: bool, key: &str, cursor: Option<String>| {
-            reader.operation_list(
-                &root_map(),
-                ContainerKind::Map,
-                OperationListArgs {
-                    key: Some(key.to_owned()),
-                    id: None,
-                    scalar_id: None,
-                    maximal,
-                    pagination_opts: MergeReadPagination {
-                        num_items: 1,
-                        cursor,
-                    },
-                },
-            )
-        };
-        let cursor = one(true, "title", None)
-            .expect("first page")
-            .page
-            .continue_cursor;
-        assert!(one(true, "title", Some(cursor.clone())).is_ok());
-        assert!(
-            one(false, "title", Some(cursor.clone())).is_err(),
-            "maximal cursor on retained"
-        );
-        assert!(
-            one(true, "other", Some(cursor)).is_err(),
-            "another key's cursor"
-        );
-        let later =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 4, [0x55; 32]);
-        let (_, pages) = contributions(&later, false);
-        let (_, earlier) = contributions(&reader, false);
-        assert_eq!(
-            pages[0].basis, earlier[0].basis,
-            "a basis names the slot's maximal set, not the field's cut"
-        );
-    }
-
-    fn basis_holds(field: &MergeField, version: i64, basis: &str) -> Result<(), StorageError> {
-        MergeMaterializedReader::new(field, MergeFieldKind::Doc, scope(), version, [0x55; 32])
-            .basis_holds(
-                &root_map(),
-                ContainerKind::Map,
-                &BasisSlot::Key("title".to_owned()),
-                basis,
-            )
-    }
-
-    #[test]
-    fn a_basis_holds_until_the_slots_maximal_set_changes() {
-        let mut field = contested(2);
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32]);
-        let basis = reader_basis(&reader, true);
-        assert!(basis_holds(&field, 3, &basis).is_ok());
-        let mut forged = basis.clone().into_bytes();
-        forged[0] = if forged[0] == b'A' { b'B' } else { b'A' };
-        assert!(basis_holds(&field, 3, &String::from_utf8(forged).unwrap()).is_err());
-        assert!(
-            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32])
-                .basis_holds(
-                    &root_map(),
-                    ContainerKind::Map,
-                    &BasisSlot::Key("other".to_owned()),
-                    &basis,
-                )
-                .is_err(),
-            "another key's basis"
-        );
-
-        let unseen = field
-            .fork()
-            .author(MergeFieldKind::Doc, [150; 16], 7, &title("late"))
-            .expect("a contribution concurrent with the read");
-        field
-            .author(
-                MergeFieldKind::Doc,
-                [151; 16],
-                7,
-                &[AuthoredOperation::MapAssign {
-                    container: None,
-                    key: "elsewhere".to_owned(),
-                    value: CanonicalValue::Null,
-                }],
-            )
-            .expect("an unrelated write");
-        assert!(
-            basis_holds(&field, 4, &basis).is_ok(),
-            "a write to another slot leaves the basis holding"
-        );
-        field
-            .admit(MergeFieldKind::Doc, &unseen)
-            .expect("admit the concurrent contribution");
-        assert!(
-            basis_holds(&field, 5, &basis).is_err(),
-            "a contribution the reader never saw makes the basis stale"
-        );
-    }
-
-    fn bold(scalars: Vec<[u8; 27]>, value: Option<bool>) -> [AuthoredOperation; 1] {
-        let affinity = TextMarkAffinity {
-            start: merge::protocol::MarkBoundaryAffinity::Fixed,
-            end: merge::protocol::MarkBoundaryAffinity::Fixed,
-        };
-        [match value {
-            Some(value) => AuthoredOperation::TextMarkAssign {
-                container: None,
-                scalars,
-                key: "bold".to_owned(),
-                value: CanonicalValue::Boolean { value },
-                affinity,
-            },
-            None => AuthoredOperation::TextMarkRetract {
-                container: None,
-                scalars,
-                key: "bold".to_owned(),
-                affinity,
-            },
-        }]
-    }
-
-    /// A four-scalar text whose middle two scalars hold two concurrent `bold` marks: one over
-    /// every scalar, one over the middle two. Answers the field and the scalar selectors.
-    fn contested_marks() -> (MergeField, Vec<MergeScalarSelector>) {
-        let actor = [3; 16];
-        let raw = |offset: u16| {
-            let mut scalar = [0; 27];
-            scalar[..25].copy_from_slice(&operation(actor, 0, 0));
-            scalar[25..].copy_from_slice(&offset.to_be_bytes());
-            scalar
-        };
-        let mut field = MergeField::default();
-        field
-            .author(
-                MergeFieldKind::Text,
-                actor,
-                7,
-                &[AuthoredOperation::TextInsert {
-                    container: None,
-                    after: None,
-                    text: "abcd".to_owned(),
-                }],
-            )
-            .expect("author the text");
-        let groups = [
-            field
-                .fork()
-                .author(
-                    MergeFieldKind::Text,
-                    [4; 16],
-                    7,
-                    &bold((0..4).map(raw).collect(), Some(true)),
-                )
-                .expect("author the wide mark"),
-            field
-                .fork()
-                .author(
-                    MergeFieldKind::Text,
-                    [5; 16],
-                    7,
-                    &bold((1..3).map(raw).collect(), Some(false)),
-                )
-                .expect("author the narrow mark"),
-        ];
-        for group in &groups {
-            field
-                .admit(MergeFieldKind::Text, group)
-                .expect("admit a concurrent mark");
-        }
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 3, [0x55; 32]);
-        let operation_id = reader
-            .text_list(
-                &root_text(),
-                None,
-                MergeReadPagination {
-                    num_items: 1,
-                    cursor: None,
-                },
-            )
-            .expect("text page")
-            .page[0]
-            .scalars[0]
-            .operation_id
-            .clone();
-        let selectors = (0..4)
-            .map(|scalar_offset| MergeScalarSelector {
-                operation_id: operation_id.clone(),
-                scalar_offset,
-            })
-            .collect();
-        (field, selectors)
-    }
-
-    fn root_text() -> MergeReadContainer {
-        MergeReadContainer::Root {
-            kind: ContainerKind::Text,
-        }
-    }
-
-    fn marks(
-        reader: &MergeMaterializedReader<'_>,
-        scalar: &MergeScalarSelector,
-        maximal: bool,
-    ) -> MergeReadOperationPage {
-        reader
-            .operation_list(
-                &root_text(),
-                ContainerKind::Text,
-                OperationListArgs {
-                    key: Some("bold".to_owned()),
-                    id: None,
-                    scalar_id: Some(scalar.clone()),
-                    maximal,
-                    pagination_opts: MergeReadPagination {
-                        num_items: MAX_PAGE_ITEMS,
-                        cursor: None,
-                    },
-                },
-            )
-            .expect("list a scalar's marks")
-    }
-
-    #[test]
-    fn a_mark_slot_lists_per_scalar_and_its_basis_holds_on_every_scalar_with_the_same_conflict() {
-        let (field, scalars) = contested_marks();
-        let reader =
-            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 3, [0x55; 32]);
-        let middle = marks(&reader, &scalars[1], false);
-        assert_eq!(middle.total, "2");
-        assert_eq!(
-            middle
-                .page
-                .page
-                .iter()
-                .map(|entry| entry.disposition)
-                .collect::<Vec<_>>(),
-            ["current", "concurrent"]
-        );
-        assert_eq!(middle.page.page[1].key.as_deref(), Some("bold"));
-        assert_eq!(
-            middle.basis,
-            marks(&reader, &scalars[1], true).basis,
-            "the basis names the slot, not the listing"
-        );
-        assert_eq!(
-            middle.basis,
-            marks(&reader, &scalars[2], false).basis,
-            "a mark basis seals the conflict, not the scalar"
-        );
-        let edge = marks(&reader, &scalars[0], false);
-        assert_eq!(edge.total, "1");
-        assert_ne!(edge.basis, middle.basis);
-
-        let holds = |scalars: &[MergeScalarSelector], key: &str| {
-            reader.basis_holds(
-                &root_text(),
-                ContainerKind::Text,
-                &BasisSlot::Marks {
-                    key: key.to_owned(),
-                    scalars: scalars.to_vec(),
-                },
-                &middle.basis,
-            )
-        };
-        assert!(holds(&scalars[1..3], "bold").is_ok());
-        assert!(
-            holds(&scalars[0..2], "bold").is_err(),
-            "a scalar with another conflict refuses the basis"
-        );
-        assert!(holds(&scalars[1..3], "italic").is_err(), "another key");
-        assert!(holds(&[], "bold").is_err(), "a basis names some scalar");
-
-        let wide = &middle.page.page[1].operation_id;
-        let get = |scalar: Option<&MergeScalarSelector>| {
-            reader
-                .operation_get(&root_text(), wide, scalar)
-                .map(|entry| entry.map(|entry| entry.disposition))
-        };
-        assert_eq!(
-            get(Some(&scalars[1])).expect("read on a scalar"),
-            Some("concurrent")
-        );
-        assert_eq!(
-            get(Some(&scalars[0])).expect("read on a scalar"),
-            Some("current")
-        );
-        assert!(
-            get(None).is_err(),
-            "a mark has no disposition apart from a scalar"
-        );
-        let replaced = reader
-            .operation_replacement_list(
-                &root_text(),
-                wide,
-                Some(&scalars[1]),
-                MergeReadPagination {
-                    num_items: MAX_PAGE_ITEMS,
-                    cursor: None,
-                },
-            )
-            .expect("replacements on a scalar");
-        assert!(
-            replaced.page.is_empty(),
-            "a concurrent mark replaced nothing"
-        );
-    }
-
-    #[test]
-    fn a_mark_basis_goes_stale_when_one_of_its_scalars_gains_a_mark_the_reader_never_saw() {
-        let (mut field, scalars) = contested_marks();
-        let basis = marks(
-            &MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 3, [0x55; 32]),
-            &scalars[1],
-            true,
-        )
-        .basis;
-        let holds = |field: &MergeField, version| {
-            MergeMaterializedReader::new(field, MergeFieldKind::Text, scope(), version, [0x55; 32])
-                .basis_holds(
-                    &root_text(),
-                    ContainerKind::Text,
-                    &BasisSlot::Marks {
-                        key: "bold".to_owned(),
-                        scalars: scalars[1..3].to_vec(),
-                    },
-                    &basis,
-                )
-        };
-        let raw = {
-            let mut scalar = [0; 27];
-            scalar[..25].copy_from_slice(&operation([3; 16], 0, 0));
-            scalar[25..].copy_from_slice(&2_u16.to_be_bytes());
-            scalar
-        };
-        let unseen = field
-            .fork()
-            .author(MergeFieldKind::Text, [6; 16], 7, &bold(vec![raw], None))
-            .expect("a mark concurrent with the read");
-        assert!(holds(&field, 3).is_ok());
-        field
-            .admit(MergeFieldKind::Text, &unseen)
-            .expect("admit the concurrent mark retraction");
-        assert!(
-            holds(&field, 4).is_err(),
-            "a mark on one scalar of the run the reader never saw makes the basis stale"
-        );
     }
 
     #[test]

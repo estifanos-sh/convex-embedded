@@ -187,8 +187,12 @@ export class Mutations {
         });
         replay.nextCheckpointOrdinal += 1;
       }
+      // A revision holds the row's plain fields, its collaborative ones as the snapshots taken
+      // here, as the deployment's replay of it holds them.
+      const plain = plainRevision(revisionRestore(checked), core.scope);
       checked = {
         ...checked,
+        ...(plain.deleted ? {} : { value: plain.value }),
         snapshots: taken,
         ...(replay && ordinal !== undefined
           ? {
@@ -332,20 +336,17 @@ export class Mutations {
       validated = fn.result(result, true);
       if (!tx) await root.settle();
       if (revision === "restore" && refused(record(validated))) {
-        // A refused write the deployment may never have held: its replay carries the revision
-        // and its groups, its ids the ones this replica maps to.
+        // A refused write the deployment may never have held: its replay carries the revision,
+        // its ids the ones this replica maps to, and the handler writes its values again.
         const local = await localRevision(core, record(validated) ?? {});
         validated = local;
-        const groups = revisionSnapshots(
-          await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
-        );
         if (replay) {
           replay.checkpoints.push({
             ordinal: replay.nextCheckpointOrdinal,
             operation: "restore",
             rowId: String(checked.rowId),
             table: String(checked.table),
-            snapshots: groups,
+            snapshots: [],
             revision: local,
             idPaths: localIdPaths(core.scope, local),
           });
@@ -469,13 +470,18 @@ export class Mutations {
             mutationId,
             ordinal,
             table: fresh.table,
+            localId: fresh.id,
           })),
           reads: await reads.witnesses(),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
-          afterImages: afterImages(batched().rootBatch, core.scope.schema),
+          afterImages: afterImages(
+            batched().rootBatch,
+            core.scope.schema,
+            root.staged(core.scope).patches.values(),
+          ),
           merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,

@@ -3,13 +3,12 @@ import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { Setup } from "../storage/setup";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { EmbeddedDefinitionError, EmbeddedError, errorMessage } from "../lib/error";
+import { EmbeddedDefinitionError, errorMessage } from "../lib/error";
 import { LocalRunner, type Runner } from "../runtime/runner";
 import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
 import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { record, text } from "../lib/record";
-import { validateLocalSetup } from "../local/internal";
 import { WasmArtifact, type WasmSource } from "./artifact";
 import type { Threads } from "./threads";
 import type { Recovery } from "./recovery";
@@ -20,13 +19,12 @@ import { WasmStore } from "./store";
 import type { InitRequest, WorkerResponse } from "./protocol";
 import { WorkerRemote } from "./remote";
 
-/** What the application's bundle gives the runtime: its functions, its schema, and its setup. */
+/** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
   localModules?: LocalModuleMap;
   modules: ConvexModules;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
-  setup?: { graphHash: string; reference: string };
   storeSchema: StoreSchema;
 }
 
@@ -59,11 +57,10 @@ export interface WorkerPreload {
   readonly cell: WorkerCell;
 }
 
-/** The page side of the worker: where spans, connection frames, and settlements go. */
+/** The page side of the worker: where spans and connection frames go. */
 export interface WorkerPage {
   span(span: Span): void;
   frame(frame: ConnectionFrame): void;
-  settled(rejected: boolean): void;
   /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
   observed(): boolean;
 }
@@ -128,7 +125,6 @@ export class Worker {
         page: {
           frame: (frame) => post({ frame, op: "connection" }),
           observed: () => true,
-          settled: (rejected) => post({ op: "settled", rejected }),
           span: (span) => post({ op: "span", span }),
         },
         program: preload.program,
@@ -157,28 +153,12 @@ export class Worker {
     // The local modules load while the store opens; the runner ingests them once it exists.
     for (const load of Object.values(embedded.localModules ?? {}))
       void load().catch(() => undefined);
-    const { setup } = request;
-    const moduleGraphHash = request.identity?.moduleGraphHash;
-    if (setup !== undefined) {
-      if (setup.graphHash !== moduleGraphHash) {
-        throw new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          "Candidate setup graph identity does not match the worker runtime.",
-        );
-      }
-      await validateLocalSetup(setup, embedded.localModules, "local");
-    }
-    const { runtimeStoreSchema } = embedded.embeddedSchema;
     return {
       localModules: embedded.localModules,
       modules: embedded.modules,
       manifest: embedded.embeddedManifest,
-      moduleGraphHash,
-      setup,
-      storeSchema:
-        setup === undefined
-          ? runtimeStoreSchema
-          : { ...runtimeStoreSchema, setupHash: `${setup.reference}\u0000${setup.graphHash}` },
+      moduleGraphHash: request.identity?.moduleGraphHash,
+      storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
     };
   }
 
@@ -272,13 +252,6 @@ export class Worker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
-      const setup = bundle.setup;
-      if (setup !== undefined && setup.graphHash !== bundle.moduleGraphHash) {
-        throw new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          "Candidate setup graph identity does not match the worker runtime.",
-        );
-      }
       const runner = await new Setup<LocalRunner>(opened, {
         runner: async ({ schema: runnerSchema, mode, remote }) =>
           new LocalRunner(bundle.modules, opened, runnerSchema, {
@@ -295,11 +268,6 @@ export class Worker {
         progress: () => progress({ name: "store-setup" }),
         remote: options.remote === true,
         schema: bundle.storeSchema,
-        action:
-          setup &&
-          (async (setupRunner) => {
-            await setupRunner.action(setup.reference, {}, { allowInternal: true, auth: null });
-          }),
       }).open();
       clearTimeout(slowOpenTimer);
       opening.event("ready");

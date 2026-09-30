@@ -1,29 +1,21 @@
-import type { PlanToken, TextHandle } from "@estifanos-sh/convex-embedded/node";
-
-type Selector = { readonly operationId: PlanToken; readonly scalarOffset: number };
-type Scalar = Selector & { readonly value: string };
-type Run = Selector & { readonly count: number };
-
-/** One title edit in stable positions, as `documents.editTitle` takes it. */
-export type TitleEdit = {
-  readonly scalars: Run[];
-  readonly at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Selector };
-  readonly text: string;
-};
+/** One title write, as `documents.editTitle` takes it: the text the draft showed, and the next. */
+export type TitleEdit = { readonly base?: string; readonly next: string };
 
 /**
- * A title edited as a whole string over its collaborative text field: each edit is one mutation
- * that retracts the scalars the edit removed and inserts what it typed, anchored to the scalars
- * it kept, so concurrent edits to the same title merge rather than overwrite.
+ * A title edited as a whole string: each write is one mutation that patches the collaborative
+ * title with the edit rebased onto the title it finds, so concurrent edits to the same title
+ * merge rather than overwrite.
  */
 export class Title {
   #desired: { next: string; base: string | undefined } | undefined;
   #writing: Promise<void> | undefined;
+  // A plain field, not a parameter property: the deployment bundler evaluates this module, which
+  // `documents.ts` imports, with Node's strip-only TypeScript.
+  readonly #edit: (edit: TitleEdit) => Promise<unknown>;
 
-  constructor(
-    private readonly field: TextHandle,
-    private readonly edit: (edit: TitleEdit) => Promise<unknown>,
-  ) {}
+  constructor(edit: (edit: TitleEdit) => Promise<unknown>) {
+    this.#edit = edit;
+  }
 
   /** Whether a written value is still to be authored. */
   get pending(): boolean {
@@ -33,30 +25,6 @@ export class Title {
   /** Settles once every value written so far is authored, or with the failure that stopped it. */
   get settled(): Promise<void> {
     return this.#writing ?? Promise.resolve();
-  }
-
-  /** The field's current text, one entry per Unicode scalar with the identity that wrote it. */
-  async read(): Promise<Scalar[]> {
-    const scalars: Scalar[] = [];
-    let cursor: string | null = null;
-    for (;;) {
-      const page = await this.field.root.list({ paginationOpts: { numItems: 64, cursor } });
-      for (const run of page.page) {
-        const values = Array.from(run.text);
-        let index = 0;
-        for (const written of run.scalars) {
-          for (let offset = 0; offset < written.count; offset++) {
-            scalars.push({
-              operationId: written.operationId,
-              scalarOffset: written.scalarOffset + offset,
-              value: values[index++] ?? "",
-            });
-          }
-        }
-      }
-      if (page.isDone) return scalars;
-      cursor = page.continueCursor;
-    }
   }
 
   /**
@@ -74,30 +42,39 @@ export class Title {
 
   async #drain(): Promise<void> {
     while (this.#desired !== undefined) {
-      const next = Array.from(this.#desired.next);
-      const base = this.#desired.base === undefined ? undefined : Array.from(this.#desired.base);
+      const { next, base } = this.#desired;
       this.#desired = undefined;
-      const current = await this.read();
-      const { from, to, inserted } = edit(
-        current.map(({ value }) => value),
-        base,
-        next,
-      );
-      const removed = current.slice(from, to);
-      if (removed.length === 0 && inserted.length === 0) continue;
-      const before = current[from - 1];
-      const after = current[to];
-      await this.edit({
-        scalars: runs(removed),
-        at: before
-          ? { type: "after", anchor: selector(before) }
-          : after
-            ? { type: "before", anchor: selector(after) }
-            : { type: "start" },
-        text: inserted,
-      });
+      await this.#edit(base === undefined ? { next } : { base, next });
     }
   }
+}
+
+/**
+ * The title `current` becomes once the edit from `base` to `next` lands on it: the change placed
+ * where `base` still agrees with `current`; where another writer changed the text it touches, and
+ * with no base, `next` itself.
+ */
+export function rebase(current: string, base: string | undefined, next: string): string {
+  return placed(current, base, next).text;
+}
+
+/**
+ * `rebase`, with where the edit landed: the scalars `from` to `to` of `current` became
+ * `inserted`, so what else `current` holds at an offset (a mark) can follow it.
+ */
+export function placed(current: string, base: string | undefined, next: string) {
+  const scalars = Array.from(current);
+  const { from, to, inserted } = edit(
+    scalars,
+    base === undefined ? undefined : Array.from(base),
+    Array.from(next),
+  );
+  return {
+    text: [...scalars.slice(0, from), inserted, ...scalars.slice(to)].join(""),
+    from,
+    to,
+    inserted: Array.from(inserted).length,
+  };
 }
 
 /** How many leading and trailing values `left` and `right` share, never overlapping. */
@@ -140,23 +117,4 @@ function edit(current: readonly string[], base: readonly string[] | undefined, n
     return { from: start + shift, to: end + shift, inserted };
   }
   return whole();
-}
-
-function selector({ operationId, scalarOffset }: Selector): Selector {
-  return { operationId, scalarOffset };
-}
-
-function runs(scalars: readonly Selector[]): Run[] {
-  const result: Run[] = [];
-  for (const { operationId, scalarOffset } of scalars) {
-    const last = result.at(-1);
-    if (
-      last &&
-      last.operationId.key === operationId.key &&
-      last.scalarOffset + last.count === scalarOffset
-    )
-      result[result.length - 1] = { ...last, count: last.count + 1 };
-    else result.push({ operationId, scalarOffset, count: 1 });
-  }
-  return result;
 }

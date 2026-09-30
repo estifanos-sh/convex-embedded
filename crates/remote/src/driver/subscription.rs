@@ -135,40 +135,25 @@ impl PullLane {
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
         let authoritative_at = page.read_at;
-        // A delivered row the store already holds is skipped. Acceptance is never derived from
-        // memory: a driver whose acceptance outlived the data it described (a store emptied by a
-        // devtools reset, storage clearing, OPFS eviction) would never be woken to refill it.
-        let changes = page.changes;
-        let projections = session.store.read(move |store| {
-            let rows = changes
-                .iter()
-                .map(|change| storage::HeldRow {
-                    table: &change.row.table,
-                    server_document_id: &change.row.id,
-                    plain_hash: &change.plain_hash,
-                    live: change.row.row.is_some(),
-                })
-                .collect::<Vec<_>>();
-            let held = store.remote().projection().has(&rows)?;
-            drop(rows);
-            Ok(changes
-                .into_iter()
-                .zip(held)
-                .filter(|(_, held)| !held)
-                .map(|(change, _)| AuthoritativeRow {
-                    projection_hash: pull_change_hash(&change.row),
-                    table: change.row.table,
-                    server_document_id: change.row.id,
-                    plain_hash: change.plain_hash,
-                    row: change.row.row,
-                    current_root_id: None,
-                    current_node_id: None,
-                    local_document_id: None,
-                    logical_clock: authoritative_at,
-                    received_time: pulled_at,
-                })
-                .collect::<Vec<_>>())
-        })?;
+        // Every delivered row is carried to the write: the page's transaction skips a row the store
+        // holds then. Judged here, a row a write staged ahead of this one releases would be
+        // dropped from the page that discloses it.
+        let projections = page
+            .changes
+            .into_iter()
+            .map(|change| AuthoritativeRow {
+                projection_hash: pull_change_hash(&change.row),
+                table: change.row.table,
+                server_document_id: change.row.id,
+                plain_hash: change.plain_hash,
+                row: change.row.row,
+                current_root_id: None,
+                current_node_id: None,
+                local_document_id: change.lineage,
+                logical_clock: authoritative_at,
+                received_time: pulled_at,
+            })
+            .collect::<Vec<_>>();
         let result_entry = page
             .result
             .as_ref()

@@ -71,7 +71,7 @@ class Test(Command):
     SPECIAL = frozenset(
         {Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.EXPO, Lane.RUST},
     )
-    BROWSER = ("browser", "webkit", "paged-chromium", "paged-webkit")
+    BROWSER = ("browser", "webkit")
     # Lanes whose files are each minutes of single-threaded work take more of the budget, so they
     # run more files at once instead of setting the whole validation's length.
     SLOTS: ClassVar[dict[str, int]] = {"server": 3}

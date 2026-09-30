@@ -22,12 +22,10 @@ import type {
 } from "../storage/types";
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
-import { decodeCapability, docField } from "../schema/document";
 import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
 import {
   type EmbeddedDatabaseWriter,
   type EmbeddedInsertDocument,
-  type MergeIntentWriter,
   emptyMergeValue,
   fieldValue,
   hasUnpairedSurrogate,
@@ -45,7 +43,15 @@ import {
   owner,
 } from "./doc";
 import { Staged } from "./transaction";
+import { Pointer } from "../lib/pointer";
+import { hex } from "../merge/identity";
+import { validatorIdReferences } from "../schema/id";
 import { Editor } from "../merge/editor";
+import { Diff } from "../merge/diff";
+import { Patch as FieldPatch } from "../merge/patch";
+import { Nested } from "../merge/nested";
+import { Reads } from "../merge/reads";
+import { documentShape } from "../schema/shape";
 import type { ContainerKind } from "../merge/operation";
 import { commitTsPlaceholder, Value } from "./value";
 
@@ -94,27 +100,6 @@ function mergeFields(def: TableDef): string[] {
 function root(path: string): string {
   const [top = path] = path.split(".");
   return top;
-}
-
-function assertNoExplicitMergeWrite(
-  def: TableDef,
-  operation: "patch" | "replace",
-  value: Record<string, unknown>,
-): void {
-  const fields = def.mergeFields ?? [];
-  if (!fields.length) return;
-  if (operation === "replace") {
-    throw new EmbeddedInvalidArgumentError(
-      `replace cannot write embedded merge fields on ${def.name}; use ctx.db.count/set/text intent APIs`,
-    );
-  }
-  const patched = new Set(Object.keys(value));
-  const blocked = fields.find((field) => patched.has(root(field.field)));
-  if (blocked) {
-    throw new EmbeddedInvalidArgumentError(
-      `patch cannot write embedded ${blocked.kind} field ${def.name}.${blocked.field}; use ctx.db.${blocked.kind} intent APIs`,
-    );
-  }
 }
 
 interface MergeReadWitness {
@@ -192,18 +177,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: DisclosureMap,
   ) {}
 
-  /** `ctx.db.field(table, id, field)` in a query: what it reads of one collaborative field. */
-  readonly field = (table: string, id: string, field: string): Editor => {
-    const def = tableDef(this.schema, table, this.view);
-    const kind = mergeKind(def, field);
-    if (kind === undefined)
-      throw new EmbeddedInvalidArgumentError(`${table}.${field} is not an embedded merge field`);
-    return new Editor(kind, {
-      open: () => Promise.reject(new EmbeddedInvalidArgumentError("A query edits no field")),
-      read: (request) => this.fieldRead(def.name, id, field, request),
-    });
-  };
-
   /** Whether this function edited a field of the row: a query edits nothing. */
   protected editing(_table: string, _id: string): boolean {
     return false;
@@ -225,13 +198,19 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     if (port === undefined)
       throw new EmbeddedUnsupportedError("This store reads no collaborative field");
     // The function's outcome now depends on the field as it stands: a replay that finds it moved
-    // runs the function again rather than keep what it located against another text.
-    await this.read(table, id, { field }, false);
+    // runs the function again rather than keep what it located against another text. A written
+    // field's diff locates against the cut its group names, which the replay reads too.
+    if (!this.patched(table, id, field)) await this.read(table, id, { field }, false);
     const [answer] = await port({ table, rowId: id, field }).read([
       JSON.stringify(wire.request(request)),
     ]);
     if (answer === undefined || "error" in answer) throw storageError(answer?.error);
     return wire.result(request, JSON.parse(answer.value));
+  }
+
+  /** Whether this function wrote the collaborative field: a query writes nothing. */
+  protected patched(_table: string, _id: string, _field: string): boolean {
+    return false;
   }
 
   /** Only `_storage` is answered, from the store's file metadata. */
@@ -382,7 +361,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
    * reads it. An undisclosed merge field is never materialized: its value can be the size of the
    * field's whole history, and nothing the function can observe depends on it.
    */
-  private base(def: TableDef, id: string, field?: string) {
+  protected base(def: TableDef, id: string, field?: string) {
     const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
     let pending = this.bases.get(key);
     if (pending) return pending;
@@ -461,17 +440,10 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
  */
 export class Writer<DM extends GenericDataModel>
   extends Reader<DM>
-  implements EmbeddedDatabaseWriter<DM>, MergeIntentWriter
+  implements EmbeddedDatabaseWriter<DM>
 {
   declare protected readonly store: WriterStore;
   readonly vars = { commitTs: commitTsPlaceholder };
-  /**
-   * `ctx.db.field(table, id, field)`: the field's editor in this mutation. Its edits commit with
-   * the mutation as one group; its reads see the field as the mutation found it.
-   */
-  override readonly field = (table: string, id: string, field: string): Editor =>
-    this.edit(table, id, field);
-
   constructor(
     store: WriterStore,
     schema: Schema,
@@ -491,6 +463,10 @@ export class Writer<DM extends GenericDataModel>
     return row && Value.clone(row);
   }
 
+  protected override patched(table: string, id: string, field: string): boolean {
+    return this.writes.patches.has(`${table}\u0000${id}\u0000${field}`);
+  }
+
   protected override overlay(def: TableDef): QueryOverlay {
     return this.writes.overlay(def.name);
   }
@@ -503,16 +479,6 @@ export class Writer<DM extends GenericDataModel>
     const id = this.ids.fresh(table);
     const def = tableDef(this.schema, table, view);
     const fields = { ...record(value) };
-    for (const merge of def.mergeFields ?? []) {
-      if (merge.kind !== "doc" || merge.paged !== true) continue;
-      const expected = docField(def.name, id, merge.field);
-      if (hasFieldPath(fields, merge.field)) {
-        throw new EmbeddedInvalidArgumentError(
-          `insert: ${def.name}.${merge.field} docField capability is produced by the row address`,
-        );
-      }
-      assignFieldPath(fields, merge.field, expected);
-    }
     assertNoSystemFieldConflict("insert", fields);
     if (view === "device" && def.placement !== "device") {
       throw new EmbeddedUnsupportedError(
@@ -543,7 +509,8 @@ export class Writer<DM extends GenericDataModel>
     const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false, false);
+    // A patch witnesses the plain fields it writes, never a collaborative field it copies over.
+    const current = await this.read(table, id, "none", false, false);
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
     for (const field of Object.keys(partial)) this.tracker?.field?.(table, id, root(field));
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
@@ -554,7 +521,8 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot write replicated field ${def.name}.${field}.`,
       );
     }
-    assertNoExplicitMergeWrite(def, "patch", partial);
+    const written = this.collaborative(def, current._id, partial);
+    const mergeOnly = written > 0 && written === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial });
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
@@ -567,6 +535,7 @@ export class Writer<DM extends GenericDataModel>
       this.stage(def, id, mergedData, current._creationTime, {
         cols: previousCols,
         dataOnly: !fresh && !previousCols,
+        mergeOnly,
       });
       return;
     }
@@ -574,6 +543,7 @@ export class Writer<DM extends GenericDataModel>
     const currentCols = extractColEntries(def, current);
     this.stage(def, id, mergedData, current._creationTime, {
       cols: mergedCols,
+      mergeOnly,
       dataOnly:
         currentCols.length === mergedCols.length &&
         currentCols.every(([name, value], index) => {
@@ -605,8 +575,8 @@ export class Writer<DM extends GenericDataModel>
     const restore = this.writes.revisionRestores.get(id);
     const allowedRestore =
       restore !== undefined && !restore.deleted && Value.equal(data(value), restore.value ?? {});
-    if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
-    this.stage(def, id, data(value), current._creationTime);
+    const replaced = allowedRestore ? value : this.replaced(def, current._id, value);
+    this.stage(def, id, data(replaced), current._creationTime);
     if (allowedRestore) this.writes.revision(id, undefined);
   }
 
@@ -659,12 +629,6 @@ export class Writer<DM extends GenericDataModel>
     if (def.document)
       validateJson(visible, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const data = Value.clone(visible);
-    let paged = false;
-    for (const field of def.mergeFields ?? []) {
-      if (field.kind !== "doc" || field.paged !== true) continue;
-      paged = true;
-      assignFieldPath(data, field.field, {});
-    }
     if (!fits(data)) throw inadmissible("limitExceeded");
     const { writes } = this;
     writes.remove(def.name, id, false);
@@ -684,9 +648,6 @@ export class Writer<DM extends GenericDataModel>
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       },
     });
-    if (paged) {
-      writes.view(def.name, id, { ...Value.clone(visible), _id: id, _creationTime: creationTime });
-    }
   }
 
   /** The table a field edit targets, once the row admits it. */
@@ -709,7 +670,7 @@ export class Writer<DM extends GenericDataModel>
     seed: unknown,
   ): MergeOp {
     const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
-    if (!pagedMerge(def, field) && !fits(next)) throw inadmissible("limitExceeded");
+    if (!fits(next)) throw inadmissible("limitExceeded");
     this.stage(
       def,
       current._id,
@@ -724,8 +685,7 @@ export class Writer<DM extends GenericDataModel>
   /**
    * A row with each field this mutation edited read as its edits so far leave it, as Convex reads
    * a mutation's own writes: the field's value with the group so far placed on it, unplaced. A
-   * field the handler's view does not show, and a paged field, which the row names only by its
-   * address, read as they are.
+   * field the handler's view does not show reads as it is.
    */
   protected override editing(table: string, id: string): boolean {
     for (const edit of this.writes.edits.values())
@@ -742,7 +702,6 @@ export class Writer<DM extends GenericDataModel>
         id !== document._id ||
         editor.empty ||
         group === undefined ||
-        pagedMerge(def, field) ||
         !Object.hasOwn(document, field)
       )
         continue;
@@ -801,6 +760,33 @@ export class Writer<DM extends GenericDataModel>
    * merges wherever it has moved since, so no read here is a witness of the mutation's outcome.
    */
   async settle(): Promise<void> {
+    // A written field's seed is the value the mutation found, never the one it staged.
+    const bases = new Map<string, unknown>();
+    for (const [key, { table, id, field, value }] of this.writes.patches) {
+      const def = tableDef(this.schema, table, this.view);
+      const kind = mergeKind(def, field);
+      if (kind === undefined) continue;
+      const marked = marks(def, field);
+      const stored = await this.base(def, id, field);
+      const base =
+        stored === undefined
+          ? emptyMergeValue(kind, marked)
+          : mergeSeed(stored, field, kind, marked);
+      bases.set(key, base);
+      // The group names rows by their lineage ids, as the field's history does.
+      const [from, to] = await Promise.all([
+        this.#lineage(def, field, base),
+        this.#lineage(def, field, value),
+      ]);
+      if (kind === "doc" || marked) {
+        const editor = this.edit(table, id, field);
+        const nested = new Nested(editor, new Reads(editor));
+        await (marked ? nested.text(from, to) : nested.write(documentShape(def, field), from, to));
+        continue;
+      }
+      const diff = new Diff(kind, from, to);
+      if (!diff.empty) await new FieldPatch(this.edit(table, id, field)).write(diff);
+    }
     for (const { table, id, field, editor } of this.writes.edits.values()) {
       const group = editor.scope?.group;
       if (editor.empty || group === undefined) continue;
@@ -809,7 +795,6 @@ export class Writer<DM extends GenericDataModel>
       const current = await this.read(table, id, "none", false);
       if (!current) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
       const plan = editor.plan();
-      const paged = pagedMerge(def, field);
       if (
         !disclosedFields(this.disclosure, def.name, mergeFields(def)).includes(field) &&
         (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
@@ -825,24 +810,86 @@ export class Writer<DM extends GenericDataModel>
         });
         continue;
       }
-      const seeded = paged ? current : await this.read(table, id, { seed: field }, false);
+      const seeded = await this.read(table, id, { seed: field }, false);
       if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
+      const key = `${table}\u0000${id}\u0000${field}`;
       const op: MergeOp = {
         table: def.name,
         id,
         field,
-        seed: paged ? {} : mergeSeed(seeded, field, kind),
+        seed: bases.has(key) ? bases.get(key) : mergeSeed(seeded, field, kind),
         plan,
         group,
       };
-      const projection = paged
-        ? docField(def.name, id, field)
-        : await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
-            ...this.writes.mergeOpsOf(def.name, id),
-            op,
-          ]);
+      const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
+        ...this.writes.mergeOpsOf(def.name, id),
+        op,
+      ]);
       this.contribute(def, seeded, field, projection, op, op.seed);
     }
+  }
+
+  /**
+   * `value`, a collaborative value as this replica renders it, with each id its validator
+   * declares as the row's lineage id: a row pulled from the deployment under the id a pull gives
+   * it is named by its hosted id; any other by the id this replica holds it under.
+   */
+  async #lineage<T>(def: TableDef, field: string, value: T): Promise<T> {
+    if (def.document === undefined) return value;
+    const copy = structuredClone(value);
+    const root: Record<string, T> = { [field]: copy };
+    for (const reference of validatorIdReferences(def.document, root)) {
+      const id = Pointer.read(root, reference.path);
+      if (typeof id !== "string" || owner(id) !== reference.table) continue;
+      const mapping = await this.store.id.read(reference.table, id);
+      const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
+      if (convexId !== undefined && id === (await pulledId(reference.table, convexId)))
+        Pointer.write(root, reference.path, convexId);
+    }
+    return root[field] ?? copy;
+  }
+
+  /**
+   * Records each collaborative field a patch writes, the value it leaves: `settle` diffs it
+   * against the field as the mutation found it. A row this mutation inserted has no lineage yet,
+   * so the value it writes is the insert's seed. Answers how many collaborative fields it wrote.
+   */
+  private collaborative(def: TableDef, id: string, value: Record<string, unknown>): number {
+    let written = 0;
+    for (const key of Object.keys(value)) {
+      const merge = def.mergeFields?.find(({ field }) => field === key || root(field) === key);
+      if (merge === undefined) continue;
+      if (merge.field !== key)
+        throw new EmbeddedInvalidArgumentError(
+          `${def.name}.${merge.field} is written by its own path`,
+        );
+      written += 1;
+      if (!fits(value[key])) throw inadmissible("limitExceeded");
+      if (this.writes.fresh(def.name, id)) continue;
+      this.writes.patch(def.name, id, key, Value.clone(value[key]));
+      this.tracker?.written?.(def.name, id, key);
+    }
+    return written;
+  }
+
+  /**
+   * A replace's value, which names every collaborative field: one it omits would be dropped by
+   * a writer that may never have read it, so it is refused as Convex refuses a missing field.
+   */
+  private replaced(
+    def: TableDef,
+    id: string,
+    value: Record<string, unknown>,
+  ): Record<string, unknown> {
+    for (const merge of def.mergeFields ?? []) {
+      if (merge.field.includes(".")) continue;
+      if (!Object.hasOwn(value, merge.field) || value[merge.field] === undefined)
+        throw new EmbeddedInvalidArgumentError(
+          `replace names every collaborative field; ${def.name}.${merge.field} is missing`,
+        );
+    }
+    this.collaborative(def, id, value);
+    return value;
   }
 }
 
@@ -850,32 +897,40 @@ function mergeKind(def: TableDef, field: string): MergeKind | undefined {
   return def.mergeFields?.find((candidate) => candidate.field === field)?.kind;
 }
 
-function pagedMerge(def: TableDef, field: string): boolean {
-  const merge = def.mergeFields?.find((candidate) => candidate.field === field);
-  return merge?.kind === "doc" && merge.paged === true;
+function mergeSeed(
+  document: Record<string, unknown>,
+  field: string,
+  kind: MergeKind,
+  marked = false,
+): unknown {
+  const value = fieldValue(document, field);
+  return Value.clone(value === undefined ? emptyMergeValue(kind, marked) : value);
 }
 
-function mergeSeed(document: Record<string, unknown>, field: string, kind: MergeKind): unknown {
-  const value = fieldValue(document, field);
-  return Value.clone(value === undefined ? emptyMergeValue(kind) : value);
+/** Whether a text field is rich: read and written as `{ text, marks }`. */
+function marks(def: TableDef, field: string): boolean {
+  const merge = def.mergeFields?.find((candidate) => candidate.field === field);
+  return merge?.kind === "text" && merge.marks === true;
 }
 
 function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
   for (const meta of def.mergeFields ?? []) {
     const initial = fieldValue(value, meta.field);
     if (initial === undefined) continue;
-    if (
-      meta.kind === "doc" &&
-      meta.paged === true &&
-      decodeCapability(initial, "docField") === undefined
-    ) {
-      throw new EmbeddedInvalidArgumentError(
-        `insert: ${def.name}.${meta.field} paged document must be its docField capability`,
-      );
-    }
     if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
       throw new EmbeddedInvalidArgumentError(
         `insert: ${def.name}.${meta.field} initial count must be a finite number`,
+      );
+    }
+    if (
+      meta.kind === "text" &&
+      meta.marks === true &&
+      (record(initial)?.["marks"] === undefined ||
+        !Array.isArray(record(initial)?.["marks"]) ||
+        (record(initial)?.["marks"] as unknown[]).length > 0)
+    ) {
+      throw new EmbeddedInvalidArgumentError(
+        `insert: ${def.name}.${meta.field} initial rich text carries no marks; mark it in a later mutation`,
       );
     }
     if (meta.kind === "text" && typeof initial === "string" && hasUnpairedSurrogate(initial)) {
@@ -883,19 +938,18 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
         `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
       );
     }
-    if (!(meta.kind === "doc" && meta.paged === true) && !fits(initial)) {
+    if (!fits(initial)) {
       throw inadmissible("limitExceeded");
     }
     if (
       meta.kind === "doc" &&
-      meta.paged !== true &&
       (typeof initial !== "object" ||
         initial === null ||
         Array.isArray(initial) ||
         Object.keys(initial).length !== 0)
     ) {
       throw new EmbeddedInvalidArgumentError(
-        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.field.merge`,
+        `insert: ${def.name}.${meta.field} initial document must be an empty object; write it with a later patch`,
       );
     }
   }
@@ -947,28 +1001,6 @@ function withValueAtPath(
   return root;
 }
 
-function hasFieldPath(value: Record<string, unknown>, field: string): boolean {
-  const segments = field.split(".");
-  const last = segments.pop();
-  if (last === undefined) return false;
-  let cursor: Record<string, unknown> | undefined = value;
-  for (const segment of segments) cursor = Value.plain(cursor?.[segment]);
-  return cursor !== undefined && Object.hasOwn(cursor, last);
-}
-
-function assignFieldPath(value: Record<string, unknown>, field: string, next: unknown): void {
-  const segments = field.split(".");
-  const last = segments.pop();
-  if (last === undefined) return;
-  let cursor = value;
-  for (const segment of segments) {
-    const child: Record<string, unknown> = Value.plain(cursor[segment]) ?? {};
-    cursor[segment] = child;
-    cursor = child;
-  }
-  cursor[last] = Value.clone(next);
-}
-
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {
   if (maybeId !== undefined) return { table: tableOrId, id: maybeId };
   return { table: owner(tableOrId) ?? "", id: tableOrId };
@@ -1000,4 +1032,13 @@ function invalidId(id: string): Error {
   return new EmbeddedInvalidArgumentError(
     `Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`,
   );
+}
+
+/** The id a pull gives a row the deployment holds as `convexId`, as the store derives it. */
+async function pulledId(table: string, convexId: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`embedded:projection-local-id\u0000${table}\u0000${convexId}`),
+  );
+  return `${table}|${hex(new Uint8Array(digest).slice(0, 16))}`;
 }

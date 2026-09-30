@@ -241,6 +241,10 @@ pub struct InsertRef {
     pub mutation_id: String,
     pub ordinal: usize,
     pub table: String,
+    /// The id the device minted for the row: its lineage id, which an id inside a collaborative
+    /// value names it by until and after the deployment inserts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -369,7 +373,6 @@ pub struct MergeEffect {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub paged: bool,
     #[serde(deserialize_with = "Bytes::decode", serialize_with = "Bytes::encode")]
     pub payload: Vec<u8>,
     #[serde(deserialize_with = "Sha256Hex::decode")]
@@ -392,6 +395,8 @@ enum RevisionCandidateWire {
         table: String,
         row_id: String,
         value: JsonValue,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        collaborative: Option<JsonValue>,
         #[serde(skip_serializing, deserialize_with = "creation_time")]
         creation_time: f64,
     },
@@ -418,6 +423,9 @@ pub struct RevisionCandidate {
     pub table: String,
     pub row_id: String,
     pub content: RevisionContent,
+    /// The collaborative values the write left, beside its plain value; a refused write's
+    /// revision restores them.
+    pub collaborative: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -433,16 +441,19 @@ impl From<RevisionCandidateWire> for RevisionCandidate {
                 table,
                 row_id,
                 value,
+                collaborative,
                 creation_time: _,
             } => Self {
                 table,
                 row_id,
                 content: RevisionContent::Value(value),
+                collaborative,
             },
             RevisionCandidateWire::Deleted { table, row_id } => Self {
                 table,
                 row_id,
                 content: RevisionContent::Deleted,
+                collaborative: None,
             },
         }
     }
@@ -455,6 +466,7 @@ impl From<RevisionCandidate> for RevisionCandidateWire {
                 table: candidate.table,
                 row_id: candidate.row_id,
                 value,
+                collaborative: candidate.collaborative,
                 creation_time: 0.0,
             },
             RevisionContent::Deleted => Self::Deleted {

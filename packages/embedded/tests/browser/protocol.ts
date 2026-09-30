@@ -82,7 +82,7 @@ test("a silent worker fails initialization generically at the init timeout", asy
       null,
     );
     let failure: unknown;
-    const opened = runner.open(undefined).catch((error: unknown) => {
+    const opened = runner.open().catch((error: unknown) => {
       failure = error;
     });
     await vi.advanceTimersByTimeAsync(INIT_TIMEOUT_MS - 1);
@@ -132,7 +132,7 @@ test("an open reads its storage id once, so a write during open cannot split sco
   );
   try {
     localStorage.setItem(key, "first");
-    const opened = runner.open(undefined).catch(() => undefined);
+    const opened = runner.open().catch(() => undefined);
     localStorage.setItem(key, "second");
     claimed.resolve();
     await opened;

@@ -20,8 +20,6 @@ use crate::types::{MergeFieldKind, MergeFieldManifest};
 pub(crate) enum Projected {
     /// A root text field's own text.
     Root,
-    /// One text container of a paged document, by its identity.
-    Container(merge::ContainerId),
 }
 
 impl Projected {
@@ -29,7 +27,6 @@ impl Projected {
     fn key(self) -> String {
         match self {
             Self::Root => String::new(),
-            Self::Container(container) => merge::bytes::hex(container.operation().as_bytes()),
         }
     }
 }
@@ -60,7 +57,6 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
     ) -> Self {
         let scope = match text {
             Projected::Root => manifest.field.clone(),
-            Projected::Container(_) => format!("{}#{}", manifest.field, text.key()),
         };
         Self {
             txn,
@@ -167,7 +163,11 @@ impl Txn<'_> {
         manifest: &MergeFieldManifest,
         text: Projected,
     ) -> Result<Option<TextRoot>, StorageError> {
-        if !self.merge_projects(manifest, text)? {
+        // Only a root text field keeps a projection.
+        if !matches!(
+            (manifest.kind, text),
+            (MergeFieldKind::Text, Projected::Root)
+        ) {
             return Ok(None);
         }
         Ok(self.merge_projection_stored(manifest, text)?.and_then(
@@ -181,24 +181,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// Whether `manifest`'s field keeps a projection of `text`: a root text field of its root, a
-    /// paged document of each of its texts.
-    fn merge_projects(
-        &self,
-        manifest: &MergeFieldManifest,
-        text: Projected,
-    ) -> Result<bool, StorageError> {
-        Ok(match (manifest.kind, text) {
-            (MergeFieldKind::Text, Projected::Root) => true,
-            (MergeFieldKind::Doc, Projected::Container(_)) => {
-                self.merge_paged(&manifest.table, &manifest.field)?
-            }
-            _ => false,
-        })
-    }
-
-    /// Write the projections of `doc` at `manifest`'s version: a root text field's text, or every
-    /// active text of a paged document.
+    /// Write the projection of `doc` at `manifest`'s version: a root text field's text.
     ///
     /// With `searched`, a root text's update also answers what it changed ([`changes`]); `None`
     /// is a text built whole, whose every word a search index must read again.
@@ -210,15 +193,6 @@ impl Txn<'_> {
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let texts = match manifest.kind {
             MergeFieldKind::Text => vec![(String::new(), Projected::Root)],
-            MergeFieldKind::Doc if self.merge_paged(&manifest.table, &manifest.field)? => doc
-                .with_materialized_engine(manifest.kind, |engine| {
-                    Ok(engine
-                        .materialized()
-                        .texts()
-                        .into_iter()
-                        .map(|(name, identity)| (name.to_owned(), Projected::Container(identity)))
-                        .collect())
-                })?,
             _ => return Ok(None),
         };
         let mut changed = None;

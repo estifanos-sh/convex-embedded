@@ -1,20 +1,6 @@
 export { EmbeddedError } from "./lib/error";
 export type { EmbeddedErrorCode } from "./lib/error";
 export type {
-  CountHandle,
-  CountOptions,
-  DocChange,
-  DocContainerHandle,
-  DocHandle,
-  DocOptions,
-  DocStatus,
-  SetHandle,
-  SetOptions,
-  TextHandle,
-  TextOptions,
-} from "./runtime/field";
-export type { PlanScalar, PlanScalarRun, PlanToken } from "./merge/plan";
-export type {
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,

@@ -544,13 +544,16 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
         kind: crate::types::MergeFieldKind,
+        shape: Option<&serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, StorageError> {
         if manifest.kind != kind {
             return Err(StorageError::Unsatisfiable(
                 "merge field kind does not match its manifest".to_owned(),
             ));
         }
-        self.merge_field_current_read(manifest, |doc| crate::field::merge_doc_value(doc, kind))
-            .map(Some)
+        self.merge_field_current_read(manifest, |doc| {
+            crate::field::merge_doc_value(doc, kind, shape)
+        })
+        .map(Some)
     }
 }

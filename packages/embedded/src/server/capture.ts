@@ -1,3 +1,4 @@
+import { rich } from "../merge/shape";
 import { ConvexError } from "convex/values";
 import { hostedError } from "../lib/error";
 import type { GenericId, Value } from "convex/values";
@@ -16,11 +17,11 @@ import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
-import { docField } from "../schema/document";
 import { ProjectedQuery } from "./hosted";
 import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import { IndexKey } from "./key";
+import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryMergeDisclosure, QueryRow, Start } from "./query";
@@ -55,8 +56,11 @@ export class Capture implements HostedWriter {
   private readonly overlays = new Map<string, GenericDocument>();
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
+  readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private readonly captured = new Map<string, QueryRow>();
+  /** The ids inside collaborative values: hosted as the handler sees them, lineage in groups. */
+  readonly lineages: Lineages;
   /**
    * Rows read in this transaction, by table and id. One replay reads the same row for its
    * witness, its handler, its merge write, and its change set; each read is a database round
@@ -87,6 +91,7 @@ export class Capture implements HostedWriter {
     recording = false,
   ) {
     this.real = ctx.db;
+    this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
@@ -128,8 +133,6 @@ export class Capture implements HostedWriter {
     const plain = this.plainValue(table, value);
     bounded(plain);
     const id = await this.writer().insert(table, plain);
-    const capabilities = this.pagedCapabilities(table, id);
-    if (Object.keys(capabilities).length > 0) await this.writer().patch(table, id, capabilities);
     this.recordInitialMerge(table, id, value);
     const key = memberKey(table, id);
     if (!this.touched.has(key)) {
@@ -145,7 +148,15 @@ export class Capture implements HostedWriter {
     maybeValue?: PatchValue<GenericDocument>,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
-    this.assertPlain(table, value);
+    this.collaborative(table, id, value, false);
+    const merged = this.installation.mergeFields.get(table);
+    if (Object.keys(value).every((field) => merged?.has(field) === true)) {
+      // A write of collaborative fields alone is the group its field authors, as `writeMerge`
+      // records it: the row's plain state is untouched.
+      if ((await this.row(table, id)) === null)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
+      return;
+    }
     await this.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
@@ -161,9 +172,11 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     const restore = this.revisionRestores("replace", table, id, value);
-    if (!restore) this.assertPlain(table, value);
+    if (!restore) {
+      this.collaborative(table, id, value, true);
+    }
     await this.track(table, id, true);
-    const next = this.withPagedCapabilities(table, id, this.plainValue(table, value));
+    const next = this.plainValue(table, value);
     bounded(next);
     await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
@@ -213,20 +226,26 @@ export class Capture implements HostedWriter {
     const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
     const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
-    const paged = new Set(
-      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
-        merge.kind === "doc" && merge.paged === true ? [field] : [],
-      ),
-    );
-    const hydratedFields = fields.filter((field) => !paged.has(field));
+    const hydratedFields = fields;
     const required = new Map(
       [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
-        merge.optional !== true && hydratedFields.includes(field) ? [[field, merge.kind]] : [],
+        merge.optional !== true && hydratedFields.includes(field) ? [[field, merge]] : [],
       ),
     );
+    const shapes = Object.fromEntries(
+      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(
+        ([field, merge]): [string, unknown][] =>
+          merge.kind === "doc" && rich(merge.shape)
+            ? [[field, merge.shape]]
+            : merge.kind === "text" && merge.marks === true
+              ? [[field, { kind: "text", marks: true }]]
+              : [],
+      ),
+    );
+    const shaped = Object.keys(shapes).length > 0 ? { shapes } : {};
     const missing = rows.flatMap((row) =>
       typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
-        ? [{ table, rowId: row._id, fields: hydratedFields }]
+        ? [{ table, rowId: row._id, fields: hydratedFields, ...shaped }]
         : [],
     );
     // The component materializes a bounded number of rows and fields per read; a wider page is
@@ -255,10 +274,10 @@ export class Capture implements HostedWriter {
       });
       const byId = new Map(hydrated.map((overlay) => [overlay.rowId, overlay.values]));
       for (const { rowId } of rows) {
-        this.overlays.set(
-          memberKey(table, rowId),
-          fillMergeValues(required, byId.get(rowId) ?? {}),
-        );
+        const values = fillMergeValues(required, byId.get(rowId) ?? {});
+        for (const [field, value] of Object.entries(values))
+          values[field] = await this.lineages.hosted(table, field, value);
+        this.overlays.set(memberKey(table, rowId), values);
       }
     }
     const previewed = new Map<string, Record<string, Value>>();
@@ -269,16 +288,14 @@ export class Capture implements HostedWriter {
       if (edited === undefined) continue;
       const values: Record<string, Value> = {};
       for (const [field, value] of edited)
-        if (hydratedFields.includes(field)) values[field] = await value();
+        if (hydratedFields.includes(field))
+          values[field] = await this.lineages.hosted(table, field, await value());
       previewed.set(key, values);
     }
     return rows.map((row) => {
       if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
       const key = memberKey(table, row._id);
       const materialized = { ...row, ...this.overlays.get(key), ...previewed.get(key) };
-      for (const field of paged) {
-        assignFieldPath(materialized, field, docField(table, row._id, field));
-      }
       for (const [field, value] of this.initialMerge.get(key) ?? []) {
         assignFieldPath(materialized, field, value);
       }
@@ -289,8 +306,6 @@ export class Capture implements HostedWriter {
           table,
           rowId: row._id,
           fields: visible,
-          // Paged addresses remain outside pull scope until a field query names them in
-          // openedFields.
           mergeFields: declared,
           mergeKinds: declared.map((field) => {
             const definition = this.installation.mergeFields.get(table)?.get(field);
@@ -483,17 +498,51 @@ export class Capture implements HostedWriter {
     return !grant.deleted && canonicalJson(value) === canonicalJson(grant.value);
   }
 
-  private assertPlain(table: string, value: PatchValue<GenericDocument>): void {
+  /**
+   * Records each collaborative field a write names, the value it leaves, for the replay or the
+   * hosted job that diffs it; a replace names every one. Later
+   * reads in the mutation return the value written. A row this mutation inserted takes the value
+   * as its seed.
+   */
+  private collaborative(
+    table: string,
+    id: string,
+    value: PatchValue<GenericDocument>,
+    whole: boolean,
+  ): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
-    for (const field of Object.keys(value)) {
-      if (declared.has(field)) {
-        throw new ConvexError({
-          code: "EMBEDDED_MERGE_WRITE",
-          message: `Use ctx.db.${declared.get(field)?.kind} intent methods for ${table}.${field}.`,
-        });
+    const key = memberKey(table, id);
+    for (const field of declared.keys()) {
+      const named = Object.hasOwn(value, field) && value[field] !== undefined;
+      if (!named && !whole) continue;
+      if (field.includes(".")) {
+        if (!named) continue;
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table}.${field} is written by its own path.`,
+        );
       }
+      if (!named)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `replace names every collaborative field; ${table}.${field} is missing`,
+        );
+      const written: Value = value[field] ?? null;
+      if (this.inserted(table, id)) {
+        const initial = this.initialMerge.get(key) ?? new Map<string, unknown>();
+        initial.set(field, written);
+        this.initialMerge.set(key, initial);
+        continue;
+      }
+      this.#merged.set(`${key}\u0000${field}`, { table, id, field, value: written });
+      this.preview(table, id, field, () => Promise.resolve(written));
     }
+  }
+
+  /** Each collaborative field this mutation wrote, with the last value it wrote there. */
+  merged(): readonly { table: string; id: string; field: string; value: Value }[] {
+    return [...this.#merged.values()];
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
@@ -504,37 +553,17 @@ export class Capture implements HostedWriter {
     return plain;
   }
 
-  private pagedCapabilities(table: string, id: string): GenericDocument {
-    const value: GenericDocument = {};
-    for (const [field, merge] of this.installation.mergeFields.get(table) ?? []) {
-      if (merge.kind === "doc" && merge.paged === true) {
-        assignFieldPath(value, field, docField(table, id, field));
-      }
-    }
-    return value;
-  }
-
-  private withPagedCapabilities<T extends GenericDocument>(table: string, id: string, value: T): T {
-    const next = { ...value };
-    for (const [field, merge] of this.installation.mergeFields.get(table) ?? []) {
-      if (merge.kind === "doc" && merge.paged === true) {
-        assignFieldPath(next, field, docField(table, id, field));
-      }
-    }
-    return next;
-  }
-
   private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
     for (const [field, merge] of declared) {
-      if (merge.kind === "doc" && merge.paged === true) continue;
       const { kind } = merge;
       const initialValue = fieldValue(value, field);
       if (
         initialValue !== undefined &&
-        canonicalJson(initialValue) !== canonicalJson(emptyMergeValue(kind))
+        canonicalJson(initialValue) !==
+          canonicalJson(emptyMergeValue(kind, merge.kind === "text" && merge.marks === true))
       ) {
         initial.set(field, initialValue);
       }

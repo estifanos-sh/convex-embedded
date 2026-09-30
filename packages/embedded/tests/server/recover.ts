@@ -61,7 +61,7 @@ const REFUSALS = ["targetNotLive", "actorChain", "contextMismatch", "limitExceed
 
 type Row = {
   rowId: string;
-  image: "none" | "value" | "deleted";
+  image: "value" | "deleted";
   fields: Array<"body" | "votes">;
   held: "missing" | "same" | "other";
 };
@@ -90,7 +90,7 @@ function failure(tc: hegel.TestCase, written: readonly string[]) {
 }
 
 describe("a conflict keeps the device's version on the deployment", () => {
-  test("every row a conflict's run wrote keeps its after-image and every group but a version the deployment holds; any other refusal keeps nothing", async () => {
+  test("every row a conflict's run wrote keeps its after-image but a version the deployment holds; any other refusal keeps nothing", async () => {
     await hegel.testAsync(async (tc) => {
       const rows: Row[] = [];
       const count = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
@@ -98,13 +98,7 @@ describe("a conflict keeps the device's version on the deployment", () => {
         const fields = tc.draw(
           gs.arrays(gs.sampledFrom(["body", "votes"] as const), { maxSize: 2, unique: true }),
         );
-        const image = tc.draw(
-          gs.sampledFrom(
-            fields.length === 0
-              ? (["value", "deleted"] as const)
-              : (["none", "value", "deleted"] as const),
-          ),
-        );
+        const image = tc.draw(gs.sampledFrom(["value", "deleted"] as const));
         const held = tc.draw(gs.sampledFrom(["missing", "same", "other"] as const));
         rows.push({ rowId: `docs:r${index}`, image, fields, held });
       }
@@ -116,16 +110,12 @@ describe("a conflict keeps the device's version on the deployment", () => {
       let counter = 0n;
       for (const row of rows)
         for (const field of row.fields) effects.push(await effect(row.rowId, field, counter++));
-      const snapshots = (row: Row) =>
-        effects
-          .filter((each) => each.rowId === row.rowId)
-          .map((each) => ({
-            field: each.field,
-            kind: each.kind,
-            bytes: each.payload,
-            hash: each.hash,
-          }));
       const value = (row: Row) => ({ owner: `device:${row.rowId}` });
+      // The collaborative values the write left ride beside its plain value, and the kept
+      // revision holds both.
+      const collaborative = (row: Row) =>
+        Object.fromEntries(row.fields.map((field) => [field, field === "body" ? "device" : 1]));
+      const kept = (row: Row) => ({ ...value(row), ...collaborative(row) });
       let committed: Record<string, unknown> | undefined;
       const ctx = {
         auth: { getUserIdentity: async () => null },
@@ -150,12 +140,16 @@ describe("a conflict keeps the device's version on the deployment", () => {
           kind: "mutation",
           functionName: "docs:write",
           args: {},
-          afterImages: rows.flatMap((row) =>
-            row.image === "none"
-              ? []
-              : row.image === "deleted"
-                ? [{ content: "deleted", table: "docs", rowId: row.rowId }]
-                : [{ content: "value", table: "docs", rowId: row.rowId, value: value(row) }],
+          afterImages: rows.map((row) =>
+            row.image === "deleted"
+              ? { content: "deleted", table: "docs", rowId: row.rowId }
+              : {
+                  content: "value",
+                  table: "docs",
+                  rowId: row.rowId,
+                  value: value(row),
+                  ...(row.fields.length === 0 ? {} : { collaborative: collaborative(row) }),
+                },
           ),
           runtime: { schemaHash: "s", moduleGraphHash: "m", contractId: CURRENT_WIRE_CONTRACT_ID },
           replicaId: "0123456789abcdef0123456789abcdef",
@@ -177,33 +171,19 @@ describe("a conflict keeps the device's version on the deployment", () => {
       });
       const request = fields(at(committed, "request"));
       expect(request.kind).toBe("failure");
-      const kept = (row: Row) =>
+      const retained = (row: Row) =>
         wrote.has(row.rowId) &&
         (row.fields.length > 0 ||
           (row.image === "deleted" ? row.held !== "missing" : row.held !== "same"));
-      expect(request.revisions).toEqual([
-        ...rows
-          .filter((row) => row.image !== "none" && kept(row))
+      expect(request.revisions).toEqual(
+        rows
+          .filter(retained)
           .map((row) =>
             row.image === "deleted"
               ? { content: "deleted", table: "docs", rowId: row.rowId }
-              : {
-                  content: "value",
-                  table: "docs",
-                  rowId: row.rowId,
-                  value: value(row),
-                  snapshots: snapshots(row),
-                },
+              : { content: "value", table: "docs", rowId: row.rowId, value: kept(row) },
           ),
-        ...rows
-          .filter((row) => row.image === "none" && wrote.has(row.rowId))
-          .map((row) => ({
-            content: "fields",
-            table: "docs",
-            rowId: row.rowId,
-            snapshots: snapshots(row),
-          })),
-      ]);
+      );
     }, settings(100));
   });
 });

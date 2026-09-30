@@ -43,8 +43,8 @@ fn schema() -> StoreSchema {
         kind,
         optional: false,
         projection: None,
-        paged: false,
         member: None,
+        shape: None,
     };
     StoreSchema {
         hash: "0".repeat(64),

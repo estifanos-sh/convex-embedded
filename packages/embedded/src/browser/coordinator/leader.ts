@@ -104,11 +104,6 @@ export class Leader {
         for (const runner of this.runners.values()) if (runner.observed) return true;
         return false;
       },
-      settled: (rejected) => {
-        for (const runner of this.runners.values()) {
-          if (runner.remoteConfigured) runner.post({ op: "settled", rejected });
-        }
-      },
       span: (span) => this.span(span),
     };
     runtime.term = { incarnation: term.leaderId, leader: term.fence };

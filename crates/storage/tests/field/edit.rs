@@ -16,9 +16,9 @@ fn field(name: &str, kind: MergeFieldKind, member: Option<Value>) -> MergeFieldD
         field: name.to_owned(),
         kind,
         optional: false,
-        paged: false,
         projection: None,
         member: member.map(|member| serde_json::from_value(member).expect("member validator")),
+        shape: None,
     }
 }
 
@@ -191,96 +191,6 @@ fn a_refused_plan_lands_nothing_and_spends_no_counter() {
     }]))])
     .expect("commit");
     assert_eq!(group(&next[0].payload).1, 1);
-}
-
-/// A slot's maximal set as `operation.list({ maximal: true })` seals it: the root map's key, or
-/// the one slot of a cell the doc publishes under a key.
-fn basis(store: &EmbeddedStore, address: &Value, args: Value) -> String {
-    let mut args = args;
-    args["maximal"] = json!(true);
-    args["paginationOpts"] = json!({"numItems": 64, "cursor": null});
-    let read = store
-        .merge()
-        .materialized()
-        .read(
-            &storage::FieldAt::new("notes", "n1", "outline"),
-            MergeMaterializedReadRequest::from_json(
-                &json!({"address": address, "method": "operation.list", "args": args}).to_string(),
-            )
-            .expect("request"),
-        )
-        .expect("read");
-    let page: Value = serde_json::from_str(&read.into_json()).expect("json");
-    page["basis"].as_str().expect("basis").to_owned()
-}
-
-/// A resolution is an assignment naming the basis it read: it commits while the slot's maximal
-/// set is still that basis and is refused once another assignment has landed there since, for a
-/// key of the doc's root map and for a cell alike, after any drawn number of assignments.
-#[test]
-fn a_plan_resolving_a_conflict_holds_only_while_its_basis_does() {
-    hegel::Hegel::new(|tc: hegel::TestCase| {
-        let store = store("edit-basis.db");
-        let cell = tc.draw(hegel::generators::booleans());
-        let (target, address, args) = if cell {
-            let commands = json!([
-                {"type": "containerCreate", "slot": 0, "kind": "cell"},
-                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "c",
-                 "value": {"type": "container", "kind": "cell", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
-            ]);
-            let created = store
-                .merge()
-                .author()
-                .execute(
-                    request("outline", MergeFieldKind::Doc),
-                    MergeAuthorPlan::from_json(
-                        &json!({"commands": commands, "result": {"type": "slot", "slot": 0, "output": "container"}})
-                            .to_string(),
-                    )
-                    .expect("plan"),
-                )
-                .expect("draft");
-            commit(&store, vec![edit("n1", "outline", &commands)]).expect("create the cell");
-            let token = created.result;
-            (
-                json!({"type": "external", "token": token}),
-                json!({"kind": "cell", "ref": {"id": token, "kind": "cell"}}),
-                json!({}),
-            )
-        } else {
-            (json!({"type": "root"}), json!({"kind": "map", "ref": null}), json!({"key": "a"}))
-        };
-        let assign = |value: usize, basis: Option<&str>| {
-            let mut command = if cell {
-                json!({"type": "cellAssign", "slot": 0, "target": target})
-            } else {
-                json!({"type": "mapAssign", "slot": 0, "target": target, "key": "a"})
-            };
-            command["value"] = json!({"type": "string", "value": value.to_string()});
-            if let Some(basis) = basis {
-                command["basis"] = json!(basis);
-            }
-            edit("n1", "outline", &json!([command]))
-        };
-        let before = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(3));
-        for value in 0..before {
-            commit(&store, vec![assign(value, None)]).expect("assign");
-        }
-        let read = basis(&store, &address, args);
-        let stale = tc.draw(hegel::generators::booleans());
-        if stale {
-            commit(&store, vec![assign(before, None)]).expect("assign");
-        }
-        let resolved = commit(&store, vec![assign(before + 1, Some(&read))]);
-        assert_eq!(resolved.is_ok(), !stale, "{resolved:?}");
-    })
-    .settings(
-        hegel::Settings::new()
-            .test_cases(40)
-            .derandomize(true)
-            .database(None),
-    )
-    .run();
 }
 
 #[test]

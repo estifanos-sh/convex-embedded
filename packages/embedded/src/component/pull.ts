@@ -4,7 +4,7 @@ import { hostedError } from "../lib/error";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import { Blobs } from "./blob";
-import { Effects, LISTED_TAIL, OPENED_TAIL } from "./merge/effect";
+import { Effects, LISTED_TAIL } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { pullMergeValidator, rowInputValidator } from "./model";
 import type { Id, QueryCtx } from "./server";
@@ -40,14 +40,22 @@ export class Pull {
     const members = [...current.values()]
       .map(({ table, rowId }) => ({ table, rowId }))
       .sort((left, right) => (key(left) < key(right) ? -1 : key(left) > key(right) ? 1 : 0));
+    const rowsHeld = [...current.values()];
+    const lineages = await this.#fields.lineageOf(
+      rowsHeld.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
     const changes = await Promise.all(
-      [...current.values()].map(async (row) => ({
-        op: "put" as const,
-        table: row.table,
-        rowId: row.rowId,
-        fields: row.fields,
-        plainHash: await hashDocument(row.fields, row.mergeFields),
-      })),
+      rowsHeld.map(async (row, index) => {
+        const lineage = lineages[index];
+        return {
+          op: "put" as const,
+          table: row.table,
+          rowId: row.rowId,
+          fields: row.fields,
+          plainHash: await hashDocument(row.fields, row.mergeFields),
+          ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
+        };
+      }),
     );
     return { members, changes, merge: await this.#merge(rows) };
   }
@@ -177,11 +185,7 @@ export class Pull {
             return { ...address, lazy: true };
           }
           const checkpoint = await this.#fields.checkpoint(field);
-          const tail = await this.#effects.whole(
-            field,
-            checkpoint?.throughCursor,
-            row.openedFields?.includes(fieldName) ? OPENED_TAIL : LISTED_TAIL,
-          );
+          const tail = await this.#effects.whole(field, checkpoint?.throughCursor, LISTED_TAIL);
           return {
             ...address,
             ...(checkpoint === undefined ? {} : { checkpoint: Fields.manifest(checkpoint) }),

@@ -14,12 +14,7 @@ import {
 } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
-import type {
-  EmbeddedDatabaseWriter,
-  EmbeddedMergeWriter,
-  FieldRead,
-  MergeIntentWriter,
-} from "../schema/field";
+import type { EmbeddedDatabaseWriter } from "../schema/field";
 import type { Installation } from "./installation";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
@@ -28,20 +23,15 @@ export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: EmbeddedDatabaseWriter<DataModel> & EmbeddedMergeWriter<DataModel>;
+  db: EmbeddedDatabaseWriter<DataModel>;
 };
 
-/** A replicated query's context: Convex's, with what it reads of a collaborative field. */
-export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = Omit<
-  GenericQueryCtx<DataModel>,
-  "db"
-> & {
-  db: GenericQueryCtx<DataModel>["db"] & { field: FieldRead<DataModel> };
-};
+/** A replicated query's context: Convex's. */
+export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = GenericQueryCtx<DataModel>;
 
 /** A replicated mutation's context as the deployment builds it, whatever the data model. */
 export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
-  db: EmbeddedDatabaseWriter<GenericDataModel> & MergeIntentWriter;
+  db: EmbeddedDatabaseWriter<GenericDataModel>;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;

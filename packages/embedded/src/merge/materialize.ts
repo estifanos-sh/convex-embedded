@@ -1,6 +1,7 @@
 import type { MergeScalar } from "./model.js";
 import type { Observation } from "./state.js";
 import { EmbeddedInvariantError } from "../lib/error";
+import { record } from "../lib/record";
 
 /** Every active container's observation, keyed by container id. */
 export type ObservationTable = Readonly<Record<string, Observation>>;
@@ -41,6 +42,27 @@ export function forest<Node, Value>(
     });
   }
   return roots.map((root) => node(id(root)));
+}
+
+/**
+ * A list item or tree node as it renders: an object value carries its engine identity under the
+ * reserved key `_id`, as a Convex document carries its own; any other value renders as `value`
+ * beside it for a node, and as itself in a list, which then has no identity to diff by.
+ */
+function item(id: string, value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const object: Record<string, unknown> = { _id: id };
+  for (const [key, entry] of Object.entries(value))
+    if (key !== "_id") assignOwn(object, key, entry);
+  return object;
+}
+
+/** A tree node's own fields: its object value with `_id`, or `_id` beside any other value. */
+function nodeFields(id: string, value: unknown): Record<string, unknown> {
+  const rendered = item(id, value);
+  return rendered !== null && typeof rendered === "object" && !Array.isArray(rendered)
+    ? { ...rendered }
+    : { _id: id, value };
 }
 
 const assignOwn = (object: Record<string, unknown>, key: string, value: unknown): void => {
@@ -84,6 +106,8 @@ interface Recorded {
 /** Every active container's observation, resolved into the values an application reads. */
 export class Materialized {
   readonly table: ObservationTable;
+  /** The text containers the field's shape declares rich, once `project` was handed one. */
+  #rich: ReadonlySet<string> = new Set();
 
   constructor(table: ObservationTable) {
     this.table = table;
@@ -98,9 +122,97 @@ export class Materialized {
     return view?.kind === "text" ? view : undefined;
   }
 
-  /** One container's observation, resolved into the value an application reads. */
-  project(id: string): unknown {
+  /**
+   * One container's observation, resolved into the value an application reads: a text the
+   * field's `shape` declares rich reads as `{ text, marks }`, every other one as its string.
+   */
+  project(id: string, shape?: unknown): unknown {
+    this.#rich = shape === undefined ? new Set() : this.#richTexts(id, shape);
     return this.#container(id, [], 1, { list: [], seen: new Set() });
+  }
+
+  /** Every text the shape declares rich, found by walking the table from `root` beside it. */
+  #richTexts(root: string, shape: unknown): Set<string> {
+    const rich = new Set<string>();
+    const referenced = (value: MergeScalar | undefined): string | undefined =>
+      value?.type === "container" ? value.containerId : undefined;
+    const pending: [string, unknown][] = [[root, shape]];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const [id, at] = next;
+      const view = this.table[id];
+      const declared = record(at);
+      if (view === undefined || declared === undefined) continue;
+      switch (view.kind) {
+        case "text":
+          if (declared["kind"] === "text" && declared["marks"] === true) rich.add(id);
+          break;
+        case "map":
+          for (const entry of view.entries) {
+            const target = referenced(entry.value);
+            const child = record(declared["keys"])?.[entry.key];
+            if (target !== undefined && child !== undefined) pending.push([target, child]);
+          }
+          break;
+        case "sequence":
+          for (const element of view.elements) {
+            const target = referenced(element.value);
+            if (target !== undefined) pending.push([target, declared["item"]]);
+          }
+          break;
+        case "tree": {
+          const nodes = [...view.roots];
+          for (let node = nodes.pop(); node !== undefined; node = nodes.pop()) {
+            const target = referenced(node.value);
+            if (target !== undefined) pending.push([target, declared["item"]]);
+            nodes.push(...node.children);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    return rich;
+  }
+
+  /**
+   * A rich text's marks as `{ from, to, key, value }` runs over character offsets: the scalars
+   * one key holds one value on, consecutively, in order of `from` then `key`.
+   */
+  #marks(
+    view: Extract<Observation, { kind: "text" }>,
+    owners: readonly string[],
+    depth: number,
+    inert: Recorded,
+  ): unknown[] {
+    const at = new Map(view.scalars.map((id, index) => [id, index]));
+    const held = view.marks
+      .flatMap((mark) => {
+        const index = at.get(mark.item);
+        return index === undefined
+          ? []
+          : [{ key: mark.key, index, value: this.#scalar(mark.value, owners, depth + 2, inert) }];
+      })
+      .toSorted((left, right) =>
+        left.key < right.key ? -1 : left.key > right.key ? 1 : left.index - right.index,
+      );
+    const runs: { from: number; to: number; key: string; value: unknown }[] = [];
+    for (const { key, index, value } of held) {
+      const open = runs.at(-1);
+      if (
+        open !== undefined &&
+        open.key === key &&
+        open.to === index &&
+        JSON.stringify(open.value) === JSON.stringify(value)
+      ) {
+        open.to = index + 1;
+        continue;
+      }
+      runs.push({ from: index, to: index + 1, key, value });
+    }
+    return runs.toSorted((left, right) =>
+      left.from !== right.from ? left.from - right.from : left.key < right.key ? -1 : 1,
+    );
   }
 
   /** Every reference `project(id)` renders as `null`, each once, in the order the walk meets it. */
@@ -134,7 +246,9 @@ export class Materialized {
     const owners = [...path, id];
     switch (view.kind) {
       case "text":
-        return view.text;
+        return this.#rich.has(id)
+          ? { text: view.text, marks: this.#marks(view, owners, depth, inert) }
+          : view.text;
       case "count":
         return Number(view.value);
       case "cell":
@@ -149,14 +263,16 @@ export class Materialized {
         return object;
       }
       case "sequence":
-        return view.elements.map(({ value }) => this.#scalar(value, owners, depth + 1, inert));
+        return view.elements.map(({ id: element, value }) =>
+          item(element, this.#scalar(value, owners, depth + 1, inert)),
+        );
       case "tree":
         return this.#nodes(view.roots, id, owners, depth + 1, inert);
     }
   }
 
   /**
-   * Tree nodes as `{ id, value, children }` objects at `depth`. A node renders only while its own
+   * Tree nodes as `{ _id, ...value, children }` objects at `depth`. A node renders only while its own
    * `children` array fits under {@link FIELD_DEPTH} too, empty or not; past that it is inert.
    */
   #nodes(
@@ -170,8 +286,7 @@ export class Materialized {
       depth + 1 > FIELD_DEPTH
         ? this.#inert(inert, tree, "limitExceeded")
         : {
-            id: node.id,
-            value: this.#scalar(node.value, owners, depth + 1, inert),
+            ...nodeFields(node.id, this.#scalar(node.value, owners, depth + 1, inert)),
             children: this.#nodes(node.children, tree, owners, depth + 2, inert),
           },
     );

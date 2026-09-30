@@ -1,7 +1,6 @@
 import type { GenericDataModel } from "convex/server";
 import { describe, expect, test } from "vitest";
 
-import type { TextEditor, DocEditor } from "../../src/merge/editor";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Staged } from "../../src/runtime/transaction";
@@ -43,12 +42,12 @@ class Mutation {
     this.writer = new Writer(store, tables(schema), new Ids(), this.staged);
   }
 
-  get body(): TextEditor {
-    return this.writer.field("documents", row, "body");
-  }
-
-  get outline(): DocEditor {
-    return this.writer.field("documents", row, "outline");
+  /** Writes `key` into the outline as the mutation reads it. */
+  async assign(key: string, value: string): Promise<void> {
+    const current = await this.writer.get("documents", row);
+    const outline = current?.outline;
+    const held = typeof outline === "object" && outline !== null ? outline : {};
+    await this.writer.patch("documents", row, { outline: { ...held, [key]: value } });
   }
 
   async commit(): Promise<void> {
@@ -100,10 +99,10 @@ const writers = async (store: Store<NativeStore>) => ({
 });
 
 async function edited(mutation: Mutation, text: string, key: string, value: string) {
-  const typed = await mutation.body.insert({ at: { type: "start" }, text });
-  await mutation.outline.assign({ key, value });
+  const current = await mutation.writer.get("documents", row);
+  await mutation.writer.patch("documents", row, { body: `${text}${String(current?.body ?? "")}` });
+  await mutation.assign(key, value);
   await mutation.writer.patch("documents", row, { title: text });
-  return typed;
 }
 
 describe("a mutation edits several fields and a row as one commit", () => {
@@ -111,7 +110,7 @@ describe("a mutation edits several fields and a row as one commit", () => {
     const store = await open(tmp("action_commit.db"));
     await created(store);
     const mutation = new Mutation(store);
-    const typed = await edited(mutation, "hello", "k", "v");
+    await edited(mutation, "hello", "k", "v");
     expect(await read(store)).toMatchObject({ body: "", outline: {}, title: "before" });
     await mutation.commit();
     expect(await read(store)).toMatchObject({
@@ -119,7 +118,6 @@ describe("a mutation edits several fields and a row as one commit", () => {
       outline: { k: "v" },
       title: "hello",
     });
-    expect(typed.id.bytes.byteLength).toBeGreaterThan(0);
     await store.close();
   });
 
@@ -149,14 +147,13 @@ describe("a mutation edits several fields and a row as one commit", () => {
     await store.close();
   });
 
-  test("every edit of one field in one mutation is one group, through one editor", async () => {
+  test("every write of one field in one mutation is one group", async () => {
     const store = await open(tmp("action_once.db"));
     await created(store);
     const before = await writers(store);
     const mutation = new Mutation(store);
-    expect(mutation.outline).toBe(mutation.outline);
-    await mutation.outline.assign({ key: "a", value: "1" });
-    await mutation.outline.assign({ key: "b", value: "2" });
+    await mutation.assign("a", "1");
+    await mutation.assign("b", "2");
     await mutation.writer.settle();
     const batch = mutation.staged.batch();
     expect(batch.mergeOps).toHaveLength(1);
@@ -176,7 +173,7 @@ describe("a mutation edits several fields and a row as one commit", () => {
     expect(await read(store)).toMatchObject({ body: "", outline: {} });
     expect(await writers(store)).toEqual(before);
     const after = new Mutation(store);
-    await after.outline.assign({ key: "after", value: "yes" });
+    await after.assign("after", "yes");
     await after.commit();
     expect(await read(store)).toMatchObject({ outline: { after: "yes" } });
     await store.close();

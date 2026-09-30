@@ -1,0 +1,123 @@
+import type { ContainerRef } from "./binding";
+import type { LocatedScalar } from "./editor";
+import { decodeScalarText, operationText, ROOT } from "./frame";
+import type { Base, BaseElement, BaseNode } from "./nested";
+import type { ContainerKind } from "./operation";
+import { Token, type Scope } from "./token";
+
+type Ref<K extends ContainerKind = ContainerKind> = ContainerRef<unknown, K>;
+type Json = Readonly<Record<string, unknown>>;
+
+/**
+ * The base a deployment's document diff reads: the observation of every container at the carried
+ * group's cut, and the placement each list element renders at, named by the identities the
+ * device's own reads name them by, so both sides compile the same group.
+ */
+export class Structure implements Base {
+  constructor(
+    private readonly table: Json,
+    private readonly placements: Readonly<Record<string, string>>,
+    private readonly scope: Scope,
+  ) {}
+
+  containers(target: Ref<"map"> | null): Promise<ReadonlyMap<string, Ref>> {
+    const found = new Map<string, Ref>();
+    for (const entry of this.#list(this.#observed(target), "entries")) {
+      const key = entry["key"];
+      const ref = this.#ref(entry["value"]);
+      if (typeof key === "string" && ref !== undefined) found.set(key, ref);
+    }
+    return Promise.resolve(found);
+  }
+
+  elements(target: Ref<"sequence">): Promise<ReadonlyMap<string, BaseElement>> {
+    const found = new Map<string, BaseElement>();
+    for (const entry of this.#list(this.#observed(target), "elements")) {
+      const id = entry["id"];
+      const placement = typeof id === "string" ? this.placements[id] : undefined;
+      if (typeof id !== "string" || placement === undefined) continue;
+      const item = this.#ref(entry["value"]);
+      found.set(id, {
+        element: Token.identity("element", this.scope, raw(id)),
+        position: Token.identity("position", this.scope, raw(placement)),
+        item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
+      });
+    }
+    return Promise.resolve(found);
+  }
+
+  nodes(target: Ref<"tree">): Promise<ReadonlyMap<string, BaseNode>> {
+    const found = new Map<string, BaseNode>();
+    const pending: { entries: unknown; parent: string | null }[] = [
+      { entries: this.#observed(target)?.["roots"], parent: null },
+    ];
+    for (let level = pending.shift(); level !== undefined; level = pending.shift()) {
+      const entries = Array.isArray(level.entries) ? level.entries : [];
+      for (const entry of entries) {
+        if (entry === null || typeof entry !== "object") continue;
+        const { id, value, children } = entry as Json;
+        const placement = typeof id === "string" ? this.placements[id] : undefined;
+        if (typeof id !== "string" || placement === undefined) continue;
+        const item = this.#ref(value);
+        found.set(id, {
+          node: Token.identity("node", this.scope, raw(id)),
+          parent: level.parent,
+          position: Token.identity("position", this.scope, raw(placement)),
+          item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
+        });
+        pending.push({ entries: children, parent: id });
+      }
+    }
+    return Promise.resolve(found);
+  }
+
+  locate(target: Ref<"text"> | null, index: number): Promise<LocatedScalar | null> {
+    const scalars = this.#observed(target)?.["scalars"];
+    const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
+    const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
+    if (scalar === undefined) return Promise.resolve(null);
+    const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 25));
+    const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(25);
+    const id = Token.scalar(operationId, scalarOffset);
+    return Promise.resolve(
+      Object.freeze({ id: Object.freeze({ ...id, operationId, scalarOffset }), value: "" }),
+    );
+  }
+
+  #observed(target: Ref | null): Json | undefined {
+    const id = target === null ? ROOT : text(target.id);
+    const observed = this.table[id];
+    return observed !== null && typeof observed === "object" ? (observed as Json) : undefined;
+  }
+
+  #list(observed: Json | undefined, key: string): Json[] {
+    const entries = observed?.[key];
+    return Array.isArray(entries)
+      ? entries.filter((entry): entry is Json => entry !== null && typeof entry === "object")
+      : [];
+  }
+
+  /** A container a value names, as the device's reads name it. */
+  #ref(value: unknown): Ref | undefined {
+    if (value === null || typeof value !== "object" || !("type" in value)) return undefined;
+    if (value.type !== "container" || !("containerId" in value)) return undefined;
+    const id = value.containerId;
+    if (typeof id !== "string") return undefined;
+    const kind = (this.table[id] as { kind?: unknown } | undefined)?.kind;
+    if (typeof kind !== "string") return undefined;
+    return Object.freeze({
+      id: Token.identity("container", this.scope, raw(id)),
+      kind: kind as ContainerKind,
+    }) as Ref;
+  }
+}
+
+/** An operation's twenty-five bytes from its `actor:counter:ordinal` spelling. */
+function raw(id: string): Uint8Array {
+  return (decodeScalarText(`${id}/0`) ?? new Uint8Array(27)).subarray(0, 25);
+}
+
+function text(token: { readonly bytes: ArrayBuffer; readonly key: string }): string {
+  const named = Token.decode(token);
+  return named === undefined ? "" : operationText(named.raw);
+}

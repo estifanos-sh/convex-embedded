@@ -92,6 +92,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 changes: Array<
                   | {
                       fields: any;
+                      lineage?: string;
                       op: "put";
                       plainHash: string;
                       rowId: string;
@@ -109,6 +110,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 fingerprint: string;
                 identity?: string;
                 kind: "apply";
+                lineages?: Array<{ lineage: string; ordinal: number }>;
                 logicalFingerprint: string;
                 merge: Array<{
                   actorId: string;
@@ -119,7 +121,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | { op: "merge"; updateHash: string }
                     | { op: "initialize"; value: any };
                   kind: "text" | "count" | "doc" | "set";
-                  paged: boolean;
                   payload: ArrayBuffer;
                   rowId: string;
                   table: string;
@@ -127,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:06360115c50c1176bcdcc455e1d20c44622bff5815e71bde428f032879790c93";
+                  contractId: "sha256:9cb9288113bf1fdbb962f35bda369a440cff621c6f619166ed3e03507a613fb0";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -172,6 +173,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 changes: Array<
                   | {
                       fields: any;
+                      lineage?: string;
                       op: "put";
                       plainHash: string;
                       rowId: string;
@@ -197,30 +199,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | {
                       content: "value";
                       rowId: string;
-                      snapshots: Array<{
-                        bytes: ArrayBuffer;
-                        field: string;
-                        hash: string;
-                        kind: "text" | "count" | "doc" | "set";
-                      }>;
                       table: string;
                       value: any;
-                    }
-                  | {
-                      content: "fields";
-                      rowId: string;
-                      snapshots: Array<{
-                        bytes: ArrayBuffer;
-                        field: string;
-                        hash: string;
-                        kind: "text" | "count" | "doc" | "set";
-                      }>;
-                      table: string;
                     }
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:06360115c50c1176bcdcc455e1d20c44622bff5815e71bde428f032879790c93";
+                  contractId: "sha256:9cb9288113bf1fdbb962f35bda369a440cff621c6f619166ed3e03507a613fb0";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -327,6 +312,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             authoritative: Array<
               | {
                   fields: any;
+                  lineage?: string;
                   op: "put";
                   plainHash: string;
                   rowId: string;
@@ -354,6 +340,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             authoritative: Array<
               | {
                   fields: any;
+                  lineage?: string;
                   op: "put";
                   plainHash: string;
                   rowId: string;
@@ -381,6 +368,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             authoritative: Array<
               | {
                   fields: any;
+                  lineage?: string;
                   op: "put";
                   plainHash: string;
                   rowId: string;
@@ -452,6 +440,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             authoritative: Array<
               | {
                   fields: any;
+                  lineage?: string;
                   op: "put";
                   plainHash: string;
                   rowId: string;
@@ -477,6 +466,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
+      cut: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          indexes: Array<number>;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          shape?: any;
+          table: string;
+          update?: ArrayBuffer;
+        },
+        {
+          scalars: Array<ArrayBuffer | null>;
+          structure?: {
+            epoch: number;
+            lineage: ArrayBuffer;
+            placements: any;
+            table: any;
+          };
+          value: any;
+        },
+        Name
+      >;
       detach: FunctionReference<
         "mutation",
         "internal",
@@ -498,6 +511,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { update: ArrayBuffer },
         Name
       >;
+      hosted: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ lineage: string; table: string }> },
+        Array<string | null>,
+        Name
+      >;
+      lineages: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ id: string; table: string }> },
+        Array<string>,
+        Name
+      >;
       locate: FunctionReference<
         "query",
         "internal",
@@ -516,7 +543,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+          rows: Array<{
+            fields: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+          }>;
         },
         Array<{ rowId: string; table: string; values: any }>,
         Name
@@ -552,12 +584,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: any;
             mergeFields: Array<string>;
             mergeKinds: Array<"text" | "count" | "doc" | "set">;
-            openedFields?: Array<string>;
             rowId: string;
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:06360115c50c1176bcdcc455e1d20c44622bff5815e71bde428f032879790c93";
+            contractId: "sha256:9cb9288113bf1fdbb962f35bda369a440cff621c6f619166ed3e03507a613fb0";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -566,6 +597,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           changes: Array<
             | {
                 fields: any;
+                lineage?: string;
                 op: "put";
                 plainHash: string;
                 rowId: string;

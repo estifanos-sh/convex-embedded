@@ -13,8 +13,6 @@ import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { EmbeddedError } from "../../src/lib/error";
-import type { ContainerRef } from "../../src/merge/binding";
-import type { MergeDocScope } from "../../src/runtime/field";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
@@ -31,12 +29,6 @@ import type { RemoteSurface, StoreSchema } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
-import {
-  docField,
-  textField,
-  type DocFieldCapability,
-  type TextFieldCapability,
-} from "../../src/schema/document";
 import { e } from "../../src/schema/values";
 import { Codec } from "../../src/storage/call";
 import { NativeStore } from "../../src/storage/native";
@@ -119,92 +111,6 @@ const prefs = {
   }),
 };
 
-const ensureCompact = device.internalMutation({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    if ((await ctx.db.query("preferences").first()) === null) {
-      await ctx.db.insert("preferences", { compact: true });
-    }
-    return null;
-  },
-});
-const setup = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    await ctx.runMutation(ensureCompact, {});
-    return null;
-  },
-});
-const replicatedFromSetup = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    await ctx.runMutation(makeFunctionReference<"mutation">("messages:send"), {
-      body: "seeded",
-      channel: "general",
-    });
-    return null;
-  },
-});
-const replicatedSetupModule = { readCompact: prefs.readCompact, setup: replicatedFromSetup };
-
-const setupModule = { ensureCompact, readCompact: prefs.readCompact, setup };
-stampLocal("local/setup", setupModule, "setup-graph-prior");
-stampLocal("local/setup", replicatedSetupModule, "setup-graph-replicated");
-
-const currentSetup = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async () => null,
-});
-const currentSetupModule = { currentSetup };
-stampLocal("local/setup", currentSetupModule, "setup-graph-current");
-
-const writeThenFail = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    await ctx.runMutation(ensureCompact, {});
-    throw new Error("setup failed after a durable batch");
-  },
-});
-const failingSetupModule = { ensureCompact, writeThenFail };
-stampLocal("local/failing", failingSetupModule, "setup-graph-failing");
-
-const nestedLeaf = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: () => null,
-});
-const nestedSetup = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    await method(ctx, "runAction")(nestedLeaf, {});
-    return null;
-  },
-});
-const nestedSetupModule = { nestedLeaf, nestedSetup };
-stampLocal("local/nested", nestedSetupModule, "setup-graph-nested");
-
-const narrowedSchema = defineEmbeddedSchema({
-  messages: replicatedTable({
-    channel: v.string(),
-    body: v.number(),
-  }).index("by_channel", ["channel"]),
-  preferences: localTable({ compact: v.boolean() }),
-});
-const narrowedDevice = defineLocal(narrowedSchema);
-const narrowedSetup = narrowedDevice.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async () => null,
-});
-const narrowedSetupModule = { narrowedSetup };
-stampLocal("local/narrowed", narrowedSetupModule, "setup-graph-narrowed");
-
 export const writeCurrentPreference = device.internalMutation({
   args: { compact: v.boolean() },
   returns: v.null(),
@@ -253,22 +159,7 @@ const mergeModules = {
     args: {},
     handler: (ctx) => ctx.db.query("documents").collect(),
   }),
-  body: mergeFunctions.query({
-    merge: { documents: [] },
-    args: { id: v.id("documents") },
-    handler: (_ctx, { id }) => textField("documents", id, "body"),
-  }),
-  remove: mergeFunctions.mutation({
-    args: { id: v.id("documents") },
-    handler: (ctx, { id }) => ctx.db.delete("documents", id),
-  }),
 };
-const removeMergeDocument = makeFunctionReference<"mutation", { id: string }, null>(
-  "documents:remove",
-);
-const mergeBody = makeFunctionReference<"query", { id: string }, TextFieldCapability>(
-  "documents:body",
-);
 const createMergeDocument = makeFunctionReference<
   "mutation",
   { body: string; title: string },
@@ -282,7 +173,7 @@ const listMergeDocuments = makeFunctionReference<
 
 const pagedSchema = defineEmbeddedSchema({
   documents: replicatedTable({
-    body: e.doc(v.object({ body: v.any().optional() }), { storage: "paged" }),
+    body: e.doc(v.object({ body: v.any().optional() })),
     title: v.string(),
   }),
 });
@@ -308,22 +199,6 @@ const pagedModules = {
     args: { id: v.id("documents") },
     handler: (ctx, { id }) => ctx.db.get("documents", id),
   }),
-  body: pagedFunctions.query({
-    merge: { documents: [] },
-    args: { id: v.id("documents") },
-    handler: (_ctx, { id }) => docField("documents", id, "body"),
-  }),
-  writeBody: pagedFunctions.mutation({
-    merge: { documents: [] },
-    args: { id: v.id("documents"), text: v.string() },
-    handler: async (ctx, { id, text }) => {
-      const field = ctx.db.field("documents", id, "body");
-      const body = await field.text();
-      await field.assign({ key: "body", value: body });
-      await field.text.insert({ target: body, at: { type: "start" }, text });
-      return { body };
-    },
-  }),
 };
 const createPagedDocument = makeFunctionReference<"mutation", { title: string }, string>(
   "documents:create",
@@ -336,23 +211,13 @@ const createPagedPair = makeFunctionReference<
 const listPagedDocuments = makeFunctionReference<
   "query",
   Record<string, never>,
-  Array<{ body: DocFieldCapability<{ body?: Value }>; title: string }>
+  Array<{ body: { body?: Value }; title: string }>
 >("documents:list");
-const pagedBody = makeFunctionReference<
-  "query",
-  { id: string },
-  DocFieldCapability<{ body?: Value }>
->("documents:body");
 const getPagedDocument = makeFunctionReference<
   "query",
   { id: string },
-  { body: DocFieldCapability<{ body?: Value }>; title: string }
+  { body: { body?: Value }; title: string } | null
 >("documents:get");
-const pagedWriteBody = makeFunctionReference<
-  "mutation",
-  { id: string; text: string },
-  { body: ContainerRef<MergeDocScope<{ body?: Value }>, "text"> }
->("documents:writeBody");
 
 describe("current embedded client", () => {
   test("a reset of a failed local store shares one deletion and reopens the client", async () => {
@@ -510,29 +375,6 @@ describe("current embedded client", () => {
     }
   });
 
-  test("rejects an unstamped setup action before acquiring a native store", async () => {
-    const path = Scratch.path(`convex-embedded-unstamped-${crypto.randomUUID()}.sqlite3`);
-    const client = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      path,
-    });
-    const unstamped = device.internalAction({
-      args: {},
-      returns: v.null(),
-      handler: () => null,
-    });
-    try {
-      await expect(client.open(unstamped)).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-      );
-      expect(existsSync(path)).toBe(false);
-    } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
   test("uses ordinary typed query and mutation methods", async () => {
     const client = await createClient("ordinary");
     try {
@@ -597,77 +439,6 @@ describe("current embedded client", () => {
     }
   });
 
-  test("opens a text field handle over the store's own field backend", async () => {
-    const path = Scratch.path(`convex-embedded-text-field-${crypto.randomUUID()}.sqlite3`);
-    const client = new ConvexEmbeddedClient({
-      schema: mergeSchema,
-      modules: { documents: mergeModules },
-      path,
-    });
-    try {
-      await client.open();
-      const id = await client.mutation(createMergeDocument, { body: "abc", title: "one" });
-      const field = await client.text({
-        args: { id },
-        query: mergeBody,
-      });
-      expect(field.status.get()).toMatchObject({ lifecycle: "ready", error: null });
-      const statuses: string[] = [];
-      field.status.subscribe({ listener: (status) => statuses.push(status.lifecycle) });
-      await field.close();
-      expect(statuses).toEqual(["ready", "closed"]);
-    } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("an authorized field names a row the device does not hold, or deleted: every read is targetNotLive", async () => {
-    const elsewhere = Scratch.path(`convex-embedded-unheld-source-${crypto.randomUUID()}.sqlite3`);
-    const path = Scratch.path(`convex-embedded-unheld-${crypto.randomUUID()}.sqlite3`);
-    const source = new ConvexEmbeddedClient({
-      schema: mergeSchema,
-      modules: { documents: mergeModules },
-      path: elsewhere,
-    });
-    const client = new ConvexEmbeddedClient({
-      schema: mergeSchema,
-      modules: { documents: mergeModules },
-      path,
-    });
-    const targetNotLive = (error: unknown) =>
-      error instanceof ConvexError &&
-      error.data.code === "EMBEDDED_INADMISSIBLE" &&
-      error.data.refusal === "targetNotLive";
-    const page = { paginationOpts: { numItems: 8, cursor: null } };
-    try {
-      await source.open();
-      const unheld = await source.mutation(createMergeDocument, { body: "abc", title: "one" });
-      await client.open();
-      const foreign = await client.text({
-        args: { id: unheld },
-        query: mergeBody,
-      });
-      await expect(foreign.root.list(page)).rejects.toSatisfy(targetNotLive);
-      await foreign.close();
-
-      const id = await client.mutation(createMergeDocument, { body: "abc", title: "two" });
-      const field = await client.text({
-        args: { id },
-        query: mergeBody,
-      });
-      await expect(field.root.list(page)).resolves.toMatchObject({ page: [{ text: "abc" }] });
-      await client.mutation(removeMergeDocument, { id });
-      await expect(field.root.list(page)).rejects.toSatisfy(targetNotLive);
-      await field.close();
-    } finally {
-      await client.close();
-      await source.close();
-      rmSync(path, { force: true });
-      rmSync(elsewhere, { force: true });
-    }
-  });
-
   test("a watched frozen paged row returned directly can cross a worker boundary", async () => {
     const path = Scratch.path(`convex-embedded-paged-proxy-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
@@ -683,7 +454,7 @@ describe("current embedded client", () => {
       stop = watch.onUpdate(() => undefined);
       await until(() => watch.localQueryResult() !== undefined);
       const row = watch.localQueryResult();
-      expect(row?.body).toEqual(docField("documents", id, "body"));
+      expect(row?.body).toEqual({});
       expect(Object.isFrozen(row)).toBe(true);
       expect(structuredClone(row)).toEqual(row);
       const channel = new MessageChannel();
@@ -725,100 +496,6 @@ describe("current embedded client", () => {
       await client.mutation(createPagedPair, { first: "a", second: "b" });
       await expect(client.query(listPagedDocuments, {})).resolves.toHaveLength(2);
     } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("keeps paged field content out of ordinary row reactivity and reopens bounded reads", async () => {
-    const path = Scratch.path(`convex-embedded-paged-field-${crypto.randomUUID()}.sqlite3`);
-    let client = new ConvexEmbeddedClient({
-      schema: pagedSchema,
-      modules: { documents: pagedModules },
-      path,
-    });
-    let closeField: (() => Promise<void>) | undefined;
-    try {
-      await client.open();
-      const id = await client.mutation(createPagedDocument, { title: "paged" });
-      await expect(client.query(getPagedDocument, { id })).resolves.toMatchObject({
-        body: docField("documents", id, "body"),
-        title: "paged",
-      });
-      await expect(client.query(listPagedDocuments, {})).resolves.toEqual([
-        {
-          _creationTime: expect.any(Number),
-          _id: id,
-          body: docField("documents", id, "body"),
-          title: "paged",
-        },
-      ]);
-
-      const watch = client.watch(listPagedDocuments, {});
-      let rowUpdates = 0;
-      const stopRows = watch.onUpdate(() => {
-        rowUpdates += 1;
-      });
-      await until(() => watch.localQueryResult()?.length === 1);
-      const beforeContent = rowUpdates;
-
-      const field = await client.doc({
-        args: { id },
-        query: pagedBody,
-      });
-      closeField = () => field.close();
-      let fieldChanges = 0;
-      const stopField = field.change.subscribe({ listener: () => (fieldChanges += 1) });
-      const written = await client.mutation(pagedWriteBody, { id, text: "durable text" });
-      await field.flush();
-      await until(() => fieldChanges > 0);
-      await settleHost();
-      expect(rowUpdates).toBe(beforeContent);
-      const rows = await client.query(listPagedDocuments, {});
-      expect(rows).toEqual([
-        {
-          _creationTime: expect.any(Number),
-          _id: id,
-          body: docField("documents", id, "body"),
-          title: "paged",
-        },
-      ]);
-      expect(JSON.stringify(rows)).not.toContain("durable text");
-
-      const opened = await field.container.get({ ref: { id: written.body.id, kind: "text" } });
-      if (!opened || opened.state !== "active") throw new Error("paged text is not active");
-      await expect(
-        opened.handle.list({ paginationOpts: { numItems: 1, cursor: null } }),
-      ).resolves.toMatchObject({ page: [{ text: "durable text" }] });
-
-      stopField();
-      stopRows();
-      await field.close();
-      closeField = undefined;
-      await client.close();
-      client = new ConvexEmbeddedClient({
-        schema: pagedSchema,
-        modules: { documents: pagedModules },
-        path,
-      });
-      await client.open();
-      const reopenedField = await client.doc({
-        args: { id },
-        query: pagedBody,
-      });
-      closeField = () => reopenedField.close();
-      const body = await reopenedField.root.get({ key: "body" });
-      if (!body?.value || typeof body.value !== "object") {
-        throw new Error("reopened paged body is missing");
-      }
-      const reference = body.value as ContainerRef<MergeDocScope<{ body?: Value }>, "text">;
-      const reopened = await reopenedField.container.get({ ref: reference });
-      if (!reopened || reopened.state !== "active") throw new Error("reopened text is not active");
-      await expect(
-        reopened.handle.list({ paginationOpts: { numItems: 1, cursor: null } }),
-      ).resolves.toMatchObject({ page: [{ text: "durable text" }] });
-    } finally {
-      await closeField?.();
       await client.close();
       rmSync(path, { force: true });
     }
@@ -924,155 +601,6 @@ describe("current embedded client", () => {
       await reopened.close();
     } finally {
       await original.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("a setup action cannot write a replicated row", async () => {
-    const path = Scratch.path(`convex-embedded-setup-placement-${crypto.randomUUID()}.sqlite3`);
-    const client = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      local: { setup: async () => replicatedSetupModule },
-      path,
-    });
-    try {
-      await expect(client.open(replicatedFromSetup)).rejects.toThrow(
-        "Embedded local functions cannot call replicated function",
-      );
-    } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("runs a stamped internal local action before first publication and reuses its identity", async () => {
-    const path = Scratch.path(`convex-embedded-setup-${crypto.randomUUID()}.sqlite3`);
-    const options = {
-      schema,
-      modules: { messages: modules },
-      local: { setup: async () => setupModule },
-      path,
-    };
-    const first = new ConvexEmbeddedClient({ ...options });
-    try {
-      await Promise.all([first.open(setup), first.open(setup)]);
-      await expect(first.open(writeThenFail)).rejects.toMatchObject({
-        code: "EMBEDDED_OPEN_MISMATCH",
-      });
-      await expect(first.query(prefs.readCompact, {})).resolves.toEqual([true]);
-      await first.close();
-
-      const second = new ConvexEmbeddedClient({ ...options });
-      await expect(second.open(setup)).resolves.toBeUndefined();
-      await expect(second.query(prefs.readCompact, {})).resolves.toEqual([true]);
-      await second.close();
-
-      const omitted = new ConvexEmbeddedClient({ ...options });
-      await expect(omitted.open()).resolves.toBeUndefined();
-      await expect(omitted.query(prefs.readCompact, {})).resolves.toEqual([true]);
-      await omitted.close();
-    } finally {
-      await first.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("quarantines a validator-incompatible queued suffix before setup materialization", async () => {
-    const path = Scratch.path(`convex-embedded-queue-setup-${crypto.randomUUID()}.sqlite3`);
-    const original = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      path,
-    });
-    try {
-      await original.open();
-      await original.mutation(send, { body: "old queued shape", channel: "general" });
-      await original.close();
-
-      const upgraded = new ConvexEmbeddedClient({
-        schema: narrowedSchema,
-        modules: { messages: modules },
-        local: { narrowed: async () => narrowedSetupModule },
-        path,
-      });
-      await expect(upgraded.open(narrowedSetup)).resolves.toBeUndefined();
-      await expect(upgraded.query(list, { channel: "general" })).resolves.toEqual([]);
-      await upgraded.close();
-    } finally {
-      await original.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("rejects a setup reference copied from a different local module graph", async () => {
-    const path = Scratch.path(`convex-embedded-stale-setup-${crypto.randomUUID()}.sqlite3`);
-    const client = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      local: { setup: async () => currentSetupModule },
-      path,
-    });
-    try {
-      await expect(client.open(setup)).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
-      );
-    } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("rejects nested local actions at runtime even through an untyped setup context", async () => {
-    const path = Scratch.path(`convex-embedded-nested-setup-${crypto.randomUUID()}.sqlite3`);
-    const client = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      local: { nested: async () => nestedSetupModule },
-      path,
-    });
-    try {
-      await expect(client.open(nestedSetup)).rejects.toThrow(
-        expect.objectContaining({ code: "EMBEDDED_UNSUPPORTED" }),
-      );
-    } finally {
-      await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("keeps the published generation unchanged and makes a failed setup open terminal", async () => {
-    const path = Scratch.path(`convex-embedded-setup-failure-${crypto.randomUUID()}.sqlite3`);
-    const baselineOptions = {
-      schema,
-      modules: { messages: modules },
-      local: { prefs: async () => prefs },
-      path,
-    };
-    const baseline = new ConvexEmbeddedClient({ ...baselineOptions });
-    try {
-      await baseline.open();
-      await baseline.mutation(prefs.setCompact, { compact: false });
-      await baseline.close();
-
-      const failing = new ConvexEmbeddedClient({
-        ...baselineOptions,
-        local: { failing: async () => failingSetupModule },
-      });
-      await expect(failing.open(writeThenFail)).rejects.toThrow(
-        "setup failed after a durable batch",
-      );
-      await expect(failing.open(writeThenFail)).rejects.toThrow(
-        "setup failed after a durable batch",
-      );
-      await failing.close();
-
-      const reopened = new ConvexEmbeddedClient({ ...baselineOptions });
-      await reopened.open();
-      await expect(reopened.query(prefs.readCompact, {})).resolves.toEqual([false]);
-      await reopened.close();
-    } finally {
-      await baseline.close();
       rmSync(path, { force: true });
     }
   });

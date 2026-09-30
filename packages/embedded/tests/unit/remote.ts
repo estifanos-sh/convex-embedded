@@ -11,7 +11,7 @@ import type { Runner } from "../../src/runtime/runner";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { Recovery, RECOVERY_IDLE_MS, type RecoveryLane } from "../../src/browser/recovery";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
-import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
+import { remotePendingIsEmpty } from "../../src/runtime/rev";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { RecordingIngress } from "../testkit/ingress";
@@ -45,7 +45,6 @@ function workerState(
   overrides: {
     frames?: ConnectionFrame[];
     spans?: Span[];
-    settled?: boolean[];
     pull?: (localProgress: boolean) => Promise<RemoteTick>;
     connected?: boolean;
     eventGeneration?: number;
@@ -120,7 +119,6 @@ function createTestTransport(ingress: RecordingIngress) {
           if (frame.replication?.status === "offline") announce?.();
         },
         observed: () => false,
-        settled: () => undefined,
         span: () => undefined,
       },
     },
@@ -401,60 +399,6 @@ describe("remote transport over a real websocket", () => {
 });
 
 describe("remote tick activity", () => {
-  test("terminal settlements signal fields without invalidating empty table sets", () => {
-    const settled = vi.fn();
-    const invalidate = vi.fn();
-    const runner = new FakeRunner({
-      local: { configured: false },
-      field: { settled },
-      invalidate,
-      rerun: vi.fn(),
-    });
-    consumeRemoteTick(
-      tick({
-        settlements: [
-          {
-            functionName: "documents:updateBody",
-            mutationId: "mutation",
-            outcome: "applied",
-            retainedRevisions: [],
-          },
-        ],
-      }),
-      runner,
-    );
-    expect(settled).toHaveBeenCalledWith(false);
-    expect(invalidate).not.toHaveBeenCalled();
-
-    consumeRemoteTick(tick({}), runner);
-    expect(settled).toHaveBeenCalledTimes(1);
-  });
-
-  test("rejected settlements request the stronger field refresh", () => {
-    const settled = vi.fn();
-    const runner = new FakeRunner({
-      local: { configured: false },
-      field: { settled },
-      invalidate: vi.fn(),
-      rerun: vi.fn(),
-    });
-    consumeRemoteTick(
-      tick({
-        settlements: [
-          {
-            functionName: "documents:updateBody",
-            mutationId: "mutation",
-            outcome: "rejected",
-            code: "EMBEDDED_REJECTED",
-            retainedRevisions: [],
-          },
-        ],
-      }),
-      runner,
-    );
-    expect(settled).toHaveBeenCalledWith(true);
-  });
-
   test("every authoritative pending lane blocks convergence; a held refusal does not", () => {
     const empty = EMPTY_PENDING;
     expect(tick({}).pending).toEqual(empty);
@@ -733,10 +677,9 @@ describe("the resident actor's observer", () => {
     expect(state.remote.frame).toEqual({ replication: { status: "online", sync: "idle" } });
   });
 
-  test("a tick's settlements reach the page as one refusal flag and as span events", () => {
-    const settled: boolean[] = [];
+  test("a tick's settlements reach the page as span events", () => {
     const spans: Span[] = [];
-    const state = workerState({ settled, spans });
+    const state = workerState({ spans });
 
     state.remote.observe(
       tick({
@@ -759,7 +702,6 @@ describe("the resident actor's observer", () => {
       0,
     );
 
-    expect(settled).toEqual([true]);
     expect(spans.at(-1)?.events).toMatchObject([
       { attributes: { mutation: "m1", outcome: "applied" }, name: "settled" },
       {
@@ -773,7 +715,7 @@ describe("the resident actor's observer", () => {
 describe("a settlement's three decisions", () => {
   test("an admission refusal settles rejected with its typed law, apart from a domain rejection", () => {
     const spans: Span[] = [];
-    const state = workerState({ settled: [], spans });
+    const state = workerState({ spans });
 
     state.remote.observe(
       tick({

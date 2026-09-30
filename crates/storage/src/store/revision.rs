@@ -1,10 +1,9 @@
 use super::{
     hex, origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    Digest, DocWrite, FieldAt, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
-    Sha256, StorageError, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    Digest, DocWrite, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, Sha256,
+    StorageError, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{Bound, ColValue};
-use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
@@ -49,7 +48,7 @@ impl Txn<'_> {
                 .server_rev_id
                 .as_deref()
                 .unwrap_or(&revision.archived_rev_id);
-            let row = self.rev_listing(&envelope, revision, rev_id, mutation_id, origin, now_ms)?;
+            let row = Self::rev_listing(&envelope, revision, rev_id, mutation_id, origin, now_ms);
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::decode(&def, &id, &row.to_string(), now_ms)?);
         }
@@ -125,14 +124,13 @@ impl Txn<'_> {
 
     #[inline(never)]
     fn rev_listing(
-        &self,
         envelope: &Value,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
         mutation_id: &str,
         origin: &str,
         now_ms: i64,
-    ) -> Result<Value, StorageError> {
+    ) -> Value {
         let (table, local_id) = (revision.table.as_str(), revision.local_document_id.as_str());
         let addresses = |entry: &&Value| {
             entry.get("table").and_then(Value::as_str) == Some(table)
@@ -170,27 +168,19 @@ impl Txn<'_> {
         row.insert("deleted".to_owned(), deleted.into());
         if let Some(value) = image.and_then(|image| image.get("value")) {
             if !deleted {
-                row.insert("value".to_owned(), value.clone());
+                // The write's collaborative values ride beside its plain ones; the revision holds
+                // both, and a restore writes them again.
+                let mut value = value.clone();
+                if let (Some(fields), Some(Value::Object(collaborative))) = (
+                    value.as_object_mut(),
+                    image.and_then(|image| image.get("collaborative")),
+                ) {
+                    fields.extend(collaborative.clone());
+                }
+                row.insert("value".to_owned(), value);
             }
         }
-        let mut groups = Vec::new();
-        for reference in list("merge").filter(addresses) {
-            let field = super::json_str(reference, "field")?;
-            let effect_id = super::json_str(reference, "effectId")?;
-            let epoch = super::json_i64(reference, "epoch")?;
-            let effect = self
-                .merge_effect_row_read(&FieldAt::new(table, local_id, field), epoch, effect_id)?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
-                })?;
-            groups.push(json!({
-                "field": field,
-                "kind": effect.kind,
-                "bytes": { "$bytes": base64::engine::general_purpose::STANDARD.encode(&effect.payload) },
-            }));
-        }
-        row.insert("groups".to_owned(), Value::Array(groups));
-        Ok(Value::Object(row))
+        Value::Object(row)
     }
 
     pub(super) fn rev_checkpoint_write(

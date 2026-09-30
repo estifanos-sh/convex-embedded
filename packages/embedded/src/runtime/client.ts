@@ -24,16 +24,10 @@ import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
   LocalFunctionReturns,
-  LocalAction,
   PublicLocalMutation,
   PublicLocalQuery,
 } from "../local/types";
-import {
-  EMBEDDED_LOCAL_GRAPH_HASH,
-  EMBEDDED_LOCAL_REFERENCE,
-  Local,
-  validateLocalSetup,
-} from "../local/internal";
+import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import { storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
@@ -44,7 +38,6 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
   EmbeddedNotOpenError,
-  EmbeddedOpenMismatchError,
   EmbeddedHostedDependencyError,
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
@@ -64,25 +57,6 @@ import {
   type EmbeddedReplicationConnectionState,
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
-import type { FieldValue } from "../merge/binding";
-import type {
-  CountHandle,
-  CountOptions,
-  DocHandle,
-  DocOptions,
-  Field,
-  FieldOptions,
-  MergeCountScope,
-  MergeDocScope,
-  MergeFieldAddress,
-  MergeSetScope,
-  MergeTextScope,
-  SetHandle,
-  SetOptions,
-  TextHandle,
-  TextOptions,
-} from "./field";
-import { decodeCapability, type MergeFieldCapabilityKind } from "../schema/document";
 
 /**
  * One traced unit of client or runtime work.
@@ -130,25 +104,10 @@ export type ConvexModules = ModuleMap;
 export type ConvexLocalModules = LocalModuleMap;
 
 /** @internal */
-export type LocalSetupAction = LocalAction<"internal", any, any>;
-
-type ValidLocalSetup<Setup extends LocalSetupAction> = keyof LocalFunctionArgs<Setup> extends never
-  ? Awaited<LocalFunctionReturns<Setup>> extends null
-    ? Setup
-    : never
-  : never;
-
-/** @internal */
 export type LocalArgs<Fn> =
   LocalFunctionArgs<Fn> extends Record<string, never>
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
-
-/** A bundled setup action as its module graph stamped it. @internal */
-export interface LocalSetup {
-  graphHash: string;
-  reference: string;
-}
 
 /** The hosted identity a client negotiated, shared with the runtime that owns the store. @internal */
 export class EmbeddedAuthState {
@@ -165,12 +124,11 @@ export interface ConvexEmbeddedRemoteOptions {
 }
 
 /**
- * A runner another owner built: the client opens it with the stamped setup, closes it with the
- * client, and, after a failed open, asks it to reset the local store before opening again.
+ * A runner another owner built: the client opens it, closes it with the client, and, after a failed open, asks it to reset the local store before opening again.
  * @internal
  */
 export interface EmbeddedRunner extends Runner {
-  open?(setup: LocalSetup | undefined): Promise<void>;
+  open?(): Promise<void>;
   reset?(): Promise<void>;
 }
 
@@ -208,7 +166,7 @@ interface ClientState {
 }
 
 type FunctionKind = "query" | "mutation" | "action";
-type LocalFunction = PublicLocalQuery | PublicLocalMutation | LocalSetupAction;
+type LocalFunction = PublicLocalQuery | PublicLocalMutation;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 const DEVICE_ROUTE: LocalRoute = Object.freeze({ execution: "local", placement: "local" });
 type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
@@ -231,8 +189,6 @@ export class EmbeddedClient {
   private readonly watches = new Set<QueryWatch>();
   private started!: Promise<ClientState>;
   private readonly options: EmbeddedClientOptions;
-  private openIdentity: string | undefined;
-  private openSetup: LocalSetupAction | undefined;
   private readonly authState: EmbeddedAuthState;
   private readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   private hostedClient: ConvexClient | undefined;
@@ -349,94 +305,26 @@ export class EmbeddedClient {
   }
 
   /**
-   * Opens a collaborative document field through its authorized capability query.
-   *
-   * @typeParam Args The capability query's arguments.
-   * @typeParam Projection Materialized document projection.
-   * @param options The field's capability query and its arguments.
-   * @returns The open map-rooted field handle.
-   * @throws {@link EmbeddedNotOpenError} when the client has not opened, or an error when the
-   * configured runtime has no native collaborative-field support.
-   * @example
-   * ```ts
-   * const body = await client.doc({ query: api.documents.body, args: { id } });
-   * ```
-   */
-  doc<Args extends Record<string, Value>, Projection extends Value>(
-    options: DocOptions<Args, Projection>,
-  ): Promise<DocHandle<Projection>> {
-    return this.field<MergeDocScope<Projection>, "map">("doc", "map", options);
-  }
-
-  /**
-   * Opens a collaborative text field through its authorized capability query.
-   *
-   * @typeParam Args The capability query's arguments.
-   * @param options The field's capability query and its arguments.
-   * @returns The open text-rooted field handle.
-   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
-   */
-  text<Args extends Record<string, Value>>(options: TextOptions<Args>): Promise<TextHandle> {
-    return this.field<MergeTextScope, "text">("text", "text", options);
-  }
-
-  /**
-   * Opens a collaborative counter field through its authorized capability query.
-   *
-   * @typeParam Args The capability query's arguments.
-   * @param options The field's capability query and its arguments.
-   * @returns The open count-rooted field handle.
-   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
-   */
-  count<Args extends Record<string, Value>>(options: CountOptions<Args>): Promise<CountHandle> {
-    return this.field<MergeCountScope, "count">("count", "count", options);
-  }
-
-  /**
-   * Opens a collaborative set field through its authorized capability query.
-   *
-   * @typeParam Args The capability query's arguments.
-   * @typeParam Member Value category admitted by the set.
-   * @param options The field's capability query and its arguments.
-   * @returns The open set-rooted field handle.
-   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
-   */
-  set<Args extends Record<string, Value>, Member>(
-    options: SetOptions<Args, Member>,
-  ): Promise<SetHandle<Member>> {
-    return this.field<MergeSetScope<Member>, "set", Member>("set", "set", options);
-  }
-
-  /**
    * Opens the local runtime and, when configured, starts hosted replication.
    *
-   * @typeParam Setup A no-argument internal setup action included in the loaded device graph.
-   * @param setup Optional one-time local setup action.
    * @returns Resolves after durable storage and the local runtime are ready.
-   * @throws {@link EmbeddedOpenMismatchError} when a later call supplies a different setup action.
    */
-  open(): Promise<void>;
-  open<Setup extends LocalSetupAction>(setup: ValidLocalSetup<Setup>): Promise<void>;
-  open(setup?: LocalSetupAction): Promise<void> {
-    return this.start(setup);
+  open(): Promise<void> {
+    return this.start();
   }
 
-  private async start(setup: LocalSetupAction | undefined): Promise<void> {
+  private async start(): Promise<void> {
     if (this.closed) throw new EmbeddedClosedError();
-    const identity = setupIdentity(setup);
     if (this.opened) {
-      if (this.openIdentity !== identity) throw new EmbeddedOpenMismatchError();
       await this.started;
       return;
     }
     this.opened = true;
-    this.openSetup = setup;
-    this.openIdentity = identity;
     this.apply({
       local: { status: "starting" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
     });
-    this.started = Promise.resolve().then(() => this.launch(setup));
+    this.started = Promise.resolve().then(() => this.launch());
     void this.started.then(
       () => this.apply({ local: { persistence: "durable", status: "ready" } }),
       (error) => this.failLocalStart(error),
@@ -681,45 +569,6 @@ export class EmbeddedClient {
     });
   }
 
-  private async field<S, K extends "map" | "text" | "count" | "set", Member = FieldValue<S>>(
-    kind: MergeFieldAddress["kind"],
-    root: K,
-    options: FieldOptions<Record<string, Value>, unknown>,
-  ): Promise<Field<S, K, Member>> {
-    this.ensureOpen();
-    const runner = await this.runner();
-    if (runner.field === undefined) {
-      throw new EmbeddedUnsupportedError(
-        "This embedded runtime does not expose native collaborative fields.",
-      );
-    }
-    const args = structuredClone(options.args);
-    const query: FunctionReference<"query"> = options.query;
-    const capabilityKind: MergeFieldCapabilityKind = kind === "doc" ? "docField" : `${kind}Field`;
-    const capability = decodeCapability(await this.query(query, args), capabilityKind);
-    if (capability === undefined) {
-      throw new EmbeddedInvalidArgumentError(
-        `Authorized ${capabilityKind} query did not return a collaborative field capability.`,
-      );
-    }
-    const address: MergeFieldAddress = Object.freeze({
-      table: capability.table,
-      rowId: capability.rowId,
-      field: capability.field,
-      kind,
-    });
-    // The capability query is the subscription that discloses this field: a query that merely
-    // lists the row replicates the field as a manifest only, so the field's history flows while
-    // the handle holds this watch and stops with it — and the open below waits for it to land.
-    const release = this.watch(query, args).onUpdate(() => undefined);
-    try {
-      return await runner.field.open<S, K, Member>(address, release);
-    } catch (error) {
-      release();
-      throw error;
-    }
-  }
-
   /**
    * Deletes this client's whole local store, and opens it again empty with the same options: every
    * write not yet synced, every local table, every revision only this device holds, and every file
@@ -778,12 +627,12 @@ export class EmbeddedClient {
     this.uncertain = undefined;
     this.localRoutes.clear();
     if (this.closed) throw new EmbeddedClosedError();
-    if (!wasOpen) return this.start(undefined);
+    if (!wasOpen) return this.start();
     this.apply({
       local: { status: "starting" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
     });
-    this.started = this.launch(this.openSetup);
+    this.started = this.launch();
     try {
       await this.started;
     } catch (error) {
@@ -814,7 +663,7 @@ export class EmbeddedClient {
           if (!storeReopen(error)) throw error;
         });
         if (this.closed) return;
-        this.started = this.launch(this.openSetup);
+        this.started = this.launch();
         await this.started;
       } catch (error) {
         this.uncertain = undefined;
@@ -844,33 +693,14 @@ export class EmbeddedClient {
     return await this.started;
   }
 
-  private async launch(setup: LocalSetupAction | undefined): Promise<ClientState> {
+  private async launch(): Promise<ClientState> {
     if (this.closed) throw new EmbeddedClosedError();
     const { runner, store } = this.options;
-    const stamped =
-      setup === undefined
-        ? undefined
-        : await this.stamped(setup, store === undefined ? "browser" : "local");
-    if (store !== undefined) return this.init(store, stamped);
+    if (store !== undefined) return this.init(store);
     if (runner === undefined)
       throw new EmbeddedInvalidArgumentError("The embedded client has no runner or store.");
-    await runner.open?.(stamped);
+    await runner.open?.();
     return this.adopt(runner);
-  }
-
-  private async stamped(
-    setup: LocalSetupAction,
-    environment: "browser" | "local",
-  ): Promise<LocalSetup> {
-    const stamped = stamp(setup);
-    const { localModules, moduleGraphHash } = this.options;
-    if (moduleGraphHash !== undefined && stamped.graphHash !== moduleGraphHash) {
-      throw new EmbeddedInvalidArgumentError(
-        `Candidate setup does not match the loaded ${environment} module graph. Import it from this application build.`,
-      );
-    }
-    await validateLocalSetup(stamped, localModules, environment);
-    return stamped;
   }
 
   private async adopt(runner: EmbeddedRunner): Promise<ClientState> {
@@ -902,11 +732,8 @@ export class EmbeddedClient {
     }
   }
 
-  private async init(source: EmbeddedStore, setup: LocalSetup | undefined): Promise<ClientState> {
-    const schema =
-      setup === undefined
-        ? source.schema
-        : { ...source.schema, setupHash: this.openIdentity ?? "" };
+  private async init(source: EmbeddedStore): Promise<ClientState> {
+    const { schema } = source;
     const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
     const store = await source.open();
     const hosted = this.hosted;
@@ -930,11 +757,6 @@ export class EmbeddedClient {
         progress: () => opening.event("store-setup"),
         remote: hosted !== undefined,
         schema,
-        action:
-          setup &&
-          (async (setupRunner) => {
-            await setupRunner.action(setup.reference, {}, { allowInternal: true, auth: null });
-          }),
       }).open();
     } catch (error) {
       this.tracer.close(opening, error);
@@ -1329,24 +1151,6 @@ function reference(
     );
   }
   return name;
-}
-
-function setupIdentity(setup: LocalSetupAction | undefined): string {
-  if (setup === undefined) return "none";
-  const { reference, graphHash } = stamp(setup);
-  return `${reference}\u0000${graphHash}`;
-}
-
-function stamp(setup: LocalSetupAction): LocalSetup {
-  const local = Local.decode(setup);
-  const reference = local?.[EMBEDDED_LOCAL_REFERENCE];
-  const graphHash = local?.[EMBEDDED_LOCAL_GRAPH_HASH];
-  if (reference === undefined || graphHash === undefined) {
-    throw new EmbeddedInvalidArgumentError(
-      "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",
-    );
-  }
-  return { reference, graphHash };
 }
 
 function debugValue(value: unknown): unknown {

@@ -518,7 +518,6 @@ fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> St
             "rowId": "documents|row",
             "field": "body",
             "kind": "text",
-            "paged": false,
             "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
             "hash": remote::codec::sha256_hex(&payload),
             "actorId": "00000000000000000000000000000001",
@@ -702,9 +701,9 @@ fn documents_merge_schema() -> storage::StoreSchema {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 optional: false,
-                paged: false,
                 projection: None,
                 member: None,
+                shape: None,
             }],
             document: None,
             indexes: Vec::new(),
@@ -905,7 +904,6 @@ fn merge_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, has
             "rowId": row_id,
             "field": "body",
             "kind": "text",
-            "paged": false,
             "hash": hash,
             "actorId": "00000000000000000000000000000001",
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
@@ -1350,6 +1348,7 @@ fn desync_error() -> storage::StorageError {
     storage::StorageError::Desync {
         table: "documents".to_owned(),
         row_id: "srv1".to_owned(),
+        lacks: "id mapping",
     }
 }
 

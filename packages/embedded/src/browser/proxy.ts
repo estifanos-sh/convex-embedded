@@ -8,7 +8,6 @@ import type {
   ConvexEmbeddedRemoteOptions,
   EmbeddedAuthState,
   EmbeddedRunner,
-  LocalSetup,
 } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import {
@@ -21,7 +20,6 @@ import {
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import type { FieldRef, MergeField, MergeFieldPort } from "../storage/types";
-import { Field } from "../runtime/field";
 import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
@@ -145,7 +143,6 @@ export class WorkerRunner implements EmbeddedRunner {
   private error: Error | undefined;
   private uncertain: IndeterminateMutationError | undefined;
   private runtime: RuntimeIdentity | undefined;
-  private setup: LocalSetup | undefined;
   private nextId = 1;
   private nextWatchId = 1;
   private observed = false;
@@ -159,7 +156,6 @@ export class WorkerRunner implements EmbeddedRunner {
    * without touching a timer, which a timer per request would cost on each call.
    */
   private watchdog: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
-  private readonly settlements = new Signal(false);
   private readonly watches = new Map<number, Watch>();
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /** The worker started at construction, until the first generation takes it. */
@@ -233,11 +229,11 @@ export class WorkerRunner implements EmbeddedRunner {
   }
 
   /**
-   * Opens the first generation for `setup`, resolving once its init is answered. The storage id
+   * Opens the first generation, resolving once its init is answered. The storage id
    * is read only here, so a client that never opens touches no origin storage; a generation that
    * failed is replaced by the next `open`.
    */
-  async open(setup: LocalSetup | undefined): Promise<void> {
+  async open(): Promise<void> {
     this.ensureOpen();
     if (this.uncertain) throw this.uncertain;
     if (this.runtime === undefined) {
@@ -246,13 +242,7 @@ export class WorkerRunner implements EmbeddedRunner {
         queueMicrotask(() => this.listeners.get("offline")?.());
       }
     }
-    this.setup = setup;
-    this.runtime = {
-      ...this.init.bundle.runtime(browserStorageId()),
-      ...(setup === undefined
-        ? {}
-        : { setupGraphHash: setup.graphHash, setupReference: setup.reference }),
-    };
+    this.runtime = this.init.bundle.runtime(browserStorageId());
     this.error = undefined;
     new Opfs().persist();
     this.link = this.spawn();
@@ -333,22 +323,6 @@ export class WorkerRunner implements EmbeddedRunner {
       cursor: (at) => this.invoke("merge.change.cursor", [at]),
     },
     field: (at) => new WorkerMergeField(this, at),
-  };
-
-  readonly field: NonNullable<Runner["field"]> = {
-    open: (address, released) =>
-      Field.open(this.merge, address, {
-        committed: (listener) => this.changes.subscribe(listener),
-        settlements: (listener) => this.settlements.subscribe(listener),
-        refused: (listener) =>
-          this.connection.subscribe((frame) => {
-            if (frame.replication?.status === "error") listener(frame.replication.error.message);
-          }),
-        released,
-      }),
-    settled: (rejected: boolean) => {
-      if (this.state === "active" && this.link) this.settlements.write(rejected);
-    },
   };
 
   route(
@@ -515,7 +489,7 @@ export class WorkerRunner implements EmbeddedRunner {
   }
 
   private spawn(): Link {
-    const { runtime: identity, setup } = this;
+    const { runtime: identity } = this;
     if (identity === undefined)
       throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
     const worker = this.started ?? this.source();
@@ -569,7 +543,6 @@ export class WorkerRunner implements EmbeddedRunner {
                 url: init.remote.url,
               }
             : undefined,
-          setup,
           storagePath: browserStoragePath(identity.storageId),
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
@@ -909,8 +882,6 @@ export class WorkerRunner implements EmbeddedRunner {
         }
         return;
       }
-      case "settled":
-        return this.settlements.write(message.rejected);
       case "auth":
         return this.answerAuth(link, message.authRequestId, message.forceRefreshToken);
       case "terminal":

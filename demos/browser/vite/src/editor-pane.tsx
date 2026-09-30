@@ -24,8 +24,8 @@ import {
 
 import type { Id } from "~convex/_generated/dataModel";
 
-import { useBodyDocument } from "./lib/body";
-import type { EditorStatus } from "./lib/editor";
+import type { EditorStatus } from "./lib/body";
+import { useBodyDocument } from "./lib/use-body";
 
 type SlashPaletteState = { blockId: string; query: string; x: number; y: number };
 type SlashPaletteItem = ReturnType<typeof getDefaultReactSlashMenuItems>[number];
@@ -66,7 +66,15 @@ interface EditorPaneProps {
 
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
-    const body = useBodyDocument(props.documentId, props.reopenNonce, props.reportError);
+    const editor = useCreateBlockNote(
+      {
+        initialContent: emptyBlocks,
+        resolveFileUrl: props.resolveFileUrl,
+        uploadFile: props.uploadFile,
+      },
+      [props.documentId, props.reopenNonce, props.resolveFileUrl, props.uploadFile],
+    );
+    const body = useBodyDocument(props.documentId, editor, props.reopenNonce, props.reportError);
     const {
       binding,
       close,
@@ -82,17 +90,6 @@ const EditorPane = memo(
     const uploadInputRef = useRef<HTMLInputElement | null>(null);
     const pendingUploadBlockRef = useRef<PendingUploadBlock | null>(null);
     const slashFrameRef = useRef<number | undefined>(undefined);
-    const bodyKey = binding?.key ?? "unbound";
-    const editor = useCreateBlockNote(
-      {
-        disableExtensions: binding ? binding.extension.disableExtensions : undefined,
-        extensions: binding ? binding.extension.extensions : undefined,
-        initialContent: emptyBlocks,
-        resolveFileUrl: props.resolveFileUrl,
-        uploadFile: props.uploadFile,
-      },
-      [bodyKey, props.resolveFileUrl, props.uploadFile],
-    );
     const [slashPalette, setSlashPalette] = useState<SlashPaletteState | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
     const defaultSlashItems = useMemo(() => getDefaultReactSlashMenuItems(editor), [editor]);
@@ -347,7 +344,11 @@ const EditorPane = memo(
             )}
           </div>
         ) : null}
-        <div className="editor-shell documentEnter" aria-busy={bodyPending} key={bodyKey}>
+        <div
+          className="editor-shell documentEnter"
+          aria-busy={bodyPending}
+          key={`${props.documentId}:${props.reopenNonce}`}
+        >
           {bodyError === null ? (
             <BlockNoteView
               editor={editor}

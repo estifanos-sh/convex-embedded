@@ -28,7 +28,6 @@ export function reportListenerError(error: unknown): void {
  */
 export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_NOT_OPEN: "method called before the client was opened",
-  EMBEDDED_OPEN_MISMATCH: "open called with a different setup action",
   EMBEDDED_CLOSED: "method called after shutdown began",
   EMBEDDED_OFFLINE: "hosted-only work has no reachable deployment",
   EMBEDDED_DEPENDENCY_FAILED: "required insert, upload, or schedule producer cannot apply",
@@ -173,14 +172,6 @@ export class EmbeddedNotOpenError extends EmbeddedError {
   constructor(message = "Call await client.open() before using ConvexEmbeddedClient.") {
     super("EMBEDDED_NOT_OPEN", message);
     this.name = "ConvexEmbeddedNotOpenError";
-  }
-}
-
-/** @internal */
-export class EmbeddedOpenMismatchError extends EmbeddedError {
-  constructor(message = "ConvexEmbeddedClient is already opening with a different setup action.") {
-    super("EMBEDDED_OPEN_MISMATCH", message);
-    this.name = "ConvexEmbeddedOpenMismatchError";
   }
 }
 
