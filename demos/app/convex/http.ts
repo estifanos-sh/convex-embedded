@@ -1,7 +1,6 @@
 import { httpRouter } from "convex/server";
 
 import { components, internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
 
 const http = httpRouter();
@@ -33,7 +32,7 @@ const serveStaticFile = httpAction(async (ctx, request) => {
     });
   }
 
-  if (!asset.storageId) {
+  if (!asset.storageUrl) {
     return response("Asset not available", 500, {
       "Content-Type": "text/plain",
     });
@@ -44,22 +43,21 @@ const serveStaticFile = httpAction(async (ctx, request) => {
     : "public, max-age=0, must-revalidate";
 
   const compressible = isCompressiblePath(resolvedPath);
-  let storageId = asset.storageId;
+  let served: { etag?: string; storageUrl?: string } = asset;
   let contentEncoding: string | undefined;
   if (compressible) {
     const encoding = negotiateEncoding(request.headers.get("Accept-Encoding"));
     if (encoding) {
       const variant = await readAsset(ctx, `${resolvedPath}.${ENCODING_EXTENSION[encoding]}`);
-      if (variant?.storageId) {
-        storageId = variant.storageId;
+      if (variant?.storageUrl) {
+        served = variant;
         contentEncoding = encoding;
       }
     }
   }
 
-  const etag = `"${storageId}"`;
-
-  if (request.headers.get("If-None-Match") === etag) {
+  const etag = served.etag;
+  if (etag && request.headers.get("If-None-Match") === etag) {
     const notModified: Record<string, string> = {
       ETag: etag,
       "Cache-Control": cacheControl,
@@ -68,8 +66,8 @@ const serveStaticFile = httpAction(async (ctx, request) => {
     return response(null, 304, notModified);
   }
 
-  const blob = await ctx.storage.get(storageId);
-  if (!blob) {
+  const stored = served.storageUrl ? await fetch(served.storageUrl) : undefined;
+  if (!stored?.ok || !stored.body) {
     return response("Storage error", 500, {
       "Content-Type": "text/plain",
     });
@@ -78,12 +76,12 @@ const serveStaticFile = httpAction(async (ctx, request) => {
   const headers: Record<string, string> = {
     "Content-Type": resolvedPath.endsWith(".wasm") ? "application/wasm" : asset.contentType,
     "Cache-Control": cacheControl,
-    ETag: etag,
     "X-Content-Type-Options": "nosniff",
   };
+  if (etag) headers.ETag = etag;
   if (contentEncoding) headers["Content-Encoding"] = contentEncoding;
   if (compressible) headers.Vary = "Accept-Encoding";
-  return response(blob, 200, headers);
+  return response(stored.body, 200, headers);
 });
 
 const serveAttachment = httpAction(async (ctx, request) => {
@@ -147,18 +145,13 @@ http.route({
 
 export default http;
 
-type StaticAsset = {
-  _creationTime: number;
-  _id: string;
-  blobId?: string;
-  contentType: string;
-  deploymentId: string;
-  path: string;
-  storageId?: Id<"_storage">;
-} | null;
-
-async function readAsset(ctx: ActionCtx, path: string): Promise<StaticAsset> {
-  return (await ctx.runQuery(components.staticHosting.lib.getByPath, { path })) as StaticAsset;
+// The app serves the component's files itself, so it can add the isolation headers the WASM
+// build's threads need and pick a precompressed variant; the SPA fallback stays here too.
+async function readAsset(ctx: ActionCtx, path: string) {
+  return await ctx.runQuery(components.staticHosting.lib.resolveAssetForHttp, {
+    path,
+    spaFallback: false,
+  });
 }
 
 function response(

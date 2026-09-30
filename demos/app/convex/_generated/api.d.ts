@@ -16,7 +16,6 @@ import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_edits from "../lib/edits.js";
 import type * as remote from "../remote.js";
 import type * as rev from "../rev.js";
-import type * as staticHosting from "../staticHosting.js";
 import type * as time from "../time.js";
 
 import type {
@@ -34,7 +33,6 @@ declare const fullApi: ApiFromModules<{
   "lib/edits": typeof lib_edits;
   remote: typeof remote;
   rev: typeof rev;
-  staticHosting: typeof staticHosting;
   time: typeof time;
 }>;
 

@@ -1012,7 +1012,7 @@ export const { create, get, list, restore, remove } = revisions("documents");
         },
         {
           code: "no-registrations",
-          exports: ["gcOldAssets", "generateUploadUrl", "getCurrentDeployment", "listAssets"],
+          exports: ["getCurrentDeployment"],
           file: path.join(convexDir, "staticHosting.ts"),
           moduleId: "staticHosting",
         },
@@ -1781,11 +1781,9 @@ export const echo = action({ args: {}, handler: async () => null });
 }
 
 function destructuredRegistrations(): string {
-  return `import { exposeDeploymentQuery, exposeUploadApi } from "@convex-dev/static-hosting";
+  return `import { exposeDeploymentQuery } from "@convex-dev/static-hosting";
 
 import { components } from "./_generated/api";
-
-export const { generateUploadUrl, gcOldAssets, listAssets } = exposeUploadApi(components.hosting);
 
 export const { getCurrentDeployment } = exposeDeploymentQuery(components.hosting);
 `;

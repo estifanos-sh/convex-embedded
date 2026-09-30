@@ -19,8 +19,8 @@ catalogs:
       specifier: ^0.3.5
       version: 0.3.6
     '@convex-dev/static-hosting':
-      specifier: ^0.1.4
-      version: 0.1.5
+      specifier: ^0.2.1
+      version: 0.2.1
     '@fontsource-variable/inter':
       specifier: ^5.2.8
       version: 5.3.0
@@ -147,7 +147,7 @@ importers:
     dependencies:
       '@convex-dev/static-hosting':
         specifier: 'catalog:'
-        version: 0.1.5(convex@1.46.0(react@19.2.8))(react@19.2.8)
+        version: 0.2.1(convex@1.46.0(react@19.2.8))(react@19.2.8)
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:packages/embedded
@@ -1023,11 +1023,11 @@ packages:
       convex: ^1.42.0
       convex-helpers: ^0.1.115
 
-  '@convex-dev/static-hosting@0.1.5':
-    resolution: {integrity: sha512-YUvpVr82Glo1LmEHwjndqO426c6mCz4IY5EKzI9vddNv2UsidmPhHLDa5SF/E407RckMJBmoUQ++u9So9xXBGQ==}
+  '@convex-dev/static-hosting@0.2.1':
+    resolution: {integrity: sha512-QMcfKUOB8dHeLa81xzk2GEIn7LzhEvtdgYhfFpIFer6uE/+xMStDxHAZsX5h1qsttYi7wNbEKAMf7MfOQ7ZrMw==}
     hasBin: true
     peerDependencies:
-      convex: ^1.35.0
+      convex: ^1.37.0
       react: ^18.3.1 || ^19.0.0
 
   '@emnapi/core@1.11.2':
@@ -7816,7 +7816,7 @@ snapshots:
       convex: 1.46.0(react@19.2.8)
       convex-helpers: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.46.0(react@19.2.8))(react@19.2.8)(typescript@7.0.2)
 
-  '@convex-dev/static-hosting@0.1.5(convex@1.46.0(react@19.2.8))(react@19.2.8)':
+  '@convex-dev/static-hosting@0.2.1(convex@1.46.0(react@19.2.8))(react@19.2.8)':
     dependencies:
       convex: 1.46.0(react@19.2.8)
       react: 19.2.8

@@ -52,10 +52,8 @@ class Update(Command):
         "vitest",
         "@vitest/*",
         # BlockNote 0.55 reshapes the inline content and block APIs the browser demo's editor
-        # binds, and static-hosting 0.2 drops `exposeUploadApi` and `getByPath` the demo backend
-        # serves through; each moves with a port of that code.
+        # binds; it moves with a port of that code.
         "@blocknote/*",
-        "@convex-dev/static-hosting",
     )
     # napi 3 replaced the binding surface the node crate is written against (`JsObject`,
     # `CallContext`, threadsafe functions); these move once that crate is ported.
