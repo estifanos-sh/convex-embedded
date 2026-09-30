@@ -17,6 +17,7 @@ import { defineEmbedded } from "../../src/server/define";
 import { referencePath } from "../../src/server/hosted";
 import { identityAttribute } from "../../src/server/replay";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { e } from "../../src/schema/values";
 import type { Cost } from "./hosted";
 import { child, component } from "./component";
 
@@ -31,6 +32,10 @@ export const schema = defineEmbeddedSchema({
   ]),
   issues: replicatedTable({ team: v.string(), title: v.string() }).index("by_team", ["team"]),
   follows: replicatedTable({ user: v.string(), issue: v.id("issues") }).index("by_user", ["user"]),
+  /** Notes with a collaborative title, listed most recently updated first. */
+  notes: replicatedTable({ updatedAt: v.number(), title: e.text() }).index("by_updatedAt", [
+    "updatedAt",
+  ]),
 });
 
 const hosted = defineSchema(schema.tables);
@@ -123,6 +128,43 @@ export const write = replicated.mutation({
         .first();
       if (member !== null) await ctx.db.delete(member._id);
     }
+  },
+});
+
+/** The notes most recently updated first, a page at a time, each with its title. */
+export const notes = replicated.query({
+  merge: { notes: ["title"] },
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const result = await ctx.db
+      .query("notes")
+      .withIndex("by_updatedAt")
+      .order("desc")
+      .paginate(paginationOpts);
+    return {
+      ...result,
+      page: result.page.map(({ _id, title, updatedAt }) => ({ _id, title, updatedAt })),
+    };
+  },
+});
+
+/** Inserts `count` notes from `updatedAt` up, their titles empty until an edit writes them. */
+export const note = replicated.mutation({
+  args: { updatedAt: v.number(), count: v.number() },
+  handler: async (ctx, { updatedAt, count }) => {
+    for (let index = 0; index < count; index += 1) {
+      // A hosted insert cannot author a collaborative field's first state, so the title is left
+      // for the edits; the insert type asks for every declared field.
+      await ctx.db.insert("notes", { updatedAt: updatedAt + index } as never);
+    }
+  },
+});
+
+/** Appends `text` to a note's title, as a hosted edit does. */
+export const retitle = replicated.mutation({
+  args: { id: v.id("notes"), text: v.string() },
+  handler: async (ctx, { id, text }) => {
+    await ctx.db.field("notes", id, "title").insert({ at: { type: "end" }, text });
   },
 });
 
@@ -416,6 +458,11 @@ export class App {
       if (jobs.length === 0) return;
       for (const job of jobs) await this.fanJob(job);
     }
+  }
+
+  /** Every scheduled function, folds and fans alike, and those they schedule, run to the end. */
+  async settle(): Promise<void> {
+    await this.convex.finishAllScheduledFunctions(() => undefined);
   }
 
   /** Every fan job, including those the jobs schedule, until none is pending. */

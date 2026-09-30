@@ -93,6 +93,8 @@ const transportValidator = v.object({
   boundary: v.optional(boundaryValidator),
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
+  /** A page's run that only counts rows: their collaborative fields read as empty. */
+  bare: v.optional(v.boolean()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -131,6 +133,8 @@ const transportResultValidator = v.union(
     reads: v.array(readValidator),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
+    /** A bare run left some row's collaborative fields unread. */
+    skipped: v.optional(v.boolean()),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -203,6 +207,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         );
         capture.seek = transport?.boundary;
         capture.measure = transport?.measure;
+        capture.bare = transport?.bare === true;
         const appCtx = {
           ...ctx,
           db: Object.assign(capture, {
@@ -267,6 +272,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           reads: capture.reads?.list() ?? [],
           ...(capture.start === undefined ? {} : { start: capture.start }),
           ...(capture.measured === undefined ? {} : { measured: capture.measured }),
+          ...(capture.skipped ? { skipped: true } : {}),
         };
       },
     });
@@ -306,6 +312,7 @@ export async function invokeQueryCapture(
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
+  bare = false,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -313,6 +320,7 @@ export async function invokeQueryCapture(
   refused?: string;
   start?: Start;
   measured?: Measured;
+  skipped?: boolean;
 }> {
   const installation = componentIdentity(component);
   const result = transportResult(
@@ -325,6 +333,7 @@ export async function invokeQueryCapture(
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
+        ...(bare ? { bare } : {}),
       }),
       limits,
     ),
@@ -347,6 +356,7 @@ export async function invokeQueryCapture(
     reads: result.reads,
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
+    ...(result.skipped === true ? { skipped: true } : {}),
   };
 }
 

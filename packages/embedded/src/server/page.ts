@@ -118,6 +118,13 @@ interface Span {
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
 interface Run {
+  span: Span;
+  numItems: number | undefined;
+  /**
+   * Whether it left some row's collaborative fields unread: a run only counts rows and finds
+   * cursors until the tiling knows which runs it answers with.
+   */
+  bare: boolean;
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
@@ -278,6 +285,25 @@ export class Page {
     rows: number | undefined,
     budget: number,
   ): Promise<Array<{ input: PageInput; run?: Run }>> {
+    const pieces = await this.pieces(ctx, span, rows, budget);
+    return await Promise.all(
+      pieces.map(async ({ input, run }) =>
+        run === undefined ? { input } : { input, run: await this.full(ctx, run) },
+      ),
+    );
+  }
+
+  /** `run` with its rows' collaborative fields materialized, read again when it ran bare. */
+  private async full(ctx: Ctx, run: Run): Promise<Run> {
+    return run.bare ? await this.run(ctx, run.span, run.numItems) : run;
+  }
+
+  private async pieces(
+    ctx: Ctx,
+    span: Span,
+    rows: number | undefined,
+    budget: number,
+  ): Promise<Array<{ input: PageInput; run?: Run }>> {
     const runs: Array<{ span: Span; run: Run }> = [];
     let at: Span = { ...span, end: undefined };
     let left = rows;
@@ -286,10 +312,10 @@ export class Page {
     const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
     for (;;) {
       const numItems = left === undefined ? size : Math.min(left, size);
-      let run = await this.run(ctx, at, numItems);
+      let run = await this.run(ctx, at, numItems, { bare: true });
       if (run.start !== undefined) {
         at = Page.resolved(at, run.start);
-        run = await this.run(ctx, at, numItems);
+        run = await this.run(ctx, at, numItems, { bare: true });
       }
       const { paged, continueCursor } = run;
       if (
@@ -382,7 +408,7 @@ export class Page {
   ): Promise<Span | undefined> {
     let at = span;
     if (at.cursor === null && at.boundary !== undefined) {
-      const { start } = await this.run(ctx, at, 1);
+      const { start } = await this.run(ctx, at, 1, { bare: true });
       if (start === undefined) return undefined;
       at = Page.resolved(at, start);
     }
@@ -390,12 +416,15 @@ export class Page {
     const origin = at;
     let before: Run | undefined;
     for (let read = 0; read <= SEEK_BOUND;) {
-      const run = await this.run(ctx, at, numItems, end);
+      const run = await this.run(ctx, at, numItems, { measure: end, bare: true });
       const { measured, paged, continueCursor } = run;
       if (measured === undefined || run.refused !== undefined) return undefined;
       if (measured.rows === 0) break;
       if (measured.reached || measured.rows < run.count) {
-        before = measured.rows === run.count ? run : await this.run(ctx, at, measured.rows);
+        before =
+          measured.rows === run.count
+            ? run
+            : await this.run(ctx, at, measured.rows, { bare: true });
         break;
       }
       if (paged === undefined || continueCursor === null) return undefined;
@@ -493,7 +522,7 @@ export class Page {
     ctx: Ctx,
     span: Span,
     numItems: number | undefined,
-    measure?: Boundary,
+    { measure, bare = false }: { measure?: Boundary; bare?: boolean } = {},
   ): Promise<Run> {
     const pagination = record(span.args.paginationOpts);
     const { endCursor: _asked, ...options } = pagination ?? {};
@@ -510,7 +539,7 @@ export class Page {
             },
           };
     const seeking = span.cursor === null ? span.boundary : undefined;
-    const { result, rows, reads, refused, start, measured } = await invokeQueryCapture(
+    const { result, rows, reads, refused, start, measured, skipped } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
@@ -519,7 +548,11 @@ export class Page {
       true,
       seeking,
       measure,
+      bare,
     );
+    // A handler may throw on a field it reads that a bare run left empty; only a run with its
+    // fields materialized is taken at its word.
+    if (bare && refused !== undefined) return await this.run(ctx, span, numItems, { measure });
     const answered = record(result);
     const continueCursor =
       typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
@@ -545,6 +578,9 @@ export class Page {
       };
     });
     return {
+      span,
+      numItems,
+      bare: skipped === true,
       result,
       rows,
       reads: resolved,

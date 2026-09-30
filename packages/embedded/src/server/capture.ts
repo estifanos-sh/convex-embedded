@@ -74,6 +74,10 @@ export class Capture implements HostedWriter {
   measure: Boundary | undefined;
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
+  /** Whether rows read here only count: their collaborative fields read as empty, unread. */
+  bare = false;
+  /** Whether a bare read left some row's collaborative fields unread. */
+  skipped = false;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
@@ -242,7 +246,17 @@ export class Capture implements HostedWriter {
         Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, hydratedFields.length)),
       ),
     );
-    for (let start = 0; hydratedFields.length > 0 && start < missing.length; start += batch) {
+    if (this.bare && hydratedFields.length > 0 && missing.length > 0) this.skipped = true;
+    if (this.bare) {
+      for (const { rowId } of missing) {
+        this.overlays.set(memberKey(table, rowId), fillMergeValues(required, {}));
+      }
+    }
+    for (
+      let start = 0;
+      !this.bare && hydratedFields.length > 0 && start < missing.length;
+      start += batch
+    ) {
       const rows = missing.slice(start, start + batch);
       const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
         rows,

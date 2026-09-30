@@ -1,5 +1,7 @@
+import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
+import { FOLD_EVERY_HEIGHT } from "../../src/component/merge/field";
 import { SEEK_BOUND } from "../../src/server/hosted";
 import { PAGE_BATCH, PAGE_ROWS } from "../../src/server/page";
 import { App, REPLICA, type PageResult } from "../testkit/app";
@@ -486,6 +488,87 @@ async function tiled(app: App, chain: readonly string[]): Promise<string[]> {
     (held.get(id)?.members ?? []).filter((member) => member.table === "issues").map((m) => m.id),
   );
 }
+
+/** One scale of the page cost gate: `rows` notes, the `HEAD` newest each edited `count` times. */
+async function notes(rows: number, count: number) {
+  const app = new App();
+  for (let start = 0; start < rows; start += 500) {
+    await app.as("u").run(async (ctx) => {
+      await ctx.runMutation(makeFunctionReference<"mutation">("app:note"), {
+        updatedAt: start,
+        count: Math.min(500, rows - start),
+      });
+    });
+  }
+  const head = await app.convex.run(async (ctx) =>
+    (await ctx.db.query("notes").withIndex("by_updatedAt").order("desc").take(HEAD)).map(
+      (note) => note._id,
+    ),
+  );
+  for (let edit = 0; edit < count; edit += 1) {
+    for (const id of head) {
+      await app.as("u").run(async (ctx) => {
+        await ctx.runMutation(makeFunctionReference<"mutation">("app:retitle"), {
+          id,
+          text: `e${edit}`,
+        });
+      });
+    }
+    await app.settle();
+  }
+  await app.fan();
+  return app;
+}
+
+const HEAD = 8;
+/**
+ * Title edits a scale adds: one past a multiple of the fold cadence, so each title's history is
+ * folded down to the same one-group tail at both scales and the gate compares history alone.
+ */
+const edits = (scale: number) => Number(FOLD_EVERY_HEIGHT) * scale + 1;
+
+describe("embedded:page cost", () => {
+  /**
+   * Law: a page costs what it returns. A head-of-list open, and the re-run a write at the head
+   * dirties it into, read about the rows they return and their titles: the same over 1x and 10x
+   * the rows below the head and 1x and 10x the folded edits each title has had, and never a sweep
+   * of the table. Only the run a page answers with materializes its titles.
+   */
+  test("a head-of-list open and re-run cost the same beside 1x and 10x rows and title edits", async () => {
+    const costs: Array<{ open: Cost; rerun: Cost }> = [];
+    for (const scale of [1, 10]) {
+      const app = await notes(300 * scale, edits(scale === 1 ? 1 : 10));
+      const request = {
+        kind: "open",
+        functionName: "app:notes",
+        args: { paginationOpts: { numItems: HEAD, cursor: null } },
+      };
+      const { answered, cost: open } = await app.page("u", request);
+      const [page] = answered.pages;
+      expect(page?.members.filter((member) => member.table === "notes")).toHaveLength(HEAD);
+      await app.as("u").run(async (ctx) => {
+        await ctx.runMutation(makeFunctionReference<"mutation">("app:note"), {
+          updatedAt: 1_000_000,
+          count: 1,
+        });
+      });
+      await app.fan();
+      const { pageIds } = await app.inbox("u");
+      expect(pageIds).toEqual([page?.pageId]);
+      const { cost: rerun } = await app.page("u", { kind: "rerun", pageIds });
+      costs.push({ open, rerun });
+    }
+    console.log(JSON.stringify(costs));
+    const [small, large] = costs;
+    for (const kind of ["open", "rerun"] as const) {
+      const read = (at: typeof small) => at?.[kind].documentsRead ?? Infinity;
+      // A decade more history deepens each title's arena by a level or two: a log factor, never
+      // a read that grows with the rows below the head or the edits folded away.
+      expect(read(large), kind).toBeLessThanOrEqual(2 * read(small));
+      expect(read(large), kind).toBeLessThan(32 * (HEAD + 1));
+    }
+  }, 1_800_000);
+});
 
 describe("embedded:page tiling", () => {
   test("a paginated query read page by page holds its rows in order, and stays a full re-run through inserts, deletes and moves at page boundaries", async () => {
