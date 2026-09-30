@@ -247,7 +247,6 @@ export const BINDING_DECLARATION = {
     },
     ColumnDef: { fields: { name: "str", field: "str?" } },
     IndexDef: { fields: { name: "str", fields: "str[]", columns: "str[]?" } },
-    SearchIndexDef: { fields: { name: "str", fields: "str[]" } },
     Placement: { values: ["replicated", "device"] },
     MergeFieldDef: {
       tag: "kind",
@@ -268,7 +267,7 @@ export const BINDING_DECLARATION = {
         localFields: "LocalFieldDef[]?",
         document: "json?",
         indexes: "IndexDef[]",
-        searchIndexes: "SearchIndexDef[]?",
+        searchIndexes: "str[]?",
       },
     },
     Schema: { fields: { hash: "str", setupHash: "str?", tables: "TableDef[]" } },

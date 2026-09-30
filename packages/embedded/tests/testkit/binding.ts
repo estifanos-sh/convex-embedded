@@ -42,7 +42,6 @@ import type {
   DocReadAnswer,
   ColumnDef,
   IndexDef,
-  SearchIndexDef,
   Placement,
   MergeFieldDef,
   LocalFieldDef,
@@ -683,12 +682,6 @@ export function drawIndexDef(tc: TestCase): IndexDef {
   if ($columns !== undefined) result.columns = $columns;
   return result;
 }
-export function drawSearchIndexDef(tc: TestCase): SearchIndexDef {
-  const $name = tc.draw(TEXT);
-  const $fields = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
-  const result: SearchIndexDef = { name: $name, fields: $fields };
-  return result;
-}
 export function drawPlacement(tc: TestCase): Placement {
   return tc.draw(gs.sampledFrom(["replicated", "device"] as const));
 }
@@ -756,7 +749,7 @@ export function drawTableDef(tc: TestCase): TableDef {
   const $document = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $indexes = Array.from({ length: tc.draw(COUNT) }, () => drawIndexDef(tc));
   const $searchIndexes = tc.draw(gs.booleans())
-    ? Array.from({ length: tc.draw(COUNT) }, () => drawSearchIndexDef(tc))
+    ? Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT))
     : undefined;
   const result: TableDef = {
     name: $name,
@@ -1286,7 +1279,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   DocReadAnswer: drawDocReadAnswer,
   ColumnDef: drawColumnDef,
   IndexDef: drawIndexDef,
-  SearchIndexDef: drawSearchIndexDef,
   Placement: drawPlacement,
   MergeFieldDef: drawMergeFieldDef,
   LocalFieldDef: drawLocalFieldDef,

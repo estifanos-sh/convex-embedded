@@ -1990,38 +1990,6 @@ impl IndexDef {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchIndexDef {
-    pub name: String,
-    pub fields: Vec<String>,
-}
-
-impl SearchIndexDef {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.name);
-        out.list(&self.fields, &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            name: input.str()?,
-            fields: input.list(&mut |input| input.str())?,
-        })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            name: tc.draw(gs::text().max_size(12)),
-            fields: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     Replicated,
@@ -2213,7 +2181,7 @@ pub struct TableDef {
     pub local_fields: Option<Vec<LocalFieldDef>>,
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
-    pub search_indexes: Option<Vec<SearchIndexDef>>,
+    pub search_indexes: Option<Vec<String>>,
 }
 
 impl TableDef {
@@ -2241,7 +2209,7 @@ impl TableDef {
         });
         out.option(self.search_indexes.as_ref(), &mut |out, v0| {
             out.list(v0, &mut |out, v1| {
-                v1.encode(out);
+                out.str(v1);
             });
         });
     }
@@ -2257,8 +2225,7 @@ impl TableDef {
                 .option(&mut |input| input.list(&mut |input| LocalFieldDef::decode(input)))?,
             document: input.option(&mut |input| input.str())?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
-            search_indexes: input
-                .option(&mut |input| input.list(&mut |input| SearchIndexDef::decode(input)))?,
+            search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
 
@@ -2284,7 +2251,7 @@ impl TableDef {
             indexes: (0..tc.draw(count())).map(|_| IndexDef::draw(tc)).collect(),
             search_indexes: tc.draw(gs::booleans()).then(|| {
                 (0..tc.draw(count()))
-                    .map(|_| SearchIndexDef::draw(tc))
+                    .map(|_| tc.draw(gs::text().max_size(12)))
                     .collect()
             }),
         }
@@ -6689,7 +6656,6 @@ macro_rules! types {
             DocReadAnswer,
             ColumnDef,
             IndexDef,
-            SearchIndexDef,
             Placement,
             MergeFieldDef,
             LocalFieldDef,

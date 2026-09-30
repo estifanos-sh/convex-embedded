@@ -425,10 +425,11 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
         name: table.name,
         placement: table.placement,
         columns: table.columns,
-        indexes: table.indexes,
+        // Search indexes travel among the indexes, named apart by `searchIndexes`.
+        indexes: [...table.indexes, ...(table.searchIndexes ?? [])],
       };
       if (table.searchIndexes !== undefined && table.searchIndexes.length > 0)
-        encodedTable.searchIndexes = table.searchIndexes;
+        encodedTable.searchIndexes = table.searchIndexes.map(({ name }) => name);
       if (table.mergeFields !== undefined)
         encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
       if (table.localFields !== undefined)
@@ -453,8 +454,12 @@ export function decodeSchema(schema: Call.Schema): StoreSchema {
       name: table.name,
       placement: table.placement,
       columns: table.columns,
-      indexes: table.indexes,
-      ...(table.searchIndexes === undefined ? {} : { searchIndexes: table.searchIndexes }),
+      indexes: table.indexes.filter(({ name }) => table.searchIndexes?.includes(name) !== true),
+      ...(table.searchIndexes === undefined
+        ? {}
+        : {
+            searchIndexes: table.indexes.filter(({ name }) => table.searchIndexes?.includes(name)),
+          }),
       ...(table.mergeFields === undefined
         ? {}
         : { mergeFields: table.mergeFields.map((field) => decodeField(field)) }),

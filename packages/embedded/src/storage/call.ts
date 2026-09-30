@@ -246,10 +246,6 @@ export interface IndexDef {
   fields: string[];
   columns?: string[];
 }
-export interface SearchIndexDef {
-  name: string;
-  fields: string[];
-}
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
   | { kind: "text"; field: string; optional?: boolean }
@@ -268,7 +264,7 @@ export interface TableDef {
   localFields?: LocalFieldDef[];
   document?: string;
   indexes: IndexDef[];
-  searchIndexes?: SearchIndexDef[];
+  searchIndexes?: string[];
 }
 export interface Schema {
   hash: string;
@@ -1718,19 +1714,6 @@ function readIndexDef(input: Reader): IndexDef {
   if ($columns !== undefined) result.columns = $columns;
   return result;
 }
-function writeSearchIndexDef(out: Writer, value: SearchIndexDef): void {
-  out.str(value.name);
-  out.count(value.fields.length);
-  for (const v0 of value.fields) {
-    out.str(v0);
-  }
-}
-function readSearchIndexDef(input: Reader): SearchIndexDef {
-  const $name = input.str();
-  const $fields = input.list(() => input.str());
-  const result: SearchIndexDef = { name: $name, fields: $fields };
-  return result;
-}
 function writePlacement(out: Writer, value: Placement): void {
   switch (value) {
     case "replicated":
@@ -1872,7 +1855,7 @@ function writeTableDef(out: Writer, value: TableDef): void {
     out.byte(1);
     out.count(value.searchIndexes.length);
     for (const v0 of value.searchIndexes) {
-      writeSearchIndexDef(out, v0);
+      out.str(v0);
     }
   }
 }
@@ -1884,7 +1867,7 @@ function readTableDef(input: Reader): TableDef {
   const $localFields = input.bool() ? input.list(() => readLocalFieldDef(input)) : undefined;
   const $document = input.bool() ? input.str() : undefined;
   const $indexes = input.list(() => readIndexDef(input));
-  const $searchIndexes = input.bool() ? input.list(() => readSearchIndexDef(input)) : undefined;
+  const $searchIndexes = input.bool() ? input.list(() => input.str()) : undefined;
   const result: TableDef = {
     name: $name,
     placement: $placement,
@@ -4065,7 +4048,6 @@ export interface Types {
   DocReadAnswer: DocReadAnswer;
   ColumnDef: ColumnDef;
   IndexDef: IndexDef;
-  SearchIndexDef: SearchIndexDef;
   Placement: Placement;
   MergeFieldDef: MergeFieldDef;
   LocalFieldDef: LocalFieldDef;
@@ -4235,7 +4217,6 @@ const CODECS: Codecs = {
   DocReadAnswer: [writeDocReadAnswer, readDocReadAnswer],
   ColumnDef: [writeColumnDef, readColumnDef],
   IndexDef: [writeIndexDef, readIndexDef],
-  SearchIndexDef: [writeSearchIndexDef, readSearchIndexDef],
   Placement: [writePlacement, readPlacement],
   MergeFieldDef: [writeMergeFieldDef, readMergeFieldDef],
   LocalFieldDef: [writeLocalFieldDef, readLocalFieldDef],

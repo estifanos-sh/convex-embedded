@@ -573,7 +573,9 @@ impl TryFrom<Schema> for storage::StoreSchema {
         };
         let mut tables = Vec::with_capacity(schema.tables.len());
         for table in schema.tables {
+            let searched = table.search_indexes.unwrap_or_default();
             let mut indexes = Vec::with_capacity(table.indexes.len());
+            let mut search_indexes = Vec::new();
             for index in table.indexes {
                 if index
                     .columns
@@ -582,11 +584,16 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 {
                     return Err(invalid("index storage columns"));
                 }
-                indexes.push(storage::IndexDef {
+                let index = storage::IndexDef {
                     name: index.name,
                     fields: index.fields,
                     columns: index.columns,
-                });
+                };
+                if searched.contains(&index.name) {
+                    search_indexes.push(index);
+                } else {
+                    indexes.push(index);
+                }
             }
             let mut merge_fields = Vec::new();
             for field in table.merge_fields.unwrap_or_default() {
@@ -625,16 +632,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 });
             }
             tables.push(storage::TableDef {
-                search_indexes: table
-                    .search_indexes
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|index| storage::IndexDef {
-                        name: index.name,
-                        fields: index.fields,
-                        columns: None,
-                    })
-                    .collect(),
+                search_indexes,
                 name: table.name,
                 placement: match table.placement {
                     crate::Placement::Replicated => storage::TablePlacement::Replicated,
@@ -739,25 +737,23 @@ impl From<storage::StoreSchema> for Schema {
                             .collect(),
                     ),
                     document: text(table.document),
+                    search_indexes: (!table.search_indexes.is_empty()).then(|| {
+                        table
+                            .search_indexes
+                            .iter()
+                            .map(|index| index.name.clone())
+                            .collect()
+                    }),
                     indexes: table
                         .indexes
                         .into_iter()
+                        .chain(table.search_indexes)
                         .map(|index| crate::IndexDef {
                             name: index.name,
                             fields: index.fields,
                             columns: index.columns,
                         })
                         .collect(),
-                    search_indexes: (!table.search_indexes.is_empty()).then(|| {
-                        table
-                            .search_indexes
-                            .into_iter()
-                            .map(|index| crate::SearchIndexDef {
-                                name: index.name,
-                                fields: index.fields,
-                            })
-                            .collect()
-                    }),
                 })
                 .collect(),
         }
