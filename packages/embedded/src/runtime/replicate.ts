@@ -34,6 +34,8 @@ export class Replication {
   private woken = false;
   private wakes = 0;
   private progress = true;
+  /** Uploads the last turn left queued; a turn that drained some runs again for the rest. */
+  private uploads = Number.POSITIVE_INFINITY;
   private notBefore = 0;
   private immediate = false;
   private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
@@ -223,10 +225,17 @@ export class Replication {
         this.notBefore = 0;
         this.errors = 0;
         if (tick.connected === false && progress) this.progress = true;
-        if (tick.connected === undefined && delay !== undefined) {
-          live.set({ next_run_at: getTimerTime() + delay });
+        // A turn drains a bounded number of uploads, and a replay naming a file waits for its
+        // upload: while a turn shrinks the queue, the next one takes up the rest.
+        const uploads = tick.pending?.uploads ?? 0;
+        const drained = uploads > 0 && uploads < this.uploads;
+        this.uploads = uploads > 0 ? uploads : Number.POSITIVE_INFINITY;
+        if (uploads > 0) this.progress = true;
+        const next = drained ? 0 : delay;
+        if (tick.connected === undefined && next !== undefined) {
+          live.set({ next_run_at: getTimerTime() + next });
         }
-        nextDelay = delay;
+        nextDelay = next;
       })
       .catch((error: unknown) => {
         if (this.stale()) return;

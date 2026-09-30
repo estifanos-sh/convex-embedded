@@ -1,11 +1,13 @@
 import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
+import type { ReadTracker } from "./query";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
-import { copyArrayBuffer, fileMetadata, localStorageId, sha256Hex } from "../storage/file";
+import { fileMetadata, localStorageId, owned, sha256Base64, sha256Hex } from "../storage/file";
 import { fullStore, type ServiceStore } from "./service";
+import { owner } from "./doc";
 
 export interface UploadUrl {
   expiresAt: number;
@@ -20,45 +22,81 @@ const NO_FILES = "Convex embedded runtime storage backend does not support local
 export class FileReader {
   protected readonly service: ServiceStore;
 
-  constructor(protected readonly core: Core) {
+  /** @param tracker Records each file read, so a watch re-runs when the files it read change. */
+  constructor(
+    protected readonly core: Core,
+    private readonly tracker?: ReadTracker,
+  ) {
     this.service = fullStore(core.store);
   }
 
   async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
-    if (!this.service.file) {
-      throw new EmbeddedUnsupportedError(
-        "Convex embedded runtime storage backend does not support file metadata.",
-      );
-    }
-    const metadata = await this.service.file.read(storageId);
+    const metadata = await this.metadata(storageId);
     return metadata === undefined ? null : fileMetadata(metadata);
   }
 
   async getUrl(storageId: string): Promise<string | null> {
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
-    const cached = this.core.objects.get(storageId);
+    const local = await this.local(storageId);
+    // A file another tab, another core or a sync deleted keeps its cached URL here; only the
+    // store says whether it still exists.
+    const metadata = await this.metadata(local);
+    const cached = this.core.objects.get(local);
+    if (metadata === undefined) {
+      if (cached !== undefined) this.revoke(local, cached);
+      return null;
+    }
     if (cached) return cached;
-    const blob = await this.blob(storageId);
+    const blob = await this.blob(local);
     if (!blob) return null;
     const url = URL.createObjectURL(blob);
-    this.core.objects.set(storageId, url);
+    this.core.objects.set(local, url);
     return url;
+  }
+
+  protected revoke(local: string, url: string): void {
+    if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+    this.core.objects.delete(local);
+  }
+
+  /** The file `storageId` names, by the id this device minted or the hosted id it maps to. */
+  protected async metadata(storageId: string): Promise<FileMetadata | undefined> {
+    if (!this.service.file) {
+      throw new EmbeddedUnsupportedError(
+        "Convex embedded runtime storage backend does not support file metadata.",
+      );
+    }
+    return await this.service.file.read(await this.local(storageId));
+  }
+
+  /** The device's own id for `storageId`: itself when this device minted it, else its mapping. */
+  protected async local(storageId: string): Promise<string> {
+    this.tracker?.table("_storage");
+    if (owner(storageId) !== undefined) return storageId;
+    return (await this.service.id.hosted.read("_storage", storageId))?.localId ?? storageId;
   }
 
   protected async blob(storageId: string): Promise<Blob | null> {
     if (!this.service.blob) throw new EmbeddedUnsupportedError(NO_FILES);
-    const bytes = await this.service.blob.read(storageId);
+    const local = await this.local(storageId);
+    const metadata = await this.metadata(local);
+    if (metadata === undefined) return null;
+    const bytes = await this.service.blob.read(local);
     if (!bytes) return null;
-    const metadata = this.service.file ? await this.service.file.read(storageId) : undefined;
-    return new Blob([copyArrayBuffer(bytes)], { type: metadata?.contentType });
+    return new Blob([owned(bytes)], { type: metadata.contentType });
   }
 
-  protected async write(blob: Blob, source?: string): Promise<string> {
+  protected async write(blob: Blob, source?: string, digest?: string): Promise<string> {
     if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const storageId = localStorageId();
-    const now = Math.trunc(getTimerTime());
+    const now = this.core.now();
     const sha256 = await sha256Hex(bytes);
+    if (digest !== undefined && digest !== sha256Base64(sha256)) {
+      throw new EmbeddedInvalidArgumentError(
+        `The stored file's sha256 ${sha256Base64(sha256)} does not match the expected ${digest}.`,
+      );
+    }
     const metadata: FileMetadata = {
       storageId,
       sha256,
@@ -91,15 +129,15 @@ export class FileWriter extends FileReader {
 
   async delete(storageId: string): Promise<void> {
     if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
-    if ((await this.service.file.read(storageId)) === undefined) {
+    const local = await this.local(storageId);
+    if ((await this.service.file.read(local)) === undefined) {
       throw new EmbeddedInvalidArgumentError(`File ${storageId} not found`);
     }
     const apply = async (): Promise<void> => {
       if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
-      const url = this.core.objects.get(storageId);
-      if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-      this.core.objects.delete(storageId);
-      await this.service.file.delete(storageId);
+      const url = this.core.objects.get(local);
+      if (url !== undefined) this.revoke(local, url);
+      await this.service.file.delete(local);
       this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
     };
     if (this.pending) this.pending.push(apply);
@@ -137,7 +175,7 @@ export class FileActions extends FileWriter {
     return this.blob(storageId);
   }
 
-  store(blob: Blob): Promise<string> {
-    return this.write(blob);
+  store(blob: Blob, options?: { sha256?: string }): Promise<string> {
+    return this.write(blob, undefined, options?.sha256);
   }
 }

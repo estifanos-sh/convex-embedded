@@ -452,7 +452,9 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
         "Convex embedded runtime storage backend does not support file metadata.",
       );
     }
-    const metadata = await this.store.file.read(id);
+    this.tracker?.table("_storage");
+    const local = owner(id) === undefined ? await mapped(this.store, "_storage", id) : id;
+    const metadata = await this.store.file.read(local ?? id);
     if (!metadata) return null;
     const { storageId: _id, ...file } = fileMetadata(metadata);
     return typed<DM, T>({ _id, _creationTime: metadata.createdTime, ...file });

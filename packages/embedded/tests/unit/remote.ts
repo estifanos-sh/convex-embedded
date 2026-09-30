@@ -18,6 +18,7 @@ import { RecordingIngress } from "../testkit/ingress";
 import { at, fields, first, forged } from "../testkit/value";
 import { FakeRecovery } from "../testkit/fake/recovery";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
+import { settings } from "../testkit/merge/history";
 import { FakeRunner, type RunnerDrawn } from "../testkit/fake/runner";
 import type { StoreDrawn } from "../testkit/fake/store";
 
@@ -881,6 +882,54 @@ describe("the remote replication loop", () => {
     } finally {
       await control.stop();
     }
+  });
+
+  /**
+   * Law (Order): a turn drains a bounded number of uploads, and a replay naming a file waits for
+   * its upload, so while a turn shrinks the upload queue the loop runs again at once, carrying
+   * local progress so the next turn drains too; a turn that leaves the queue empty or no shorter
+   * ends the run, so a queue that cannot drain never spins the loop.
+   */
+  test("the loop runs again while each turn shrinks the upload queue", async () => {
+    await hegel.testAsync(async (tc) => {
+      const counts = tc.draw(
+        gs.arrays(gs.integers({ minValue: 0, maxValue: 12 }), { minSize: 1, maxSize: 8 }),
+      );
+      vi.useFakeTimers();
+      const pulls: boolean[] = [];
+      const remote = new FakeRemote({
+        pull: async (localProgress: boolean) => {
+          const uploads = counts[pulls.length] ?? 0;
+          pulls.push(localProgress);
+          return tick({ pending: { ...EMPTY_PENDING, uploads } });
+        },
+        scope: { write: async () => undefined },
+      });
+      const runner = new FakeRunner({ local: { configured: false }, trace: new Trace("test") });
+      const control = new Replication(
+        remote,
+        runner,
+        async () => undefined,
+        () => undefined,
+      );
+      try {
+        for (let turn = 0; turn <= counts.length + 1; turn += 1) {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        let expected = 1;
+        let last = Number.POSITIVE_INFINITY;
+        for (const count of counts) {
+          if (count === 0 || count >= last) break;
+          last = count;
+          expected += 1;
+        }
+        expect(pulls).toHaveLength(Math.min(expected, counts.length + 1));
+        expect(pulls.every((progress) => progress)).toBe(true);
+      } finally {
+        control.stop();
+        vi.useRealTimers();
+      }
+    }, settings(100));
   });
 
   test("a resolved diagnostic turn retains local progress and later local events", async () => {

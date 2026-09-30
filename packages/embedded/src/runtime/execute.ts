@@ -69,7 +69,7 @@ export class Queries {
           if (fn.placement === "local") {
             throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
           }
-          return (storage ??= new FileReader(core));
+          return (storage ??= new FileReader(core, tracker));
         },
       },
       checked,

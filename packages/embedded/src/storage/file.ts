@@ -27,12 +27,16 @@ export function localStorageId(): string {
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", copyArrayBuffer(bytes));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", owned(bytes));
   return hex(new Uint8Array(digest));
 }
 
-export function copyArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.slice().buffer;
+/** `bytes` as a view a `Blob` or a digest takes, copied only when it lies in shared memory. */
+export function owned(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const { buffer } = bytes;
+  return buffer instanceof ArrayBuffer
+    ? new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
 }
 
 function hex(bytes: Uint8Array): string {
