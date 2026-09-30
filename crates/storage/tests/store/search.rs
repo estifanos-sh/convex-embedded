@@ -999,8 +999,9 @@ fn a_long_field_scores_at_the_length_its_field_norm_keeps() {
 
 /// Indexing a collaborative text edit by edit agrees with its whole rendered text: drawn splices
 /// of drawn characters (letters, separators, a two-byte letter) anywhere in a text of runs enough
-/// to span several order chunks, many cutting and joining words at chunk edges, leave the index
-/// answering as the text's own words rank.
+/// to span several order chunks — many cutting and joining words at chunk edges, some deleting
+/// whole chunks, some in a text with no separator at all — leave the index answering as the
+/// text's own words rank.
 #[test]
 fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
     const LETTERS: [char; 7] = ['a', 'b', 'q', ' ', '.', 'é', '9'];
@@ -1026,9 +1027,19 @@ fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
                 &support::inserting("insert-t0"),
             )
             .expect("insert");
+        // A dense text has no separators, so its words run across chunk edges and whole chunks.
+        let dense = tc.draw(gs::booleans());
         let draw = |tc: &TestCase, most: usize| -> String {
             (0..tc.draw(gs::integers::<usize>().max_value(most)))
-                .map(|_| LETTERS[tc.draw(gs::integers::<usize>().max_value(LETTERS.len() - 1))])
+                .map(|_| {
+                    let letter =
+                        LETTERS[tc.draw(gs::integers::<usize>().max_value(LETTERS.len() - 1))];
+                    if dense && !letter.is_alphanumeric() {
+                        'a'
+                    } else {
+                        letter
+                    }
+                })
                 .collect()
         };
         // Written as 130 separate insertions, so the text holds runs past the order's 64-run
@@ -1060,11 +1071,9 @@ fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
             } else {
                 tc.draw(gs::integers::<usize>().max_value(text.len()))
             };
-            let delete = tc.draw(
-                gs::integers::<usize>()
-                    .max_value(text.len() - at)
-                    .max_value(40),
-            );
+            // Some deletions take whole pieces, dropping every run of a chunk.
+            let most = if tc.draw(gs::booleans()) { 900 } else { 40 };
+            let delete = tc.draw(gs::integers::<usize>().max_value(most));
             let delete = delete.min(text.len() - at);
             let insert = draw(&tc, 12);
             if delete == 0 && insert.is_empty() {
