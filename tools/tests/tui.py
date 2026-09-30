@@ -4,9 +4,11 @@ from pathlib import Path
 import string
 from typing import TYPE_CHECKING
 
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, Phase, assume, given, settings
 from hypothesis import strategies as st
-from textual.widgets import OptionList, RichLog
+import pytest
+from rich.console import Console
+from textual.widgets import Footer, OptionList, RichLog
 
 from tool.core.board import Board
 from tool.core.commands import Commands
@@ -15,18 +17,29 @@ from tool.core.report import Step
 from tool.core.screen import Screen
 from tool.core.session import Session
 from tool.tui.app import Tool
+from tool.tui.banner import Banner
 from tool.tui.catalog import Catalog
 from tool.tui.control import Control
 from tool.tui.editor import Editor
 from tool.tui.event import Event
 from tool.tui.field import Value
 from tool.tui.form import Form
+from tool.tui.gauge import Gauge
 from tool.tui.job import Job
+from tool.tui.launcher import Launcher
+from tool.tui.machine import Machine
 from tool.tui.paint import Paint
+from tool.tui.picker import Picker
+from tool.tui.results import Results
 from tool.tui.run import Run
+from tool.tui.runs import Runs
 
 if TYPE_CHECKING:
+    from textual.screen import Screen as Page
+    from textual.widget import Widget
+
     from tool.core.command import Command
+    from tool.tui.entry import Entry
     from tool.tui.field import Field
 
 CATALOG = Catalog()
@@ -197,3 +210,244 @@ def test_a_finished_job_says_how_it_ended() -> None:
     assert not job.running
     assert job.live == ()
     assert "failed (1)" in Paint.state(job).plain
+
+
+def _size() -> Entry:
+    return next(entry for entry in CATALOG.entries if entry.name == "size")
+
+
+def test_down_leaves_the_size_forms_part_select_for_the_next_field() -> None:
+    async def scenario() -> tuple[str, str]:
+        app = Tool({}, catalog=CATALOG, poll=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.push_screen(Editor(_size()))
+            await pilot.pause()
+            before = app.screen.query_one("#fields").query(Control).first().field.name
+            await pilot.press("down")
+            await pilot.pause()
+            focused = app.focused
+            after = next(
+                (
+                    node.field.name
+                    for node in (focused, *(focused.ancestors if focused else ()))
+                    if isinstance(node, Control)
+                ),
+                "",
+            )
+            return before, after
+
+    before, after = asyncio.run(scenario())
+    assert before == "part"
+    assert after == "no_build"
+
+
+class Recorder(Tool):
+    """The app with launching recorded instead of run: a form's tests start no process."""
+
+    def __init__(self) -> None:
+        super().__init__({}, catalog=CATALOG, poll=False)
+        self.launched: list[list[str]] = []
+
+    def on_editor_launch(self, message: Editor.Launch) -> None:
+        message.prevent_default()
+        self.launched.append(message.argv)
+
+
+def _entry(form: Form) -> tuple[Entry, str]:
+    entry = next(entry for entry in CATALOG.entries if entry.name == form.path[0])
+    return entry, form.path[1] if len(form.path) > 1 else ""
+
+
+# Keys a person presses on a form, bar esc (which leaves it) and the app's own letters.
+KEYS = (
+    "down", "up", "j", "k", "tab", "shift+tab", "left", "right", "h", "l", "space", "enter",
+    "y", "n", "a", "1", "pagedown", "pageup", "home", "end",
+)  # fmt: skip
+
+
+@given(st.sampled_from(FORMS), st.lists(st.sampled_from(KEYS), max_size=30))
+# Explaining a failure traces every line Textual runs, which takes minutes; shrinking suffices.
+@settings(
+    max_examples=15,
+    derandomize=True,
+    database=None,
+    deadline=None,
+    phases=(Phase.generate, Phase.shrink),
+)
+def test_no_key_sequence_traps_the_focus_on_a_form(form: Form, keys: list[str]) -> None:
+    entry, verb = _entry(form)
+
+    async def scenario() -> None:
+        app = Recorder()
+        async with app.run_test(size=(100, 24)) as pilot:
+            await app.push_screen(Editor(entry, verb))
+            await pilot.pause()
+            editor = app.screen
+            assert isinstance(editor, Editor)
+            await pilot.press(*keys)
+            await pilot.pause()
+            assert editor.at >= 0, app.focused
+            stop = editor.stops[editor.at]
+            field = next((node for node in stop.ancestors if isinstance(node, Control)), None)
+            if field is not None:
+                view = editor.query_one("#fields").region
+                assert view.y <= field.region.y < view.bottom, field.field.name
+            shown = {control.field.name: control.value for control in editor.query(Control)}
+            assert form.argv(editor.values) == form.argv(shown)
+            launched = len(app.launched)
+            await pilot.press("ctrl+r")
+            await pilot.pause()
+            if not form.problems(editor.values):
+                assert app.launched[launched:] == [form.argv(editor.values)]
+            pickers = [len(picker.options) for picker in editor.query(Picker)]
+            presses = len(editor.stops) + max(pickers, default=0) + 1
+            await pilot.press(*["down"] * presses)
+            await pilot.pause()
+            assert isinstance(app.focused, Launcher)
+            await pilot.press(*["up"] * presses)
+            await pilot.pause()
+            assert editor.at == 0
+
+    asyncio.run(scenario())
+
+
+def test_a_selects_arrows_cycle_it_and_enter_opens_it_for_up_and_down() -> None:
+    async def scenario() -> list[object]:
+        app = Recorder()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.push_screen(Editor(_size()))
+            await pilot.pause()
+            seen: list[object] = []
+            picker = app.screen.query_one(Picker)
+            await pilot.press("right")
+            seen.append(picker.value)
+            await pilot.press("enter", "down", "j")
+            seen.extend((picker.opened, picker.value))
+            await pilot.press("escape")
+            await pilot.pause()
+            seen.extend(
+                (picker.opened, app.focused is picker, len(picker.render().plain.splitlines())),
+            )
+            await pilot.press("down")
+            await pilot.pause()
+            seen.extend((picker.render().plain, app.screen.query_one(Launcher).line))
+            return seen
+
+    assert asyncio.run(scenario()) == [
+        "wasm", True, "native", False, True, 1, "native", "tool size native",
+    ]  # fmt: skip
+
+
+def test_enter_on_the_run_line_launches_what_it_spells() -> None:
+    async def scenario() -> list[list[str]]:
+        app = Recorder()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.push_screen(Editor(_size()))
+            await pilot.pause()
+            await pilot.press("right", "end")
+            await pilot.pause()
+            assert isinstance(app.focused, Launcher)
+            await pilot.press("enter")
+            await pilot.pause()
+            return app.launched
+
+    assert asyncio.run(scenario()) == [["size", "wasm"]]
+
+
+def test_a_text_field_takes_typing_and_enter_or_esc_hand_back_the_keys() -> None:
+    async def scenario() -> tuple[object, ...]:
+        app = Recorder()
+        async with app.run_test(size=(100, 40)) as pilot:
+            editor = Editor(_size())
+            await app.push_screen(editor)
+            await pilot.pause()
+            out = next(control for control in editor.query(Control) if control.field.name == "out")
+            editor.go(editor.stops.index(out.edit))
+            await pilot.press(*"jk.json", "enter")
+            await pilot.pause()
+            after_enter = editor.stops[editor.at].parent
+            name = after_enter.field.name if isinstance(after_enter, Control) else ""
+            editor.go(editor.stops.index(out.edit))
+            await pilot.press("escape")
+            await pilot.pause()
+            held = app.focused is out
+            await pilot.press("j")
+            await pilot.pause()
+            return out.value, name, held, editor.at - editor.stops.index(out.edit)
+
+    assert asyncio.run(scenario()) == ("jk.json", "compare", True, 1)
+
+
+def _screens() -> tuple[Page, ...]:
+    job = _job()
+    return (Editor(_size()), Run(job), Runs([job]), Machine(), Results(Tool({}).look))
+
+
+@pytest.mark.parametrize("height", [12, 24, 60])
+def test_every_screens_footer_is_whole_above_the_last_row(height: int) -> None:
+    async def scenario() -> list[tuple[str, int, int]]:
+        app = Recorder()
+        seen = []
+        async with app.run_test(size=(100, height)) as pilot:
+            await pilot.pause()
+            for screen in (None, *_screens()):
+                if screen is not None:
+                    await app.push_screen(screen)
+                    await pilot.pause()
+                footer = app.screen.query_one(Footer).region
+                seen.append((type(app.screen).__name__, footer.height, footer.bottom))
+                if isinstance(app.screen, Editor):
+                    assert app.screen.query_one(Launcher).region.bottom <= footer.y
+        return seen
+
+    for name, rows, bottom in asyncio.run(scenario()):
+        assert (rows, bottom) == (1, height - 1), name
+
+
+def _scrolling(widget: Widget) -> bool:
+    return widget.show_vertical_scrollbar or widget.show_horizontal_scrollbar
+
+
+def test_no_screen_draws_a_scrollbar_while_its_content_fits() -> None:
+    async def scenario() -> list[str]:
+        app = Recorder()
+        drawn = []
+        async with app.run_test(size=(120, 70)) as pilot:
+            await pilot.pause()
+            for screen in (None, *_screens()):
+                if screen is not None:
+                    await app.push_screen(screen)
+                    await pilot.pause()
+                drawn.extend(
+                    f"{type(app.screen).__name__} {widget!r}"
+                    for widget in app.screen.query("*")
+                    if _scrolling(widget)
+                )
+        return drawn
+
+    assert asyncio.run(scenario()) == []
+
+
+@pytest.mark.parametrize("history", [(), (0,), (0, 0, 0, 0)])
+def test_the_header_draws_no_solid_block_for_an_empty_history(history: tuple[int, ...]) -> None:
+    gauge = Gauge(checkout="w", change="abc x", slots=3, cores=4, tokens=8, history=history)
+    console = Console(width=100, record=True)
+    console.print(Banner.draw(gauge, Tool({}).look))
+    assert "█" not in console.export_text()
+
+
+def test_a_click_opens_a_select_and_a_click_picks_an_option() -> None:
+    async def scenario() -> tuple[bool, object]:
+        app = Recorder()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.push_screen(Editor(_size()))
+            await pilot.pause()
+            picker = app.screen.query_one(Picker)
+            await pilot.click(picker)
+            await pilot.pause()
+            opened = picker.opened
+            await pilot.click(picker, offset=(2, 0))
+            await pilot.pause()
+            return opened, picker.value
+
+    assert asyncio.run(scenario()) == (True, "wasm")

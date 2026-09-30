@@ -2,12 +2,12 @@ import shlex
 from typing import TYPE_CHECKING, ClassVar
 
 from rich.text import Text
+from textual.binding import Binding
 from textual.containers import Vertical
 from textual.message import Message
-from textual.widgets import Input, Label, OptionList, SelectionList, Static
-from textual.widgets.option_list import Option
-from textual.widgets.selection_list import Selection
+from textual.widgets import Input, Label, Static
 
+from tool.tui.picker import Picker
 from tool.tui.toggle import Toggle
 
 if TYPE_CHECKING:
@@ -20,8 +20,9 @@ if TYPE_CHECKING:
 class Control(Vertical):
     """One field of a form, Huh-style: a title, its help, and the control that edits it.
 
-    A focused field has a violet bar at its left and a bright title; the rest stay dim. A select
-    is a list with a cursor, whose highlighted choice is the value.
+    A focused field has a violet bar at its left and a bright title; the rest stay dim. A text
+    field takes what is typed at once; esc leaves its input for the field itself, where ↑/↓ and
+    j/k move between fields again and ⏎ goes back in.
     """
 
     DEFAULT_CSS = """
@@ -42,35 +43,13 @@ class Control(Vertical):
         width: 1fr;
         max-width: 72;
     }
-    Control OptionList:focus, Control SelectionList:focus {
-        border: none;
-        background-tint: $foreground 0%;
-    }
-    Control SelectionList > .selection-list--button {
-        background: $background;
-        color: $border;
-    }
-    Control SelectionList > .selection-list--button-selected {
-        background: $background;
-        color: $pink;
-    }
-    Control SelectionList > .selection-list--button-highlighted { background: $raised; }
-    Control SelectionList > .selection-list--button-selected-highlighted {
-        background: $raised;
-        color: $pink;
-    }
     Control Input:focus { border: round $violet; background-tint: $foreground 0%; }
-    Control OptionList, Control SelectionList {
-        border: none;
-        background: $background;
-        height: auto;
-        max-height: 10;
-        padding: 0;
-    }
     """
 
-    # The choice that leaves a select at its default.
-    DEFAULT: ClassVar[str] = "\0default"
+    BINDINGS: ClassVar = [
+        Binding("escape", "leave", "done", key_display="esc"),
+        Binding("enter", "enter", "edit", key_display="⏎"),
+    ]
 
     class Changed(Message):
         def __init__(self, control: Control) -> None:
@@ -81,6 +60,7 @@ class Control(Vertical):
         super().__init__()
         self.field = field
         self.initial = value
+        self.can_focus = field.kind in {"text", "words"}
 
     def compose(self) -> ComposeResult:
         field = self.field
@@ -97,7 +77,7 @@ class Control(Vertical):
         builders = {
             "toggle": self.toggle,
             "select": self.select,
-            "choices": self.choices,
+            "choices": self.select,
             "words": self.words,
             "text": self.text,
         }
@@ -107,19 +87,7 @@ class Control(Vertical):
         return Toggle(value=bool(self.initial), id="edit")
 
     def select(self) -> Widget:
-        field = self.field
-        shown = f"  {field.default}" if field.default else "  none"
-        default = Text.assemble(("default", "dim"), (shown, "dim"))
-        options = [Option(default, id=self.DEFAULT)]
-        options.extend(Option(choice, id=choice) for choice in field.choices)
-        return OptionList(*options, id="edit")
-
-    def choices(self) -> Widget:
-        picked = set(self.initial) if isinstance(self.initial, tuple) else set()
-        return SelectionList[str](
-            *(Selection(choice, choice, choice in picked) for choice in self.field.choices),
-            id="edit",
-        )
+        return Picker(self.field, self.initial, id="edit")
 
     def words(self) -> Widget:
         words = shlex.join(self.initial) if isinstance(self.initial, tuple) else ""
@@ -134,25 +102,16 @@ class Control(Vertical):
             id="edit",
         )
 
-    def on_mount(self) -> None:
-        edit = self.query_one("#edit")
-        if isinstance(edit, OptionList):
-            value = self.initial
-            edit.highlighted = (
-                self.field.choices.index(value) + 1 if value in self.field.choices else 0
-            )
+    @property
+    def edit(self) -> Widget:
+        """The widget that edits the value, and the one the form focuses."""
+        return self.query_one("#edit")
 
     @property
     def value(self) -> Value:
-        edit = self.query_one("#edit")
-        if isinstance(edit, Toggle):
+        edit = self.edit
+        if isinstance(edit, Toggle | Picker):
             return edit.value
-        if isinstance(edit, OptionList):
-            index = edit.highlighted or 0
-            return self.field.choices[index - 1] if index else self.field.default
-        if isinstance(edit, SelectionList):
-            chosen = set(edit.selected)
-            return tuple(choice for choice in self.field.choices if choice in chosen)
         if isinstance(edit, Input):
             return self.typed(edit.value)
         return self.field.default
@@ -169,11 +128,23 @@ class Control(Vertical):
     def on_toggle_changed(self) -> None:
         self.post_message(self.Changed(self))
 
-    def on_option_list_option_highlighted(self) -> None:
-        self.post_message(self.Changed(self))
-
-    def on_selection_list_selected_changed(self) -> None:
+    def on_picker_changed(self) -> None:
         self.post_message(self.Changed(self))
 
     def on_input_changed(self) -> None:
         self.post_message(self.Changed(self))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        del parameters
+        match action:
+            case "leave":
+                return self.can_focus and self.edit.has_focus
+            case "enter":
+                return self.has_focus
+        return True
+
+    def action_leave(self) -> None:
+        self.focus()
+
+    def action_enter(self) -> None:
+        self.edit.focus()

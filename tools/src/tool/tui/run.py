@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, ClassVar
 from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, RichLog, Static
 
@@ -19,28 +20,29 @@ if TYPE_CHECKING:
 class Run(Screen):
     """One job as it runs: its lines, its live tasks or validate board, and how long it has run.
 
-    Esc goes back and leaves it running.
+    The live region is the flow's last lines, under what the job has printed, so the running step
+    reads as where the log is now. The flow follows its end until it is scrolled up. Esc goes back
+    and leaves it running.
     """
 
     DEFAULT_CSS = """
     Run { background: $background; }
     Run #state { padding: 1 2 0 2; height: auto; }
-    Run #log {
-        margin: 1 1 0 1;
-        padding: 0 1;
-        border: round $border;
-        background: $background;
-        height: 1fr;
-        scrollbar-size-vertical: 1;
-    }
-    Run #log:focus { border: round $violet; background-tint: $foreground 0%; }
-    Run #live { height: auto; max-height: 50%; padding: 1 1 0 1; }
+    Run #flow { margin: 1 1 0 2; background: $background; height: 1fr; }
+    Run #flow:focus { background-tint: $foreground 0%; }
+    Run #body { height: auto; padding: 0 1; border-left: solid $border; }
+    Run #flow:focus #body { border-left: solid $violet; }
+    Run #log { height: auto; overflow: hidden; background: $background; }
+    Run #live { height: auto; margin-top: 1; }
+    Run #live.idle { display: none; }
     """
 
     BINDINGS: ClassVar = [
         Binding("escape", "back", "back"),
         Binding("ctrl+c", "cancel", "cancel", priority=True),
         Binding("x", "cancel", "cancel", show=False),
+        Binding("j,down", "scroll(1)", "scroll", key_display="↑↓"),
+        Binding("k,up", "scroll(-1)", "scroll", show=False),
     ]
 
     def __init__(self, job: Job) -> None:
@@ -52,26 +54,35 @@ class Run(Screen):
     def compose(self) -> ComposeResult:
         yield Banner(id="banner")
         yield Static(id="state")
-        yield RichLog(id="log", wrap=False, auto_scroll=True)
-        yield Static(id="live")
+        with VerticalScroll(id="flow"), Vertical(id="body"):
+            yield RichLog(id="log", wrap=False, auto_scroll=False)
+            yield Static(id="live")
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#log", RichLog).can_focus = False
+        self.query_one("#flow", VerticalScroll).focus()
         self.refresh_job()
         self.set_interval(1 / Glyph.RATE, self.refresh_job)
 
     def refresh_job(self) -> None:
         """Draw what the job sent since the last tick, its live region, and where it stands."""
+        flow = self.query_one("#flow", VerticalScroll)
+        following = flow.scroll_y >= flow.max_scroll_y
         log = self.query_one("#log", RichLog)
-        self.paint.width = max(log.size.width, 40)
+        self.paint.width = max(flow.scrollable_content_region.width, 40)
         events = self.job.events[self.shown :]
         self.shown += len(events)
         for event in events:
             painted = self.paint.event(event)
             if painted is not None:
                 log.write(painted, expand=True)
-        self.query_one("#live", Static).update(self.paint.live(self.job.live))
+        live = self.query_one("#live", Static)
+        live.update(self.paint.live(self.job.live))
+        live.set_class(not self.job.live, "idle")
         self.query_one("#state", Static).update(self.state())
+        if following:
+            flow.call_after_refresh(flow.scroll_end, animate=False)
 
     def state(self) -> Grid:
         grid = Grid.grid(expand=True, padding=(0, 2))
@@ -82,6 +93,10 @@ class Run(Screen):
             Paint.state(self.job),
         )
         return grid
+
+    def action_scroll(self, step: int) -> None:
+        flow = self.query_one("#flow", VerticalScroll)
+        flow.scroll_relative(y=step, animate=False)
 
     def action_cancel(self) -> None:
         if self.job.running:

@@ -20,9 +20,9 @@ class Toggle(Widget, can_focus=True):
     """
 
     BINDINGS: ClassVar = [
-        Binding("space,enter", "flip", "toggle"),
-        Binding("left,h,y", "set(True)", show=False),
-        Binding("right,l,n", "set(False)", show=False),
+        Binding("space", "flip", "toggle"),
+        Binding("y,left,h", "set(True)", "yes/no", key_display="y n ←→"),
+        Binding("n,right,l", "set(False)", show=False),
     ]
 
     value: reactive[bool] = reactive(default=False)

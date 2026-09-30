@@ -5,6 +5,7 @@ from rich.padding import Padding
 from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
+from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
@@ -27,14 +28,20 @@ class Machine(Screen):
 
     DEFAULT_CSS = """
     Machine { background: $background; }
-    Machine #budget { padding: 1 2; height: 1fr; }
+    Machine #page { height: 1fr; }
+    Machine #budget { padding: 1 2; height: auto; }
     """
 
-    BINDINGS: ClassVar = [Binding("escape", "back", "menu")]
+    BINDINGS: ClassVar = [
+        Binding("j,down", "scroll(1)", "scroll", key_display="↑↓"),
+        Binding("k,up", "scroll(-1)", "scroll", show=False),
+        Binding("escape", "back", "menu"),
+    ]
 
     def compose(self) -> ComposeResult:
         yield Banner(id="banner")
-        yield Static(id="budget")
+        with VerticalScroll(id="page"):
+            yield Static(id="budget")
         yield Footer()
 
     def show(self, gauge: Gauge, theme: Theme) -> None:
@@ -79,6 +86,9 @@ class Machine(Screen):
             parts.extend((Text(), Text("  every slot is free — a quiet machine", "dim")))
         parts.extend((Text(), Text("refreshed every two seconds", "muted")))
         return Padding(Group(*parts), (0, 0))
+
+    def action_scroll(self, step: int) -> None:
+        self.query_one("#page", VerticalScroll).scroll_relative(y=step, animate=False)
 
     def action_back(self) -> None:
         self.dismiss()

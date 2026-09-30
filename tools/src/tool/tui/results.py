@@ -4,6 +4,7 @@ from rich.console import Group
 from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
+from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
@@ -28,10 +29,15 @@ class Results(Screen):
 
     DEFAULT_CSS = """
     Results { background: $background; }
-    Results #results { padding: 1 2; height: 1fr; }
+    Results #page { height: 1fr; }
+    Results #results { padding: 1 2; height: auto; }
     """
 
-    BINDINGS: ClassVar = [Binding("escape", "back", "menu")]
+    BINDINGS: ClassVar = [
+        Binding("j,down", "scroll(1)", "scroll", key_display="↑↓"),
+        Binding("k,up", "scroll(-1)", "scroll", show=False),
+        Binding("escape", "back", "menu"),
+    ]
     # A drawn curve for the preview: a cost growing with its input, the shape a scaling gate reads.
     PREVIEW: ClassVar[tuple[float, ...]] = (1, 2, 2.5, 4, 5.5, 6, 8.5, 10, 11, 14, 15.5, 18)
 
@@ -42,7 +48,8 @@ class Results(Screen):
 
     def compose(self) -> ComposeResult:
         yield Banner(id="banner")
-        yield Static(self.draw(), id="results")
+        with VerticalScroll(id="page"):
+            yield Static(self.draw(), id="results")
         yield Footer()
 
     def show(self, theme: Theme) -> None:
@@ -79,6 +86,9 @@ class Results(Screen):
             Text(),
             grid,
         )
+
+    def action_scroll(self, step: int) -> None:
+        self.query_one("#page", VerticalScroll).scroll_relative(y=step, animate=False)
 
     def action_back(self) -> None:
         self.dismiss()

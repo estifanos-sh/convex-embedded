@@ -33,9 +33,21 @@ class Tool(App):
 
     TITLE = "tool"
     ENABLE_COMMAND_PALETTE = False
+    # A scrollbar shows only while its content overflows: one cell, a subtle thumb, no track.
+    # The footer keeps a spare row under it, which a terminal that clips its last row eats.
     CSS = """
     Screen { background: $background; }
-    Footer { background: $background; padding: 0 1; }
+    * {
+        scrollbar-size: 1 1;
+        scrollbar-background: $background;
+        scrollbar-background-hover: $background;
+        scrollbar-background-active: $background;
+        scrollbar-color: $border;
+        scrollbar-color-hover: $text-muted;
+        scrollbar-color-active: $violet;
+        scrollbar-corner-color: $background;
+    }
+    Footer { background: $background; padding: 0 1; margin-bottom: 1; }
     Toast { background: $surface; border-left: thick $violet; }
     Toast.-error { border-left: thick $error; }
     """

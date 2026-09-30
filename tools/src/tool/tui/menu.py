@@ -44,8 +44,8 @@ class Menu(Screen):
     """
 
     BINDINGS: ClassVar = [
-        Binding("down", "move(1)", "move", show=False),
-        Binding("up", "move(-1)", "move", show=False),
+        Binding("down,j", "move(1)", "move", key_display="↑↓"),
+        Binding("up,k", "move(-1)", "move", show=False),
         Binding("enter", "open", "open"),
         Binding("slash", "search", "filter"),
         Binding("escape", "clear", "clear", show=False),

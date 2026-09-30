@@ -29,7 +29,12 @@ class Runs(Screen):
     Runs OptionList:focus > .option-list--option-highlighted { background: $raised; }
     """
 
-    BINDINGS: ClassVar = [Binding("escape", "back", "menu")]
+    BINDINGS: ClassVar = [
+        Binding("down,j", "move(1)", "move", key_display="↑↓"),
+        Binding("up,k", "move(-1)", "move", show=False),
+        Binding("enter", "open", "open", key_display="⏎"),
+        Binding("escape", "back", "menu"),
+    ]
 
     class Opened(Message):
         def __init__(self, job: Job) -> None:
@@ -48,6 +53,7 @@ class Runs(Screen):
 
     def on_mount(self) -> None:
         self.fill()
+        self.query_one("#jobs", OptionList).focus()
         self.set_interval(1 / Glyph.RATE, self.tick)
 
     def fill(self) -> None:
@@ -75,8 +81,23 @@ class Runs(Screen):
             self.fill()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_id is not None:
-            self.post_message(self.Opened(self.jobs[int(event.option_id)]))
+        self.open(event.option_id)
+
+    def open(self, index: str | None) -> None:
+        if index is not None:
+            self.post_message(self.Opened(self.jobs[int(index)]))
+
+    def action_move(self, step: int) -> None:
+        listed = self.query_one("#jobs", OptionList)
+        if step > 0:
+            listed.action_cursor_down()
+        else:
+            listed.action_cursor_up()
+
+    def action_open(self) -> None:
+        listed = self.query_one("#jobs", OptionList)
+        if listed.highlighted is not None:
+            self.open(listed.options[listed.highlighted].id)
 
     def action_back(self) -> None:
         self.dismiss()

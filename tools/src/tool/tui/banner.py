@@ -71,7 +71,8 @@ class Banner(Static):
         spark_text = Text()
         top = len(Glyph.LEVELS) - 1
         for level in spark.levels(12):
-            spark_text.append(Glyph.LEVELS[level], Style(color=theme.cool.at(level / top)))
+            style = Style(color=theme.cool.at(level / top)) if level else "dim"
+            spark_text.append(Glyph.LEVELS[level], style)
         right.append_text(spark_text)
         right.append(" ")
         grid.add_row(left, right)
