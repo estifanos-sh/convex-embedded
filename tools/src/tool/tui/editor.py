@@ -41,7 +41,7 @@ class Editor(Screen):
     Editor Tab:hover { color: $text-subtle; }
     Editor Tab.-active { background: $raised; color: $text-strong; text-style: bold; }
     Editor Tabs:focus Tab.-active { background: $violet; color: $background; }
-    Editor Tabs .underline--bar { color: $violet; background: $border; }
+    Editor Tabs Underline { display: none; }
     Editor #fields { padding: 1 1 0 1; height: 1fr; overflow-y: auto; }
     Editor #empty { color: $text-muted; padding: 0 3; }
     Editor #launch { margin: 0 2; }
@@ -134,6 +134,10 @@ class Editor(Screen):
         """Show the command line the fields spell, or what keeps them from spelling one."""
         launch = self.query_one("#launch", Launcher)
         launch.show(self.form.line(self.values), self.form.problems(self.values))
+        for control in self.query(Control):
+            field = control.field
+            faults = self.form.faults(field, self.values.get(field.name, field.default))
+            control.fault(faults[0] if faults and not field.required else "")
 
     @property
     def stops(self) -> list[Widget]:

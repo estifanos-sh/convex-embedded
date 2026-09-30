@@ -35,6 +35,8 @@ class Picker(Widget, can_focus=True):
         Binding("space", "mark", "toggle"),
         Binding("enter,escape", "collapse", "close", key_display="⏎"),
     ]
+    # The collapsed picker's reminder of how it opens.
+    CHOOSE: ClassVar[str] = "⏎ choose"
     # Options an open picker shows at once; the column scrolls to keep the cursor inside.
     WINDOW: ClassVar[int] = 8
 
@@ -79,8 +81,15 @@ class Picker(Widget, can_focus=True):
             return self.row()
         if self.many:
             picked = [self.label(self.options[index]) for index in sorted(self.chosen)]
-            return Text(", ".join(picked), "value") if picked else Text("none", "dim")
-        return Text(self.label(self.value), "value")
+            hint = self.field.hint
+            shown = (
+                Text(", ".join(picked), "value")
+                if picked
+                else Text(f"{hint} (default)" if hint else "none", "value" if hint else "dim")
+            )
+        else:
+            shown = Text(self.label(self.value), "value")
+        return shown.append(f"   {self.CHOOSE}", "dim")
 
     def row(self) -> Text:
         text = Text()

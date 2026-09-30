@@ -44,6 +44,10 @@ class Control(Vertical):
         max-width: 72;
     }
     Control Input:focus { border: round $violet; background-tint: $foreground 0%; }
+    Control Input > .input--placeholder { color: $text-muted; }
+    Control .problem { color: $error; height: auto; display: none; }
+    Control.-bad .problem { display: block; }
+    Control.-bad Input, Control.-bad Input:focus { border: round $error; }
     """
 
     BINDINGS: ClassVar = [
@@ -72,6 +76,12 @@ class Control(Vertical):
         if field.help:
             yield Static(field.help, classes="help", markup=False)
         yield self.control()
+        yield Static("", classes="problem", markup=False)
+
+    def fault(self, text: str) -> None:
+        """Show what is wrong with the typed value under the field, or nothing."""
+        self.set_class(bool(text), "-bad")
+        self.query_one(".problem", Static).update(text)
 
     def control(self) -> Widget:
         builders = {
@@ -96,6 +106,7 @@ class Control(Vertical):
             words,
             placeholder=field.hint or f"{field.metavar} …",
             restrict=r"[0-9 ]*" if field.integer else None,
+            valid_empty=True,
             id="edit",
         )
 
@@ -104,7 +115,8 @@ class Control(Vertical):
         return Input(
             "" if value is None else str(value),
             placeholder=field.hint or field.metavar,
-            type="integer" if field.integer else "text",
+            restrict=r"-?[0-9]*" if field.integer else None,
+            valid_empty=True,
             id="edit",
         )
 

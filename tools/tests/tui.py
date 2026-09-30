@@ -9,7 +9,7 @@ from hypothesis import HealthCheck, Phase, assume, given, settings
 from hypothesis import strategies as st
 import pytest
 from rich.console import Console
-from textual.widgets import Footer, OptionList, RichLog, Tabs
+from textual.widgets import Footer, Input, OptionList, RichLog, Static, Tabs
 
 from tool.commands.validate import Step as Stage
 from tool.commands.validate import Validate
@@ -67,7 +67,9 @@ def _value(field: Field) -> st.SearchStrategy[Value]:
     strategies: dict[str, st.SearchStrategy[Value]] = {
         "toggle": st.booleans(),
         "select": st.none() | st.sampled_from(field.choices or ("",)),
-        "choices": st.lists(st.sampled_from(field.choices or ("",)), unique=True).map(tuple),
+        "choices": st.lists(st.sampled_from(field.choices or ("",)), unique=True).map(
+            lambda picked: tuple(choice for choice in field.choices if choice in picked),
+        ),
     }
     return strategies[field.kind]
 
@@ -341,7 +343,7 @@ def test_a_selects_arrows_cycle_it_and_enter_opens_it_for_up_and_down() -> None:
             return seen
 
     assert asyncio.run(scenario()) == [
-        "wasm", True, "native", False, True, 1, "native", "tool size native",
+        "wasm", True, "native", False, True, 1, f"native   {Picker.CHOOSE}", "tool size native",
     ]  # fmt: skip
 
 
@@ -601,3 +603,68 @@ def test_the_header_sparkline_is_a_dim_baseline_until_the_history_moves() -> Non
     assert len(moved) == Banner.SPARK
     assert max(moved, key=Glyph.LEVELS.index) == Glyph.LEVELS[Banner.PEAK]
     assert Sparkline((2, 2, 2), theme.cool).levels(8) == [0, 0, 0]
+
+
+def _form(verb: str) -> tuple[Tool, Editor]:
+    return Recorder(), Editor(next(e for e in CATALOG.entries if e.name == "bench"), verb)
+
+
+def test_an_empty_number_field_stays_neutral_and_a_bad_one_says_why() -> None:
+    async def scenario() -> list[tuple[bool, bool, str]]:
+        app, editor = _form("run")
+        async with app.run_test(size=(110, 50)) as pilot:
+            await app.push_screen(editor)
+            await pilot.pause()
+            rows = next(c for c in editor.query(Control) if c.field.name == "rows")
+            seen = []
+            for keys in ((), ("minus",), ("backspace",)):
+                editor.go(editor.stops.index(rows.edit))
+                await pilot.press(*keys, "down")
+                await pilot.pause()
+                edit = rows.edit
+                problem = rows.query_one(".problem", Static)
+                seen.append(
+                    (rows.has_class("-bad"), edit.has_class("-invalid"), str(problem.render())),
+                )
+            return seen
+
+    assert asyncio.run(scenario()) == [
+        (False, False, ""),
+        (True, False, "Rows cannot start with -"),
+        (False, False, ""),
+    ]
+
+
+def test_every_kind_of_input_has_one_height_and_left_edge() -> None:
+    async def scenario() -> tuple[set[int], set[int], set[int]]:
+        app, editor = _form("causal")
+        async with app.run_test(size=(110, 80)) as pilot:
+            await app.push_screen(editor)
+            await pilot.pause()
+            await pilot.press("down")
+            await pilot.pause()
+            inputs = [c.edit for c in editor.query(Control) if isinstance(c.edit, Input)]
+            kinds = {(c.field.kind, c.field.integer) for c in editor.query(Control)}
+            assert {("text", True), ("words", True), ("text", False)} <= kinds
+            titles = {c.query_one(".title").region.x for c in editor.query(Control)}
+            return (
+                {edit.region.height for edit in inputs},
+                {edit.region.x for edit in inputs},
+                titles,
+            )
+
+    heights, edges, titles = asyncio.run(scenario())
+    assert len(heights) == 1
+    assert len(edges) == 1
+    assert len(titles) == 1
+
+
+def test_a_collapsed_multi_select_says_its_default_and_how_to_open_it() -> None:
+    async def scenario() -> str:
+        app, editor = _form("run")
+        async with app.run_test(size=(110, 50)) as pilot:
+            await app.push_screen(editor)
+            await pilot.pause()
+            return editor.query_one(Picker).render().plain
+
+    assert asyncio.run(scenario()) == f"all (default)   {Picker.CHOOSE}"

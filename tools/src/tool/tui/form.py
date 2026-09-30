@@ -118,27 +118,32 @@ class Form:
         for field in self.fields:
             value = values.get(field.name, field.default)
             unset = value in {None, "", ()} or value is False
-            if field.required and unset:
-                found.append(f"{field.title} is required")
             if field.positional and field.name != self.EXTRA:
                 if missing and not unset:
                     found.append(f"{field.title} needs the arguments before it")
                 missing = missing or unset
-            items = (
-                value if isinstance(value, tuple) else (value,) if isinstance(value, str) else ()
+            found.extend(self.faults(field, value))
+        return found
+
+    def faults(self, field: Field, value: Value) -> list[str]:
+        """Say what is wrong with `value` for `field` alone; an empty field takes its default."""
+        found = []
+        unset = value in {None, "", ()} or value is False
+        if field.required and unset:
+            found.append(f"{field.title} is required")
+        items = value if isinstance(value, tuple) else (value,) if isinstance(value, str) else ()
+        if field.name != self.EXTRA and any(item.startswith("-") for item in items):
+            found.append(f"{field.title} cannot start with -")
+        if field.arity and items and len(items) != field.arity:
+            found.append(f"{field.title} takes {field.arity} words")
+        if field.integer:
+            found.extend(self.numbers(field, items))
+        if field.exists:
+            found.extend(
+                f"{field.title}: {item} does not exist"
+                for item in items
+                if item and not Path(item).exists()
             )
-            if field.name != self.EXTRA and any(item.startswith("-") for item in items):
-                found.append(f"{field.title} cannot start with -")
-            if field.arity and items and len(items) != field.arity:
-                found.append(f"{field.title} takes {field.arity} words")
-            if field.integer:
-                found.extend(self.numbers(field, items))
-            if field.exists:
-                found.extend(
-                    f"{field.title}: {item} does not exist"
-                    for item in items
-                    if item and not Path(item).exists()
-                )
         return found
 
     @staticmethod
