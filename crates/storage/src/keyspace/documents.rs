@@ -975,6 +975,58 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
+    /// Moves the terms of the collaborative field `field` of `id` by what an edit `changed`: each
+    /// pair's words before and after, counted apart, in every search index over it that holds the
+    /// row.
+    pub(crate) fn search_edit(
+        &mut self,
+        field: &str,
+        id: &str,
+        changed: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        self.counted(&mut |documents| documents.search_edit_run(field, id, changed))
+    }
+
+    fn search_edit_run(
+        &mut self,
+        field: &str,
+        id: &str,
+        changed: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(());
+        };
+        let mut delta: Vec<(String, i64)> = Vec::new();
+        let mut length = 0i64;
+        for (before, after) in changed {
+            for (words, sign) in [(before, -1i64), (after, 1)] {
+                for word in super::search::tokens(words) {
+                    length += sign;
+                    match delta.binary_search_by(|(held, _)| held.as_str().cmp(&word)) {
+                        Ok(at) => delta[at].1 += sign,
+                        Err(at) => delta.insert(at, (word, sign)),
+                    }
+                }
+            }
+        }
+        delta.retain(|(_, by)| *by != 0);
+        if delta.is_empty() && length == 0 {
+            return Ok(());
+        }
+        for index in layout
+            .search
+            .iter()
+            .filter(|index| index.merged && index.field == field)
+        {
+            let Some(base) = self.search_base(&prefix, index, false)? else {
+                continue;
+            };
+            super::search::Search::new(self.keys, base, self.table).adjust(id, &delta, length)?;
+        }
+        Ok(())
+    }
+
     /// Indexes `text` as the rendered text of the collaborative field `field` of `id`, in every
     /// search index over it that holds the row.
     pub(crate) fn search_text(
@@ -983,6 +1035,24 @@ impl Documents<'_, '_> {
         id: &str,
         text: &str,
     ) -> Result<(), StorageError> {
+        self.counted(&mut |documents| documents.search_text_run(field, id, text))
+    }
+
+    /// Runs `work`, counting the engine keys it spent for the edit-indexing cost gate.
+    fn counted(
+        &mut self,
+        work: &mut dyn FnMut(&mut Self) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        #[cfg(feature = "testkit")]
+        let before = self.keys.work;
+        let done = work(self);
+        #[cfg(feature = "testkit")]
+        super::search::TEXT_INDEX_WORK
+            .with(|count| count.set(count.get() + (self.keys.work - before)));
+        done
+    }
+
+    fn search_text_run(&mut self, field: &str, id: &str, text: &str) -> Result<(), StorageError> {
         let layout = self.layout;
         let Some(prefix) = self.partition(false)? else {
             return Ok(());

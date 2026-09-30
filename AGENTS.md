@@ -369,9 +369,14 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   Convex's own index covers it; a hosted read never sees the copy, and plain-read witnesses skip
   it as they skip every collaborative field. A device search and a hosted search over the same
   rendered titles agree (`packages/embedded/tests/browser/search.ts`, offline and online).
-  Indexing an edit re-tokenizes the rendered text and moves only the terms whose frequency
-  changed, so it costs the text's length, not its history; an edit costing only the chunks it
-  wrote is not yet built.
+  An edit is indexed by what it changed: the text projection's update names the chunks it wrote
+  or dropped between chunks it kept, and each such run's text before (from the superseded
+  chunk pages) and after (from the engine), widened by the kept text on either side to the
+  nearest character that is not alphanumeric, is tokenized; only the terms whose count moved, the
+  row's length and the totals are written. So indexing an edit reads and writes keys bounded by
+  the chunks it touched and the words it changed, never by the text's length or its terms
+  (`crates/storage/tests/cost/search.rs`, counted at 1x and 10x); a text built whole, its first
+  projection or a rebuild, is tokenized whole.
 
 The same drawn rows and queries give the same rows in the same order on the device and on a
 private backend (`packages/embedded/tests/remote/search.ts`). Where they can part, precisely:

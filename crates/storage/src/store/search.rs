@@ -216,31 +216,50 @@ impl Txn<'_> {
         Ok(chosen.scored(totals))
     }
 
-    /// Indexes the rendered text of a collaborative text field in the search indexes over it, in
-    /// the transaction that moves the field to a new version.
+    /// Whether a search index searches `manifest`'s field, a collaborative text.
+    pub(super) fn searched(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+    ) -> Result<bool, StorageError> {
+        if manifest.kind != crate::types::MergeFieldKind::Text {
+            return Ok(false);
+        }
+        Ok(self
+            .store()
+            .runtime(&manifest.table)?
+            .layout
+            .search
+            .iter()
+            .any(|index| index.merged && index.field == manifest.field))
+    }
+
+    /// Indexes a collaborative text field's new version in the search indexes over it, in the
+    /// transaction that moves the field: by what its projection's update `changed`, or, for a text
+    /// built whole, by its whole rendered text.
     pub(super) fn search_text(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         doc: &crate::field::MergeField,
+        changed: Option<&[(String, String)]>,
     ) -> Result<(), StorageError> {
-        if manifest.kind != crate::types::MergeFieldKind::Text {
-            return Ok(());
-        }
         let runtime = self.store().runtime(&manifest.table)?;
-        if !runtime
-            .layout
-            .search
-            .iter()
-            .any(|index| index.merged && index.field == manifest.field)
-        {
-            return Ok(());
-        }
-        let text: String = doc.with_materialized_engine(manifest.kind, |engine| {
-            Ok(engine.materialized().text_string("").unwrap_or_default())
-        })?;
+        let text = match changed {
+            Some(_) => None,
+            None => Some(doc.with_materialized_engine(manifest.kind, |engine| {
+                Ok(engine.materialized().text_string("").unwrap_or_default())
+            })?),
+        };
         let identity = self.identity_key.read();
-        self.documents_run(&runtime, &identity, &mut |documents| {
-            documents.search_text(&manifest.field, &manifest.row_id, &text)
-        })
+        self.documents_run(
+            &runtime,
+            &identity,
+            &mut |documents| match (&text, changed) {
+                (Some(text), _) => documents.search_text(&manifest.field, &manifest.row_id, text),
+                (None, Some(changed)) => {
+                    documents.search_edit(&manifest.field, &manifest.row_id, changed)
+                }
+                (None, None) => Ok(()),
+            },
+        )
     }
 }

@@ -19,6 +19,12 @@ use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// Engine keys spent indexing collaborative texts' edits, so a cost gate counts them alone.
+    pub static TEXT_INDEX_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 const POSTINGS: u8 = 0;
 const TERMS: u8 = 1;
 const TOTALS: u8 = 2;
@@ -504,6 +510,38 @@ impl<'k, 't> Search<'k, 't> {
         head.length = stored.length;
         self.change(id, Some(&stored), Some(&head), &[], &[])?;
         Ok(true)
+    }
+
+    /// Moves each term of `id` by its count in `delta` and its length by `length`, reading only
+    /// those terms; `id` unindexed stays so.
+    pub(crate) fn adjust(
+        &mut self,
+        id: &str,
+        delta: &[(String, i64)],
+        length: i64,
+    ) -> Result<(), StorageError> {
+        let Some(stored) = self.head(id)? else {
+            return Ok(());
+        };
+        let mut before = Vec::with_capacity(delta.len());
+        let mut after = Vec::with_capacity(delta.len());
+        for (term, by) in delta {
+            let key = self.terms_key(id).text(term);
+            let mut held = None;
+            self.keys
+                .read_with(key.as_bytes(), &mut |value| held = Some(frequency(value)))?;
+            let held = held.transpose()?.unwrap_or(0);
+            let now = i64::from(held).saturating_add(*by).max(0);
+            before.push((term.clone(), held));
+            after.push((term.clone(), u32::try_from(now).unwrap_or(u32::MAX)));
+        }
+        before.retain(|(_, count)| *count > 0);
+        after.retain(|(_, count)| *count > 0);
+        let head = Head {
+            length: u32::try_from((i64::from(stored.length) + length).max(0)).unwrap_or(u32::MAX),
+            ..stored.clone()
+        };
+        self.change(id, Some(&stored), Some(&head), &before, &after)
     }
 
     /// Makes the index hold `entry` for `id`, or nothing once it is `None`; only the terms whose

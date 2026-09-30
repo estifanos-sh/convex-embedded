@@ -990,3 +990,109 @@ fn a_long_field_scores_at_the_length_its_field_norm_keeps() {
     .settings(support::settings(100))
     .run();
 }
+
+/// Indexing a collaborative text edit by edit agrees with its whole rendered text: drawn splices
+/// of drawn characters (letters, separators, a two-byte letter) anywhere in a text of runs enough
+/// to span several order chunks, many cutting and joining words at chunk edges, leave the index
+/// answering as the text's own words rank.
+#[test]
+fn edits_anywhere_in_a_long_text_index_as_its_rendered_words() {
+    const LETTERS: [char; 7] = ['a', 'b', 'q', ' ', '.', 'é', '9'];
+    Hegel::new(|tc: TestCase| {
+        let path = storage::testkit::Scratch::path("search_splices.db");
+        let path = path.to_str().expect("path");
+        let store = EmbeddedStore::open(path, "", "").expect("open");
+        store.setup(&text_schema()).expect("setup");
+        store
+            .doc()
+            .commit(
+                storage::WriteBatch {
+                    doc_writes: vec![DocWrite {
+                        table: "notes".into(),
+                        id: "t0".into(),
+                        data: team_data(None),
+                        cols: Vec::new(),
+                        creation_time: 1.0,
+                    }],
+                    fresh_ids: vec![row_key("t0")],
+                    ..storage::WriteBatch::default()
+                },
+                &support::inserting("insert-t0"),
+            )
+            .expect("insert");
+        let draw = |tc: &TestCase, most: usize| -> String {
+            (0..tc.draw(gs::integers::<usize>().max_value(most)))
+                .map(|_| LETTERS[tc.draw(gs::integers::<usize>().max_value(LETTERS.len() - 1))])
+                .collect()
+        };
+        // Written as 130 separate insertions, so the text holds runs past the order's 64-run
+        // chunks; `edges` are where each piece starts.
+        let mut text: Vec<char> = Vec::new();
+        let mut edges = Vec::new();
+        for _ in 0..130 {
+            let piece: Vec<char> = draw(&tc, 12).chars().chain(['x']).collect();
+            edges.push(text.len());
+            splice_body(
+                &store,
+                "t0",
+                text.len(),
+                0,
+                &piece.iter().collect::<String>(),
+            );
+            text.extend(piece);
+        }
+        let mut keys = BTreeMap::new();
+        keys.insert("t0".to_owned(), Tiebreak::Local("t0".to_owned()));
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(8)) {
+            // Half the edits land within two scalars of a piece's start near a chunk edge.
+            let at = if tc.draw(gs::booleans()) {
+                let piece = [60, 62, 63, 64, 65, 66, 126, 127, 128, 129]
+                    [tc.draw(gs::integers::<usize>().max_value(9))];
+                (edges[piece] + tc.draw(gs::integers::<usize>().max_value(4)))
+                    .saturating_sub(2)
+                    .min(text.len())
+            } else {
+                tc.draw(gs::integers::<usize>().max_value(text.len()))
+            };
+            let delete = tc.draw(
+                gs::integers::<usize>()
+                    .max_value(text.len() - at)
+                    .max_value(40),
+            );
+            let delete = delete.min(text.len() - at);
+            let insert = draw(&tc, 12);
+            if delete == 0 && insert.is_empty() {
+                continue;
+            }
+            splice_body(&store, "t0", at, delete, &insert);
+            text.splice(at..at + delete, insert.chars());
+            let rendered: String = text.iter().collect();
+            let row = Row {
+                words: rendered
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                team: None,
+                created: 1.0,
+            };
+            let model: Model = [("t0".to_owned(), row.clone())].into_iter().collect();
+            // Each letter's query scores every term it starts, so the index's whole term set and
+            // length are read back.
+            for letter in ["a", "b", "q", "é", "9"] {
+                let query = Query {
+                    text: letter.to_owned(),
+                    words: vec![letter.to_owned()],
+                    team: Filter::Any,
+                };
+                let (found, _) = answer(
+                    &store,
+                    &spec(&query, None, usize::MAX, (Vec::new(), Vec::new())),
+                );
+                agree(&found, &expected(&model, &keys, &query), &query.text);
+            }
+        }
+    })
+    .settings(support::settings(40))
+    .run();
+}

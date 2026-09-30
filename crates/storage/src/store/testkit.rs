@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
 pub use crate::field::testkit as field;
+pub use crate::keyspace::search::TEXT_INDEX_WORK;
 pub use crate::types::{LAYOUT_DIGESTS, MANIFEST_PARSES};
 
 use super::{merge_hydrated_field_key, OriginKind, REMOTE_PUSH_ENVELOPE_PREFIX};

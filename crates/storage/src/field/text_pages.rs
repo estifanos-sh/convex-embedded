@@ -57,6 +57,8 @@ pub(crate) struct Located {
     pub(crate) dropped: Vec<String>,
     /// Chunk label, insertion, first offset and leaf ordinal of every run start and leaf start.
     pub(crate) starts: Vec<(String, String, u16, usize)>,
+    /// On an update, the superseded root's chunks in order: label, visible count, chunk page.
+    pub(crate) previous: Vec<(String, usize, String)>,
 }
 
 #[cfg_attr(
@@ -126,6 +128,141 @@ fn digest(bytes: &[u8]) -> PageDigest {
 
 fn unhex(text: &str) -> Result<Vec<u8>, StorageError> {
     merge::bytes::decode_hex(text).map_err(|_| corrupt("a page names a malformed identity"))
+}
+
+/// The text a chunk page's leaves hold.
+fn chunk_text(store: &dyn PageStore, digest: &str) -> Result<String, StorageError> {
+    let mut text = String::new();
+    for leaf in fetch::<Child>(store, digest)? {
+        for run in fetch::<Run>(store, &leaf.digest)? {
+            text.push_str(&run.text);
+        }
+    }
+    Ok(text)
+}
+
+/// What an update of a text changed, as pairs of the text before and after: each run of chunks
+/// it wrote or dropped between chunks it kept, widened by the kept text on either side up to the
+/// nearest character that is not alphanumeric, so no word crosses a pair's edge. Runs whose kept
+/// text between them is all alphanumeric are one pair. It reads the pages of the chunks the update
+/// replaced and the engine's scalars of the rest, never the whole text; `None` when the chunks
+/// kept are not in the order the superseded root held them.
+pub(crate) fn changes(
+    previous: &[(String, usize, String)],
+    chunks: &[(u128, usize, bool)],
+    store: &dyn PageStore,
+    scalars: &dyn Fn(usize, usize) -> Vec<MaterializedTextScalar>,
+) -> Result<Option<Vec<(String, String)>>, StorageError> {
+    let held: HashMap<&str, (usize, usize)> = previous
+        .iter()
+        .enumerate()
+        .map(|(at, (label, count, _))| (label.as_str(), (at, *count)))
+        .collect();
+    let mut starts = Vec::with_capacity(chunks.len());
+    let mut start = 0;
+    // Each new chunk's index among the old ones when the update kept it.
+    let mut kept: Vec<Option<usize>> = Vec::with_capacity(chunks.len());
+    let mut last = None;
+    for (label, count, written) in chunks {
+        starts.push(start);
+        start += count;
+        let old = held
+            .get(format!("{label:032x}").as_str())
+            .filter(|(_, held)| !written && held == count)
+            .map(|(at, _)| *at);
+        if let Some(at) = old {
+            if last.is_some_and(|last| at <= last) {
+                return Ok(None);
+            }
+            last = Some(at);
+        }
+        kept.push(old);
+    }
+    let text = |at: usize| -> String {
+        scalars(starts[at], chunks[at].1)
+            .into_iter()
+            .map(|scalar| scalar.value)
+            .collect()
+    };
+    // Runs of new chunks between kept ones, with the old chunks between the same kept neighbours.
+    let mut runs: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let (mut new_from, mut old_from) = (0, 0);
+    let ends = kept
+        .iter()
+        .copied()
+        .chain(std::iter::once(Some(previous.len())));
+    for (at, anchor) in ends.enumerate() {
+        let Some(old_at) = anchor else { continue };
+        if new_from < at || old_from < old_at {
+            runs.push((new_from, at, old_from, old_at));
+        }
+        new_from = at + 1;
+        old_from = old_at + 1;
+    }
+    let separated = |at: usize| text(at).chars().any(|c| !c.is_alphanumeric());
+    let mut merged: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for run in runs {
+        match merged.last_mut() {
+            Some(last) if (last.1..run.0).all(|at| !separated(at)) => {
+                last.1 = run.1;
+                last.3 = run.3;
+            }
+            _ => merged.push(run),
+        }
+    }
+    let mut out = Vec::with_capacity(merged.len());
+    for (new_lo, new_hi, old_lo, old_hi) in merged {
+        let (left, right) = context(&text, new_lo, new_hi, chunks.len());
+        let mut before = left.clone();
+        for (label, _, digest) in &previous[old_lo..old_hi] {
+            let kept_at = chunks[new_lo..new_hi]
+                .iter()
+                .position(|(new, _, _)| format!("{new:032x}") == *label)
+                .filter(|at| kept[new_lo + at].is_some());
+            match kept_at {
+                Some(at) => before.push_str(&text(new_lo + at)),
+                None => before.push_str(&chunk_text(store, digest)?),
+            }
+        }
+        before.push_str(&right);
+        let mut after = left;
+        for at in new_lo..new_hi {
+            after.push_str(&text(at));
+        }
+        after.push_str(&right);
+        out.push((before, after));
+    }
+    Ok(Some(out))
+}
+
+/// The kept text either side of new chunks `new_lo..new_hi`, up to the nearest character that is
+/// not alphanumeric (or the text's edge), read from `text` of each chunk.
+fn context(
+    text: &dyn Fn(usize) -> String,
+    new_lo: usize,
+    new_hi: usize,
+    len: usize,
+) -> (String, String) {
+    let mut left = String::new();
+    for at in (0..new_lo).rev() {
+        let chunk = text(at);
+        if let Some(cut) = chunk.rfind(|c: char| !c.is_alphanumeric()) {
+            let width = chunk[cut..].chars().next().map_or(1, char::len_utf8);
+            left.insert_str(0, &chunk[cut + width..]);
+            break;
+        }
+        left.insert_str(0, &chunk);
+    }
+    let mut right = String::new();
+    for at in new_hi..len {
+        let chunk = text(at);
+        if let Some(cut) = chunk.find(|c: char| !c.is_alphanumeric()) {
+            right.push_str(&chunk[..cut]);
+            break;
+        }
+        right.push_str(&chunk);
+    }
+    (left, right)
 }
 
 /// A page's bytes: its item count, then each item's fields, strings and counts length-prefixed.
@@ -375,6 +512,9 @@ impl TextRoot {
         let mut held = HashMap::new();
         for interior in &previous.interiors {
             for entry in fetch::<Entry>(store, &interior.digest)? {
+                located
+                    .previous
+                    .push((entry.label.clone(), entry.count, entry.digest.clone()));
                 held.insert(entry.label.clone(), entry);
             }
         }

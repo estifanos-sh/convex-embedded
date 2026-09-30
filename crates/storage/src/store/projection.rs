@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use super::{StorageError, Txn};
-use crate::field::{Located, MergeField, PageStore, TextRoot};
+use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
 use crate::keyspace::merge::Place;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
@@ -196,11 +196,15 @@ impl Txn<'_> {
 
     /// Write the projections of `doc` at `manifest`'s version: a root text field's text, or every
     /// active text of a paged document.
+    ///
+    /// With `searched`, a root text's update also answers what it changed ([`changes`]); `None`
+    /// is a text built whole, whose every word a search index must read again.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
-    ) -> Result<(), StorageError> {
+        searched: bool,
+    ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let texts = match manifest.kind {
             MergeFieldKind::Text => vec![(String::new(), Projected::Root)],
             MergeFieldKind::Doc if self.merge_paged(&manifest.table, &manifest.field)? => doc
@@ -212,13 +216,15 @@ impl Txn<'_> {
                         .map(|(name, identity)| (name.to_owned(), Projected::Container(identity)))
                         .collect())
                 })?,
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
+        let mut changed = None;
         for (container, text) in &texts {
-            self.merge_projection_text(manifest, doc, container, *text)?;
+            changed = self.merge_projection_text(manifest, doc, container, *text, searched)?;
         }
         let names = texts.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        doc.text_projected(manifest.kind, &names, manifest.version)
+        doc.text_projected(manifest.kind, &names, manifest.version)?;
+        Ok(changed)
     }
 
     /// Write the projection of text `container` of `doc`. When the stored root is the one this
@@ -230,7 +236,8 @@ impl Txn<'_> {
         doc: &MergeField,
         container: &str,
         text: Projected,
-    ) -> Result<(), StorageError> {
+        searched: bool,
+    ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
             .as_ref()
@@ -246,6 +253,7 @@ impl Txn<'_> {
         let mut pages = HashMap::new();
         let mut located = Located::default();
         let mut full = true;
+        let mut changed = None;
         let root = doc.with_materialized_engine(manifest.kind, |engine| {
             let materialized = engine.materialized();
             let scalars = |start: usize, count: usize| {
@@ -262,7 +270,18 @@ impl Txn<'_> {
             ) {
                 (Some(previous), Some(chunks)) => {
                     full = false;
-                    TextRoot::update(previous, &store, &chunks, scalars, &mut pages, &mut located)
+                    let root = TextRoot::update(
+                        previous,
+                        &store,
+                        &chunks,
+                        scalars,
+                        &mut pages,
+                        &mut located,
+                    )?;
+                    if searched {
+                        changed = changes(&located.previous, &chunks, &store, &scalars)?;
+                    }
+                    Ok(root)
                 }
                 _ => TextRoot::build(
                     &materialized.text_chunks(container).unwrap_or_default(),
@@ -303,7 +322,7 @@ impl Txn<'_> {
             );
             Ok(())
         })?;
-        Ok(())
+        Ok(changed)
     }
 
     /// The superseded root's pages this root no longer names go with it.

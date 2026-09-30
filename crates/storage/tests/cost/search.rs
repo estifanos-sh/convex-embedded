@@ -184,3 +184,140 @@ fn a_search_ranks_at_most_1024_rows() {
     .settings(support::settings(5))
     .run();
 }
+
+fn text_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "7".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            search_indexes: vec![IndexDef {
+                name: "search_body".to_owned(),
+                fields: vec!["body".to_owned()],
+                columns: None,
+            }],
+            name: "texts".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: ["body", "note"]
+                .into_iter()
+                .map(|field| storage::MergeFieldDef {
+                    field: field.into(),
+                    kind: storage::MergeFieldKind::Text,
+                    optional: false,
+                    paged: false,
+                    projection: None,
+                    member: None,
+                })
+                .collect(),
+            local_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+/// Commits one splice of `field` of the row `t` and answers the engine keys its search indexing
+/// cost.
+fn splice_work(
+    store: &EmbeddedStore,
+    field: &str,
+    index: usize,
+    delete: usize,
+    insert: &str,
+) -> u64 {
+    let at = storage::FieldAt::new("texts", "t", field);
+    let operation = support::splice(store, &at, index, delete, insert);
+    let before = storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get);
+    store
+        .doc()
+        .commit(
+            storage::WriteBatch {
+                merge_ops: vec![storage::MergeOp {
+                    row: storage::RowKey {
+                        table: "texts".into(),
+                        document_id: "t".into(),
+                    },
+                    field: field.into(),
+                    seed: None,
+                    operation,
+                }],
+                ..storage::WriteBatch::default()
+            },
+            &storage::CommitOptions::default(),
+        )
+        .expect("splice");
+    storage::testkit::TEXT_INDEX_WORK.with(std::cell::Cell::get) - before
+}
+
+/// A store whose row `t` holds `text` in both its searched `body` and its unsearched `note`.
+fn texts(name: &str, text: &str) -> EmbeddedStore {
+    let path = storage::testkit::Scratch::path(name);
+    let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
+    store.setup(&text_schema()).expect("setup");
+    store
+        .doc()
+        .commit(
+            storage::WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "texts".into(),
+                    id: "t".into(),
+                    data: storage::testkit::data("{}"),
+                    cols: Vec::new(),
+                    creation_time: 1.0,
+                }],
+                fresh_ids: vec![storage::RowKey {
+                    table: "texts".into(),
+                    document_id: "t".into(),
+                }],
+                ..storage::WriteBatch::default()
+            },
+            &support::inserting("insert-t"),
+        )
+        .expect("insert");
+    for field in ["body", "note"] {
+        splice_work(&store, field, 0, 0, text);
+    }
+    store.wal().write().expect("checkpoint");
+    store
+}
+
+/// Indexing an edit of a searched collaborative text costs the edit, not the text: the engine keys
+/// its indexing spends stay level between a text and one ten times longer, with ten times the
+/// terms, that differs only after the edit.
+#[test]
+fn an_edit_of_a_searched_text_is_indexed_at_the_cost_of_the_edit() {
+    Hegel::new(|tc: TestCase| {
+        let words: Vec<&str> = (0..tc.draw(gs::integers::<usize>().min_value(20).max_value(60)))
+            .map(|_| MATCHED[tc.draw(gs::integers::<usize>().max_value(MATCHED.len() - 1))])
+            .collect();
+        let head = words.join(" ");
+        // Distinct words, so the longer text holds ten times the terms.
+        let filler: Vec<String> = (0..words.len() * 10)
+            .map(|at| {
+                let word = FILLER[tc.draw(gs::integers::<usize>().max_value(FILLER.len() - 1))];
+                format!("{word}{at}")
+            })
+            .collect();
+        let short = format!("{head} {}", filler[..words.len()].join(" "));
+        let long = format!("{head} {}", filler.join(" "));
+        let word = tc.draw(gs::integers::<usize>().max_value(words.len() - 2));
+        let at: usize = words[..word].iter().map(|word| word.len() + 1).sum();
+        let (delete, insert) = if tc.draw(gs::booleans()) {
+            (words[word].len() + 1, String::new())
+        } else {
+            (0, format!("{} ", FILLER[0]))
+        };
+        let search = |name: &str, text: &str| {
+            let store = texts(name, text);
+            assert_eq!(splice_work(&store, "note", at, delete, &insert), 0);
+            splice_work(&store, "body", at, delete, &insert)
+        };
+        let small = search("search_edit_small.db", &short);
+        let large = search("search_edit_large.db", &long);
+        eprintln!("cost matrix: indexing an edit, text x1={small} x10={large}");
+        assert!(small > 0, "an edit of a searched text moves its index");
+        assert_eq!(large, small, "indexing an edit grows with the text");
+    })
+    .settings(support::settings(5))
+    .run();
+}
