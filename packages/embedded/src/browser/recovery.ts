@@ -2,9 +2,12 @@ import { EmbeddedError } from "../lib/error";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
+import { Calls } from "./calls";
 import type { Worker } from "./runtime";
 
 export const RECOVERY_IDLE_MS = 20_000;
+/** The actor's own deadline for one hosted call, unless its remote client names another. */
+export const RECOVERY_CALL_MS = 30_000;
 export const RECOVERY_POLL_MS = 1_000;
 export const WAL_WRITE_IDLE_MS = 30_000;
 /**
@@ -24,6 +27,7 @@ export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
 export interface RecoveryOptions {
   idleMs?: number;
+  callMs?: number;
   pollMs?: number;
   walWriteIdleMs?: number;
   walWritePollMs?: number;
@@ -81,8 +85,11 @@ function trap(candidate: unknown): Error | undefined {
  */
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
+  /** The hosted calls in flight: transport, which a lane waits on without being wedged. */
+  readonly calls = new Calls();
   private readonly lanes: { [L in RecoveryLane]?: Lane } = {};
   private readonly idleMs: number;
+  private callMs: number;
   private readonly pollMs: number;
   private readonly walWriteIdleMs: number;
   private readonly walWritePollMs: number;
@@ -103,6 +110,7 @@ export class Recovery {
     options: RecoveryOptions = {},
   ) {
     this.idleMs = options.idleMs ?? RECOVERY_IDLE_MS;
+    this.callMs = options.callMs ?? RECOVERY_CALL_MS;
     this.pollMs = options.pollMs ?? RECOVERY_POLL_MS;
     this.walWriteIdleMs = options.walWriteIdleMs ?? WAL_WRITE_IDLE_MS;
     this.walWritePollMs = options.walWritePollMs ?? this.walWriteIdleMs;
@@ -168,6 +176,28 @@ export class Recovery {
     this.lastTransportActivityAt = getTimerTime();
   }
 
+  /** The actor sent `message`; a call it opens ends by the actor's own deadline for it. */
+  sent(message: string): void {
+    this.calls.sent(message, getTimerTime() + this.callMs);
+    this.active();
+  }
+
+  /** The deployment sent `message`. */
+  received(message: string): void {
+    this.calls.received(message);
+    this.active();
+  }
+
+  /** The socket went away with every call on it. */
+  dropped(): void {
+    this.calls.reset();
+  }
+
+  /** The actor's deadline for one hosted call, as its remote client was started with. */
+  bound(callMs: number): void {
+    this.callMs = callMs;
+  }
+
   /** A WASM thread died: the instance is wedged wherever it was. */
   crashed(): void {
     this.suspect("wal-write");
@@ -208,11 +238,7 @@ export class Recovery {
       !held.reconnected &&
       getTimerTime() - this.lastTransportActivityAt >= this.idleMs
     ) {
-      held.reconnected = true;
-      held.armedAt = held.progressAt = getTimerTime();
-      if (this.state.kind === "suspect") this.state = { kind: "armed", poll: this.state.poll };
-      this.worker.remote.error("embedded remote replication offline; reconnecting");
-      void this.worker.remote.transport.close();
+      this.reconnect(held);
       return;
     }
     const context = this.worker.wasm?.stderr;
@@ -222,6 +248,15 @@ export class Recovery {
         `embedded store instance wedged on ${lane} lane${context ? `: ${context}` : ""}`,
       ),
     );
+  }
+
+  /** Closes a silent socket once for `held`; the actor reconnects, and the lane starts afresh. */
+  private reconnect(held: Lane): void {
+    held.reconnected = true;
+    held.armedAt = held.progressAt = getTimerTime();
+    if (this.state.kind === "suspect") this.state = { kind: "armed", poll: this.state.poll };
+    this.worker.remote.error("embedded remote replication offline; reconnecting");
+    void this.worker.remote.transport.close();
   }
 
   private fail(error: Error): void {
@@ -238,11 +273,30 @@ export class Recovery {
     this.state = { kind: "idle" };
   }
 
+  /**
+   * Tells a wedge on a lane that made no local progress for the idle deadline. A lane waiting on
+   * a hosted call is waiting on the transport, which the actor's own deadline for the call bounds
+   * and the connection reports; its idle deadline counts from the call's end. A call the actor
+   * keeps past its own deadline is a dead actor's, and the lane is judged from that deadline.
+   */
   private check(): void {
     if (this.state.kind !== "armed") return;
-    const cutoff = getTimerTime() - this.idleMs;
+    const now = getTimerTime();
+    const cutoff = now - this.idleMs;
+    const due = this.calls.due;
+    const waiting = due !== undefined && now < due;
     for (const lane of LANES) {
       const held = this.lanes[lane];
+      if (held !== undefined && lane !== "wal-write" && waiting) {
+        // A call waits on the transport, but a socket silent for the idle deadline is dead
+        // whatever it carries: it reconnects, as a silent socket under any lane does.
+        if (now - this.lastTransportActivityAt >= this.idleMs && !held.reconnected) {
+          this.reconnect(held);
+          return;
+        }
+        held.progressAt = now;
+        continue;
+      }
       if (held !== undefined && Math.max(held.armedAt, held.progressAt) <= cutoff) {
         this.state = { kind: "suspect", poll: this.state.poll };
         this.suspect(lane);

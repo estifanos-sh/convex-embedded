@@ -250,6 +250,7 @@ export class WorkerRemote {
       : undefined;
     this.ingress = ingress;
     this.connectTimeoutMs = init.operationTimeoutMs ?? 30_000;
+    this.host.recovery?.bound(this.connectTimeoutMs);
     this.pullDiagnostic = undefined;
     await remote.start({
       auth,
@@ -453,7 +454,7 @@ export class WorkerRemote {
       }
       try {
         this.socket.socket.send(message);
-        this.host.recovery?.active();
+        this.host.recovery?.sent(message);
       } catch (cause) {
         throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket send failed", { cause });
       }
@@ -514,7 +515,7 @@ export class WorkerRemote {
       };
       socket.onmessage = (event) => {
         if (!live() || typeof event.data !== "string") return;
-        this.host.recovery?.active();
+        this.host.recovery?.received(event.data);
         if (this.ingress?.frame(event.data)) this.wake();
         else {
           this.drop(
@@ -532,6 +533,7 @@ export class WorkerRemote {
   private gone(socket: WebSocket, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
+    this.host.recovery?.dropped();
     this.socket =
       previous.kind === "invalidated" ? { kind: "invalidated", refused: false } : { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);

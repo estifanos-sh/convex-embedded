@@ -1,8 +1,13 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+
 import { emptyRemoteTick } from "../testkit/fake/remote";
 import { until, withRemote, workerPage } from "../testkit/runtime";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  RECOVERY_CALL_MS,
+  RECOVERY_POLL_MS,
   WAL_WRITE_IDLE_MS,
   WAL_WRITE_STEP_FRAMES,
   Recovery,
@@ -18,6 +23,7 @@ import type { Worker } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { forged } from "../testkit/value";
 import { RecordingIngress } from "../testkit/ingress";
+import { settings } from "../testkit/merge/history";
 
 /**
  * The recovery's clock and intervals under vitest's fake timers: `advance` moves both, and
@@ -199,6 +205,115 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
   );
   return { calls, errors, recovery, timer };
 }
+
+/**
+ * One step of the actor's pull turn as the watchdog sees it: a hosted call answered after a drawn
+ * wait over a socket that keeps speaking (a mutation, or a one-shot query the actor removes once
+ * answered), local work that reports progress within the idle deadline, a local job that never
+ * returns, a call the actor keeps past its own deadline, or a call on a socket gone silent.
+ */
+type Step =
+  | { kind: "mutation" | "query"; ms: number }
+  | { kind: "work"; ms: number }
+  | { kind: "hang" }
+  | { kind: "stuck" }
+  | { kind: "silent" };
+
+describe("the pull lane's watchdog", () => {
+  fakeTimers();
+
+  /**
+   * Law: the watchdog judges only local progress. Over drawn turns of hosted calls (each answered
+   * within the actor's deadline for it, however long past the idle deadline), local work and the
+   * replica's inbox subscription, the store is judged exactly when the actor made no local
+   * progress for the idle deadline with no call in flight, kept a call past its own deadline, or
+   * waited on a socket silent for the idle deadline.
+   */
+  test("a hosted call in flight is transport; only a silent local job or an overdue call is judged", () => {
+    hegel.test((tc) => {
+      const { calls, recovery, timer } = recordingRecovery();
+      const disarm = recovery.arm("pull");
+      recovery.sent(
+        '{"type":"ModifyQuerySet","baseVersion":0,"newVersion":1,"modifications":[{"type":"Add","queryId":0,"udfPath":"embedded:pull","args":[{"request":{"epoch":0,"kind":"inbox","replicaId":"r"}}]}]}',
+      );
+      const steps = tc.draw(
+        gs.arrays(
+          gs.oneOf<Step>(
+            gs
+              .tuples(
+                gs.sampledFrom(["mutation", "query"] as const),
+                gs.integers({ minValue: 1, maxValue: RECOVERY_CALL_MS / RECOVERY_POLL_MS - 2 }),
+              )
+              .map(([kind, polls]): Step => ({ kind, ms: polls * RECOVERY_POLL_MS })),
+            gs
+              .integers({ minValue: 0, maxValue: RECOVERY_IDLE_MS / RECOVERY_POLL_MS - 2 })
+              .map((polls): Step => ({ kind: "work", ms: polls * RECOVERY_POLL_MS })),
+            gs.just<Step>({ kind: "hang" }),
+            gs.just<Step>({ kind: "stuck" }),
+            gs.just<Step>({ kind: "silent" }),
+          ),
+          { minSize: 1, maxSize: 8 },
+        ),
+      );
+      /** Waits `ms` on a socket that speaks well within every idle deadline. */
+      const speaking = (ms: number) => {
+        for (let left = ms; left > 0; left -= RECOVERY_IDLE_MS / 4) {
+          timer.advance(Math.min(left, RECOVERY_IDLE_MS / 4));
+          recovery.received('{"type":"Ping"}');
+        }
+      };
+      let id = 0;
+      let judged = false;
+      for (const step of steps) {
+        id += 1;
+        if (step.kind === "hang") {
+          timer.advance(RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
+          judged = true;
+          break;
+        }
+        if (step.kind === "silent") {
+          recovery.sent(
+            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
+          );
+          timer.advance(RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
+          judged = true;
+          break;
+        }
+        if (step.kind === "stuck") {
+          recovery.sent(
+            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
+          );
+          timer.advance(RECOVERY_CALL_MS + RECOVERY_IDLE_MS + 2 * RECOVERY_POLL_MS);
+          judged = true;
+          break;
+        }
+        if (step.kind === "work") timer.advance(step.ms);
+        else if (step.kind === "mutation") {
+          recovery.sent(
+            `{"type":"Mutation","requestId":${id},"udfPath":"embedded:page","args":[{}]}`,
+          );
+          speaking(step.ms);
+          recovery.received(
+            `{"logLines":[],"requestId":${id},"result":null,"success":true,"ts":"AAAA","type":"MutationResponse"}`,
+          );
+        } else {
+          recovery.sent(
+            `{"type":"ModifyQuerySet","baseVersion":${id},"newVersion":${id + 1},"modifications":[{"type":"Add","queryId":${id},"udfPath":"embedded:pull","args":[{"request":{"kind":"open"}}]}]}`,
+          );
+          speaking(step.ms);
+          recovery.sent(
+            `{"type":"ModifyQuerySet","baseVersion":${id + 1},"newVersion":${id + 2},"modifications":[{"type":"Remove","queryId":${id}}]}`,
+          );
+        }
+        expect(calls, JSON.stringify(steps)).toEqual([]);
+        recovery.progress("pull");
+      }
+      expect(calls.length > 0, JSON.stringify(steps)).toBe(judged);
+      disarm();
+      recovery.close();
+    }, settings(200));
+  });
+});
 
 describe("Recovery", () => {
   fakeTimers();
