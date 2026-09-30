@@ -79,6 +79,8 @@ impl Engine {
         }
     }
 
+    // Kept out of line: inlined through `drain`, it put `deliver_as` past the size gate's 16 KiB.
+    #[inline(never)]
     fn admit_group(&mut self, mut group: Group) {
         // Admission is judged for the whole group before anything folds: a snapshot to restore
         // would pin every container the group touches and force it to be copied.
@@ -167,6 +169,7 @@ impl Engine {
         self.release(&group.id);
     }
 
+    #[inline(never)]
     fn record(
         &mut self,
         group: &Group,
@@ -344,6 +347,7 @@ impl Engine {
     }
 
     /// One operation, in the order its author wrote it.
+    #[inline(never)]
     fn fold(&mut self, op: &OpRef, frozen: Frozen, visible: bool) {
         let operation = op.operation();
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
@@ -371,6 +375,7 @@ impl Engine {
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
+    #[inline(never)]
     fn freeze(&mut self, op: &OpRef, frozen: Frozen) {
         match op.operation() {
             Operation::SetRetract {

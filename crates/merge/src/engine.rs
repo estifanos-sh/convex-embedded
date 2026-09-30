@@ -660,20 +660,25 @@ impl Engine {
         // A refusal claims no identity: the refused bytes may have forged this id, so every
         // delivery is judged on its own bytes and answers only for itself.
         self.refused.remove(&group.id);
-        if group.epoch != self.epoch {
-            self.refused.insert(group.id.clone(), Refusal::ForeignEpoch);
-            return;
-        }
-        if group.lineage != self.lineage {
-            self.refused.insert(group.id.clone(), Refusal::ForeignField);
-            return;
-        }
-        if let Err(refusal) = self.judge_delivery(group, later) {
-            self.refused.insert(group.id.clone(), refusal);
+        let verdict = if group.epoch != self.epoch {
+            Err(Refusal::ForeignEpoch)
+        } else if group.lineage != self.lineage {
+            Err(Refusal::ForeignField)
+        } else {
+            self.judge_delivery(group, later)
+        };
+        if let Err(refusal) = verdict {
+            self.refuse(&group.id, refusal);
             return;
         }
         self.enqueue(group, trusted);
         self.drain();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refuse(&mut self, group_id: &str, refusal: Refusal) {
+        self.refused.insert(group_id.to_owned(), refusal);
     }
 
     /// Whether a delivered group is applied rather than withheld.
