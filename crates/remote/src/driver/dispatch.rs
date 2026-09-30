@@ -438,7 +438,7 @@ impl PushLane {
                     )?);
                     break;
                 }
-                Prepared::Unresolved(_) => break,
+                Prepared::Unresolved(_) | Prepared::Uploading => break,
             };
             let sent = send(session, Arc::new(envelope), true, consumed_seq)?;
             self.inflight.push_back(sent);
@@ -543,14 +543,25 @@ const UNRESOLVED: &str =
     "The mutation names a row no earlier replay inserted on the deployment, so it cannot run there.";
 
 /// A queued envelope bound to the hosted ids the store holds, or left as it was while a local id
-/// it names has no hosted mapping.
+/// it names has no hosted mapping, or waiting for the upload of a file it names.
 enum Prepared {
     Ready(PushEnvelope),
     Unresolved(PushEnvelope),
+    Uploading,
 }
 
-/// Bind a queued envelope to the hosted ids the store has learned since it was authored.
-fn prepare_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteResult<Prepared> {
+/// Bind a queued envelope to the hosted ids the store has learned since it was authored; one
+/// naming a file whose upload the store still holds waits for that upload to map it.
+fn prepare_envelope(store: &EmbeddedStore, envelope: PushEnvelope) -> RemoteResult<Prepared> {
+    match bind_envelope(store, envelope)? {
+        Prepared::Unresolved(envelope) if uploading(store, &envelope.args, &envelope.id_paths)? => {
+            Ok(Prepared::Uploading)
+        }
+        prepared => Ok(prepared),
+    }
+}
+
+fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteResult<Prepared> {
     if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
         return Ok(Prepared::Unresolved(envelope));
     }
@@ -719,6 +730,24 @@ fn map_id_paths_to_hosted(
         }
     }
     Ok(true)
+}
+
+/// Whether an id path of `args` names a file whose upload this store still holds: the replay
+/// waits for the upload to map it rather than settle as a row no replay will map.
+fn uploading(
+    store: &EmbeddedStore,
+    args: &serde_json::Value,
+    paths: &[String],
+) -> RemoteResult<bool> {
+    for path in paths {
+        let Some(id) = args.pointer(path).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if id.starts_with("_storage|") && store.upload().read(id)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The hosted id a local `table|suffix` id maps to, or `None` when the string

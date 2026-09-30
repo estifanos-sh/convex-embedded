@@ -567,7 +567,7 @@ pub(crate) fn stored_bytes(path: &std::path::Path) -> u64 {
 pub(crate) fn file_write(store: &EmbeddedStore, storage_id: &str, bytes: &[u8]) {
     store
         .file()
-        .write(&storage::FileStore {
+        .write(storage::FileStore {
             bytes: bytes.to_vec(),
             metadata: storage::FileMetadata {
                 storage_id: storage_id.to_owned(),
@@ -580,6 +580,30 @@ pub(crate) fn file_write(store: &EmbeddedStore, storage_id: &str, bytes: &[u8]) 
             },
         })
         .expect("file");
+}
+
+/// Completes the upload of `storage_id` as the deployment's `hosted`: a file deleted only after
+/// its upload maps it drops its bytes with the delete.
+pub(crate) fn file_uploaded(store: &EmbeddedStore, storage_id: &str, hosted: &str) {
+    let claimed = store
+        .upload()
+        .lease()
+        .write(storage::UploadLeaseWrite::Claimed {
+            local_storage_id: None,
+            owner: "uploader".to_owned(),
+            now_ms: 1,
+            lease_until: i64::MAX,
+        })
+        .expect("claim")
+        .expect("a pending upload");
+    assert_eq!(
+        claimed.local_storage_id, storage_id,
+        "uploads claim oldest first"
+    );
+    assert!(store
+        .upload()
+        .complete(storage_id, "uploader", hosted, 1)
+        .expect("complete"));
 }
 
 /// How many record payloads the store holds, referenced or not.

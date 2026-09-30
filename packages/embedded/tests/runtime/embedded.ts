@@ -2688,8 +2688,11 @@ describe("runtime", () => {
     expect(await store.upload.read()).toHaveLength(2);
 
     const deleted = text(await r.action("messages:storeThenDeleteFile", {}));
-    expect(await store.blob.read(deleted)).toBeNull();
+    expect(await r.query("messages:storageMetadata", { id: deleted })).toBeNull();
     expect(await store.file.read(deleted)).toBeUndefined();
+    // Its upload is still held, so a replay queued before the delete reaches the hosted file.
+    expect((await store.blob.read(deleted))?.byteLength).toBe("delete-me".length);
+    expect((await store.upload.read()).map((upload) => upload.localStorageId)).toContain(deleted);
     expect(await store.id.read("_storage", deleted)).toMatchObject({
       localId: deleted,
       mapping: "deleted",

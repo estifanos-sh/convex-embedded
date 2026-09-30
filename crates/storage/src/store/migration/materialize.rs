@@ -716,6 +716,9 @@ impl Txn<'_> {
             keys.blob_write(&record.identity_key, storage_id, std::mem::take(&mut bytes));
             Ok(())
         })?;
+        if value.get("deleted") == Some(&serde_json::Value::Bool(true)) {
+            return Ok(());
+        }
         self.file_meta_write(&FileMetadata {
             storage_id: storage_id.to_owned(),
             sha256: json_str(value, "sha256")?.to_owned(),

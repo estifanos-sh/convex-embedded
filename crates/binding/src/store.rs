@@ -1324,7 +1324,7 @@ impl Handler for EmbeddedStore {
     }
 
     fn file_write(&self, input: FileStore) -> Result<(), Failure> {
-        Ok(self.file().write(&input.into())?)
+        Ok(self.file().write(input.into())?)
     }
 
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {

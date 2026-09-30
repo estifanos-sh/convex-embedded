@@ -24,6 +24,15 @@ impl Upload<'_> {
         })
     }
 
+    /// The upload of `local_storage_id` while it is held, pending or claimed.
+    pub fn read(&self, local_storage_id: &str) -> Result<Option<PendingUpload>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.upload_read(&identity, local_storage_id))
+        })
+    }
+
     pub fn has_pending(&self) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -65,11 +74,20 @@ impl Upload<'_> {
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
                 if completed {
+                    let deleted = matches!(
+                        existing.as_ref().map(|mapping| &mapping.mapping),
+                        Some(IdMappingContent::Deleted { .. })
+                    );
+                    let convex_id = convex_id.to_owned();
                     let mapping = IdMapping {
                         table: "_storage".to_owned(),
                         local_id: local_storage_id.to_owned(),
-                        mapping: IdMappingContent::Mapped {
-                            convex_id: convex_id.to_owned(),
+                        mapping: if deleted {
+                            IdMappingContent::Deleted {
+                                convex_id: Some(convex_id),
+                            }
+                        } else {
+                            IdMappingContent::Mapped { convex_id }
                         },
                         created_time: existing
                             .as_ref()
@@ -79,6 +97,13 @@ impl Upload<'_> {
                     txn.id_write(&mapping)?;
                     txn.origin_id_mapping_write(&mapping)?;
                     txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
+                    if deleted {
+                        txn.driver.keys(&mut |keys| {
+                            keys.blob_delete(&identity, local_storage_id);
+                            Ok(())
+                        })?;
+                        txn.origin_delete(OriginKind::Blob, local_storage_id.as_bytes())?;
+                    }
                 }
                 Ok(completed)
             })

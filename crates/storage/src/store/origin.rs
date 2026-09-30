@@ -1,5 +1,5 @@
 use super::{
-    origin_encode, origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileStore,
+    origin_encode, origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileMetadata,
     IdMapping, MutationCall, MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry,
     RowHead, ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
@@ -251,22 +251,48 @@ impl Txn<'_> {
         )
     }
 
-    pub(super) fn origin_blob_write(&self, input: &FileStore) -> Result<(), StorageError> {
-        let bytes_hash = self.origin_payload_write(&input.bytes)?;
+    pub(super) fn origin_blob_write(
+        &self,
+        metadata: &FileMetadata,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        let bytes_hash = self.origin_payload_write(bytes)?;
         self.origin_json_write(
             OriginKind::Blob,
-            input.metadata.storage_id.as_bytes(),
+            metadata.storage_id.as_bytes(),
             &serde_json::json!({
-                "storageId": input.metadata.storage_id,
-                "sha256": input.metadata.sha256,
-                "size": input.metadata.size,
-                "contentType": input.metadata.content_type,
-                "source": input.metadata.source,
-                "createdTime": input.metadata.created_time,
-                "updatedTime": input.metadata.updated_time,
+                "storageId": metadata.storage_id,
+                "sha256": metadata.sha256,
+                "size": metadata.size,
+                "contentType": metadata.content_type,
+                "source": metadata.source,
+                "createdTime": metadata.created_time,
+                "updatedTime": metadata.updated_time,
                 "bytesHash": base64::engine::general_purpose::STANDARD.encode(bytes_hash),
             }),
         )
+    }
+
+    /// Marks the blob record of `storage_id` as a deleted file whose bytes its held upload keeps,
+    /// so a migration replays the bytes and the upload but not the file.
+    pub(super) fn origin_blob_retire(&self, storage_id: &str) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::Blob as i64,
+                storage_id.as_bytes(),
+            )
+        })?;
+        let Some(record) = record else {
+            return Ok(());
+        };
+        let (_, mut value) = crate::types::origin_decode(record.kind, &record.payload)?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("deleted".to_owned(), serde_json::Value::Bool(true));
+        }
+        self.origin_json_write(OriginKind::Blob, storage_id.as_bytes(), &value)
     }
 
     pub(super) fn origin_mutation_write(

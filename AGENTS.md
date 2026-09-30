@@ -515,6 +515,23 @@ pin with the page's subscription, the deployment's page ends there too, and a pi
 reopens the page in place without a row leaving the store. No run of a page's query asks for more
 rows than the device asked for.
 
+### Files
+
+Convex's file storage works on a device as on the deployment, offline included: `generateUploadUrl`
+and an upload to it, `ctx.storage.store`, `get`, `getUrl`, `delete`, `getMetadata`, and
+`ctx.db.system.get("_storage", id)` with Convex's `{ _id, _creationTime, sha256, size, contentType }`
+(a base64 digest). `getUrl` answers `null` only for a file that does not exist; while the device
+holds its bytes it answers a device-local URL (`blob:` where the platform has object URLs).
+
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Store     | A blob stored on a device answers its `Id<"_storage">` at once, online or offline. Its bytes, its metadata and its pending upload are one commit of the device store, so a crash keeps the file whole or not at all; `_creationTime` is the store clock, as a row's is.                                                                                                   |
+| One id    | A file keeps the id its device minted (`_storage\|…`) there for its whole life, as a row keeps its local id; its upload maps it to the deployment's id, and nothing rewrites a row that names it. Every file read on the device answers the local id and the hosted id it maps to alike, as `ctx.db.get` does for rows, and the deployment only ever sees its own ids.    |
+| Order     | A replay never runs ahead of the upload of a file it names: an envelope naming a file whose upload the device still holds waits for it, however many uploads are queued. One naming a file no upload will map settles `EMBEDDED_REJECTED` and is archived, as an unresolved row is.                                                                                       |
+| Delete    | `ctx.storage.delete` applies when its mutation commits, and reads answer `null` at once. A file deleted while its upload is held is still uploaded, so replays queued before the delete reach it and the delete's own replay removes it on the deployment; its bytes leave the device once the upload maps it. Deleting a row that names a file does nothing to the file. |
+| Integrity | An upload sends exactly the bytes the store recorded, checked by size and sha256 before it is sent; `store(blob, { sha256 })` refuses a blob whose base64 digest differs.                                                                                                                                                                                                 |
+| Durable   | A transient upload failure releases the upload for a later turn; nothing is dropped.                                                                                                                                                                                                                                                                                      |
+
 ### Retention and recovery
 
 A field's current epoch — every effect and group row, and its latest checkpoint — is never

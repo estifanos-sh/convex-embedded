@@ -988,6 +988,11 @@ fn deleting_a_generation_sweeps_exactly_the_unreferenced_payloads() {
             &format!("file-{index:04}"),
             format!("bytes {index}").as_bytes(),
         );
+        support::file_uploaded(
+            &store,
+            &format!("file-{index:04}"),
+            &format!("kg{index:04}"),
+        );
     }
     assert_eq!(support::payloads(&store), before + FILES);
     for index in KEPT..FILES {

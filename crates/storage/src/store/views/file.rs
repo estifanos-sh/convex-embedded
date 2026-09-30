@@ -34,26 +34,36 @@ impl File<'_> {
                     .map_or(now, |mapping| mapping.created_time),
                 updated_time: now,
             };
+            // A file whose upload is still held keeps its bytes and its upload: the mutations
+            // queued before this delete replay against the hosted file, and the delete's own
+            // replay removes it there. The upload's completion drops the bytes.
             txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    keys.blob_delete(&txn.identity_key.read(), storage_id);
-                    Ok(())
-                })?;
                 let identity = txn.identity_key.read();
+                let uploading = txn
+                    .driver
+                    .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
+                    .is_some();
                 txn.driver.keys(&mut |keys| {
                     keys.file_delete(&identity, storage_id);
-                    keys.upload_delete(&identity, storage_id)?;
+                    if !uploading {
+                        keys.blob_delete(&identity, storage_id);
+                    }
                     Ok(())
                 })?;
                 txn.id_write(&deleted)?;
-                txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
-                txn.origin_delete(OriginKind::Upload, storage_id.as_bytes())?;
+                if uploading {
+                    txn.origin_blob_retire(storage_id)?;
+                } else {
+                    txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
+                }
                 txn.origin_id_mapping_write(&deleted)
             })
         })
     }
 
-    pub fn write(&self, input: &FileStore) -> Result<(), StorageError> {
+    /// Stores a file; its bytes move into the store, so the caller's buffer is the only copy
+    /// it hands over.
+    pub fn write(&self, input: FileStore) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let now = input.metadata.updated_time;
             let mapping = IdMapping {
@@ -73,19 +83,21 @@ impl File<'_> {
                 updated_time: now,
             };
 
+            let FileStore { bytes, metadata } = input;
             txn.atomic(|| {
+                txn.origin_blob_write(&metadata, &bytes)?;
+                let mut bytes = Some(bytes);
                 txn.driver.keys(&mut |keys| {
                     keys.blob_write(
                         &txn.identity_key.read(),
-                        &input.metadata.storage_id,
-                        input.bytes.clone(),
+                        &metadata.storage_id,
+                        bytes.take().unwrap_or_default(),
                     );
                     Ok(())
                 })?;
-                txn.file_meta_write(&input.metadata)?;
+                txn.file_meta_write(&metadata)?;
                 txn.id_write(&mapping)?;
                 txn.upload_write(&upload)?;
-                txn.origin_blob_write(input)?;
                 txn.origin_id_mapping_write(&mapping)?;
                 txn.origin_upload_write(&upload)
             })

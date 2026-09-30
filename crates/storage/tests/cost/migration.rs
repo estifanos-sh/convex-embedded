@@ -79,7 +79,7 @@ fn seeded(size: usize) -> EmbeddedStore {
         let time = i64::try_from(index).expect("time") + 1;
         store
             .file()
-            .write(&FileStore {
+            .write(FileStore {
                 bytes: format!("bytes of file {index}").into_bytes(),
                 metadata: FileMetadata {
                     storage_id: storage_id.clone(),
@@ -92,6 +92,7 @@ fn seeded(size: usize) -> EmbeddedStore {
                 },
             })
             .expect("file");
+        support::file_uploaded(&store, &storage_id, &format!("kg{index:08}"));
         store.file().delete(&storage_id).expect("delete file");
     }
     store
