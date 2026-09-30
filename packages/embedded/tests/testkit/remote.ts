@@ -65,6 +65,7 @@ export async function openPage(
     request: { kind: "remove", replicaId, epoch, runtime },
   });
   if ("code" in answered) throw new Error(`The page epoch moved twice: ${answered.epoch}.`);
+  if (!("pages" in answered)) throw new Error("The page open was answered as a hold.");
   const [first] = answered.pages;
   if (first !== undefined && "refused" in first) throw new Error(first.refused);
   if (first === undefined || !("members" in first)) throw new Error("The page answered no rows.");

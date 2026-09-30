@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 
-import { App, type PageResult } from "../testkit/app";
+import { App, type PageResult, type Snapshot } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
@@ -16,6 +16,8 @@ class Device {
   readonly chain: string[] = [];
   readonly members = new Map<string, string[]>();
   readonly rows = new Map<string, unknown>();
+  /** A read taken at one snapshot and not yet held: what it read after, and what it answered. */
+  inflight: { after: number; replaced?: string; read: Snapshot } | undefined;
 
   constructor(
     private readonly app: App,
@@ -30,21 +32,37 @@ class Device {
     return replica(this.index);
   }
 
-  /** Opens the page after the last, watched, while the chain continues. */
+  /** Reads the page after the last at this snapshot, while the chain continues. */
   async open(): Promise<void> {
+    if (this.inflight !== undefined) return;
     const last = this.chain.at(-1);
     const held = await this.app.inspect<Held[]>("pages", { replicaId: this.replicaId });
     const tail = held.find((page) => page._id === last);
     if (last !== undefined && (tail === undefined || tail.endCursor === null)) return;
-    const { answered } = await this.app.page(this.user, {
+    const { answered } = await this.app.read(this.user, {
       kind: "open",
       replicaId: this.replicaId,
       functionName: "app:issues",
       args: { team: "a", paginationOpts: { numItems: 8, cursor: tail?.endCursor ?? null } },
       ...(last === undefined ? {} : { after: last }),
-      watch: true,
     });
-    this.take(answered.pages, this.chain.length - 1);
+    if (!("code" in answered)) this.inflight = { after: this.chain.length - 1, read: answered };
+  }
+
+  /** Holds the read in flight, and takes its answers up under the pages the hold named. */
+  async hold(): Promise<void> {
+    const inflight = this.inflight;
+    if (inflight === undefined) return;
+    this.inflight = undefined;
+    const { answered } = await this.app.hold(this.user, inflight.read);
+    if ("code" in answered) throw new Error("the epoch moved");
+    const pages = inflight.read.pages.map((page, index) => {
+      const slot = answered.held[index];
+      return slot?.closed === true ? { ...page, ...slot } : { ...page, pageId: slot?.pageId ?? "" };
+    });
+    const after =
+      inflight.replaced === undefined ? inflight.after : this.chain.indexOf(inflight.replaced) - 1;
+    this.take(pages, after, inflight.replaced);
   }
 
   /**
@@ -57,13 +75,15 @@ class Device {
       const { answered } = await this.app.watch(this.user, pageId, this.replicaId);
       if ("code" in answered) throw new Error("the epoch moved");
       if (answered.split === true) {
-        const rerun = await this.app.page(this.user, {
-          kind: "rerun",
-          replicaId: this.replicaId,
-          pageIds: [pageId],
-          watch: true,
-        });
-        this.take(rerun.answered.pages, this.chain.indexOf(pageId) - 1, pageId);
+        if (this.inflight === undefined) {
+          const { answered: read } = await this.app.read(this.user, {
+            kind: "rerun",
+            replicaId: this.replicaId,
+            pageIds: [pageId],
+          });
+          if (!("code" in read)) this.inflight = { after: -1, replaced: pageId, read };
+          await this.hold();
+        }
         moved = true;
         continue;
       }
@@ -136,7 +156,7 @@ describe("watched pages", () => {
       await seed(app, tc.draw(gs.integers({ minValue: 0, maxValue: 40 })), count);
       const devices = Array.from({ length: count }, (_, index) => new Device(app, index));
       const steps = tc.draw(
-        gs.arrays(gs.sampledFrom(["open", "watch", "write", "fan"] as const), {
+        gs.arrays(gs.sampledFrom(["open", "hold", "watch", "write", "fan"] as const), {
           minSize: 1,
           maxSize: 30,
         }),
@@ -145,6 +165,7 @@ describe("watched pages", () => {
         const device = devices[tc.draw(gs.integers({ minValue: 0, maxValue: count - 1 }))];
         if (device === undefined) continue;
         if (step === "open") await device.open();
+        else if (step === "hold") await device.hold();
         else if (step === "watch") await device.watch();
         else if (step === "fan") {
           const [job] = await app.jobs();
@@ -169,7 +190,9 @@ describe("watched pages", () => {
       );
       for (const device of devices) {
         for (let round = 0; round < 64; round += 1) {
+          await device.hold();
           await device.open();
+          await device.hold();
           if (!(await device.watch()) && device.listed.length >= expected.length) break;
         }
         expect(device.listed, `device ${device.index}`).toEqual(expected);
@@ -191,7 +214,10 @@ describe("watched pages", () => {
       const app = new App();
       await seed(app, 10, count);
       const devices = Array.from({ length: count }, (_, index) => new Device(app, index));
-      for (const device of devices) await device.open();
+      for (const device of devices) {
+        await device.open();
+        await device.hold();
+      }
       const pages = await Promise.all(
         devices.map(
           async (device) => await app.inspect<Held[]>("pages", { replicaId: device.replicaId }),
@@ -233,6 +259,7 @@ describe("watched pages", () => {
       await seed(app, rows, 1);
       const device = new Device(app, 0);
       await device.open();
+      await device.hold();
       const [pageId] = device.chain;
       if (pageId === undefined) throw new Error("no page");
       const { cost } = await app.watch(device.user, pageId, device.replicaId);
@@ -241,5 +268,30 @@ describe("watched pages", () => {
     const [small, large] = reads;
     expect(large).toBeLessThanOrEqual(2 * (small ?? 0));
     expect(large).toBeLessThan(32 * 9);
+  }, 600_000);
+
+  /**
+   * Law (Race): an open is a query and its hold writes only page records, so no mutation of the
+   * page path reads the range a writer writes: the hold's reads stay the same beside 1x and 10x
+   * rows, and a write that lands between the read and the hold never makes the hold retry.
+   */
+  test("a hold reads only page records: the same beside 1x and 10x rows in the range", async () => {
+    const reads: number[] = [];
+    for (const rows of [200, 2_000]) {
+      const app = new App();
+      await seed(app, rows, 1);
+      const { answered } = await app.read("u0", {
+        kind: "open",
+        replicaId: replica(0),
+        functionName: "app:issues",
+        args: { team: "a", paginationOpts: { numItems: 8, cursor: null } },
+      });
+      if ("code" in answered) throw new Error("rebased");
+      await app.write("u0", { op: "add", title: "between" });
+      const { cost } = await app.hold("u0", answered);
+      reads.push(cost.documentsRead);
+    }
+    expect(reads[1]).toBe(reads[0]);
+    expect(reads[0]).toBeLessThan(16);
   }, 600_000);
 });

@@ -353,6 +353,32 @@ export class App {
     });
   }
 
+  /** A watching replica's open or re-run as `user` reads it at this moment, with its cost. */
+  async read(user: string, request: Record<string, unknown>) {
+    return await this.as(user).run(async (ctx) => {
+      const answered = (await ctx.runQuery(makeFunctionReference<"query">("app:pull"), {
+        request: { replicaId: REPLICA, epoch: 0, runtime, ...request },
+      })) as Snapshot | Rebase;
+      return { answered, cost: await measured(ctx) };
+    });
+  }
+
+  /** The mutation that holds what `read` answered, with its cost. */
+  async hold(user: string, read: Snapshot) {
+    return await this.as(user).run(async (ctx) => {
+      const answered = (await ctx.runMutation(makeFunctionReference<"mutation">("app:page"), {
+        request: {
+          kind: "hold",
+          replicaId: read.registration.scope.replicaId,
+          epoch: read.registration.scope.epoch,
+          runtime,
+          registration: read.registration,
+        },
+      })) as { held: Array<{ pageId: string; closed?: true }> } | Rebase;
+      return { answered, cost: await measured(ctx) };
+    });
+  }
+
   /** A watch of `pageId` as `user` reads it now, with what the read cost. */
   async watch(user: string, pageId: string, replicaId = REPLICA, epoch = 0) {
     return await this.as(user).run(async (ctx) => {
@@ -499,6 +525,15 @@ export class App {
 }
 
 export type Rebase = { code: "EMBEDDED_REBASE"; epoch: number };
+
+/** What a watching replica's read answers: its pages at the snapshot and their registration. */
+export type Snapshot = {
+  pages: PageResult[];
+  registration: { scope: { replicaId: string; epoch: number; identity?: string } } & Record<
+    string,
+    unknown
+  >;
+};
 
 export type PageResult = {
   pageId: string;

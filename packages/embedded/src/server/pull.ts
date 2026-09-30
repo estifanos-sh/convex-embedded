@@ -17,7 +17,15 @@ import {
 import { hashValue } from "../lib/hash";
 import type { Embedded } from "./define";
 import { assertReplicated, invokeQueryCapture, replicatedMergeRow } from "./query";
-import { Page, rebaseValidator, watchRequestValidator, watchedValidator } from "./page";
+import {
+  Page,
+  openValidator,
+  readValidator,
+  rebaseValidator,
+  rerunValidator,
+  watchRequestValidator,
+  watchedValidator,
+} from "./page";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 const pullRequestValidator = v.union(
@@ -55,6 +63,8 @@ const pullRequestValidator = v.union(
     cursor: v.union(v.string(), v.null()),
   }),
   watchRequestValidator,
+  openValidator,
+  rerunValidator,
 );
 
 const effectsValidator = v.array(
@@ -83,6 +93,7 @@ const pullReturnsValidator = v.union(
   }),
   v.object({ kind: v.literal("stale") }),
   watchedValidator,
+  readValidator,
 );
 
 /**
@@ -130,6 +141,7 @@ export class Pull {
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
+    if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
     if (args.kind === "inbox") {
       if (ReplicaId.decode(args.replicaId) === undefined) {

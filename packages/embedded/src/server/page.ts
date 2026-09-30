@@ -9,7 +9,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { boundaryValidator, type PageInput } from "../component/pages";
+import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
@@ -52,30 +52,53 @@ const SEEK_LIMITS = {
 
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
 
+export const openValidator = v.object({
+  kind: v.literal("open"),
+  ...scope,
+  functionName: v.string(),
+  args: v.any(),
+  /** The page this one continues, when its pagination cursor is not the first. */
+  after: v.optional(v.string()),
+  /** Where a page past the first starts when its cursor was minted on a device, not here. */
+  boundary: v.optional(boundaryValidator),
+  /**
+   * Where the device pinned the page's end: past this row, or at the end of the range (`null`).
+   * The page ends there too, rather than after its first `numItems` rows.
+   */
+  end: v.optional(v.union(boundaryValidator, v.null())),
+  /** The replica watches the page: it registers no holder, and its watch keeps it current. */
+  watch: v.optional(v.boolean()),
+});
+
+export const rerunValidator = v.object({
+  kind: v.literal("rerun"),
+  ...scope,
+  pageIds: v.array(v.string()),
+  watch: v.optional(v.boolean()),
+});
+
+const registrationValidator = v.object({
+  scope: v.object({
+    identity: v.optional(v.string()),
+    replicaId: v.string(),
+    epoch: v.number(),
+  }),
+  groups: v.array(
+    v.union(
+      v.object({ closed: v.string() }),
+      v.object({ replaces: v.optional(v.string()), pages: v.array(pageInputValidator) }),
+    ),
+  ),
+});
+
 const pageRequestValidator = v.union(
-  v.object({
-    kind: v.literal("open"),
-    ...scope,
-    functionName: v.string(),
-    args: v.any(),
-    /** The page this one continues, when its pagination cursor is not the first. */
-    after: v.optional(v.string()),
-    /** Where a page past the first starts when its cursor was minted on a device, not here. */
-    boundary: v.optional(boundaryValidator),
-    /**
-     * Where the device pinned the page's end: past this row, or at the end of the range (`null`).
-     * The page ends there too, rather than after its first `numItems` rows.
-     */
-    end: v.optional(v.union(boundaryValidator, v.null())),
-    /** The replica watches the page: it registers no holder, and its watch keeps it current. */
-    watch: v.optional(v.boolean()),
-  }),
-  v.object({
-    kind: v.literal("rerun"),
-    ...scope,
-    pageIds: v.array(v.string()),
-    watch: v.optional(v.boolean()),
-  }),
+  openValidator,
+  rerunValidator,
+  /**
+   * Holds the pages a watched read answered at its snapshot: page records only, with no holder,
+   * so the registration reads nothing a writer writes.
+   */
+  v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
@@ -122,11 +145,31 @@ export const watchedValidator = v.union(
 type WatchRequest = Infer<typeof watchRequestValidator>;
 type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
+type OpenRequest = Infer<typeof openValidator>;
+type RerunRequest = Infer<typeof rerunValidator>;
+type Registration = Infer<typeof registrationValidator>;
 type PageResult = Infer<typeof pageResultValidator>;
-type Answered = { pages: PageResult[] } | Infer<typeof rebaseValidator>;
+/** One page a hold registered, in its read's order: its id, or that it closed since the read. */
+const heldValidator = v.union(
+  v.object({ pageId: v.string() }),
+  v.object({ pageId: v.string(), closed: v.literal(true) }),
+);
+
+/**
+ * What a watching replica's read answers: its pages' rows at the snapshot, before any is held,
+ * and the registration `embedded:page` holds them by.
+ */
+export const readValidator = v.object({
+  pages: v.array(pageResultValidator),
+  registration: registrationValidator,
+});
+
+type Held = Infer<typeof heldValidator>;
+type Snapshot = Infer<typeof readValidator> | Infer<typeof rebaseValidator>;
+type Answered = { pages: PageResult[] } | { held: Held[] } | Infer<typeof rebaseValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
-type Held = { _id: string; members: Member[] } & Omit<PageInput, "holders" | "shapes">;
+type HeldPage = { _id: string; members: Member[] } & Omit<PageInput, "holders" | "shapes">;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Order = "asc" | "desc";
 type Member = { table: string; id: string; hash: string };
@@ -182,7 +225,11 @@ export class Page {
   constructor(private readonly installation: Embedded) {
     this.mutation = mutationGeneric({
       args: { request: pageRequestValidator },
-      returns: v.union(v.object({ pages: v.array(pageResultValidator) }), rebaseValidator),
+      returns: v.union(
+        v.object({ pages: v.array(pageResultValidator) }),
+        v.object({ held: v.array(heldValidator) }),
+        rebaseValidator,
+      ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
     });
   }
@@ -213,6 +260,7 @@ export class Page {
       await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
       return { pages: [{ pageId: request.pageId, closed: true }] };
     }
+    if (request.kind === "hold") return { held: await this.hold(ctx, scope, request.registration) };
     if (request.kind === "open") return { pages: await this.open(ctx, scope, request) };
     if (request.pageIds.length > PAGE_BATCH) {
       throw hostedError(
@@ -234,11 +282,17 @@ export class Page {
   }
 
   /** Opens a page, in the pieces `tile` leaves, and registers what they read. */
-  private async open(
-    ctx: Ctx,
-    scope: Scope,
-    request: Extract<PageRequest, { kind: "open" }>,
-  ): Promise<PageResult[]> {
+  private async open(ctx: Ctx, scope: Scope, request: OpenRequest): Promise<PageResult[]> {
+    const pieces = await this.opened(ctx, scope, request);
+    const ids = await ctx.runMutation(this.installation.component.rows.write, {
+      ...scope,
+      pages: pieces.map(({ input }) => Page.held(input, request.watch === true)),
+    });
+    return await this.answers(ctx, request.runtime, pieces, ids, new Map(), []);
+  }
+
+  /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
+  private async opened(ctx: Reader, scope: Scope, request: OpenRequest) {
     assertReplicated(this.installation.manifest, request.functionName, "query");
     const args = record(request.args);
     if (args === undefined)
@@ -284,22 +338,128 @@ export class Page {
       // A pinned page may already be far longer than its count: it opens as a re-run tiles it.
       ended === undefined ? OPEN_PIECES : MAX_PIECES,
     );
-    const ids = await ctx.runMutation(this.installation.component.rows.write, {
-      ...scope,
-      pages: pieces.map(({ input }) => Page.held(input, request.watch === true)),
-    });
+    return pieces;
+  }
+
+  /** Each piece's answer, named by `ids` in order; the first names what the page no longer holds. */
+  private async answers(
+    ctx: Reader,
+    runtime: PageRequest["runtime"],
+    pieces: ReadonlyArray<{ input: PageInput; run?: Run }>,
+    ids: readonly string[],
+    prior: ReadonlyMap<string, Member>,
+    removed: Array<{ table: string; rowId: string }>,
+  ): Promise<PageResult[]> {
     const results: PageResult[] = [];
     for (const [index, { input, run }] of pieces.entries()) {
       const pageId = ids[index] ?? "";
+      const left = index === 0 ? removed : [];
       results.push(
         run === undefined
           ? { pageId, pending: true }
-          : run.refused === undefined
-            ? await this.answer(ctx, request.runtime, pageId, run, input.members, new Map(), [])
-            : { pageId, refused: run.refused, removed: [] },
+          : run.refused !== undefined
+            ? { pageId, refused: run.refused, removed: left }
+            : await this.answer(ctx, runtime, pageId, run, input.members, prior, left),
       );
     }
     return results;
+  }
+
+  /**
+   * An open or re-run a watching replica reads at the query's snapshot: each piece's answer and
+   * the registration `embedded:page` then holds, which names the pieces in order. It writes
+   * nothing, so it never races a writer of what it reads, and the pages' watches, which start
+   * once they are held, take up every write past the snapshot.
+   */
+  async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
+    if (ReplicaId.decode(request.replicaId) === undefined) {
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_REPLICA_ID",
+        message: "Replica ID must be a nonzero lowercase 32-hex value.",
+      });
+    }
+    currentRuntime(request.runtime);
+    const identity = await identityAttribute(ctx);
+    const scope: Scope = {
+      ...(identity === null ? {} : { identity }),
+      replicaId: request.replicaId,
+      epoch: request.epoch,
+    };
+    const { rows } = this.installation.component;
+    const epoch = await ctx.runQuery(rows.epoch, {});
+    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
+    const groups: Registration["groups"] = [];
+    const pages: PageResult[] = [];
+    if (request.kind === "open") {
+      const pieces = await this.opened(ctx, scope, request);
+      groups.push({ pages: pieces.map(({ input }) => Page.held(input, true)) });
+      pages.push(...(await this.answers(ctx, request.runtime, pieces, [], new Map(), [])));
+    } else {
+      if (request.pageIds.length > PAGE_BATCH) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `An embedded page re-run takes at most ${PAGE_BATCH} pages.`,
+        );
+      }
+      const held = await ctx.runQuery(rows.read, { ...scope, pageIds: request.pageIds });
+      for (const [index, page] of held.entries()) {
+        const pageId = request.pageIds[index] ?? "";
+        if (page === null) {
+          groups.push({ closed: pageId });
+          pages.push({ pageId, closed: true });
+          continue;
+        }
+        const { pieces, prior, removed } = await this.reread(ctx, page);
+        groups.push({
+          replaces: page._id,
+          pages: pieces.map(({ input }) => Page.held(input, true)),
+        });
+        pages.push(...(await this.answers(ctx, request.runtime, pieces, [], prior, removed)));
+      }
+    }
+    return { pages, registration: { scope, groups } };
+  }
+
+  /**
+   * Writes the page records a read tiled, holder-less: it reads only the pages it replaces, never
+   * a row the read did, so it never races a writer. Answers each piece's page, or that it closed.
+   */
+  private async hold(ctx: Ctx, scope: Scope, registration: Registration): Promise<Held[]> {
+    const read = registration.scope;
+    if (
+      read.replicaId !== scope.replicaId ||
+      read.epoch !== scope.epoch ||
+      read.identity !== scope.identity
+    ) {
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "An embedded page registration belongs to another replica.",
+      );
+    }
+    const { rows } = this.installation.component;
+    const held: Held[] = [];
+    for (const group of registration.groups) {
+      if ("closed" in group) {
+        held.push({ pageId: group.closed, closed: true });
+        continue;
+      }
+      if (group.replaces !== undefined) {
+        const [replaced] = await ctx.runQuery(rows.read, { ...scope, pageIds: [group.replaces] });
+        if (replaced === null || replaced === undefined) {
+          for (const _ of group.pages) held.push({ pageId: group.replaces, closed: true });
+          continue;
+        }
+      }
+      const ids = await ctx.runMutation(this.installation.component.rows.write, {
+        ...scope,
+        ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
+        pages: group.pages.map((page) => Page.held(page, true)),
+      });
+      for (const [index] of group.pages.entries()) {
+        held.push({ pageId: ids[index] ?? "" });
+      }
+    }
+    return held;
   }
 
   /**
@@ -492,7 +652,7 @@ export class Page {
     ctx: Ctx,
     scope: Scope,
     runtime: PageRequest["runtime"],
-    page: Held,
+    page: HeldPage,
     watch: boolean,
   ): Promise<PageResult[]> {
     const { pieces, prior, removed } = await this.reread(ctx, page);
@@ -501,26 +661,7 @@ export class Page {
       replaces: page._id,
       pages: pieces.map(({ input }) => Page.held(input, watch)),
     });
-    const results: PageResult[] = [];
-    for (const [index, { input, run }] of pieces.entries()) {
-      const pageId = ids[index] ?? "";
-      results.push(
-        run === undefined
-          ? { pageId, pending: true }
-          : run.refused !== undefined
-            ? { pageId, refused: run.refused, removed }
-            : await this.answer(
-                ctx,
-                runtime,
-                pageId,
-                run,
-                input.members,
-                prior,
-                index === 0 ? removed : [],
-              ),
-      );
-    }
-    return results;
+    return await this.answers(ctx, runtime, pieces, ids, prior, removed);
   }
 
   /**
@@ -561,7 +702,7 @@ export class Page {
   }
 
   /** A held page's span run again, and what it held that the run no longer returns. */
-  private async reread(ctx: Reader, page: Held) {
+  private async reread(ctx: Reader, page: HeldPage) {
     const args = record(page.args) ?? {};
     const order = page.order ?? "asc";
     const far = order === "asc" ? page.hi : page.lo;
