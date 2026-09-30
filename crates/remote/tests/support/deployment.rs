@@ -133,6 +133,12 @@ pub(crate) struct Model {
     pub(crate) evict: Vec<String>,
     /// Connects to refuse before one succeeds.
     pub(crate) connect_failures: usize,
+    /// History reads to leave unanswered until the device's clock runs past their deadline, as a
+    /// read the socket lost under load; the read after it is answered from `history` as usual.
+    pub(crate) stalls: usize,
+    stalled: bool,
+    /// The device's clock, which a stalled read moves past its deadline.
+    pub(crate) hand: Option<StepClock>,
     /// The settlements of the other mutations, in order; an unscripted one answers `null`.
     pub(crate) settlements: VecDeque<FunctionResult>,
     /// Every message the replica sent.
@@ -174,14 +180,25 @@ impl Model {
             history: VecDeque::new(),
             evict: Vec::new(),
             connect_failures: 0,
+            stalls: 0,
+            stalled: false,
+            hand: None,
             settlements: VecDeque::new(),
             sent: Vec::new(),
             taken: 0,
         }
     }
 
-    /// The next event on the socket, counted as taken.
+    /// The next event on the socket, counted as taken. A stalled read with nothing left to
+    /// deliver moves the device's clock past every deadline instead.
     fn take(&mut self) -> Option<TransportEvent> {
+        if self.stalled && self.events.is_empty() {
+            self.stalled = false;
+            if let Some(hand) = &self.hand {
+                hand.advance(60_000);
+            }
+            return Some(TransportEvent::Timeout);
+        }
         let event = self.events.pop_front()?;
         self.taken += 1;
         Some(event)
@@ -687,6 +704,29 @@ impl Model {
         })
     }
 
+    /// A merge history read's answer: the next one queued, none while a stall holds it, and none
+    /// while no answer is queued.
+    fn history(&mut self, query_id: QueryId) -> Option<StateModification> {
+        self.counters.history_reads += 1;
+        if self.stalls > 0 {
+            self.stalls -= 1;
+            self.stalled = true;
+            return None;
+        }
+        let value = self.history.pop_front()?;
+        if JsonValue::from(value.clone())["kind"] == "stale" {
+            for row in std::mem::take(&mut self.evict) {
+                self.write(&row, None);
+            }
+        }
+        Some(StateModification::QueryUpdated {
+            query_id,
+            value,
+            log_lines: LogLinesMessage(Vec::new()),
+            journal: None,
+        })
+    }
+
     /// The `request` a mutation or query carried.
     fn request(args: &str) -> JsonValue {
         let args: JsonValue = serde_json::from_str(args).unwrap();
@@ -727,20 +767,7 @@ impl Model {
                                     answered.push(self.watched(query.query_id, &request));
                                 }
                                 Some("causal" | "checkpoint") => {
-                                    self.counters.history_reads += 1;
-                                    if let Some(value) = self.history.pop_front() {
-                                        if JsonValue::from(value.clone())["kind"] == "stale" {
-                                            for row in std::mem::take(&mut self.evict) {
-                                                self.write(&row, None);
-                                            }
-                                        }
-                                        answered.push(StateModification::QueryUpdated {
-                                            query_id: query.query_id,
-                                            value,
-                                            log_lines: LogLinesMessage(Vec::new()),
-                                            journal: None,
-                                        });
-                                    }
+                                    answered.extend(self.history(query.query_id));
                                 }
                                 _ => {}
                             }
@@ -905,7 +932,10 @@ impl Device {
 
     /// A device that watches the pages it holds.
     pub(crate) fn watching(name: &str, model: Model) -> Self {
-        let schema = storage::testkit::schema();
+        Self::watching_with(name, storage::testkit::schema(), model)
+    }
+
+    pub(crate) fn watching_with(name: &str, schema: storage::StoreSchema, model: Model) -> Self {
         let path = storage::testkit::Scratch::path(name);
         let store = Self::open(&path, &schema);
         Self::start_on(path, schema, model, store, true)
@@ -966,11 +996,13 @@ impl Device {
         // deadline is ever reached, and a turn under load cannot time out where it did not before.
         let mut config = test_config();
         config.watch = self.watch;
+        let clock = StepClock::default();
+        self.model().hand = Some(clock.clone());
         let mut driver = RemoteDriver::open(
             config,
             Stepped::new(store, self.pace.clone()),
             self.transport(),
-            StepClock::default(),
+            clock,
             remote::testkit::Unreachable,
         );
         driver

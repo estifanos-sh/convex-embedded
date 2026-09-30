@@ -538,6 +538,7 @@ fans to it. The fan and the inbox keep only the pages a device holds without wat
 | Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.            |
 | Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                        |
 | Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                     |
+| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.     |
 
 ### Files
 

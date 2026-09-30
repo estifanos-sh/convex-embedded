@@ -741,3 +741,53 @@ fn a_page_whose_re_run_history_fails_is_held_and_never_opened_again() {
     )
     .run();
 }
+
+/// A merge-only write reaches a watching device: the page's watch answers with the field's new
+/// cursor, and a history read the socket lost on the way is read again on a later turn instead of
+/// the answer being taken as done, so the device stages the new history whatever the read met.
+#[test]
+fn a_merge_only_write_reaches_a_watching_device() {
+    let payload = minted_initial("remote-watched-merge-mint.db");
+    hegel::Hegel::new(move |tc: hegel::TestCase| {
+        let stalls = tc.draw(gs::integers::<usize>().max_value(2));
+        let mut empty = causal_manifest("srv1", "cursor-1");
+        empty.as_object_mut().unwrap().remove("latestCursor");
+        let mut model = documents_model(&["srv1"]);
+        model
+            .merge
+            .insert("srv1".to_owned(), VecDeque::from([empty]));
+        let mut device =
+            Device::watching_with("remote-watched-merge.db", documents_merge_schema(), model);
+        device.watch(prefetch_descriptor());
+        {
+            let mut model = device.model();
+            model.merge.insert(
+                "srv1".to_owned(),
+                VecDeque::from([causal_manifest("srv1", "cursor-1")]),
+            );
+            model.history =
+                VecDeque::from([effects_page(&[("remote:initial", "cursor-1", &payload)])]);
+            model.stalls = stalls;
+            model.publish();
+        }
+        device.settle();
+        assert!(
+            device.model().history.is_empty(),
+            "the device read the field's new history"
+        );
+        assert_eq!(
+            body_manifest(&device.driver().db(), "srv1")
+                .accepted_cursor
+                .as_deref(),
+            Some("cursor-1"),
+            "the merge-only write is staged",
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(6)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}

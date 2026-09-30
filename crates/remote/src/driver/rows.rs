@@ -28,6 +28,8 @@ const PAGE_ENDPOINT: &str = "embedded:page";
 
 /// A lane step's future, boxed where it leaves the lane so no caller's state machine inlines it.
 pub type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
+/// The page answers held pages' watches gave, and the result each came from, by page.
+type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(String, FunctionResult)>);
 /// The merge history a request's answers need, or the answer whose history failed and why.
 type Merges<'a> = Pin<
     Box<dyn Future<Output = Result<Vec<Vec<PreparedMerge>>, (usize, RemoteError)>> + Send + 'a>,
@@ -1008,12 +1010,12 @@ impl RowsLane {
     }
 
     /// The answers held pages' watches gave since this lane last took them up: a page to re-run
-    /// when its watch split, and a rebase when the deployment left the epoch.
-    fn watch_answers(
-        &mut self,
-        session: &mut Session,
-    ) -> RemoteResult<Vec<(PageAnswer, HeldPage)>> {
+    /// when its watch split, and a rebase when the deployment left the epoch. A page's answer is
+    /// returned with the result it came from, and counts as taken up only once `took` records it:
+    /// a turn whose history read the socket lost leaves it to the next.
+    fn watch_answers(&mut self, session: &mut Session) -> RemoteResult<Answers> {
         let mut owned = Vec::new();
+        let mut results = Vec::new();
         let mut rebase = None;
         for (page_id, (subscriber_id, observed)) in &mut self.watches {
             let Some(latest) = session
@@ -1029,7 +1031,6 @@ impl RowsLane {
                 return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &latest));
             };
             let watched = Watch::decode(value.clone())?;
-            *observed = Some(latest);
             match watched {
                 Watched::Rebase(epoch) => rebase = Some(epoch),
                 Watched::Split => {
@@ -1045,15 +1046,27 @@ impl RowsLane {
                     }
                     if let Some(held) = self.pages.get(page_id) {
                         owned.push((answer, held.clone()));
+                        results.push((page_id.clone(), latest));
+                        continue;
                     }
                 }
             }
+            *observed = Some(latest);
         }
         if let Some(epoch) = rebase {
             self.rebase(session, epoch);
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
-        Ok(owned)
+        Ok((owned, results))
+    }
+
+    /// Records each watch result as taken up.
+    fn took(&mut self, results: Vec<(String, FunctionResult)>) {
+        for (page_id, result) in results {
+            if let Some((_, observed)) = self.watches.get_mut(&page_id) {
+                *observed = Some(result);
+            }
+        }
     }
 
     /// Opens each entry that holds no page, a later page once the page it continues is held, in
@@ -1338,7 +1351,7 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(tick);
         }
-        let watched = self.watch_answers(session)?;
+        let (watched, results) = self.watch_answers(session)?;
         if !watched.is_empty() {
             match Self::merges(session, pushes, pulls, &watched).await {
                 Ok(merges) => tick.merge(self.apply(session, pulls, watched, merges)?),
@@ -1347,6 +1360,7 @@ impl RowsLane {
                     tick.merge(self.abandon(session, pulls, &watched, index, error)?);
                 }
             }
+            self.took(results);
             return Ok(tick);
         }
         if self.backlog.is_empty() {
