@@ -53,27 +53,12 @@ export interface CountSpec {
   index?: string;
   bounds?: Bound[];
 }
-export interface SearchKey {
-  score: number;
-  creationTime: number;
-  id: string;
-}
 export interface SearchSpec {
   table: string;
   index: string;
   query: string;
-  filterFields: string[];
-  filterValues: ConvexValue;
-  after?: SearchKey;
   limit: number;
-  merge?: string[];
-  staged: SearchRow[];
-  deleted: string[];
-}
-export interface SearchRow {
-  id: string;
-  creationTime: number;
-  fields: ConvexValue;
+  overlay: ConvexValue;
 }
 export interface RowRef {
   table: string;
@@ -752,85 +737,26 @@ function readCountSpec(input: Reader): CountSpec {
   if ($bounds !== undefined) result.bounds = $bounds;
   return result;
 }
-function writeSearchKey(out: Writer, value: SearchKey): void {
-  out.f64(value.score);
-  out.f64(value.creationTime);
-  out.str(value.id);
-}
-function readSearchKey(input: Reader): SearchKey {
-  const $score = input.f64();
-  const $creationTime = input.f64();
-  const $id = input.str();
-  const result: SearchKey = { score: $score, creationTime: $creationTime, id: $id };
-  return result;
-}
 function writeSearchSpec(out: Writer, value: SearchSpec): void {
   out.str(value.table);
   out.str(value.index);
   out.str(value.query);
-  out.count(value.filterFields.length);
-  for (const v0 of value.filterFields) {
-    out.str(v0);
-  }
-  out.value(value.filterValues);
-  if (value.after === undefined || value.after === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeSearchKey(out, value.after);
-  }
   out.u32(value.limit);
-  if (value.merge === undefined || value.merge === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.merge.length);
-    for (const v0 of value.merge) {
-      out.str(v0);
-    }
-  }
-  out.count(value.staged.length);
-  for (const v0 of value.staged) {
-    writeSearchRow(out, v0);
-  }
-  out.count(value.deleted.length);
-  for (const v0 of value.deleted) {
-    out.str(v0);
-  }
+  out.value(value.overlay);
 }
 function readSearchSpec(input: Reader): SearchSpec {
   const $table = input.str();
   const $index = input.str();
   const $query = input.str();
-  const $filterFields = input.list(() => input.str());
-  const $filterValues = input.value();
-  const $after = input.bool() ? readSearchKey(input) : undefined;
   const $limit = input.u32();
-  const $merge = input.bool() ? input.list(() => input.str()) : undefined;
-  const $staged = input.list(() => readSearchRow(input));
-  const $deleted = input.list(() => input.str());
+  const $overlay = input.value();
   const result: SearchSpec = {
     table: $table,
     index: $index,
     query: $query,
-    filterFields: $filterFields,
-    filterValues: $filterValues,
     limit: $limit,
-    staged: $staged,
-    deleted: $deleted,
+    overlay: $overlay,
   };
-  if ($after !== undefined) result.after = $after;
-  if ($merge !== undefined) result.merge = $merge;
-  return result;
-}
-function writeSearchRow(out: Writer, value: SearchRow): void {
-  out.str(value.id);
-  out.f64(value.creationTime);
-  out.value(value.fields);
-}
-function readSearchRow(input: Reader): SearchRow {
-  const $id = input.str();
-  const $creationTime = input.f64();
-  const $fields = input.value();
-  const result: SearchRow = { id: $id, creationTime: $creationTime, fields: $fields };
   return result;
 }
 function writeRowRef(out: Writer, value: RowRef): void {
@@ -4018,9 +3944,7 @@ export interface Types {
   Order: Order;
   ReadSpec: ReadSpec;
   CountSpec: CountSpec;
-  SearchKey: SearchKey;
   SearchSpec: SearchSpec;
-  SearchRow: SearchRow;
   RowRef: RowRef;
   DocWrite: DocWrite;
   LocalFieldWrite: LocalFieldWrite;
@@ -4187,9 +4111,7 @@ const CODECS: Codecs = {
   Order: [writeOrder, readOrder],
   ReadSpec: [writeReadSpec, readReadSpec],
   CountSpec: [writeCountSpec, readCountSpec],
-  SearchKey: [writeSearchKey, readSearchKey],
   SearchSpec: [writeSearchSpec, readSearchSpec],
-  SearchRow: [writeSearchRow, readSearchRow],
   RowRef: [writeRowRef, readRowRef],
   DocWrite: [writeDocWrite, readDocWrite],
   LocalFieldWrite: [writeLocalFieldWrite, readLocalFieldWrite],

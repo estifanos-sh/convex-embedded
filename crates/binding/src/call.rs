@@ -389,49 +389,12 @@ impl CountSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SearchKey {
-    pub score: f64,
-    pub creation_time: f64,
-    pub id: String,
-}
-
-impl SearchKey {
-    pub fn encode(&self, out: &mut Writer) {
-        out.f64(self.score);
-        out.f64(self.creation_time);
-        out.str(&self.id);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            score: input.f64()?,
-            creation_time: input.f64()?,
-            id: input.str()?,
-        })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            score: tc.draw(gs::floats::<f64>()),
-            creation_time: tc.draw(gs::floats::<f64>()),
-            id: tc.draw(gs::text().max_size(12)),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct SearchSpec {
     pub table: String,
     pub index: String,
     pub query: String,
-    pub filter_fields: Vec<String>,
-    pub filter_values: Value,
-    pub after: Option<SearchKey>,
     pub limit: u32,
-    pub merge: Option<Vec<String>>,
-    pub staged: Vec<SearchRow>,
-    pub deleted: Vec<String>,
+    pub overlay: Value,
 }
 
 impl SearchSpec {
@@ -439,25 +402,8 @@ impl SearchSpec {
         out.str(&self.table);
         out.str(&self.index);
         out.str(&self.query);
-        out.list(&self.filter_fields, &mut |out, v0| {
-            out.str(v0);
-        });
-        Value::write(&self.filter_values, out);
-        out.option(self.after.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
         out.u32(self.limit);
-        out.option(self.merge.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-        out.list(&self.staged, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.deleted, &mut |out, v0| {
-            out.str(v0);
-        });
+        Value::write(&self.overlay, out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -465,13 +411,8 @@ impl SearchSpec {
             table: input.str()?,
             index: input.str()?,
             query: input.str()?,
-            filter_fields: input.list(&mut |input| input.str())?,
-            filter_values: Value::read(input)?,
-            after: input.option(&mut |input| SearchKey::decode(input))?,
             limit: input.u32()?,
-            merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            staged: input.list(&mut |input| SearchRow::decode(input))?,
-            deleted: input.list(&mut |input| input.str())?,
+            overlay: Value::read(input)?,
         })
     }
 
@@ -481,53 +422,8 @@ impl SearchSpec {
             table: tc.draw(gs::text().max_size(12)),
             index: tc.draw(gs::text().max_size(12)),
             query: tc.draw(gs::text().max_size(12)),
-            filter_fields: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-            filter_values: Value::draw(tc, 2),
-            after: tc.draw(gs::booleans()).then(|| SearchKey::draw(tc)),
             limit: tc.draw(gs::integers::<u32>()),
-            merge: tc.draw(gs::booleans()).then(|| {
-                (0..tc.draw(count()))
-                    .map(|_| tc.draw(gs::text().max_size(12)))
-                    .collect()
-            }),
-            staged: (0..tc.draw(count())).map(|_| SearchRow::draw(tc)).collect(),
-            deleted: (0..tc.draw(count()))
-                .map(|_| tc.draw(gs::text().max_size(12)))
-                .collect(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchRow {
-    pub id: String,
-    pub creation_time: f64,
-    pub fields: Value,
-}
-
-impl SearchRow {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.id);
-        out.f64(self.creation_time);
-        Value::write(&self.fields, out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: input.str()?,
-            creation_time: input.f64()?,
-            fields: Value::read(input)?,
-        })
-    }
-
-    #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
-    pub fn draw(tc: &hegel::TestCase) -> Self {
-        Self {
-            id: tc.draw(gs::text().max_size(12)),
-            creation_time: tc.draw(gs::floats::<f64>()),
-            fields: Value::draw(tc, 2),
+            overlay: Value::draw(tc, 2),
         }
     }
 }
@@ -6626,9 +6522,7 @@ macro_rules! types {
             Order,
             ReadSpec,
             CountSpec,
-            SearchKey,
             SearchSpec,
-            SearchRow,
             RowRef,
             DocWrite,
             LocalFieldWrite,

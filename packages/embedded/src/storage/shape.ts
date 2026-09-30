@@ -191,27 +191,29 @@ export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
   for (const [at, { value }] of spec.filters.entries()) {
     if (value !== undefined && !pendingColumn(value)) values[`f${at}`] = value;
   }
-  const encoded: Call.SearchSpec = {
-    table: spec.table,
-    index: spec.index,
-    query: spec.query,
-    filterFields: spec.filters.map(({ field }) => field),
-    filterValues: encodeDocData(values),
-    limit: spec.limit,
-    // The store looks staged rows up by id, so both lists travel in id order (ids are ASCII, so
-    // code-unit order is byte order).
+  // The store looks staged rows up by id, so both lists travel in id order (ids are ASCII, so
+  // code-unit order is byte order).
+  const overlay: Record<string, unknown> = {
     staged: spec.staged
       .map(({ _id, _creationTime, ...fields }) => ({
         id: _id,
         creationTime: _creationTime,
-        fields: encodeDocData(fields),
+        fields,
       }))
       .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
     deleted: [...spec.deleted].sort(),
+    filters: spec.filters.map(({ field }) => field),
+    filterValues: values,
   };
-  if (spec.after !== undefined) encoded.after = { ...spec.after };
-  if (spec.merge !== undefined) encoded.merge = [...spec.merge];
-  return encoded;
+  if (spec.after !== undefined) overlay.after = { ...spec.after };
+  if (spec.merge !== undefined) overlay.merge = [...spec.merge];
+  return {
+    table: spec.table,
+    index: spec.index,
+    query: spec.query,
+    limit: spec.limit,
+    overlay: encodeDocData(overlay),
+  };
 }
 
 export function decodeSearchPage(page: Call.SearchPage): SearchPage {

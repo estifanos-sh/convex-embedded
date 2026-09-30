@@ -59,22 +59,15 @@ export const BINDING_DECLARATION = {
       },
     },
     CountSpec: { fields: { table: "str", index: "str?", bounds: "Bound[]?" } },
-    SearchKey: { fields: { score: "f64", creationTime: "f64", id: "str" } },
     SearchSpec: {
       fields: {
         table: "str",
         index: "str",
         query: "str",
-        filterFields: "str[]",
-        filterValues: "value",
-        after: "SearchKey?",
         limit: "u32",
-        merge: "str[]?",
-        staged: "SearchRow[]",
-        deleted: "str[]",
+        overlay: "value",
       },
     },
-    SearchRow: { fields: { id: "str", creationTime: "f64", fields: "value" } },
     RowRef: { fields: { table: "str", id: "str" } },
     DocWrite: {
       fields: {

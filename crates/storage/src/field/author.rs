@@ -346,6 +346,7 @@ impl MergeAuthorCommand {
     }
 
     /// A command writing a container, cell, count, set or map.
+    #[inline(never)]
     fn values(
         kind: &str,
         map: serde_json::Map<String, serde_json::Value>,
@@ -415,6 +416,7 @@ impl MergeAuthorCommand {
     }
 
     /// A command requiring what a container holds.
+    #[inline(never)]
     fn requirements(
         kind: &str,
         map: serde_json::Map<String, serde_json::Value>,
@@ -513,6 +515,7 @@ impl MergeAuthorCommand {
     }
 
     /// A command placing or retracting in a sequence or tree.
+    #[inline(never)]
     fn orders(
         kind: &str,
         map: serde_json::Map<String, serde_json::Value>,
@@ -582,6 +585,7 @@ impl MergeAuthorCommand {
     }
 
     /// A command inserting, marking or retracting in a text.
+    #[inline(never)]
     fn texts(
         kind: &str,
         map: serde_json::Map<String, serde_json::Value>,

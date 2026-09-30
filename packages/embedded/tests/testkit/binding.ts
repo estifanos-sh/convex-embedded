@@ -12,9 +12,7 @@ import type {
   Order,
   ReadSpec,
   CountSpec,
-  SearchKey,
   SearchSpec,
-  SearchRow,
   RowRef,
   DocWrite,
   LocalFieldWrite,
@@ -239,45 +237,19 @@ export function drawCountSpec(tc: TestCase): CountSpec {
   if ($bounds !== undefined) result.bounds = $bounds;
   return result;
 }
-export function drawSearchKey(tc: TestCase): SearchKey {
-  const $score = tc.draw(gs.floats());
-  const $creationTime = tc.draw(gs.floats());
-  const $id = tc.draw(TEXT);
-  const result: SearchKey = { score: $score, creationTime: $creationTime, id: $id };
-  return result;
-}
 export function drawSearchSpec(tc: TestCase): SearchSpec {
   const $table = tc.draw(TEXT);
   const $index = tc.draw(TEXT);
   const $query = tc.draw(TEXT);
-  const $filterFields = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
-  const $filterValues = drawValue(tc, 2);
-  const $after = tc.draw(gs.booleans()) ? drawSearchKey(tc) : undefined;
   const $limit = tc.draw(U32);
-  const $merge = tc.draw(gs.booleans())
-    ? Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT))
-    : undefined;
-  const $staged = Array.from({ length: tc.draw(COUNT) }, () => drawSearchRow(tc));
-  const $deleted = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+  const $overlay = drawValue(tc, 2);
   const result: SearchSpec = {
     table: $table,
     index: $index,
     query: $query,
-    filterFields: $filterFields,
-    filterValues: $filterValues,
     limit: $limit,
-    staged: $staged,
-    deleted: $deleted,
+    overlay: $overlay,
   };
-  if ($after !== undefined) result.after = $after;
-  if ($merge !== undefined) result.merge = $merge;
-  return result;
-}
-export function drawSearchRow(tc: TestCase): SearchRow {
-  const $id = tc.draw(TEXT);
-  const $creationTime = tc.draw(gs.floats());
-  const $fields = drawValue(tc, 2);
-  const result: SearchRow = { id: $id, creationTime: $creationTime, fields: $fields };
   return result;
 }
 export function drawRowRef(tc: TestCase): RowRef {
@@ -1249,9 +1221,7 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   Order: drawOrder,
   ReadSpec: drawReadSpec,
   CountSpec: drawCountSpec,
-  SearchKey: drawSearchKey,
   SearchSpec: drawSearchSpec,
-  SearchRow: drawSearchRow,
   RowRef: drawRowRef,
   DocWrite: drawDocWrite,
   LocalFieldWrite: drawLocalFieldWrite,

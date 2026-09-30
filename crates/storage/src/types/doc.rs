@@ -1126,6 +1126,61 @@ pub struct SearchKey {
     pub id: String,
 }
 
+impl SearchSpec {
+    /// Reads a search's `overlay` as the binding carries it — `{ filters, filterValues, after?,
+    /// merge?, staged, deleted }`: the filter fields and their values, the cursor, the disclosed
+    /// merge fields, and the mutation's staged rows (`{ id, creationTime, fields }`) and deleted
+    /// ids; `None` for any other shape.
+    #[must_use]
+    #[inline(never)]
+    pub fn overlaid(mut self, overlay: value::Value) -> Option<Self> {
+        let value::Value::Object(mut overlay) = overlay else {
+            return None;
+        };
+        let text = |value: Option<value::Value>| match value {
+            Some(value::Value::String(text)) => Some(text),
+            _ => None,
+        };
+        let number = |value: Option<value::Value>| match value {
+            Some(value::Value::Float64(number)) => Some(number),
+            _ => None,
+        };
+        if let Some(value::Value::Object(mut after)) = overlay.remove("after") {
+            self.after = Some(SearchKey {
+                score: number(after.remove("score"))?,
+                creation_time: number(after.remove("creationTime"))?,
+                id: text(after.remove("id"))?,
+            });
+        }
+        let Some(value::Value::Array(rows)) = overlay.remove("staged") else {
+            return None;
+        };
+        for row in rows {
+            let value::Value::Object(mut row) = row else {
+                return None;
+            };
+            self.staged.push(SearchRow {
+                id: text(row.remove("id"))?,
+                creation_time: number(row.remove("creationTime"))?,
+                fields: row.remove("fields")?,
+            });
+        }
+        let texts = |value: Option<value::Value>| match value {
+            Some(value::Value::Array(items)) => {
+                items.into_iter().map(|item| text(Some(item))).collect()
+            }
+            _ => None,
+        };
+        self.deleted = texts(overlay.remove("deleted"))?;
+        self.filters = texts(overlay.remove("filters"))?;
+        self.filter_values = overlay.remove("filterValues");
+        if let Some(merge) = overlay.remove("merge") {
+            self.merge = Some(texts(Some(merge))?);
+        }
+        Some(self)
+    }
+}
+
 /// A search read's answer: the ranked ids and each one's score, the page of the stored rows among
 /// them in that order (a staged row is the caller's own), and whether more ranked rows follow.
 #[derive(Debug, Clone)]

@@ -163,30 +163,15 @@ impl TryFrom<SearchSpec> for storage::SearchSpec {
     type Error = Failure;
 
     fn try_from(spec: SearchSpec) -> Result<Self, Failure> {
-        Ok(Self {
+        Self {
             table: spec.table,
             index: spec.index,
             query: spec.query,
-            filters: spec.filter_fields,
-            filter_values: Some(spec.filter_values),
-            after: spec.after.map(|after| storage::SearchKey {
-                score: after.score,
-                creation_time: after.creation_time,
-                id: after.id,
-            }),
             limit: usize::try_from(spec.limit).unwrap_or(usize::MAX),
-            merge: spec.merge,
-            staged: spec
-                .staged
-                .into_iter()
-                .map(|row| storage::SearchRow {
-                    id: row.id,
-                    creation_time: row.creation_time,
-                    fields: row.fields,
-                })
-                .collect(),
-            deleted: spec.deleted,
-        })
+            ..Self::default()
+        }
+        .overlaid(spec.overlay)
+        .ok_or_else(|| invalid("search overlay"))
     }
 }
 
