@@ -759,18 +759,26 @@ fn text_schema() -> StoreSchema {
                     fields: vec!["team".to_owned()],
                     columns: None,
                 },
+                IndexDef {
+                    name: "search_title".to_owned(),
+                    fields: vec!["title".to_owned()],
+                    columns: None,
+                },
             ],
             name: "notes".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            merge_fields: vec![storage::MergeFieldDef {
-                field: "body".into(),
-                kind: storage::MergeFieldKind::Text,
-                optional: false,
-                paged: false,
-                projection: None,
-                member: None,
-            }],
+            merge_fields: ["body", "title"]
+                .into_iter()
+                .map(|field| storage::MergeFieldDef {
+                    field: field.into(),
+                    kind: storage::MergeFieldKind::Text,
+                    optional: false,
+                    paged: false,
+                    projection: None,
+                    member: None,
+                })
+                .collect(),
             local_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),
@@ -929,16 +937,19 @@ fn a_search_over_a_collaborative_text_answers_by_its_rendered_text() {
                 &spec(&query, None, usize::MAX, (Vec::new(), Vec::new())),
             );
             agree(&found, &expected(&model, &keys, &query), &query.text);
-            // An index over a plain field of the same rows holds none of the text's terms.
-            let (teamed, _) = answer(
-                &store,
-                &SearchSpec {
-                    index: "search_team".to_owned(),
-                    filters: Vec::new(),
-                    ..spec(&query, None, usize::MAX, (Vec::new(), Vec::new()))
-                },
-            );
-            assert!(teamed.is_empty(), "{}: {teamed:?}", query.text);
+            // An index over another field of the same rows, plain or a never-edited collaborative
+            // text, holds none of the body's terms.
+            for other in ["search_team", "search_title"] {
+                let (held, _) = answer(
+                    &store,
+                    &SearchSpec {
+                        index: other.to_owned(),
+                        filters: Vec::new(),
+                        ..spec(&query, None, usize::MAX, (Vec::new(), Vec::new()))
+                    },
+                );
+                assert!(held.is_empty(), "{other} {}: {held:?}", query.text);
+            }
         }
     })
     .settings(support::settings(100))

@@ -25,6 +25,14 @@ exclude_globs = [
   "crates/merge/src/regions.rs",
 ]
 exclude_re = [
+  # Tantivy's field norm table is identity below 24 and `24 + ((b | 8) << s)` above: at 24 both
+  # branches give 24, and `b` there is below 8, so `|` and `^` agree. Equivalent mutants.
+  'replace < with <= in fieldnorm',
+  'replace \| with \^ in fieldnorm',
+  # A text projection root that does not decode is rebuilt from the field's history, so every
+  # read still answers right; only the projection cost gates (`tests/cost`) see the extra work.
+  'replace TextRoot::encode -> String with',
+  'replace TextRoot::decode -> Option<Self> with None',
   # The OPFS file pool exists only in the browser build; no native test can open one, and the
   # browser lane's incompatible-store test judges it.
   'replace pool -> Result<Arc<dyn lsm::Io>, StorageError> with',
