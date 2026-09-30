@@ -33,7 +33,7 @@ def test_off_a_terminal_only_a_failed_step_is_shown() -> None:
     output.start("vp test run").done(ok=False)
 
     [line] = err.getvalue().splitlines()
-    assert line.startswith("✗ vp test run")
+    assert line.startswith("✕ vp test run")
     assert out.getvalue() == ""
 
 
@@ -46,7 +46,7 @@ def test_a_step_line_says_how_the_work_went_and_how_long_it_took() -> None:
 
     first, second = err.getvalue().splitlines()
     assert re.fullmatch(r"✓ cargo rustc node  \d+\.\ds", first)
-    assert re.fullmatch(r"✗ vp test run  3 files · 12 tests · 1 failed  \d+\.\ds", second)
+    assert re.fullmatch(r"✕ vp test run  3 files · 12 tests · 1 failed  \d+\.\ds", second)
     assert out.getvalue() == ""
 
 
@@ -67,7 +67,7 @@ def test_a_group_that_failed_names_the_command_that_failed() -> None:
         raise MissingError(what="a formatted tree")
 
     [line] = err.getvalue().splitlines()
-    assert re.fullmatch(r"✗ rust  rustfmt and clippy  cargo fmt failed  \d+\.\ds", line)
+    assert re.fullmatch(r"✕ rust  rustfmt and clippy  cargo fmt failed  \d+\.\ds", line)
 
 
 def test_a_wait_names_what_it_waits_for_when_it_starts_and_ends() -> None:
@@ -86,7 +86,7 @@ def test_a_failure_block_frames_the_end_of_the_log_and_names_the_whole(tmp_path:
     output, out, err = _plain()
     output.excerpt("cargo test", log, lines=2)
 
-    assert err.getvalue() == f"✗ cargo test\n  │ line 48\n  │ line 49\n  full log: {log}\n"
+    assert err.getvalue() == f"✕ cargo test\n  │ line 48\n  │ line 49\n  log  {log}\n"
     assert out.getvalue() == ""
 
 
@@ -94,7 +94,7 @@ def test_a_typed_error_is_one_plain_line_off_a_terminal() -> None:
     output, _, err = _plain()
     output.error("build", MissingError(what="wasm-opt", fix="run `vp install`"))
 
-    assert err.getvalue() == "✗ tool build: missing wasm-opt; run `vp install`\n"
+    assert err.getvalue() == "✕ tool build: missing wasm-opt; run `vp install`\n"
 
 
 def test_the_validate_summary_is_a_plain_table(tmp_path: Path) -> None:
@@ -121,9 +121,9 @@ def test_the_validate_summary_is_a_plain_table(tmp_path: Path) -> None:
         "   step     state    time  tests                          detail",
         "✓  install  ok       0.2s",
         "✓  rust     ok      1m07s  783 run, 0 failed, 38 skipped",
-        "⏭  check    hit     41.0s",
+        "○  check    hit     41.0s",
         (
-            "✗  unit     failed  12.5s  40 run, 1 failed, 0 skipped    "
+            "✕  unit     failed  12.5s  40 run, 1 failed, 0 skipped    "
             "The unit lane reported 1 failing tests."
         ),
         "·  smoke    needs                                         needs unit",
@@ -185,7 +185,7 @@ def test_off_a_terminal_a_step_line_reads_like_a_task_line() -> None:
 
     assert err.getvalue().splitlines() == [
         "✓ check     2.5s",
-        "⏭ contract  unchanged since it passed  6.3s",
+        "○ contract  unchanged since it passed  6.3s",
         "✓ affected  512 run, 0 failed, 0 skipped  3m26s",
         "· smoke     needs unit",
     ]

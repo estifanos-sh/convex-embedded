@@ -1,9 +1,8 @@
 import time
 from typing import TYPE_CHECKING, Protocol
 
-from rich.text import Text
-
 from tool.core.screen import Screen
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from rich.console import RenderableType
@@ -57,11 +56,11 @@ class Task:
         return f"{self.label} · {self.note}" if self.note else self.label
 
     def renderable(self) -> RenderableType:
-        return Text.assemble(
-            (f"{Screen.frame()} ", "wait" if self.waiting else "run"),
-            (self.label, "label"),
-            (f"  {self.note}" if self.note else "", ""),
-            (f"  {Screen.span(self.seconds)}", "dim"),
+        return Screen.row(
+            (Screen.frame(), "wait" if self.waiting else "run"),
+            self.label,
+            (self.note, "subtle"),
+            Screen.span(self.seconds),
         )
 
     def done(self, *, ok: bool) -> None:
@@ -78,11 +77,11 @@ class Task:
         # test, an agent) gets silence for work that went well; TOOL_VERBOSE shows every line.
         if ok and not self.screen.chatty:
             return
-        mark = ("⧗ ", "wait") if self.waiting else ("✓ ", "ok") if ok else ("✗ ", "fail")
-        note = f"  {self.note}" if self.note else ""
-        self.screen.line(
-            mark,
-            (self.label, ""),
-            (note, "dim"),
-            (f"  {Screen.span(self.seconds)}", "dim"),
+        mark = (
+            (Glyph.WAIT, "wait")
+            if self.waiting
+            else (Glyph.OK, "ok")
+            if ok
+            else (Glyph.FAIL, "fail")
         )
+        self.screen.status(mark, self.label, (self.note, "dim"), Screen.span(self.seconds))

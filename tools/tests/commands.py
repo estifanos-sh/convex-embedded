@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from tool.core.command import Command
 
 # The width a summary may take so `tool --help` lists it on one line of an 80-column terminal,
-# beside the panel's border and the longest command name.
+# beside its indent and the longest command name.
 SUMMARY = 62
 # An example's command and what it does share one line of the help's epilog.
 EXAMPLE = 74
@@ -64,8 +64,8 @@ def test_the_top_help_lists_every_command_once_under_its_panel(
     for name in Commands.COMMANDS:
         command = Commands.load(name)
         assert command.summary in shown
-        assert f"─ {command.panel} " in shown
-    # A summary a narrow panel would wrap reads as two commands.
+        assert f"\n {command.panel}\n" in shown
+    # A summary a narrow column would wrap reads as two commands.
     assert all(len(line) <= TERMINAL for line in shown.splitlines())
 
 
@@ -74,7 +74,7 @@ def test_every_command_help_renders_its_usage_and_examples(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     shown = _help(capsys, command.name)
-    assert f"Usage: tool {command.name}" in shown
+    assert f"Usage  tool {command.name}" in shown
     assert "Examples" in shown
     assert command.examples[0][0] in shown
 

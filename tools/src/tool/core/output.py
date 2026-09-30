@@ -1,10 +1,13 @@
 import contextlib
 from typing import TYPE_CHECKING
 
+from rich.text import Text
+
 from tool.core.error import ToolError
 from tool.core.group import Group
 from tool.core.screen import Screen
 from tool.core.task import Task
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -18,9 +21,10 @@ if TYPE_CHECKING:
 class Output:
     """Everything `tool` shows: results on stdout; steps, progress and warnings on stderr.
 
-    One visual language for every command: a header, a line per step (a spinner while it runs,
-    then ✓, ✗ or ⧗ with its time), framed failure blocks, and a closing line. Inside a validate
-    step (`within`) a step's work and waits show on its board row instead.
+    One visual language for every command (`tool/theme/`): a header, a line per step (a spinner
+    while it runs, then ✓, ✕ or ⧗ with its time), failure excerpts hung from a gutter, and a
+    closing line. Inside a validate step (`within`) a step's work and waits show on its board row
+    instead.
     """
 
     EXCERPT = 40
@@ -64,11 +68,14 @@ class Output:
         """
         if not Screen.terminal(self.screen.err):
             return
-        self.screen.line(
-            ("▍", "head"),
-            (command, "head"),
-            (f"  {place}", "dim"),
-            (f"  @{change}" if change else "", "change"),
+        self.screen.render(
+            Text.assemble(
+                self.screen.pill(command),
+                (f"  {place}", "dim"),
+                (f"  @{change}" if change else "", "change"),
+                "\n",
+            ),
+            result=False,
         )
 
     def start(self, label: str) -> Task:
@@ -89,7 +96,7 @@ class Output:
     def wait(self, text: str) -> Iterator[None]:
         """Show a wait on another process (a lock, a slot) for as long as it lasts."""
         if self.row is None and not self.screen.animated:
-            self.screen.line(("⧗ ", "wait"), (text, "wait"))
+            self.screen.line((f"{Glyph.WAIT} ", "wait"), (text, "wait"))
         task = Task(self.screen, text, row=self.row, waiting=True)
         try:
             yield
@@ -101,10 +108,10 @@ class Output:
         self.screen.line(mark, (text, "label"), (f"  {note}" if note else "", "dim"))
 
     def progress(self, text: object) -> None:
-        self.screen.line(("· ", "dim"), (str(text), ""))
+        self.screen.line((f"{Glyph.CURSOR} ", "accent"), (str(text), "subtle"))
 
     def warning(self, text: object) -> None:
-        self.screen.line(("! ", "warn"), (str(text), "warn"))
+        self.screen.line((f"{Glyph.WARN} ", "warn"), (str(text), "warn"))
 
     def tally(self, name: str, tally: Tally | None) -> None:
         """Say what a test lane ran, once it is done."""
@@ -112,23 +119,23 @@ class Output:
             return
         bad = tally.failed or tally.errors
         self.screen.line(
-            ("✗ " if bad else "✓ ", "fail" if bad else "ok"),
+            (f"{Glyph.FAIL} " if bad else f"{Glyph.OK} ", "fail" if bad else "ok"),
             (name, "label"),
-            (f"  {tally.executed} run", ""),
+            (f"  {tally.executed} run", "subtle"),
             (f", {tally.failed} failed", "fail" if tally.failed else "dim"),
             (f", {tally.skipped} skipped", "warn" if tally.skipped else "dim"),
         )
         for failure in tally.failures[: self.FAILURES]:
-            self.screen.line(("    ✗ ", "fail"), (failure, ""))
+            self.screen.line((f"  {Glyph.GUTTER} {Glyph.FAIL} ", "fail"), (failure, ""))
         if len(tally.failures) > self.FAILURES:
             more = len(tally.failures) - self.FAILURES
-            self.screen.line(("    … ", "dim"), (f"{more} more in the lane's report", "dim"))
+            self.screen.line((f"  {Glyph.GUTTER} … ", "dim"), (f"{more} more in the report", "dim"))
 
     def failure(self, what: str, body: list[str], log: Path | None = None) -> None:
-        """Frame what failed: its log's last lines or its problems, and where the whole log is."""
+        """Hang what failed from a gutter: its log's last lines or its problems, and the log."""
         if self.row is not None:
             return
-        self.screen.block((f"✗ {what}", "fail"), body, f"full log: {log}" if log else "")
+        self.screen.block((f"{Glyph.FAIL} {what}", "fail"), body, f"log  {log}" if log else "")
 
     def excerpt(self, what: str, log: Path, lines: int = EXCERPT) -> None:
         """Show the end of a failed command's log, and where the whole of it is."""
@@ -137,19 +144,25 @@ class Output:
         self.failure(what, log.read_text(errors="replace").splitlines()[-lines:], log)
 
     def error(self, command: str, error: Exception) -> None:
+        # Off a terminal an error is one line a log search finds whole.
         if self.screen.console is None or not isinstance(error, ToolError) or not error.facts:
-            self.screen.line(("✗ ", "fail"), (f"tool {command}: ", "fail"), (str(error), ""))
+            self.screen.line(
+                (f"{Glyph.FAIL} ", "fail"),
+                (f"tool {command}: ", "fail"),
+                (str(error), "value"),
+            )
             return
-        self.screen.facts((f"✗ tool {command}", "fail"), error.facts)
+        self.screen.facts((f"{Glyph.FAIL} tool {command}", "fail"), error.facts)
 
     def closing(self, command: str, *, ok: bool, seconds: float) -> None:
         if not Screen.terminal(self.screen.err):
             return
+        self.screen.line(("", ""))
         self.screen.line(
-            ("✓ " if ok else "✗ ", "ok" if ok else "fail"),
-            (command, "bold"),
-            (" passed" if ok else " failed", "ok" if ok else "fail"),
-            (f" in {Screen.span(seconds)}", "dim"),
+            (f"{Glyph.OK if ok else Glyph.FAIL} ", "ok" if ok else "fail"),
+            ("passed" if ok else "failed", "ok" if ok else "fail"),
+            (f"  {command}", "label"),
+            (f"  {Screen.span(seconds)}", "dim"),
         )
 
     def close(self) -> None:

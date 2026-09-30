@@ -28,8 +28,10 @@ class Session:
     FAILED = 1
     INTERRUPTED = 130
 
-    def __init__(self, argv: list[str]) -> None:
+    def __init__(self, argv: list[str], screen: Screen | None = None) -> None:
         self.label = " ".join(["tool", *argv])
+        # Where the run draws: the terminal, or a TUI's feed.
+        self.screen = screen
 
     def run(
         self,
@@ -39,7 +41,7 @@ class Session:
         extra: tuple[str, ...],
     ) -> None:
         workspace = Workspace.open()
-        output = Output()
+        output = Output(self.screen)
         started = time.monotonic()
         logs = None if os.environ.get("TOOL_VERBOSE") else workspace.scratch / "logs"
         shell = Shell(workspace.root, output=output, logs=logs).with_env({COMMAND: self.label})

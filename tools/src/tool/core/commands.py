@@ -6,11 +6,19 @@ from typing import TYPE_CHECKING, Any
 
 from rich.markup import escape
 import typer
+from typer._click.exceptions import ClickException, NoArgsIsHelpError
+import typer.main
 
+from tool.core.page import Page
+from tool.core.pages import Pages
+from tool.core.screen import Screen
 from tool.core.session import Session
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+    from typer._click import Command as Click
 
     from tool.core.command import Command
 
@@ -54,19 +62,48 @@ class Commands:
         },
     )
 
-    def run(self, argv: list[str]) -> None:
-        """Parse `argv` and run the command it names; Typer exits with its status."""
+    # The exit status of a command line the parser refused.
+    USAGE = 2
+
+    def run(self, argv: list[str], screen: Screen | None = None) -> int:
+        """Parse `argv`, run the command it names on `screen`, and return its exit status."""
         split = argv.index("--") if "--" in argv else len(argv)
         words, trailing = argv[:split], tuple(argv[split + 1 :])
         chosen = [words[0]] if words and words[0] in self.COMMANDS else list(self.COMMANDS)
         app = self.app()
-        session = Session(argv)
+        session = Session(argv, screen)
         for name in chosen:
             command = self.load(name)
             self.register(app, command, session, trailing)
             if len(chosen) == 1:
                 words = self.spread(words, command.greedy)
-        app(args=words, prog_name="tool")
+        return self.parse(typer.main.get_command(app), words, screen or Screen())
+
+    @classmethod
+    def parse(cls, root: Click, words: list[str], screen: Screen) -> int:
+        """Run `root` on `words`, drawing a refused command line in the theme's language."""
+        try:
+            done = root.main(args=words, prog_name="tool", standalone_mode=False)
+        except NoArgsIsHelpError as shown:
+            return shown.exit_code
+        except ClickException as refused:
+            context = getattr(refused, "ctx", None)
+            screen.line((f"{Glyph.FAIL} ", "fail"), (refused.format_message(), "value"))
+            if context is not None:
+                screen.line(
+                    ("  ", ""),
+                    (f"{context.command_path} --help", "pink"),
+                    (" lists what it takes", "dim"),
+                )
+            return refused.exit_code
+        return done if isinstance(done, int) else 0
+
+    def tree(self, session: Session) -> Click:
+        """Return the click command of every command, as Typer builds it: what the TUI reads."""
+        app = self.app()
+        for name in self.COMMANDS:
+            self.register(app, self.load(name), session, ())
+        return typer.main.get_command(app)
 
     @staticmethod
     def spread(words: list[str], greedy: tuple[str, ...]) -> list[str]:
@@ -90,6 +127,7 @@ class Commands:
             add_completion=False,
             pretty_exceptions_enable=False,
             context_settings=dict(self.SETTINGS),
+            cls=Pages,
         )
         # A callback keeps the app a group when only the invoked command is registered.
         app.callback()(self.root)
@@ -109,10 +147,10 @@ class Commands:
             return None
         width = max(len(line) for line, _ in command.examples)
         lines = [
-            f"  [cyan]{escape(line.ljust(width))}[/]  [dim]{escape(what)}[/]"
+            f"  [pink]{escape(line.ljust(width))}[/]  [subtle]{escape(what)}[/]"
             for line, what in command.examples
         ]
-        return "\n".join(["[bold]Examples[/]", "", *lines])
+        return "\n".join(["[head]Examples[/]", *lines])
 
     def register(
         self,
@@ -129,6 +167,7 @@ class Commands:
                 epilog=self.epilog(command),
                 rich_help_panel=command.panel,
                 context_settings=settings,
+                cls=Page,
             )(self.entry(command, "run", session, trailing))
             return
         verbs = typer.Typer(
@@ -138,12 +177,14 @@ class Commands:
             rich_markup_mode="rich",
             no_args_is_help=True,
             context_settings=settings,
+            cls=Pages,
         )
         for verb in command.verbs:
             verbs.command(
                 verb.replace("_", "-"),
                 help=escape(inspect.getdoc(getattr(command, verb)) or ""),
                 context_settings=settings,
+                cls=Page,
             )(self.entry(command, verb, session, trailing))
         app.add_typer(verbs, rich_help_panel=command.panel)
 

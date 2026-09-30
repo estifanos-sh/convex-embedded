@@ -14,6 +14,7 @@ from tool.core.screen import Screen
 from tool.core.shell import Shell
 from tool.core.table import Table
 from tool.core.verdicts import Verdict
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -55,10 +56,10 @@ class Step:
         return "needs" if self.log is None and self.problems[:1] != () else "failed"
 
     MARKS: ClassVar[dict[str, Cell]] = {
-        "ok": ("✓", "ok"),
-        "hit": ("⏭", "hit"),
-        "failed": ("✗", "fail"),
-        "needs": ("·", "skip"),
+        "ok": (Glyph.OK, "ok"),
+        "hit": (Glyph.HIT, "hit"),
+        "failed": (Glyph.FAIL, "fail"),
+        "needs": (Glyph.QUEUED, "skip"),
     }
 
     @property

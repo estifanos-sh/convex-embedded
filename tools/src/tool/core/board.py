@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, ClassVar, Self
 from tool.core.row import Row
 from tool.core.screen import Screen
 from tool.core.table import Table
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -45,7 +46,7 @@ class Board:
         # Off a terminal a step's line comes when it ends; TOOL_VERBOSE also marks its start.
         if not self.output.screen.animated and self.output.screen.verbose:
             self.output.screen.line(
-                ("▸ ", "run"),
+                (f"{Glyph.CURSOR} ", "run"),
                 (f"{name:<{self.width}}", "label"),
                 ("  started", "dim"),
             )

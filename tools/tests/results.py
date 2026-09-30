@@ -69,9 +69,9 @@ def test_a_lane_names_its_failing_tests_under_its_tally() -> None:
     failures = tuple(f"a.ts > case {index}" for index in range(Output.FAILURES + 2))
     output.tally("unit", Tally(20, len(failures), 0, failures))
     lines = err.getvalue().splitlines()
-    assert lines[0] == f"✗ unit  20 run, {len(failures)} failed, 0 skipped"
-    assert lines[1] == "    ✗ a.ts > case 0"
-    assert lines[-1] == "    … 2 more in the lane's report"
+    assert lines[0] == f"✕ unit  20 run, {len(failures)} failed, 0 skipped"
+    assert lines[1] == "  │ ✕ a.ts > case 0"
+    assert lines[-1] == "  │ … 2 more in the report"
 
 
 def test_nextest_lines_count_the_run_its_failures_and_its_skips() -> None:
@@ -110,7 +110,7 @@ def test_a_stack_names_each_commits_fate(tmp_path: Path) -> None:
     assert moved.split() == ["aaaaaaaa", "↷", "moved", "first", "lane", "commit"]
     assert "⧉ copied" in copied
     assert "as cccccccc" in copied
-    assert conflict.split()[:4] == ["dddddddd", "✗", "conflict", "src/a.ts"]
+    assert conflict.split()[:4] == ["dddddddd", "✕", "conflict", "src/a.ts"]
 
 
 def test_the_linear_bench_marks_the_fastest_contender_never_the_floor(tmp_path: Path) -> None:

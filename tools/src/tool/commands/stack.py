@@ -44,7 +44,7 @@ class Stack(Command):
         "stacked": ("= stacked", "dim"),
         "abandoned": ("⌫ abandoned", "dim"),
         "resolved": ("✓ resolved", "ok"),
-        "conflict": ("✗ conflict", "fail"),
+        "conflict": ("✕ conflict", "fail"),
     }
     DUPLICATED: ClassVar[re.Pattern[str]] = re.compile(r"^Duplicated \S+ as (\S+) ", re.MULTILINE)
     PATCH: ClassVar[tuple[str, ...]] = (

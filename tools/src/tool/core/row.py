@@ -2,6 +2,7 @@ import time
 from typing import TYPE_CHECKING
 
 from tool.core.screen import Screen
+from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from tool.core.report import Step
@@ -44,7 +45,7 @@ class Row:
         if self.started is None:
             waiting = f"after {', '.join(pending)}" if pending else "queued"
             return (
-                ("○", "dim"),
+                (Glyph.QUEUED, "dim"),
                 (self.name, "dim"),
                 ("waiting", "dim"),
                 ("", ""),

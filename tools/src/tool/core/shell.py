@@ -103,7 +103,7 @@ class Shell:
         """Run a command to completion; a `tty` one (a dev server, a prompt) keeps the terminal.
 
         Its output goes to this shell's `log`, else to a fresh file under `logs`, while one line
-        (a spinner, then ✓ or ✗) stands for it; a `meter` counts the run's progress into that line.
+        (a spinner, then ✓ or ✕) stands for it; a `meter` counts the run's progress into that line.
         """
         command = self.argv(args)
         where = cwd or self.cwd
