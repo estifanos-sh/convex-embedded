@@ -15,7 +15,7 @@ dependencies = [
 tool = "tool.cli:main"
 
 [dependency-groups]
-dev = ["hypothesis", "pytest", "pytest-asyncio", "pytest-xdist", "ruff", "ty"]
+dev = ["hypothesis", "pytest", "pytest-xdist", "ruff", "ty"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -74,8 +74,13 @@ convention = "pep257"
 
 [tool.ruff.lint.flake8-type-checking]
 strict = true
-# Typer reads a command's parameters from the signature `Command.line` marks, at runtime.
-runtime-evaluated-decorators = ["tool.core.command.Command.line"]
+# Typer reads a command's parameters from the signature `Command.line` marks, at runtime, and
+# Hypothesis reads a property's and a composite strategy's.
+runtime-evaluated-decorators = [
+  "tool.core.command.Command.line",
+  "hypothesis.given",
+  "hypothesis.strategies.composite",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["tool"]

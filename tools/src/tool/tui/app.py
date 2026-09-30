@@ -1,0 +1,144 @@
+import os
+from typing import TYPE_CHECKING, ClassVar
+
+from rich.theme import Theme as Styles
+from textual import work
+from textual.app import App
+from textual.binding import Binding
+
+from tool.core.screen import Screen as Terminal
+from tool.theme.glyph import Glyph
+from tool.theme.theme import Theme
+from tool.tui.banner import Banner
+from tool.tui.catalog import Catalog
+from tool.tui.editor import Editor
+from tool.tui.gauge import Gauge
+from tool.tui.job import Job
+from tool.tui.machine import Machine
+from tool.tui.menu import Menu
+from tool.tui.results import Results
+from tool.tui.run import Run
+from tool.tui.runs import Runs
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+
+class Tool(App):
+    """`uv run tool` on a terminal: browse every command, fill its form, run it and watch it.
+
+    Commands run through the same command classes as the command line, each in a process of its
+    own (`Job`); the TUI only reads what they draw.
+    """
+
+    TITLE = "tool"
+    ENABLE_COMMAND_PALETTE = False
+    CSS = """
+    Screen { background: $background; }
+    Footer { background: $background; padding: 0 1; }
+    Toast { background: $surface; border-left: thick $violet; }
+    Toast.-error { border-left: thick $error; }
+    """
+    BINDINGS: ClassVar = [
+        Binding("q", "quit", "quit"),
+        Binding("r", "runs", "runs"),
+        Binding("b", "budget", "budget"),
+        Binding("c", "results", "results"),
+        Binding("t", "theme", "theme"),
+    ]
+    # Seconds between readings of the machine budget.
+    POLL: ClassVar[float] = 2.0
+
+    def __init__(
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        catalog: Catalog | None = None,
+        poll: bool = True,
+    ) -> None:
+        super().__init__()
+        env = os.environ if env is None else env
+        self.palettes = {
+            "dark": Theme(Theme.DARK),
+            "light": Theme(Theme.LIGHT),
+        }
+        self.look = Theme.open(env)
+        for theme in self.palettes.values():
+            self.register_theme(theme.textual)
+        self.theme = self.look.textual.name
+        self.console.push_theme(Styles(self.look.styles))
+        self.catalog = catalog or Catalog()
+        self.jobs: list[Job] = []
+        # Jobs whose end has been said.
+        self.told: set[Job] = set()
+        self.gauge = Gauge()
+        # Whether the budget is read: a test's app draws no machine state.
+        self.polling = poll
+
+    def on_mount(self) -> None:
+        self.push_screen(Menu(self.catalog))
+        self.set_interval(1 / Glyph.RATE, self.watch_jobs)
+        if self.polling:
+            self.poll()
+            self.set_interval(self.POLL, self.poll)
+
+    @work(thread=True, exclusive=True, group="gauge")
+    def poll(self) -> None:
+        """Read the machine budget off the event loop, then redraw what shows it."""
+        try:
+            gauge = Gauge.open(self.gauge)
+        except OSError:
+            return
+        self.call_from_thread(self.read, gauge)
+
+    def read(self, gauge: Gauge) -> None:
+        self.gauge = gauge
+        for banner in self.screen.query(Banner):
+            banner.show(gauge, self.look)
+        if isinstance(self.screen, Machine):
+            self.screen.show(gauge, self.look)
+
+    def on_banner_ready(self) -> None:
+        self.read(self.gauge)
+
+    def watch_jobs(self) -> None:
+        """Say when a job ends while its run view is not on screen."""
+        for job in self.jobs:
+            if job.running or job in self.told:
+                continue
+            self.told.add(job)
+            if isinstance(self.screen, Run) and self.screen.job is job:
+                continue
+            seconds = Terminal.span(job.seconds)
+            if job.ok:
+                self.notify(f"{Glyph.OK} {job.line} passed in {seconds}")
+            else:
+                self.notify(f"{Glyph.FAIL} {job.line} failed ({job.code})", severity="error")
+
+    def on_menu_chosen(self, message: Menu.Chosen) -> None:
+        self.push_screen(Editor(message.entry))
+
+    def on_editor_launch(self, message: Editor.Launch) -> None:
+        job = Job(message.argv)
+        self.jobs.append(job)
+        job.start()
+        self.push_screen(Run(job))
+
+    def on_runs_opened(self, message: Runs.Opened) -> None:
+        self.push_screen(Run(message.job))
+
+    def action_runs(self) -> None:
+        self.push_screen(Runs(self.jobs))
+
+    def action_budget(self) -> None:
+        self.push_screen(Machine())
+
+    def action_results(self) -> None:
+        self.push_screen(Results(self.look))
+
+    def action_theme(self) -> None:
+        self.look = self.palettes["light" if self.look.palette.dark else "dark"]
+        self.console.pop_theme()
+        self.console.push_theme(Styles(self.look.styles))
+        self.theme = self.look.textual.name
+        self.read(self.gauge)

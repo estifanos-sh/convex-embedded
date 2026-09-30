@@ -205,14 +205,19 @@ class Screen:
                 print("\n".join([*lines, *([f"  {footer}"] if footer else [])]), file=self.err)
                 self.err.flush()
                 return
-            rule = "fail" if title[1] == "fail" else "rule"
-            lines = [Text.assemble((f"{Glyph.TOP} ", rule), (title[0], title[1]))]
-            lines.extend(
-                Text.assemble((f"{Glyph.GUTTER}  ", rule), Text.from_ansi(text)) for text in body
-            )
-            if footer:
-                lines.append(Text.assemble((f"{Glyph.BOTTOM} ", rule), (footer, "dim")))
-            self.console.print(Padding(Group(*lines), (0, 0, 0, 2)))
+            self.console.print(self.hung(title, body, footer))
+
+    @staticmethod
+    def hung(title: Cell, body: list[str], footer: str = "") -> RenderableType:
+        """Lay out a title, its lines hung from a gutter, and a footer closing the gutter."""
+        rule = "fail" if title[1] == "fail" else "rule"
+        lines = [Text.assemble((f"{Glyph.TOP} ", rule), (title[0], title[1]))]
+        lines.extend(
+            Text.assemble((f"{Glyph.GUTTER}  ", rule), Text.from_ansi(text)) for text in body
+        )
+        if footer:
+            lines.append(Text.assemble((f"{Glyph.BOTTOM} ", rule), (footer, "dim")))
+        return Padding(Group(*lines), (0, 0, 0, 2))
 
     def facts(self, title: Cell, facts: tuple[tuple[str, str], ...]) -> None:
         """Write an error's named parts as key-value lines under its title."""
@@ -222,13 +227,17 @@ class Screen:
                 lines = [title[0], *(f"  {name:>{width}}  {value}" for name, value in facts)]
                 print("\n".join(lines), file=self.err, flush=True)
                 return
-            grid = Grid.grid(padding=(0, 2, 0, 0))
-            grid.add_column(justify="right", style="key", no_wrap=True)
-            grid.add_column(style="value")
-            for name, value in facts:
-                grid.add_row(name, Text(value, style="fix" if name == "fix" else "value"))
-            self.console.print(Text.assemble("  ", title))
-            self.console.print(Padding(grid, (0, 0, 0, 4)))
+            self.console.print(self.named(title, facts))
+
+    @staticmethod
+    def named(title: Cell, facts: tuple[tuple[str, str], ...]) -> RenderableType:
+        """Lay out a title over key-value lines, keys right-aligned, a fix in the fix style."""
+        grid = Grid.grid(padding=(0, 2, 0, 0))
+        grid.add_column(justify="right", style="key", no_wrap=True)
+        grid.add_column(style="value")
+        for name, value in facts:
+            grid.add_row(name, Text(value, style="fix" if name == "fix" else "value"))
+        return Group(Text.assemble("  ", title), Padding(grid, (0, 0, 0, 4)))
 
     def pill(self, text: str) -> Text:
         """Return `text` as a label on the accent gradient: the header's command."""

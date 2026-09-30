@@ -1,6 +1,7 @@
 import importlib
 import inspect
 from inspect import Parameter
+import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -66,7 +67,16 @@ class Commands:
     USAGE = 2
 
     def run(self, argv: list[str], screen: Screen | None = None) -> int:
-        """Parse `argv`, run the command it names on `screen`, and return its exit status."""
+        """Parse `argv`, run the command it names on `screen`, and return its exit status.
+
+        With no words at all on an interactive terminal it opens the TUI instead; a pipe, CI or
+        `NO_COLOR` keeps the command line.
+        """
+        if not argv and screen is None and self.interactive(Screen()):
+            from tool.tui.app import Tool  # noqa: PLC0415 -- Textual loads only for the TUI
+
+            Tool().run()
+            return 0
         split = argv.index("--") if "--" in argv else len(argv)
         words, trailing = argv[:split], tuple(argv[split + 1 :])
         chosen = [words[0]] if words and words[0] in self.COMMANDS else list(self.COMMANDS)
@@ -78,6 +88,10 @@ class Commands:
             if len(chosen) == 1:
                 words = self.spread(words, command.greedy)
         return self.parse(typer.main.get_command(app), words, screen or Screen())
+
+    @staticmethod
+    def interactive(screen: Screen) -> bool:
+        return screen.fancy and screen.colored and Screen.terminal(sys.stdin)
 
     @classmethod
     def parse(cls, root: Click, words: list[str], screen: Screen) -> int:

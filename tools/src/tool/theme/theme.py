@@ -92,6 +92,8 @@ class Theme:
             "teal": p.teal,
             "rule": p.border,
             "fix": p.teal,
+            "chosen": f"bold {p.violet}",
+            "cursor": f"bold {p.pink}",
         }
 
     @property
