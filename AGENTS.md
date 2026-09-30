@@ -525,6 +525,20 @@ pin with the page's subscription, the deployment's page ends there too, and a pi
 reopens the page in place without a row leaving the store. No run of a page's query asks for more
 rows than the device asked for.
 
+A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
+a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
+and the device diffs each answer against the page's held members. `embedded:page` opens a page and
+tiles one that no longer fits (`split`); it registers a watched page without holders, so no write
+fans to it. The fan and the inbox keep only the pages a device holds without watching them.
+
+| Law      | Guarantee                                                                                                                                                                         |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave. |
+| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                              |
+| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.            |
+| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                        |
+| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                     |
+
 ### Files
 
 Convex's file storage works on a device as on the deployment, offline included: `generateUploadUrl`

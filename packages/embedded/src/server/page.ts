@@ -2,6 +2,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import {
   mutationGeneric,
+  type GenericQueryCtx,
   type GenericDataModel,
   type GenericMutationCtx,
   type RegisteredMutation,
@@ -66,8 +67,15 @@ const pageRequestValidator = v.union(
      * The page ends there too, rather than after its first `numItems` rows.
      */
     end: v.optional(v.union(boundaryValidator, v.null())),
+    /** The replica watches the page: it registers no holder, and its watch keeps it current. */
+    watch: v.optional(v.boolean()),
   }),
-  v.object({ kind: v.literal("rerun"), ...scope, pageIds: v.array(v.string()) }),
+  v.object({
+    kind: v.literal("rerun"),
+    ...scope,
+    pageIds: v.array(v.string()),
+    watch: v.optional(v.boolean()),
+  }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
@@ -81,7 +89,7 @@ export const rebaseValidator = v.object({
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
-const pageResultValidator = v.union(
+export const pageResultValidator = v.union(
   v.object({ pageId: v.string(), pending: v.literal(true) }),
   v.object({
     pageId: v.string(),
@@ -94,10 +102,31 @@ const pageResultValidator = v.union(
   v.object({ pageId: v.string(), refused: v.string(), removed: v.array(rowValidator) }),
 );
 
+/** A replica's watch of one page it holds, which Convex keeps current as a subscription. */
+export const watchRequestValidator = v.object({
+  kind: v.literal("watch"),
+  ...scope,
+  pageId: v.string(),
+});
+
+/**
+ * A watch's answer: the page's rows, or that it was closed, refused, or no longer fits one page
+ * (`split`), which the replica re-runs through `embedded:page` to tile.
+ */
+export const watchedValidator = v.union(
+  pageResultValidator,
+  v.object({ pageId: v.string(), split: v.literal(true) }),
+  rebaseValidator,
+);
+
+type WatchRequest = Infer<typeof watchRequestValidator>;
+type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type PageResult = Infer<typeof pageResultValidator>;
 type Answered = { pages: PageResult[] } | Infer<typeof rebaseValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
+type Reader = GenericQueryCtx<GenericDataModel>;
+type Held = { _id: string; members: Member[] } & Omit<PageInput, "holders" | "shapes">;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Order = "asc" | "desc";
 type Member = { table: string; id: string; hash: string };
@@ -196,7 +225,10 @@ export class Page {
     for (const [index, page] of pages.entries()) {
       const pageId = request.pageIds[index] ?? "";
       if (page === null) results.push({ pageId, closed: true });
-      else results.push(...(await this.rerun(ctx, scope, request.runtime, page)));
+      else
+        results.push(
+          ...(await this.rerun(ctx, scope, request.runtime, page, request.watch === true)),
+        );
     }
     return { pages: results };
   }
@@ -254,7 +286,7 @@ export class Page {
     );
     const ids = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
-      pages: pieces.map(({ input }) => input),
+      pages: pieces.map(({ input }) => Page.held(input, request.watch === true)),
     });
     const results: PageResult[] = [];
     for (const [index, { input, run }] of pieces.entries()) {
@@ -280,7 +312,7 @@ export class Page {
    * times and no run starts before the span does, so a tiling costs what it covers.
    */
   private async tile(
-    ctx: Ctx,
+    ctx: Reader,
     span: Span,
     rows: number | undefined,
     budget: number,
@@ -294,12 +326,12 @@ export class Page {
   }
 
   /** `run` with its rows' collaborative fields materialized, read again when it ran bare. */
-  private async full(ctx: Ctx, run: Run): Promise<Run> {
+  private async full(ctx: Reader, run: Run): Promise<Run> {
     return run.bare ? await this.run(ctx, run.span, run.numItems) : run;
   }
 
   private async pieces(
-    ctx: Ctx,
+    ctx: Reader,
     span: Span,
     rows: number | undefined,
     budget: number,
@@ -401,7 +433,7 @@ export class Page {
    * `SEEK_BOUND` rows), and the page opens by its count.
    */
   private async ended(
-    ctx: Ctx,
+    ctx: Reader,
     span: Span,
     end: Boundary | null,
     numItems: number,
@@ -460,38 +492,15 @@ export class Page {
     ctx: Ctx,
     scope: Scope,
     runtime: PageRequest["runtime"],
-    page: { _id: string; members: Member[] } & Omit<PageInput, "holders" | "shapes">,
+    page: Held,
+    watch: boolean,
   ): Promise<PageResult[]> {
-    const args = record(page.args) ?? {};
-    const order = page.order ?? "asc";
-    const far = order === "asc" ? page.hi : page.lo;
-    const span: Span = {
-      query: page.query,
-      args,
-      cursor: page.cursor,
-      ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
-      order: page.order,
-      near: order === "asc" ? page.lo : page.hi,
-      end:
-        page.endCursor === null || far === undefined
-          ? undefined
-          : { endCursor: page.endCursor, far, edge: page.edge ?? null },
-    };
-    const pieces = await this.tile(ctx, span, page.rows, MAX_PIECES);
+    const { pieces, prior, removed } = await this.reread(ctx, page);
     const ids = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
       replaces: page._id,
-      pages: pieces.map(({ input }) => input),
+      pages: pieces.map(({ input }) => Page.held(input, watch)),
     });
-    const prior = new Map(
-      page.members.map((member) => [memberKey(member.table, member.id), member]),
-    );
-    const kept = new Set(
-      pieces.flatMap(({ run }) => run?.rows.map((row) => memberKey(row.table, row.rowId)) ?? []),
-    );
-    const removed = [...prior.values()]
-      .filter((member) => !kept.has(memberKey(member.table, member.id)))
-      .map((member) => ({ table: member.table, rowId: member.id }));
     const results: PageResult[] = [];
     for (const [index, { input, run }] of pieces.entries()) {
       const pageId = ids[index] ?? "";
@@ -515,11 +524,83 @@ export class Page {
   }
 
   /**
+   * A watched page as it reads now, at the watch's snapshot: its rows against what it was last
+   * held with, or `split` when it no longer fits one page and a re-run must tile it. A watch
+   * writes nothing, so Convex re-runs it whenever what it read changes.
+   */
+  async watch(ctx: Reader, request: WatchRequest): Promise<Watched> {
+    if (ReplicaId.decode(request.replicaId) === undefined) {
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_REPLICA_ID",
+        message: "Replica ID must be a nonzero lowercase 32-hex value.",
+      });
+    }
+    currentRuntime(request.runtime);
+    const identity = await identityAttribute(ctx);
+    const scope: Scope = {
+      ...(identity === null ? {} : { identity }),
+      replicaId: request.replicaId,
+      epoch: request.epoch,
+    };
+    const { rows } = this.installation.component;
+    const epoch = await ctx.runQuery(rows.epoch, {});
+    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
+    const [page] = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
+    const pageId = request.pageId;
+    if (page === null || page === undefined) return { pageId, closed: true };
+    if (page.dirty && page.members.length === 0) return { pageId, split: true };
+    const { pieces, prior, removed } = await this.reread(ctx, page);
+    const [only] = pieces;
+    if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
+    const { input, run } = only;
+    if (run.refused !== undefined) return { pageId, refused: run.refused, removed };
+    if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
+      return { pageId, split: true };
+    }
+    return await this.answer(ctx, request.runtime, pageId, run, input.members, prior, removed);
+  }
+
+  /** A held page's span run again, and what it held that the run no longer returns. */
+  private async reread(ctx: Reader, page: Held) {
+    const args = record(page.args) ?? {};
+    const order = page.order ?? "asc";
+    const far = order === "asc" ? page.hi : page.lo;
+    const span: Span = {
+      query: page.query,
+      args,
+      cursor: page.cursor,
+      ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
+      order: page.order,
+      near: order === "asc" ? page.lo : page.hi,
+      end:
+        page.endCursor === null || far === undefined
+          ? undefined
+          : { endCursor: page.endCursor, far, edge: page.edge ?? null },
+    };
+    const pieces = await this.tile(ctx, span, page.rows, MAX_PIECES);
+    const prior = new Map(
+      page.members.map((member) => [memberKey(member.table, member.id), member]),
+    );
+    const kept = new Set(
+      pieces.flatMap(({ run }) => run?.rows.map((row) => memberKey(row.table, row.rowId)) ?? []),
+    );
+    const removed = [...prior.values()]
+      .filter((member) => !kept.has(memberKey(member.table, member.id)))
+      .map((member) => ({ table: member.table, rowId: member.id }));
+    return { pieces, prior, removed };
+  }
+
+  /** A page as it is written: a watched one registers no holder, so no write fans to it. */
+  private static held(input: PageInput, watch: boolean): PageInput {
+    return watch ? { ...input, holders: [] } : input;
+  }
+
+  /**
    * Runs the page's query over `span`, asking `numItems` rows unless the span is pinned, and
    * counting its rows up to `measure` when one is named.
    */
   private async run(
-    ctx: Ctx,
+    ctx: Reader,
     span: Span,
     numItems: number | undefined,
     { measure, bare = false }: { measure?: Boundary; bare?: boolean } = {},
@@ -656,7 +737,7 @@ export class Page {
    * manifest, so a page re-run by one sends it whether or not the row's plain fields changed.
    */
   private async answer(
-    ctx: Ctx,
+    ctx: Reader,
     runtime: PageRequest["runtime"],
     pageId: string,
     run: Run,

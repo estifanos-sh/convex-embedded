@@ -47,6 +47,9 @@ export const WIRE_DECLARATION = {
           "table",
         ],
       },
+      watch: {
+        fields: ["epoch", "kind", "pageId", "replicaId", "runtime"],
+      },
     },
     push: {
       mutation: {
@@ -99,7 +102,7 @@ export const WIRE_DECLARATION = {
       uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
     },
     discriminators: {
-      pull: ["identity", "inbox", "checkpoint", "causal"],
+      pull: ["identity", "inbox", "checkpoint", "causal", "watch"],
       push: ["mutation", "progress"],
     },
   },

@@ -17,7 +17,7 @@ import {
 import { hashValue } from "../lib/hash";
 import type { Embedded } from "./define";
 import { assertReplicated, invokeQueryCapture, replicatedMergeRow } from "./query";
-import { rebaseValidator } from "./page";
+import { Page, rebaseValidator, watchRequestValidator, watchedValidator } from "./page";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 const pullRequestValidator = v.union(
@@ -54,6 +54,7 @@ const pullRequestValidator = v.union(
     epoch: v.number(),
     cursor: v.union(v.string(), v.null()),
   }),
+  watchRequestValidator,
 );
 
 const effectsValidator = v.array(
@@ -81,11 +82,12 @@ const pullReturnsValidator = v.union(
     isDone: v.boolean(),
   }),
   v.object({ kind: v.literal("stale") }),
+  watchedValidator,
 );
 
 /**
- * The hosted endpoint a client replicates through: identity, merge history, and the replica's
- * inbox of dirty pages.
+ * The hosted endpoint a client replicates through: identity, merge history, the replica's inbox
+ * of dirty pages, and its watch of each page it keeps current.
  */
 export class Pull {
   readonly query: RegisteredQuery<
@@ -94,7 +96,10 @@ export class Pull {
     Infer<typeof pullReturnsValidator>
   >;
 
+  readonly #page: Page;
+
   constructor(private readonly installation: Embedded) {
+    this.#page = new Page(installation);
     this.query = queryGeneric({
       args: { request: pullRequestValidator },
       returns: pullReturnsValidator,
@@ -124,6 +129,7 @@ export class Pull {
         contractId,
       };
     }
+    if (args.kind === "watch") return await this.#page.watch(ctx, args);
     currentRuntime(args.runtime);
     if (args.kind === "inbox") {
       if (ReplicaId.decode(args.replicaId) === undefined) {

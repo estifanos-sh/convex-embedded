@@ -353,6 +353,16 @@ export class App {
     });
   }
 
+  /** A watch of `pageId` as `user` reads it now, with what the read cost. */
+  async watch(user: string, pageId: string, replicaId = REPLICA, epoch = 0) {
+    return await this.as(user).run(async (ctx) => {
+      const answered = (await ctx.runQuery(makeFunctionReference<"query">("app:pull"), {
+        request: { kind: "watch", replicaId, epoch, runtime, pageId },
+      })) as (PageResult & { split?: true }) | Rebase;
+      return { answered, cost: await measured(ctx) };
+    });
+  }
+
   /** The replica's inbox as `user` reads it, with what the read cost. */
   async inbox(user: string, replicaId = REPLICA, epoch = 0) {
     const { answered, cost } = await this.listed(user, replicaId, epoch);
