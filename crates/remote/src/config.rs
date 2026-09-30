@@ -140,6 +140,9 @@ pub struct RemoteConfig {
     pub auth: RemoteAuth,
     pub runtime: RuntimeWireIdentity,
     pub timing: RemoteTiming,
+    /// Whether the replica watches each page it holds as a query subscription, which the
+    /// deployment keeps current with no fan; one that does not is kept current by its inbox.
+    pub watch: bool,
 }
 
 impl RemoteConfig {
@@ -155,6 +158,7 @@ impl RemoteConfig {
                 contract_id: CURRENT_WIRE_CONTRACT_ID.to_owned(),
             },
             timing: RemoteTiming::default(),
+            watch: true,
         }
     }
 }

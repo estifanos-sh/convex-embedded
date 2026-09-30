@@ -53,6 +53,8 @@ pub(crate) struct Page {
     pub(crate) through: Option<String>,
     pub(crate) members: Vec<(String, String)>,
     pub(crate) dirty: bool,
+    /// Registered for a replica that watches it: it has no holders, so no write dirties it.
+    pub(crate) watched: bool,
 }
 
 impl Page {
@@ -65,6 +67,9 @@ impl Page {
 #[derive(Default)]
 pub(crate) struct Counters {
     pub(crate) query_adds: usize,
+    /// Watches the replica took up, and the answers they delivered after their first.
+    pub(crate) watches: usize,
+    pub(crate) watch_results: usize,
     pub(crate) inbox_results: usize,
     pub(crate) opens: usize,
     /// Opens of a later page no held page continues: from its hosted cursor or boundary row.
@@ -107,6 +112,8 @@ pub(crate) struct Model {
     /// The replicas whose pages a removal asked the deployment to collect.
     pub(crate) removed: Vec<String>,
     pub(crate) inbox: Option<QueryId>,
+    /// Each page a replica watches, by its watch's query, with the answer last delivered.
+    watching: BTreeMap<QueryId, (String, Option<JsonValue>)>,
     /// The epoch the inbox subscription asked at.
     pub(crate) inbox_epoch: i64,
     pub(crate) delivered: Option<Vec<String>>,
@@ -157,6 +164,7 @@ impl Model {
             epoch: 0,
             removed: Vec::new(),
             inbox: None,
+            watching: BTreeMap::new(),
             inbox_epoch: 0,
             delivered: None,
             offline: false,
@@ -232,7 +240,10 @@ impl Model {
 
     fn touch(&mut self, id: &str, before: Option<u8>, after: Option<u8>) {
         for page in self.pages.values_mut() {
-            if (Some(page.group) == before || Some(page.group) == after) && page.contains(id) {
+            if !page.watched
+                && (Some(page.group) == before || Some(page.group) == after)
+                && page.contains(id)
+            {
                 page.dirty = true;
             }
         }
@@ -274,6 +285,7 @@ impl Model {
         if self.offline {
             return;
         }
+        self.republish();
         let Some(query_id) = self.inbox else { return };
         let behind = self.inbox_epoch != self.epoch;
         let dirty = if behind {
@@ -301,6 +313,70 @@ impl Model {
                 journal: None,
             }],
         );
+    }
+
+    /// Delivers each watch whose answer changed: Convex re-runs a subscription whose reads moved.
+    fn republish(&mut self) {
+        let watching = self
+            .watching
+            .iter()
+            .map(|(query, (page, _))| (*query, page.clone()))
+            .collect::<Vec<_>>();
+        let mut modifications = Vec::new();
+        for (query_id, page) in watching {
+            let answer = self.watch(&page);
+            let Some((_, delivered)) = self.watching.get_mut(&query_id) else {
+                continue;
+            };
+            if delivered.as_ref() == Some(&answer) {
+                continue;
+            }
+            *delivered = Some(answer.clone());
+            self.counters.watch_results += 1;
+            modifications.push(StateModification::QueryUpdated {
+                query_id,
+                value: Value::try_from(answer).unwrap(),
+                log_lines: LogLinesMessage(Vec::new()),
+                journal: None,
+            });
+        }
+        if !modifications.is_empty() {
+            self.transition(None, modifications);
+        }
+    }
+
+    /// A watch of `id` as it reads now: the page's window against what it was held with, or
+    /// `split` once it no longer fits one page.
+    fn watch(&self, id: &str) -> JsonValue {
+        let Some(page) = self.pages.get(id) else {
+            return json!({ "pageId": id, "closed": true });
+        };
+        let prior = page.members.iter().cloned().collect::<BTreeMap<_, _>>();
+        let removed = |kept: &BTreeSet<String>| {
+            prior
+                .keys()
+                .filter(|row| !kept.contains(*row))
+                .map(|row| json!({ "table": self.table, "rowId": row }))
+                .collect::<Vec<_>>()
+        };
+        if self.revoked.contains(&page.group) {
+            return json!({ "pageId": id, "refused": "not a member", "removed": removed(&BTreeSet::new()) });
+        }
+        let window = self.window(page);
+        if (page.dirty && page.members.is_empty()) || window.len() > 2 * self.bound {
+            return json!({ "pageId": id, "split": true });
+        }
+        let kept = window
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<BTreeSet<_>>();
+        self.answer(
+            id,
+            &window,
+            &prior,
+            &removed(&kept),
+            page.through.as_deref(),
+        )
     }
 
     fn transition(
@@ -376,6 +452,7 @@ impl Model {
                     through: None,
                     members: Vec::new(),
                     dirty: false,
+                    watched: request["watch"] == JsonValue::Bool(true),
                 };
                 match request.get("end") {
                     Some(JsonValue::Null) => {}
@@ -596,6 +673,20 @@ impl Model {
                                     self.delivered = None;
                                     added = true;
                                 }
+                                Some("watch") => {
+                                    self.counters.watches += 1;
+                                    let page = request["pageId"].as_str().unwrap().to_owned();
+                                    let answer = self.watch(&page);
+                                    self.watching
+                                        .insert(query.query_id, (page, Some(answer.clone())));
+                                    answered.push(StateModification::QueryUpdated {
+                                        query_id: query.query_id,
+                                        value: Value::try_from(answer).unwrap(),
+                                        log_lines: LogLinesMessage(Vec::new()),
+                                        journal: None,
+                                    });
+                                    continue;
+                                }
                                 Some("causal" | "checkpoint") => {
                                     self.counters.history_reads += 1;
                                     if let Some(value) = self.history.pop_front() {
@@ -616,6 +707,9 @@ impl Model {
                             }
                         }
                         QuerySetModification::Remove { query_id } => {
+                            if self.watching.remove(query_id).is_some() {
+                                continue;
+                            }
                             if self.inbox == Some(*query_id) {
                                 self.inbox = None;
                             } else {
@@ -755,6 +849,8 @@ pub(crate) struct Device {
     pub(crate) model: Arc<Mutex<Model>>,
     /// How long each queued store write waits on the polls of the turns beside it.
     pub(crate) pace: Pace,
+    /// Whether the device watches its pages rather than taking them up from its inbox.
+    pub(crate) watch: bool,
 }
 
 impl Device {
@@ -768,12 +864,30 @@ impl Device {
         Self::on(path, schema, model, store)
     }
 
+    /// A device that watches the pages it holds.
+    pub(crate) fn watching(name: &str, model: Model) -> Self {
+        let schema = storage::testkit::schema();
+        let path = storage::testkit::Scratch::path(name);
+        let store = Self::open(&path, &schema);
+        Self::start_on(path, schema, model, store, true)
+    }
+
     /// A device over a store the test already filled.
     pub(crate) fn on(
         path: std::path::PathBuf,
         schema: storage::StoreSchema,
         model: Model,
         store: Arc<storage::EmbeddedStore>,
+    ) -> Self {
+        Self::start_on(path, schema, model, store, false)
+    }
+
+    fn start_on(
+        path: std::path::PathBuf,
+        schema: storage::StoreSchema,
+        model: Model,
+        store: Arc<storage::EmbeddedStore>,
+        watch: bool,
     ) -> Self {
         let mut device = Self {
             driver: None,
@@ -782,6 +896,7 @@ impl Device {
             scope: Vec::new(),
             model: Arc::new(Mutex::new(model)),
             pace: Pace::default(),
+            watch,
         };
         device.start(store);
         device
@@ -810,8 +925,10 @@ impl Device {
     pub(crate) fn start(&mut self, store: Arc<storage::EmbeddedStore>) {
         // The clock never moves: every answer is queued before the driver waits for it, so no
         // deadline is ever reached, and a turn under load cannot time out where it did not before.
+        let mut config = test_config();
+        config.watch = self.watch;
         let mut driver = RemoteDriver::open(
-            test_config(),
+            config,
             Stepped::new(store, self.pace.clone()),
             self.transport(),
             StepClock::default(),

@@ -17,7 +17,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Answered, Inbox, PageAnswer, PageRequest, PAGE_BATCH},
+    page::{Answered, Inbox, PageAnswer, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, SubscriberId, Timestamp},
@@ -218,8 +218,10 @@ pub struct RowsLane {
     stale: BTreeMap<String, (usize, Vec<pull::PullMerge>)>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
-    /// Pages the observed inbox listed that no re-run has taken up yet.
+    /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
     backlog: VecDeque<String>,
+    /// Each held page's watch subscription, and the answer this lane last took up from it.
+    watches: BTreeMap<String, (SubscriberId, Option<FunctionResult>)>,
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
     /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
@@ -656,7 +658,7 @@ impl RowsLane {
         (self.waiting, self.refused)
     }
 
-    /// Whether the inbox holds a result, or a listed page, this lane has not taken up.
+    /// Whether the inbox or a watch holds a result, or a listed page, this lane has not taken up.
     #[must_use]
     pub fn unobserved(&self, session: &Session) -> bool {
         let InboxState::Open {
@@ -667,16 +669,23 @@ impl RowsLane {
         else {
             return false;
         };
+        let results = session.base.latest_results();
         !self.backlog.is_empty()
-            || session
-                .base
-                .latest_results()
+            || results
                 .get(subscriber_id)
                 .is_some_and(|latest| Some(latest) != observed.as_ref())
+            || self.watches.values().any(|(watch, taken)| {
+                results
+                    .get(watch)
+                    .is_some_and(|latest| Some(latest) != taken.as_ref())
+            })
     }
 
     pub fn clear(&mut self, session: &mut Session) {
         if let InboxState::Open { subscriber_id, .. } = std::mem::take(&mut self.inbox) {
+            session.base.unsubscribe(subscriber_id);
+        }
+        for (subscriber_id, _) in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(subscriber_id);
         }
         self.backlog.clear();
@@ -932,8 +941,13 @@ impl RowsLane {
     }
 
     async fn subscribed(&mut self, session: &mut Session) -> RemoteResult<usize> {
+        let changed = self.watched(session)?;
         if matches!(self.inbox, InboxState::Open { .. }) {
-            return Ok(0);
+            return if changed {
+                Ok(session.flush_outbound().await?)
+            } else {
+                Ok(0)
+            };
         }
         let replica = session.replica()?;
         let args = Inbox::args(&session.config.runtime, replica.as_str(), self.epoch)?;
@@ -948,6 +962,98 @@ impl RowsLane {
         };
         sent += session.flush_outbound().await?;
         Ok(sent)
+    }
+
+    /// Watches each held page and stops watching each page no longer held; whether any changed.
+    fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
+        if !session.config.watch {
+            return Ok(false);
+        }
+        let mut changed = false;
+        let gone = self
+            .watches
+            .keys()
+            .filter(|page_id| !self.pages.contains_key(*page_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for page_id in gone {
+            if let Some((subscriber_id, _)) = self.watches.remove(&page_id) {
+                session.base.unsubscribe(subscriber_id);
+                changed = true;
+            }
+        }
+        let fresh = self
+            .pages
+            .keys()
+            .filter(|page_id| !self.watches.contains_key(*page_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if fresh.is_empty() {
+            return Ok(changed);
+        }
+        let replica = session.replica()?;
+        for page_id in fresh {
+            let args = Watch::args(
+                &session.config.runtime,
+                replica.as_str(),
+                self.epoch,
+                &page_id,
+            )?;
+            let subscriber_id = session
+                .base
+                .subscribe(protocol::pull_function()?.into_udf_path(), args);
+            self.watches.insert(page_id, (subscriber_id, None));
+        }
+        Ok(true)
+    }
+
+    /// The answers held pages' watches gave since this lane last took them up: a page to re-run
+    /// when its watch split, and a rebase when the deployment left the epoch.
+    fn watch_answers(
+        &mut self,
+        session: &mut Session,
+    ) -> RemoteResult<Vec<(PageAnswer, HeldPage)>> {
+        let mut owned = Vec::new();
+        let mut rebase = None;
+        for (page_id, (subscriber_id, observed)) in &mut self.watches {
+            let Some(latest) = session
+                .base
+                .latest_results()
+                .get(subscriber_id)
+                .filter(|latest| Some(*latest) != observed.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            let FunctionResult::Value(value) = &latest else {
+                return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &latest));
+            };
+            let watched = Watch::decode(value.clone())?;
+            *observed = Some(latest);
+            match watched {
+                Watched::Rebase(epoch) => rebase = Some(epoch),
+                Watched::Split => {
+                    if !self.backlog.contains(page_id) {
+                        self.backlog.push_back(page_id.clone());
+                    }
+                }
+                Watched::Page(answer) => {
+                    if answer.page_id() != page_id {
+                        return Err(RemoteError::protocol(
+                            "embedded:pull watch answered another page",
+                        ));
+                    }
+                    if let Some(held) = self.pages.get(page_id) {
+                        owned.push((answer, held.clone()));
+                    }
+                }
+            }
+        }
+        if let Some(epoch) = rebase {
+            self.rebase(session, epoch);
+            return Ok(Vec::new());
+        }
+        Ok(owned)
     }
 
     /// Opens each entry that holds no page, a later page once the page it continues is held, in
@@ -1232,6 +1338,17 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(tick);
         }
+        let watched = self.watch_answers(session)?;
+        if !watched.is_empty() {
+            match Self::merges(session, pushes, pulls, &watched).await {
+                Ok(merges) => tick.merge(self.apply(session, pulls, watched, merges)?),
+                Err((_, error)) if error.is_transient() => return Err(error),
+                Err((index, error)) => {
+                    tick.merge(self.abandon(session, pulls, &watched, index, error)?);
+                }
+            }
+            return Ok(tick);
+        }
         if self.backlog.is_empty() {
             let InboxState::Open {
                 subscriber_id,
@@ -1342,7 +1459,12 @@ impl RowsLane {
     ) -> Step<'a, (Vec<PageAnswer>, RemoteTick)> {
         Box::pin(async move {
             let replica = session.replica()?;
-            let args = request.args(&session.config.runtime, replica.as_str(), self.epoch)?;
+            let args = request.request(
+                &session.config.runtime,
+                replica.as_str(),
+                self.epoch,
+                session.config.watch,
+            )?;
             let (result, tick) = session
                 .mutation(pushes, protocol::page_function()?, args)
                 .await?;

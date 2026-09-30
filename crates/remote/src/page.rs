@@ -135,6 +135,17 @@ impl PageRequest {
         replica_id: &str,
         epoch: i64,
     ) -> RemoteResult<ConvexArgs> {
+        self.request(runtime, replica_id, epoch, false)
+    }
+
+    /// The request's arguments, for pages the replica watches when `watch` holds.
+    pub fn request(
+        &self,
+        runtime: &RuntimeWireIdentity,
+        replica_id: &str,
+        epoch: i64,
+        watch: bool,
+    ) -> RemoteResult<ConvexArgs> {
         let mut request = Map::new();
         let mut replica_id = replica_id;
         let kind = match self {
@@ -179,6 +190,9 @@ impl PageRequest {
                 "remove"
             }
         };
+        if watch && matches!(self, Self::Open { .. } | Self::Rerun { .. }) {
+            request.insert("watch".to_owned(), JsonValue::Bool(true));
+        }
         request.insert("kind".to_owned(), JsonValue::from(kind));
         request.insert("replicaId".to_owned(), JsonValue::from(replica_id));
         request.insert(
@@ -189,6 +203,62 @@ impl PageRequest {
         codec::args(&Envelope {
             request: JsonValue::Object(request),
         })
+    }
+}
+
+/// A replica's watch of one page it holds: an `embedded:pull` subscription the deployment keeps
+/// current.
+pub struct Watch;
+
+/// What a watch answered: the page as it reads now, that it no longer fits one page and is to be
+/// re-run, or the epoch the deployment holds pages at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Watched {
+    Page(PageAnswer),
+    Split,
+    Rebase(i64),
+}
+
+impl Watch {
+    /// The watch subscription's arguments for `page_id`.
+    pub fn args(
+        runtime: &RuntimeWireIdentity,
+        replica_id: &str,
+        epoch: i64,
+        page_id: &str,
+    ) -> RemoteResult<ConvexArgs> {
+        codec::args(&Envelope {
+            request: serde_json::json!({
+                "kind": "watch",
+                "replicaId": replica_id,
+                "epoch": codec::Number::encode(epoch),
+                "runtime": runtime,
+                "pageId": page_id,
+            }),
+        })
+    }
+
+    pub fn decode(value: Value) -> RemoteResult<Watched> {
+        let JsonValue::Object(mut fields) = JsonValue::from(value) else {
+            return Err(RemoteError::protocol(
+                "embedded:pull watch must be an object",
+            ));
+        };
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Watched::Rebase(epoch));
+        }
+        if fields.get("split") == Some(&JsonValue::Bool(true)) {
+            fields.remove("split");
+            fields.remove("pageId");
+            return if fields.is_empty() {
+                Ok(Watched::Split)
+            } else {
+                Err(RemoteError::protocol(
+                    "embedded:pull watch split carries rows",
+                ))
+            };
+        }
+        PageAnswer::decode_one(JsonValue::Object(fields)).map(Watched::Page)
     }
 }
 

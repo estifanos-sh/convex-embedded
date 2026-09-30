@@ -103,6 +103,91 @@ fn a_re_run_answering_what_its_page_holds_keeps_the_page() {
     }
 }
 
+/// Law (Converge, Fan): a device that watches its pages keeps them current with no fan. Over
+/// drawn groups and a drawn run of writes (a head writer appending rows past every page, renames
+/// and deletes) interleaved with the device's turns, once writes stop every page the device holds
+/// lists exactly its window's rows as the deployment holds them, no write dirtied a watched page,
+/// and no page was re-run except to tile one that outgrew one page.
+#[test]
+fn watched_pages_converge_under_a_drawn_head_writer() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let groups = tc.draw(gs::integers::<u8>().min_value(1).max_value(3));
+        let name = format!("rows-watched-{}.db", tc.draw(gs::integers::<u32>()));
+        let mut device = Device::watching(&name, seeded(groups, 3));
+        for group in 0..groups {
+            device.scope.push(subscription(group, 2));
+        }
+        device.write_scope();
+        let writes = tc.draw(gs::integers::<usize>().min_value(1).max_value(16));
+        for write in 0..writes {
+            let group = tc.draw(gs::integers::<u8>().min_value(0).max_value(groups - 1));
+            let rows = device
+                .model()
+                .rows
+                .iter()
+                .filter(|(_, row)| row.group == group)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            let kind = tc.draw(gs::integers::<u8>().min_value(0).max_value(2));
+            let pick = tc.draw(
+                gs::integers::<usize>()
+                    .min_value(0)
+                    .max_value(rows.len().max(1) - 1),
+            );
+            match (kind, rows.get(pick)) {
+                (1, Some(id)) => device.model().write(
+                    id,
+                    Some(Row {
+                        group,
+                        title: format!("w{write}"),
+                    }),
+                ),
+                (2, Some(id)) => device.model().write(id, None),
+                _ => {
+                    let id = format!("z{write:06}{group}");
+                    device.model().write(
+                        &id,
+                        Some(Row {
+                            group,
+                            title: format!("w{write}"),
+                        }),
+                    );
+                }
+            }
+            for _ in 0..tc.draw(gs::integers::<usize>().min_value(0).max_value(2)) {
+                task::block_on(device.driver().pull(|| false)).unwrap();
+            }
+        }
+        device.settle();
+        let held = device.pages();
+        let model = device.model();
+        assert!(model
+            .pages
+            .values()
+            .all(|page| page.watched && !page.dirty || page.members.is_empty()));
+        let expected = held
+            .into_iter()
+            .map(|page| {
+                let window = model.pages.get(&page).map(|held| model.window(held));
+                (page, window.unwrap_or_default())
+            })
+            .collect::<Vec<_>>();
+        drop(model);
+        for (page, window) in expected {
+            let held = device.held(&page);
+            let want = window.into_iter().collect::<BTreeMap<_, _>>();
+            assert_eq!(held, want, "page {page}");
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(40)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
 #[test]
 fn one_change_re_runs_its_one_page_once_whatever_the_replica_holds() {
     let small = tail(4);
@@ -216,6 +301,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
                 through: Some(row),
                 members: Vec::new(),
                 dirty: false,
+                watched: false,
             },
         );
         let page = storage::RemotePageWrite {
@@ -264,6 +350,7 @@ fn subscriptions(pages: usize) -> (usize, usize, usize, usize) {
         scope,
         model,
         pace: Pace::default(),
+        watch: false,
     };
     device.start(store);
     let mut per_change = Vec::new();
@@ -357,6 +444,7 @@ fn an_inbox_page_the_device_does_not_hold_is_closed() {
                 through: None,
                 members: Vec::new(),
                 dirty: true,
+                watched: false,
             },
         );
         model.counters = Counters::default();
@@ -738,6 +826,7 @@ fn tiles(device: &mut Device, scopes: &BTreeSet<String>, model_pages: &BTreeMap<
             through,
             members: Vec::new(),
             dirty: false,
+            watched: false,
         };
         let expected = device
             .model()

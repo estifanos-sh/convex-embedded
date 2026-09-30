@@ -140,6 +140,7 @@ fn plan(driver: &RemoteDriver, merge: &pull::PullMerge) -> RemoteResult<MergePla
 fn test_config() -> RemoteConfig {
     let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
     config.timing.operation_timeout = Duration::from_millis(200);
+    config.watch = false;
     config
 }
 
