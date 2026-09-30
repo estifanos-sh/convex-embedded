@@ -9,12 +9,12 @@ catalogMode: prefer
 catalog:
   "@types/node": ^26.6.3
   typescript: ~7.0.2
-  vite: npm:@voidzero-dev/vite-plus-core@^0.3.0
-  vitest: ^4.1.11
-  vite-plus: ^0.3.0
+  vite: npm:@voidzero-dev/vite-plus-core@^1.0.0
+  vitest: ^5.0.1
+  vite-plus: ^1.0.0
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the browser
   # lane fails at config load without it.
-  "@vitest/browser-playwright": ^4.1.11
+  "@vitest/browser-playwright": ^5.0.1
   playwright: ^1.63.0
   ws: ^8.22.0
   "@types/ws": ^8.18.2
@@ -63,7 +63,7 @@ overrides:
   vite: "catalog:"
   vitest: "catalog:"
   # The core/test skew that forced a 0.1.24 pin is gone: vite-plus 0.3.0 dropped
-  # @voidzero-dev/vite-plus-test for upstream vitest, which it pins to 4.1.11, so there is no
+  # @voidzero-dev/vite-plus-test for upstream vitest, which it pins exactly, so there is no
   # second package left to fall out of step. Overriding core here again would re-pin the whole
   # toolchain behind the catalog and reintroduce exactly that skew.
 peerDependencyRules:

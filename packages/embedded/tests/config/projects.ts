@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
-const shuffledSequence = { seed: 20260829, shuffle: true } as const;
+const shuffledSequence = { shuffle: true } as const;
 const browserDemoRoot = fileURLToPath(new URL("../../../../demos/browser/vite", import.meta.url));
 
 const unitProject = {

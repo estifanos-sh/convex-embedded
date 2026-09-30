@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 
 import type { OperationId } from "../../src/merge/binding";
 import { hex, hostedWriter } from "../../src/merge/identity";
@@ -21,7 +21,12 @@ const counter = branded("counters", row._id);
 
 describe("ctx.db.field from application server code", () => {
   const embedded = defineEmbedded({ component: jobComponent, schema });
-  const hosted = new Host();
+  // A fresh deployment per test: the hosted writer's counter is the field's, so a sibling's edits
+  // would move every counter this file asserts on.
+  let hosted: Host;
+  beforeEach(() => {
+    hosted = new Host();
+  });
   const run = (registered: unknown, args: unknown, job?: (ctx: Job) => void) =>
     hosted.convex.run(async (ctx) => {
       const context = new Job(ctx, [row]);

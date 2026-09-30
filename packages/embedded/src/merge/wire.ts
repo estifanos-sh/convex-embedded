@@ -1,4 +1,31 @@
-import type * as binding from "./binding";
+import type {
+  CellEntry,
+  ChangedContainer,
+  ContainerRef,
+  Contribution,
+  ContributionListArgs,
+  ContributionPage,
+  Disposition,
+  ElementId,
+  FieldValue,
+  Identity,
+  InertEntry,
+  InertReason,
+  MapEntry,
+  MaterializedChange,
+  NodeId,
+  OperationId,
+  Page,
+  PaginationOpts,
+  Position,
+  ScalarId,
+  ScalarRun,
+  ScalarSelector,
+  SequenceEntry,
+  SetEntry,
+  TextRun,
+  TreeEntry,
+} from "./binding";
 import { type ContainerKind, containerKind } from "./operation";
 import { compareBytes } from "./identity";
 import { base64, unbase64 } from "../lib/base64";
@@ -16,92 +43,79 @@ interface Read<Args, Result> {
   readonly result: Result;
 }
 type Empty = Record<never, never>;
-type Paged = { paginationOpts: binding.PaginationOpts };
-type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: binding.Position<S, K> };
+type Paged = { paginationOpts: PaginationOpts };
+type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: Position<S, K> };
 type Capture = { index: bigint; affinity: "left" | "right" };
 type Locate = { index: bigint };
 type Range<S, K extends "sequence" | "text"> = {
-  from: binding.Position<S, K>;
-  to: binding.Position<S, K>;
+  from: Position<S, K>;
+  to: Position<S, K>;
 };
 type Activity = "active" | "dormant" | null;
-type TextScalar<S> = { id: binding.ScalarId<S>; value: string };
+type TextScalar<S> = { id: ScalarId<S>; value: string };
 type TextMark<S> = {
   key: string;
-  operationId: binding.OperationId<S>;
-  value: binding.FieldValue<S>;
+  operationId: OperationId<S>;
+  value: FieldValue<S>;
 };
-type TextRun<S> = binding.TextRun<S>;
-type Value<S> = binding.FieldValue<S>;
+type Value<S> = FieldValue<S>;
 /** One operation of the field; a mark names the scalar its disposition is decided on. */
-type Operation<S> = { id: binding.OperationId<S>; scalarId?: binding.ScalarSelector<S> };
+type Operation<S> = { id: OperationId<S>; scalarId?: ScalarSelector<S> };
 
 interface Kinds<S> {
   cell: {
-    get: Read<Empty, binding.CellEntry<S, Value<S>> | null>;
-    "operation.list": Read<binding.ContributionListArgs, binding.ContributionPage<S, Value<S>>>;
+    get: Read<Empty, CellEntry<S, Value<S>> | null>;
+    "operation.list": Read<ContributionListArgs, ContributionPage<S, Value<S>>>;
   };
   count: { get: Read<Empty, bigint> };
   set: {
-    get: Read<{ value: Value<S> }, binding.SetEntry<S, Value<S>> | null>;
+    get: Read<{ value: Value<S> }, SetEntry<S, Value<S>> | null>;
     has: Read<{ value: Value<S> }, boolean>;
-    list: Read<Paged, binding.Page<Value<S>>>;
+    list: Read<Paged, Page<Value<S>>>;
   };
   map: {
-    get: Read<{ key: string }, binding.MapEntry<S, Value<S>> | null>;
-    list: Read<Paged, binding.Page<binding.MapEntry<S, Value<S>>>>;
-    "operation.list": Read<
-      binding.ContributionListArgs & { key: string },
-      binding.ContributionPage<S, Value<S>>
-    >;
+    get: Read<{ key: string }, MapEntry<S, Value<S>> | null>;
+    list: Read<Paged, Page<MapEntry<S, Value<S>>>>;
+    "operation.list": Read<ContributionListArgs & { key: string }, ContributionPage<S, Value<S>>>;
   };
   sequence: {
-    get: Read<{ id: binding.ElementId<S> }, binding.SequenceEntry<S, Value<S>> | null>;
+    get: Read<{ id: ElementId<S> }, SequenceEntry<S, Value<S>> | null>;
     "operation.list": Read<
-      binding.ContributionListArgs & { id: binding.ElementId<S> },
-      binding.ContributionPage<S, Value<S>>
+      ContributionListArgs & { id: ElementId<S> },
+      ContributionPage<S, Value<S>>
     >;
-    list: Read<Paged & Placed<S, "sequence">, binding.Page<binding.SequenceEntry<S, Value<S>>>>;
-    "position.capture": Read<Capture, binding.Position<S, "sequence">>;
-    locate: Read<Locate, binding.SequenceEntry<S, Value<S>> | null>;
-    range: Read<Range<S, "sequence">, readonly binding.Identity<S, "position:sequence">[]>;
+    list: Read<Paged & Placed<S, "sequence">, Page<SequenceEntry<S, Value<S>>>>;
+    "position.capture": Read<Capture, Position<S, "sequence">>;
+    locate: Read<Locate, SequenceEntry<S, Value<S>> | null>;
+    range: Read<Range<S, "sequence">, readonly Identity<S, "position:sequence">[]>;
   };
   tree: {
-    get: Read<{ id: binding.NodeId<S> }, binding.TreeEntry<S, Value<S>> | null>;
-    "operation.list": Read<
-      binding.ContributionListArgs & { id: binding.NodeId<S> },
-      binding.ContributionPage<S, Value<S>>
-    >;
+    get: Read<{ id: NodeId<S> }, TreeEntry<S, Value<S>> | null>;
+    "operation.list": Read<ContributionListArgs & { id: NodeId<S> }, ContributionPage<S, Value<S>>>;
     list: Read<
-      { parentNodeId: binding.NodeId<S> | null } & Paged & Placed<S, "tree">,
-      binding.Page<binding.TreeEntry<S, Value<S>>>
+      { parentNodeId: NodeId<S> | null } & Paged & Placed<S, "tree">,
+      Page<TreeEntry<S, Value<S>>>
     >;
-    "position.capture": Read<
-      Capture & { parentNodeId: binding.NodeId<S> | null },
-      binding.Position<S, "tree">
-    >;
+    "position.capture": Read<Capture & { parentNodeId: NodeId<S> | null }, Position<S, "tree">>;
   };
   text: {
-    get: Read<{ id: binding.ScalarId<S> }, TextScalar<S> | null>;
-    list: Read<Paged & Placed<S, "text">, binding.Page<TextRun<S>>>;
-    "position.capture": Read<Capture, binding.Position<S, "text">>;
+    get: Read<{ id: ScalarId<S> }, TextScalar<S> | null>;
+    list: Read<Paged & Placed<S, "text">, Page<TextRun<S>>>;
+    "position.capture": Read<Capture, Position<S, "text">>;
     locate: Read<Locate, TextScalar<S> | null>;
-    "mark.list": Read<{ scalarId: binding.ScalarSelector<S> } & Paged, binding.Page<TextMark<S>>>;
+    "mark.list": Read<{ scalarId: ScalarSelector<S> } & Paged, Page<TextMark<S>>>;
     "operation.list": Read<
-      binding.ContributionListArgs & { scalarId: binding.ScalarSelector<S>; key: string },
-      binding.ContributionPage<S, Value<S>>
+      ContributionListArgs & { scalarId: ScalarSelector<S>; key: string },
+      ContributionPage<S, Value<S>>
     >;
-    range: Read<Range<S, "text">, readonly binding.ScalarId<S>[]>;
+    range: Read<Range<S, "text">, readonly ScalarId<S>[]>;
   };
 }
 interface Common<S> {
   activity: Read<Empty, Activity>;
-  "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
-  "operation.get": Read<Operation<S>, binding.Contribution<S, Value<S>> | null>;
-  "operation.replacement.list": Read<
-    Operation<S> & Paged,
-    binding.Page<binding.Contribution<S, Value<S>>>
-  >;
+  "inert.list": Read<Paged, Page<InertEntry<S>>>;
+  "operation.get": Read<Operation<S>, Contribution<S, Value<S>> | null>;
+  "operation.replacement.list": Read<Operation<S> & Paged, Page<Contribution<S, Value<S>>>>;
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
@@ -111,7 +125,7 @@ export type Result<S, K extends ContainerKind, M extends Method<K>> =
   Methods<S, K>[M] extends Read<unknown, infer R> ? R : never;
 export interface Address<S, K extends ContainerKind = ContainerKind> {
   readonly kind: K;
-  readonly ref: binding.ContainerRef<S, K> | null;
+  readonly ref: ContainerRef<S, K> | null;
 }
 export interface Request<S, K extends ContainerKind, M extends Method<K>> {
   readonly address: Address<S, K>;
@@ -158,7 +172,7 @@ const list =
   (input) =>
     Object.freeze(array(input, what).map(decode));
 const page =
-  <T>(decode: Decoder<T>): Decoder<binding.Page<T>> =>
+  <T>(decode: Decoder<T>): Decoder<Page<T>> =>
   (input) => {
     const object = fields(input, "page");
     return Object.freeze({
@@ -169,7 +183,7 @@ const page =
   };
 
 /** An application identity: opaque bytes and their key, which travel together or not at all. */
-export function decodeIdentity<S, K>(input: unknown): binding.Identity<S, K> {
+export function decodeIdentity<S, K>(input: unknown): Identity<S, K> {
   const object = fields(input, "causal identity");
   return Object.freeze({
     bytes: bytes(object.bytes, "causal identity"),
@@ -215,7 +229,7 @@ const selector = (
   return { operationId: encodeIdentity(object.operationId), scalarOffset: offset };
 };
 
-export function scalarId<S>(input: unknown): binding.ScalarId<S> {
+export function scalarId<S>(input: unknown): ScalarId<S> {
   const object = fields(input, "scalar identity");
   const offset = object.scalarOffset;
   return Object.freeze({
@@ -229,7 +243,7 @@ export function scalarId<S>(input: unknown): binding.ScalarId<S> {
   });
 }
 
-const scalarRun = <S>(input: unknown): binding.ScalarRun<S> => {
+const scalarRun = <S>(input: unknown): ScalarRun<S> => {
   const object = fields(input, "scalar run");
   const { scalarOffset: offset, count } = object;
   if (
@@ -252,7 +266,7 @@ const scalarRun = <S>(input: unknown): binding.ScalarRun<S> => {
 /** The container reference an object field value is, or `undefined` for a plain object. */
 const containerRef = (input: {
   readonly [key: string]: unknown;
-}): binding.ContainerRef<unknown> | undefined => {
+}): ContainerRef<unknown> | undefined => {
   if (Object.keys(input).length !== 2) return undefined;
   const kind = containerKind(input.kind);
   const id = input.id;
@@ -339,14 +353,14 @@ export function encodeFieldValue(input: unknown): Json {
   };
 }
 
-const cellEntry = <S>(input: unknown): binding.CellEntry<S, Value<S>> => {
+const cellEntry = <S>(input: unknown): CellEntry<S, Value<S>> => {
   const object = fields(input, "cell entry");
   return Object.freeze({
     operationId: decodeIdentity<S, "operation">(object.operationId),
     value: decodeFieldValue<S>(object.value),
   });
 };
-const mapEntry = <S>(input: unknown): binding.MapEntry<S, Value<S>> => {
+const mapEntry = <S>(input: unknown): MapEntry<S, Value<S>> => {
   const object = fields(input, "map entry");
   return Object.freeze({
     key: string(object.key, "map key"),
@@ -354,7 +368,7 @@ const mapEntry = <S>(input: unknown): binding.MapEntry<S, Value<S>> => {
     value: decodeFieldValue<S>(object.value),
   });
 };
-const sequenceEntry = <S>(input: unknown): binding.SequenceEntry<S, Value<S>> => {
+const sequenceEntry = <S>(input: unknown): SequenceEntry<S, Value<S>> => {
   const object = fields(input, "sequence entry");
   return Object.freeze({
     id: decodeIdentity<S, "element">(object.id),
@@ -362,7 +376,7 @@ const sequenceEntry = <S>(input: unknown): binding.SequenceEntry<S, Value<S>> =>
     value: decodeFieldValue<S>(object.value),
   });
 };
-const treeEntry = <S>(input: unknown): binding.TreeEntry<S, Value<S>> => {
+const treeEntry = <S>(input: unknown): TreeEntry<S, Value<S>> => {
   const object = fields(input, "tree entry");
   return Object.freeze({
     id: decodeIdentity<S, "node">(object.id),
@@ -392,7 +406,7 @@ const textRun = <S>(input: unknown): TextRun<S> =>
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
 
-const changedContainer = <S>(input: unknown): binding.ChangedContainer<S> => {
+const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
   const object = fields(input, "changed container");
   const containerKind = kind(object.kind);
   const ref = object.ref === null || object.ref === undefined ? null : fields(object.ref, "ref");
@@ -404,7 +418,7 @@ const changedContainer = <S>(input: unknown): binding.ChangedContainer<S> => {
         : Object.freeze({ id: decodeIdentity<S, never>(ref.id), kind: kind(ref.kind) }),
   });
 };
-const origin = <S>(input: unknown): binding.MaterializedChange<S>["origin"] => {
+const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
   const object = fields(input, "change origin");
   switch (object.type) {
     case "authoring":
@@ -440,7 +454,7 @@ const origin = <S>(input: unknown): binding.MaterializedChange<S>["origin"] => {
       return invalid("change origin");
   }
 };
-function change<S>(input: unknown): binding.MaterializedChange<S> {
+function change<S>(input: unknown): MaterializedChange<S> {
   const object = fields(input, "change");
   const base = {
     version: integer(object.version, "change version"),
@@ -526,11 +540,11 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
   }
 }
 
-export function changes<S>(input: unknown): binding.Page<binding.MaterializedChange<S>> {
+export function changes<S>(input: unknown): Page<MaterializedChange<S>> {
   return page(change<S>)(input);
 }
 
-const INERT_REASON_LIST: readonly binding.InertReason[] = [
+const INERT_REASON_LIST: readonly InertReason[] = [
   "unknownReference",
   "ownershipCycle",
   "limitExceeded",
@@ -539,10 +553,10 @@ const INERT_REASON_LIST: readonly binding.InertReason[] = [
   "treeCycle",
   "invalidTextMarkRange",
 ];
-const INERT_REASONS: ReadonlyMap<string, binding.InertReason> = new Map(
+const INERT_REASONS: ReadonlyMap<string, InertReason> = new Map(
   INERT_REASON_LIST.map((reason) => [reason, reason]),
 );
-const inertEntry = <S>(input: unknown): binding.InertEntry<S> => {
+const inertEntry = <S>(input: unknown): InertEntry<S> => {
   const object = fields(input, "inert entry");
   const reason = string(object.reason, "inert reason");
   return Object.freeze({
@@ -551,17 +565,17 @@ const inertEntry = <S>(input: unknown): binding.InertEntry<S> => {
   });
 };
 
-const DISPOSITION_LIST: readonly binding.Disposition[] = [
+const DISPOSITION_LIST: readonly Disposition[] = [
   "current",
   "concurrent",
   "replaced",
   "retracted",
   "discarded",
 ];
-const DISPOSITIONS: ReadonlyMap<string, binding.Disposition> = new Map(
+const DISPOSITIONS: ReadonlyMap<string, Disposition> = new Map(
   DISPOSITION_LIST.map((disposition) => [disposition, disposition]),
 );
-const contribution = <S>(input: unknown): binding.Contribution<S, Value<S>> => {
+const contribution = <S>(input: unknown): Contribution<S, Value<S>> => {
   const object = fields(input, "contribution");
   return Object.freeze({
     operationId: decodeIdentity<S, "operation">(object.operationId),
@@ -572,7 +586,7 @@ const contribution = <S>(input: unknown): binding.Contribution<S, Value<S>> => {
       DISPOSITIONS.get(string(object.disposition, "disposition")) ?? invalid("disposition"),
   });
 };
-const contributions = <S>(input: unknown): binding.ContributionPage<S, Value<S>> => {
+const contributions = <S>(input: unknown): ContributionPage<S, Value<S>> => {
   const object = fields(input, "contribution page");
   const total = integer(object.total, "contribution total");
   return Object.freeze({

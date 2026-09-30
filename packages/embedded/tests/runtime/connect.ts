@@ -131,7 +131,7 @@ describe("the replication loop frames its own lifecycle", () => {
     return { frames, loop, last: () => frames.at(-1) };
   }
 
-  test("a connected tick is online and pending until the actor reports an empty frontier", () => {
+  test("a connected tick is online and pending until the actor reports an empty frontier", async () => {
     const { loop, last } = framedLoop();
     expect(last()).toEqual({ status: "starting" });
     loop.tick({ ...emptyRemoteTick(), connected: true });
@@ -142,36 +142,36 @@ describe("the replication loop frames its own lifecycle", () => {
     expect(last()).toEqual({ status: "online", sync: "idle" });
     loop.tick({ ...emptyRemoteTick(), connected: true });
     expect(last()).toEqual({ status: "online", sync: "idle" });
-    loop.stop();
+    await loop.stop();
     expect(last()).toEqual({ status: "closed" });
   });
 
-  test("progress after an offline transition does not claim convergence", () => {
+  test("progress after an offline transition does not claim convergence", async () => {
     const { loop, last } = framedLoop();
     loop.tick({ ...emptyRemoteTick(), connected: false });
     loop.tick(emptyRemoteTick());
     expect(last()).toEqual({ status: "offline" });
-    loop.stop();
+    await loop.stop();
   });
 
-  test("idle cannot claim synced while the authoritative actor has pending work", () => {
+  test("idle cannot claim synced while the authoritative actor has pending work", async () => {
     const { loop, last } = framedLoop();
     loop.tick({ ...emptyRemoteTick(), pending: { ...EMPTY, inflight: 1, mutations: 1 } });
     expect(last()).toEqual({ status: "online", sync: "queued" });
-    loop.stop();
+    await loop.stop();
   });
 
-  test("a desync pull diagnostic surfaces its own code as a replication error", () => {
+  test("a desync pull diagnostic surfaces its own code as a replication error", async () => {
     const { loop, last } = framedLoop();
     loop.tick({ ...emptyRemoteTick(), pending: EMPTY, pullDiagnostics: 1, pullError: DESYNC });
     expect(last()).toEqual({
       error: { code: "EMBEDDED_DESYNC", message: DESYNC },
       status: "error",
     });
-    loop.stop();
+    await loop.stop();
   });
 
-  test("a pull diagnostic holds until a tick reports none, however many queries stay refused", () => {
+  test("a pull diagnostic holds until a tick reports none, however many queries stay refused", async () => {
     const { loop, last } = framedLoop();
     const refused = { ...EMPTY, refused: 1 };
     const failed = {
@@ -189,10 +189,10 @@ describe("the replication loop frames its own lifecycle", () => {
     expect(last()).toEqual({ status: "offline" });
     loop.tick({ ...emptyRemoteTick(), pending: refused, connected: true, pullSnapshots: 1 });
     expect(last()).toEqual({ status: "online", sync: "idle" });
-    loop.stop();
+    await loop.stop();
   });
 
-  test("a query's refusal never moves the connection", () => {
+  test("a query's refusal never moves the connection", async () => {
     const { loop, last } = framedLoop();
     loop.tick({
       ...emptyRemoteTick(),
@@ -201,7 +201,7 @@ describe("the replication loop frames its own lifecycle", () => {
       refusals: [{ resultCacheKey: "result", message: "EMBEDDED_REPLICATION: refused" }],
     });
     expect(last()).toEqual({ status: "online", sync: "idle" });
-    loop.stop();
+    await loop.stop();
   });
 
   // The driver reports a pull diagnostic once and then holds it. A loop that kept backing off for
@@ -249,12 +249,12 @@ describe("the replication loop frames its own lifecycle", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(pulls).toBe(3);
     } finally {
-      loop.stop();
+      await loop.stop();
       vi.useRealTimers();
     }
   });
 
-  test("a tick records every conflict and settlement as an event on its span", () => {
+  test("a tick records every conflict and settlement as an event on its span", async () => {
     const runner = new FrameRunner();
     const { trace } = runner;
     const events: SpanEvent[] = [];
@@ -282,7 +282,7 @@ describe("the replication loop frames its own lifecycle", () => {
         },
       ],
     });
-    loop.stop();
+    await loop.stop();
     expect(events).toMatchObject([
       { attributes: { id: "documents:1", rev: "rev1", table: "documents" }, name: "conflict" },
       {

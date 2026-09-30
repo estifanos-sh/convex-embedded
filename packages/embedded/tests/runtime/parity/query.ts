@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { MISSING, Parity, at, ids, type Outcome, type Plan } from "../../testkit/parity";
 
@@ -15,12 +15,14 @@ const docs = [
 let parity: Parity;
 let seeded: { hosted: string[]; embedded: string[] };
 
-beforeAll(async () => {
+// Every test gets its own seeded pair: the project shuffles test order, and a sibling's writes would
+// otherwise leak into each expectation.
+beforeEach(async () => {
   parity = await Parity.open("parity_query");
   seeded = ids(await parity.step("mutation", "seed", { docs }));
 });
 
-afterAll(() => parity.close());
+afterEach(() => parity.close());
 
 /**
  * A page's cursors are opaque and differ per runtime, and `convex-test` recommends a split after

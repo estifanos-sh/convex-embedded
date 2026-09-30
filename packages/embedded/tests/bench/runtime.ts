@@ -1,10 +1,8 @@
 /**
  * Cold-read latency. Every other node scenario moved to `runtime.bench.ts` and is measured by
  * `vp test bench`, but a cache-miss read needs the runtime read cache dropped immediately before
- * each timed call. Benchmark mode runs no per-iteration hook — tinybench's `setup` fires once per
- * phase — so clearing the cache there would measure a warm read, and clearing it inside the timed
- * body would fold the clear into the sample. The measured miss also has to be *proved* to be a
- * miss, which is what the cache hit/miss delta reported here is for.
+ * each timed call, and the measured miss has to be *proved* to be a miss, which is what the cache
+ * hit/miss delta reported here is for.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";

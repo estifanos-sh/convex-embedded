@@ -958,8 +958,7 @@ export class EmbeddedClient {
       }
     } catch (error) {
       this.tracer.close(opening, error);
-      loop?.stop();
-      await store.remote.close().catch(() => undefined);
+      await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
       await store.close();
       throw error;
     }

@@ -44,15 +44,10 @@ expect.extend({
   },
 });
 
-declare global {
-  // `JestAssertion` extends this global interface, which is the only augmentation point vite-plus
-  // 0.1.24 exposes: its own `Matchers` is re-exported from a private chunk and cannot be merged.
-  // The parameter list must match the upstream declaration exactly, `{}` default included.
-  // eslint-disable-next-line @typescript-eslint/no-namespace, @typescript-eslint/no-empty-object-type
-  namespace jest {
-    interface Matchers<R, T = {}> {
-      toBeHostedId(): R;
-      toBeLocalId(table?: string): R;
-    }
+declare module "vitest" {
+  // The parameter list must match the upstream declaration exactly for the interfaces to merge.
+  interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
+    toBeHostedId(): R;
+    toBeLocalId(table?: string): R;
   }
 }

@@ -6,7 +6,7 @@ export default defineConfig({
   pack: tsdownConfig,
   run: {
     tasks: {
-      "build:ts": { command: "vp pack", input: [{ auto: true }, "!dist/**"] },
+      "build:ts": { command: "vp pack", cache: { input: [{ auto: true }, "!dist/**"] } },
     },
   },
 });

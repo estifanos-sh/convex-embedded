@@ -847,7 +847,9 @@ export class WorkerRemote {
     if (running === undefined) return;
     this.control = undefined;
     this.release();
-    running.stop();
+    // The turn in flight catches its own failure and settles nothing once stopped; waiting on it
+    // would hold `close` behind a pull that only the socket teardown after this ends.
+    void running.stop();
   }
 
   /** Lets go of what the loop holds outside its control: the commit subscription and the lane. */

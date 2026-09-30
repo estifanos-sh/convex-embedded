@@ -2,10 +2,7 @@ import { defineConfig } from "vite-plus";
 
 export const benchProject = {
   test: {
-    benchmark: {
-      include: ["tests/bench/runtime.bench.ts"],
-      includeSamples: false,
-    },
+    benchmark: { include: ["tests/bench/runtime.bench.ts"] },
     environment: "node",
     fileParallelism: false,
     include: ["tests/bench/runtime.ts"],

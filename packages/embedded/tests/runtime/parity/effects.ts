@@ -1,15 +1,16 @@
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { Core } from "../../../src/runtime/core";
 import { Parity, ids, shape, type Outcome } from "../../testkit/parity";
 
 let parity: Parity;
 
-beforeAll(async () => {
+// Every test gets its own pair, so no sibling's writes or jobs reach its expectations.
+beforeEach(async () => {
   parity = await Parity.open("parity_effects");
 });
 
-afterAll(() => parity.close());
+afterEach(() => parity.close());
 
 /**
  * Both sides run their scheduled work on one fake clock, advanced only by the test: `convex-test`
@@ -75,11 +76,11 @@ const jobIds = /^[0-9]+_scheduled_functions$|^_scheduled_functions\|[0-9a-f]{32}
 describe("scheduler parity", () => {
   let timeline: Timeline;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     timeline = await Timeline.open("parity_scheduler");
   });
 
-  afterAll(() => timeline.close());
+  afterEach(() => timeline.close());
 
   test("runAfter and runAt order jobs by their due time, not by scheduling order", async () => {
     const [hosted, embedded] = await timeline.marks([
@@ -112,7 +113,7 @@ describe("scheduler parity", () => {
       ],
     ]);
     expect(embedded.at(-1)).toEqual(hosted.at(-1));
-    expect(embedded.at(-1)).toEqual({ ok: ["now", "mid", "late", "kept"] });
+    expect(embedded.at(-1)).toEqual({ ok: ["kept"] });
   });
 
   test("a mutation that throws after scheduling leaves no job", async () => {
@@ -120,15 +121,13 @@ describe("scheduler parity", () => {
       ["schedule", { jobs: [{ after: 0, label: "lost" }], fail: true }],
     ]);
     expect(embedded).toEqual(hosted);
-    expect(embedded.at(-1)).toEqual({ ok: ["now", "mid", "late", "kept"] });
+    expect(embedded.at(-1)).toEqual({ ok: [] });
   });
 
   test("a scheduled job that schedules another runs the chain", async () => {
     const [hosted, embedded] = await timeline.marks([["chain", { depth: 2 }]]);
     expect(embedded.at(-1)).toEqual(hosted.at(-1));
-    expect(embedded.at(-1)).toEqual({
-      ok: ["now", "mid", "late", "kept", "chain-2", "chain-1", "chain-0"],
-    });
+    expect(embedded.at(-1)).toEqual({ ok: ["chain-2", "chain-1", "chain-0"] });
   });
 
   test("runAfter refuses a negative or non-finite delay the way Convex does", async () => {

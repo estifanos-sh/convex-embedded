@@ -879,7 +879,7 @@ describe("the remote replication loop", () => {
       const ticks = spans.filter((span) => span.name === "remote.tick" && span.end === undefined);
       expect(ticks.map((span) => span.attributes.wake_count)).toEqual([0, 1, 1]);
     } finally {
-      control.stop();
+      await control.stop();
     }
   });
 
@@ -930,7 +930,7 @@ describe("the remote replication loop", () => {
       vi.runAllTicks();
       expect(pulls).toEqual([true, true, true]);
     } finally {
-      control.stop();
+      await control.stop();
       vi.useRealTimers();
     }
   });
@@ -960,7 +960,7 @@ describe("the remote replication loop", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(pulls).toBe(2);
     } finally {
-      control.stop();
+      await control.stop();
       vi.useRealTimers();
     }
   });
@@ -987,7 +987,7 @@ describe("the remote replication loop", () => {
       while (pulls.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pulls).toEqual([true, true]);
     } finally {
-      control.stop();
+      await control.stop();
     }
   });
 
@@ -1038,7 +1038,7 @@ describe("the remote replication loop", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(pulls).toBe(2);
     } finally {
-      control.stop();
+      await control.stop();
       vi.useRealTimers();
     }
   });

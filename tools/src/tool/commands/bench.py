@@ -79,8 +79,6 @@ class Bench(Command):
     NODE_BENCH = (
         "--config",
         "tests/config/bench.ts",
-        "--project",
-        "bench",
         "--disableConsoleIntercept",
     )
     OUT: ClassVar[str] = "Where the report goes."
@@ -128,7 +126,17 @@ class Bench(Command):
             "test",
             "bench",
             *self.NODE_BENCH,
-            *(["--outputJson", str(workspace.package / written)] if written else []),
+            *(
+                [
+                    "--reporter",
+                    "default",
+                    "--reporter",
+                    "json",
+                    f"--outputFile.json={workspace.package / written}",
+                ]
+                if written
+                else []
+            ),
             cwd=workspace.package,
             env=env,
             tty=True,

@@ -17,35 +17,52 @@ const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
 
+const entry = {
+  bundler: "src/bundler.ts",
+  "browser-embedded": "src/browser/embedded.ts",
+  browser: "src/browser.ts",
+  bun: "src/bun.ts",
+  "component/merge/engine": "src/component/merge/engine.ts",
+  "component/merge/field": "src/component/merge/field.ts",
+  "component/convex.config": "src/component/convex.config.ts",
+  "component/_generated/component": "src/component/_generated/component.ts",
+  "component/protocol": "src/component/protocol.ts",
+  "component/rev": "src/component/rev.ts",
+  "component/rows": "src/component/rows.ts",
+  "component/schema": "src/component/schema.ts",
+  "devtools/index": "src/devtools.ts",
+  "expo/index": "src/expo.ts",
+  "internal/local": "src/local/generated.ts",
+  "internal/storage": "src/storage/binding.ts",
+  local: "src/local.ts",
+  node: "src/node.ts",
+  schema: "src/schema.ts",
+  server: "src/server.ts",
+  unplugin: "src/unplugin.ts",
+  values: "src/values.ts",
+  vite: "src/vite.ts",
+};
+
+const neverBundle = [
+  "virtual:convex-embedded",
+  "virtual:convex-embedded/identity",
+  "expo",
+  "expo-crypto",
+  "@tanstack/devtools",
+  "solid-js",
+  "solid-js/web",
+  "solid-js/store",
+  /\.wasm$/,
+  // The Bun addon entry names its `.node` artifact with a literal specifier so that
+  // `bun build --compile` can embed it. Resolving it here would inline a 21 MB binary.
+  /\.node$/,
+];
+
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
-  entry: {
-    bundler: "src/bundler.ts",
-    "browser-embedded": "src/browser/embedded.ts",
-    browser: "src/browser.ts",
-    bun: "src/bun.ts",
-    "component/merge/engine": "src/component/merge/engine.ts",
-    "component/merge/field": "src/component/merge/field.ts",
-    "component/convex.config": "src/component/convex.config.ts",
-    "component/_generated/component": "src/component/_generated/component.ts",
-    "component/protocol": "src/component/protocol.ts",
-    "component/rev": "src/component/rev.ts",
-    "component/rows": "src/component/rows.ts",
-    "component/schema": "src/component/schema.ts",
-    "devtools/index": "src/devtools.ts",
-    "expo/index": "src/expo.ts",
-    "internal/local": "src/local/generated.ts",
-    "internal/storage": "src/storage/binding.ts",
-    local: "src/local.ts",
-    node: "src/node.ts",
-    schema: "src/schema.ts",
-    server: "src/server.ts",
-    unplugin: "src/unplugin.ts",
-    values: "src/values.ts",
-    vite: "src/vite.ts",
-  },
+  entry,
   format: "esm",
-  dts: { tsconfig: "tsconfig.build.json" },
+  dts: false,
   // Clean only artifacts this config can replace. `dist/wasm` comes from the separate wasm script
   // and must survive `vp pack`.
   clean: [
@@ -151,22 +168,20 @@ const main = defineConfig({
       pruneEmptyComponentDirectories();
     },
   },
-  deps: {
-    neverBundle: [
-      "virtual:convex-embedded",
-      "virtual:convex-embedded/identity",
-      "expo",
-      "expo-crypto",
-      "@tanstack/devtools",
-      "solid-js",
-      "solid-js/web",
-      "solid-js/store",
-      /\.wasm$/,
-      // The Bun addon entry names its `.node` artifact with a literal specifier so that
-      // `bun build --compile` can embed it. Resolving it here would inline a 21 MB binary.
-      /\.node$/,
-    ],
-  },
+  deps: { neverBundle },
+});
+
+/**
+ * `main`'s declarations build apart. Bundled together, rolldown shares one runtime chunk between the
+ * JavaScript and the declarations, and a namespace import (`import * as wire`) can land its
+ * `__exportAll` helper in a `.d.mts` chunk that the JavaScript then imports.
+ */
+const types = defineConfig({
+  clean: false,
+  entry,
+  format: "esm",
+  dts: { tsconfig: "tsconfig.build.json", emitDtsOnly: true },
+  deps: { neverBundle },
 });
 
 function pruneEmptyComponentDirectories(): void {
@@ -261,4 +276,4 @@ const thread = defineConfig({
   outExtensions: () => ({ js: ".mjs" }),
 });
 
-export default defineConfig([main, bunAddon, config, metro, thread]);
+export default defineConfig([main, types, bunAddon, config, metro, thread]);

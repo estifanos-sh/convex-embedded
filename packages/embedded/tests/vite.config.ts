@@ -1,6 +1,5 @@
 import { defineConfig } from "vite-plus";
 
-import { browserRuntimeLog } from "./browser/harness/log.js";
 import { benchProject } from "./config/bench.js";
 import { browserProject } from "./config/browser.js";
 import { webkitProject } from "./config/webkit.js";
@@ -19,8 +18,9 @@ import {
 } from "./config/projects.js";
 
 export default defineConfig({
-  plugins: [browserRuntimeLog()],
   test: {
+    // Vitest resolves the shuffle seed from the root config alone and shares it across projects.
+    sequence: { seed: 20260829 },
     projects: [
       ...defaultProjects,
       benchProject,

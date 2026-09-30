@@ -1,4 +1,4 @@
-import { bench } from "vitest";
+import { test } from "vitest";
 
 import { nodeBenchOptions } from "./node.js";
 import type { ReadCacheStats } from "../../../src/storage/cache";
@@ -16,13 +16,6 @@ export interface BenchCase {
 const options = nodeBenchOptions();
 
 /**
- * Benchmark mode runs no suite hooks and never awaits `teardown`, so a scenario's harness is built
- * in the awaited `setup` of its own warmup phase and released by the next scenario's setup. Runs are
- * strictly serial, so at most one harness is ever open.
- */
-let live: BenchCase | undefined;
-
-/**
  * `time: 0` pins tinybench to exactly `iterations` samples. The scenarios precompute per-iteration
  * inputs, so a duration-bounded loop would silently recycle ids and turn an insert into an overwrite.
  */
@@ -33,38 +26,34 @@ const tuning = {
   warmupTime: 0,
 } as const;
 
+/** Each scenario is one test that opens its harness, measures it, and closes it before the next. */
 export function benchScenario(name: string, create: () => Promise<BenchCase>): void {
-  let startHeap = 0;
-  let startStats: ReadCacheStats | undefined;
-
-  bench(
-    name,
-    async () => {
-      await live!.run();
-    },
-    {
-      ...tuning,
-      setup: async (_task, mode) => {
-        if (mode === "warmup") {
-          await releaseLive();
-          live = await create();
-          return;
-        }
-        startStats = live!.readCacheStats?.();
-        startHeap = process.memoryUsage().heapUsed;
-      },
-      teardown: (_task, mode) => {
-        if (mode !== "run") return;
-        reportDiagnostics(name, live!, startHeap, startStats);
-      },
-    },
-  );
-}
-
-async function releaseLive(): Promise<void> {
-  const previous = live;
-  live = undefined;
-  await previous?.close?.();
+  test(name, async ({ bench }) => {
+    const benchCase = await create();
+    let startHeap = 0;
+    let startStats: ReadCacheStats | undefined;
+    try {
+      await bench(
+        name,
+        {
+          beforeAll: (mode) => {
+            if (mode !== "run") return;
+            startStats = benchCase.readCacheStats?.();
+            startHeap = process.memoryUsage().heapUsed;
+          },
+          afterAll: (mode) => {
+            if (mode !== "run") return;
+            reportDiagnostics(name, benchCase, startHeap, startStats);
+          },
+        },
+        async () => {
+          await benchCase.run();
+        },
+      ).run(tuning);
+    } finally {
+      await benchCase.close?.();
+    }
+  });
 }
 
 function reportDiagnostics(

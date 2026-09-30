@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { Parity, at, ids } from "../../testkit/parity";
 
@@ -6,7 +6,9 @@ let parity: Parity;
 let seeded: { hosted: string[]; embedded: string[] };
 let tag: { hosted: string[]; embedded: string[] };
 
-beforeAll(async () => {
+// Every test gets its own seeded pair: the project shuffles test order, and a sibling's writes would
+// otherwise leak into each expectation.
+beforeEach(async () => {
   parity = await Parity.open("parity_write");
   seeded = ids(
     await parity.step("mutation", "seed", {
@@ -19,7 +21,7 @@ beforeAll(async () => {
   tag = ids(await parity.step("mutation", "insertTag", { name: "t" }));
 });
 
-afterAll(() => parity.close());
+afterEach(() => parity.close());
 
 async function same(
   kind: "query" | "mutation",
