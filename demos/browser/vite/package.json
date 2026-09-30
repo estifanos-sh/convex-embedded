@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@blocknote/ariakit": "^0.47.2",
-    "@blocknote/core": "^0.47.2",
-    "@blocknote/react": "^0.47.2",
+    "@blocknote/ariakit": "^0.55.0",
+    "@blocknote/core": "^0.55.0",
+    "@blocknote/react": "^0.55.0",
     "@estifanos-sh/convex-embedded": "workspace:*",
     "@fontsource-variable/inter": "catalog:",
     "@tailwindcss/forms": "catalog:",

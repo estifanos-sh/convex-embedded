@@ -3,7 +3,10 @@ import {
   defaultStyleSpecs,
   docToBlocks,
   type Block,
-  type BlockCache,
+  type DefaultBlockSchema,
+  type DefaultInlineContentSchema,
+  type DefaultStyleSchema,
+  type InlineContent,
 } from "@blocknote/core";
 import type { Transaction } from "prosemirror-state";
 import type {
@@ -33,7 +36,7 @@ export function equalEditorStatus(a: EditorStatus, b: EditorStatus): boolean {
 type Token = PlanToken;
 type Ref<K extends "map" | "text" | "tree"> = { id: Token; kind: K };
 type Scalar = { operationId: Token; scalarOffset: number };
-export type Inline = Exclude<Block["content"], undefined | { type: "tableContent" }>;
+export type Inline = InlineContent<DefaultInlineContentSchema, DefaultStyleSchema>[];
 type TableContent = Extract<NonNullable<Block["content"]>, { type: "tableContent" }>;
 type Cell = TableContent["rows"][number]["cells"][number];
 type NodeTarget = EditIdentity;
@@ -551,30 +554,22 @@ function flatten(
   return output;
 }
 
-/**
- * Blocks converted from ProseMirror nodes, by node. A transaction leaves every untouched node in
- * place, so converting the documents around it costs the changed blocks alone and an unchanged
- * block is the same object before and after — which is how the text path recognizes it.
- */
-const blockCache: BlockCache = new WeakMap();
-
 export function editorTransactionBlocks(
   transaction: EditorTransaction,
 ): [before: EditorDocumentBlocks, after: EditorDocumentBlocks] {
-  const schema = transaction.doc.type.schema;
+  // BlockNote converts through its editor's cache of blocks by node, so a transaction's untouched
+  // nodes convert to the same objects before and after, which is how the text path recognizes
+  // an unchanged block.
   return [
     flatten(
-      docToBlocks(
+      docToBlocks<DefaultBlockSchema, DefaultInlineContentSchema, DefaultStyleSchema>(
         transaction.before,
-        schema,
-        undefined,
-        undefined,
-        undefined,
-        blockCache,
-      ) as Block[],
+      ),
     ),
     flatten(
-      docToBlocks(transaction.doc, schema, undefined, undefined, undefined, blockCache) as Block[],
+      docToBlocks<DefaultBlockSchema, DefaultInlineContentSchema, DefaultStyleSchema>(
+        transaction.doc,
+      ),
     ),
   ];
 }
