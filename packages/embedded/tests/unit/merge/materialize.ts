@@ -1,8 +1,10 @@
 import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { expect, test, vi } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
-import { State } from "../../../src/merge/state";
+import { type InertReference, Materialized } from "../../../src/merge/materialize";
+import { type Observation, State } from "../../../src/merge/state";
 import { history, settings } from "../../testkit/merge/history";
 
 const counted = vi.hoisted(() => ({ comparisons: 0 }));
@@ -79,4 +81,68 @@ test("text materialization work grows no faster than its history", () => {
     }
   }, settings(6));
   expect(cases).toBeGreaterThan(0);
+}, 600_000);
+
+/**
+ * A root map naming `distinct` containers the table does not hold, `distinct * repeat` times in an
+ * order the odd `stride` permutes, and the ids in the order the walk meets them.
+ */
+function missing(distinct: number, repeat: number, stride: number) {
+  const order = Array.from(
+    { length: distinct * repeat },
+    (_, at) => `missing-${(at * stride) % distinct}`,
+  );
+  const root: Observation = {
+    kind: "map",
+    entries: order.map((containerId, at) => ({
+      key: `k${String(at).padStart(6, "0")}`,
+      value: { type: "container", containerId, kind: "map" },
+    })),
+  };
+  return { table: { root }, order };
+}
+
+/** The inert listing of `missing`'s root, and the references compared or looked up to list it. */
+function listed(distinct: number, repeat: number, stride: number): number {
+  const { table, order } = missing(distinct, repeat, stride);
+  let compared = 0;
+  vi.spyOn(Array.prototype, "some").mockImplementation(function (
+    this: unknown[],
+    predicate: (value: unknown, index: number, array: unknown[]) => unknown,
+  ) {
+    for (const [index, value] of this.entries()) {
+      compared += 1;
+      if (predicate(value, index, this)) return true;
+    }
+    return false;
+  });
+  const lookups = vi.spyOn(Set.prototype, "has");
+  let inert: readonly InertReference[];
+  let work: number;
+  try {
+    inert = new Materialized(table).inert("root");
+    work = compared + lookups.mock.calls.length;
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(inert.map(({ containerId }) => containerId)).toEqual([...new Set(order)]);
+  expect(inert.every(({ reason }) => reason === "unknownReference")).toBe(true);
+  return work;
+}
+
+/**
+ * A projection records each inert reference once in work linear in the references it meets: from
+ * 1x to 10x drawn references, each met one to four times in a permuted order, the comparisons and
+ * lookups grow no faster than the references, and the listing is each one once, first met first.
+ * `crates/storage/tests/cost/inert.rs` holds the Rust projection to the same bound.
+ */
+test("listing a projection's inert references grows no faster than them", () => {
+  hegel.test((tc) => {
+    const repeat = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const stride = tc.draw(gs.integers({ minValue: 1, maxValue: 10_000 })) * 2 + 1;
+    const one = listed(307, repeat, stride);
+    const ten = listed(3_071, repeat, stride);
+    console.info(JSON.stringify({ repeat, one, ten }));
+    expect(ten).toBeLessThanOrEqual(12 * one + 64);
+  }, settings(8));
 }, 600_000);

@@ -75,6 +75,12 @@ export interface InertReference {
   readonly reason: InertReason;
 }
 
+/** The references a walk rendered inert, first met first, and the keys of those it holds. */
+interface Recorded {
+  readonly list: InertReference[];
+  readonly seen: Set<string>;
+}
+
 /** Every active container's observation, resolved into the values an application reads. */
 export class Materialized {
   readonly table: ObservationTable;
@@ -94,26 +100,28 @@ export class Materialized {
 
   /** One container's observation, resolved into the value an application reads. */
   project(id: string): unknown {
-    return this.#container(id, [], 1, []);
+    return this.#container(id, [], 1, { list: [], seen: new Set() });
   }
 
   /** Every reference `project(id)` renders as `null`, each once, in the order the walk meets it. */
   inert(id: string): readonly InertReference[] {
-    const inert: InertReference[] = [];
+    const inert: Recorded = { list: [], seen: new Set() };
     this.#container(id, [], 1, inert);
-    return inert;
+    return inert.list;
   }
 
   /** `containerId` renders as `null` for `reason`, recorded once. */
-  #inert(inert: InertReference[], containerId: string, reason: InertReason): null {
-    if (!inert.some((seen) => seen.containerId === containerId && seen.reason === reason)) {
-      inert.push(Object.freeze({ containerId, reason }));
+  #inert(inert: Recorded, containerId: string, reason: InertReason): null {
+    const key = `${reason} ${containerId}`;
+    if (!inert.seen.has(key)) {
+      inert.seen.add(key);
+      inert.list.push(Object.freeze({ containerId, reason }));
     }
     return null;
   }
 
   /** `id` rendered at `depth`, the nesting level its own array or object would take. */
-  #container(id: string, path: readonly string[], depth: number, inert: InertReference[]): unknown {
+  #container(id: string, path: readonly string[], depth: number, inert: Recorded): unknown {
     const view = this.table[id];
     if (view === undefined) return this.#inert(inert, id, "unknownReference");
     if (path.includes(id)) return this.#inert(inert, id, "ownershipCycle");
@@ -156,7 +164,7 @@ export class Materialized {
     tree: string,
     owners: readonly string[],
     depth: number,
-    inert: InertReference[],
+    inert: Recorded,
   ): unknown[] {
     return nodes.map((node) =>
       depth + 1 > FIELD_DEPTH
@@ -175,12 +183,7 @@ export class Materialized {
    * Dispatch is on the referenced observation's own kind. The reference kind is consistency
    * metadata resolved from its container creation, while the observation is the projection source.
    */
-  #scalar(
-    value: MergeScalar,
-    path: readonly string[],
-    depth: number,
-    inert: InertReference[],
-  ): unknown {
+  #scalar(value: MergeScalar, path: readonly string[], depth: number, inert: Recorded): unknown {
     switch (value.type) {
       case "container":
         return this.#container(value.containerId, path, depth, inert);
