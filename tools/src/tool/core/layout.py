@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+import json
 from pathlib import PurePosixPath
 import re
 from typing import TYPE_CHECKING, ClassVar, Self
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tool.core.shell import Shell
 
 
@@ -28,56 +31,17 @@ class Layout:
         "insta",
         "fastcheck",
     )
-    # Test paths that break the naming rule and have not moved yet. Remove an entry when its file
-    # moves; the check fails on any listed path that no longer breaks the rule.
-    PENDING: ClassVar[frozenset[str]] = frozenset(
-        {
-            "packages/embedded/tests/bench/wal-fence.ts",
-            "packages/embedded/tests/browser/durability-worker.ts",
-            "packages/embedded/tests/browser/field-author.ts",
-            "packages/embedded/tests/browser/harness/paged-probe.ts",
-            "packages/embedded/tests/browser/harness/paged-workers.ts",
-            "packages/embedded/tests/browser/paged-field-worker.ts",
-            "packages/embedded/tests/browser/paged-field.ts",
-            "packages/embedded/tests/browser/paged-worker.ts",
-            "packages/embedded/tests/config/paged-field.ts",
-            "packages/embedded/tests/remote/editor-concurrency.ts",
-            "packages/embedded/tests/server/fold-cost.ts",
-            "packages/embedded/tests/server/hosted-cost.ts",
-            "packages/embedded/tests/server/requirement-slots.ts",
-            "packages/embedded/tests/storage/author-refused.ts",
-            "packages/embedded/tests/storage/hegel-closure.ts",
-            "packages/embedded/tests/storage/hegel-derivation.ts",
-            "packages/embedded/tests/storage/hegel-parity.ts",
-            "packages/embedded/tests/storage/native-journal.ts",
-            "packages/embedded/tests/surface/browser-runtime-imports.ts",
-            "packages/embedded/tests/testkit/browser/hostedPage.ts",
-            "packages/embedded/tests/unit/devtools-handle.ts",
-            "packages/embedded/tests/unit/devtools-json.ts",
-            "packages/embedded/tests/unit/devtools-panel.ts",
-            "packages/embedded/tests/unit/devtools-spans.ts",
-            "packages/embedded/tests/unit/field-backend.ts",
-            "packages/embedded/tests/unit/merge/admission-cost.ts",
-            "packages/embedded/tests/unit/merge/admission-depth.ts",
-            "packages/embedded/tests/unit/merge/author-plan.ts",
-            "packages/embedded/tests/unit/merge/clock-hashes.ts",
-            "packages/embedded/tests/unit/merge/requirement-combined.ts",
-            "packages/embedded/tests/unit/merge/requirement-range.ts",
-            "packages/embedded/tests/unit/merge/requirement-set.ts",
-            "packages/embedded/tests/unit/merge/requirement-tree.ts",
-            "packages/embedded/tests/unit/merge/restore-authority.ts",
-            "packages/embedded/tests/unit/push-envelope.ts",
-            "packages/embedded/tests/unit/query-cursor.ts",
-            "packages/embedded/tests/unit/storage-binding-parity.ts",
-            "packages/embedded/tests/unit/wasm-artifact.ts",
-            "packages/embedded/tests/unit/worker-status.ts",
-        },
-    )
-    pending: frozenset[str] = PENDING
+    # Test paths that break the naming rule and have not moved yet, kept in `tools/layout.json`
+    # and read from the tree being checked, never from the code checking it: a landing runs the
+    # `tool` it started with over the stacked tree. Remove an entry when its file moves; the check
+    # fails on any listed path that no longer breaks the rule.
+    pending: frozenset[str]
+    LIST: ClassVar[str] = "tools/layout.json"
 
     @classmethod
-    def open(cls, shell: Shell) -> Self:
-        return cls(tuple(shell.read("jj", "file", "list").splitlines()))
+    def open(cls, shell: Shell, root: Path) -> Self:
+        listed = json.loads((root / cls.LIST).read_text())["pending"]
+        return cls(tuple(shell.read("jj", "file", "list").splitlines()), frozenset(listed))
 
     def check(self) -> list[str]:
         """Return every layout violation, one line each."""
@@ -87,7 +51,7 @@ class Layout:
             f"{path}: not one word per folder and file" for path in sorted(broken - self.pending)
         ]
         found += [
-            f"{path}: listed as pending but no longer breaks the rule; drop it from Layout.PENDING"
+            f"{path}: listed as pending but no longer breaks the rule; drop it from {self.LIST}"
             for path in sorted(self.pending - broken)
         ]
         return found

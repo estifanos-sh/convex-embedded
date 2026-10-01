@@ -1,4 +1,11 @@
+import json
+from typing import TYPE_CHECKING, ClassVar
+
 from tool.core.layout import Layout
+from tool.core.shell import Shell
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def tree(*paths: str) -> Layout:
@@ -51,3 +58,24 @@ def test_a_pending_path_that_was_fixed_must_leave_the_list() -> None:
     )
     [line] = layout.check()
     assert line.startswith("packages/embedded/tests/unit/query-cursor.ts: listed as pending")
+
+
+class Listing(Shell):
+    """A shell whose `jj file list` is `FILES`."""
+
+    FILES: ClassVar[tuple[str, ...]] = ("packages/embedded/tests/unit/cursor.ts",)
+
+    def read(self, *_: object, **__: object) -> str:
+        return "\n".join(self.FILES)
+
+
+def test_the_pending_list_is_read_from_the_tree_being_checked(tmp_path: Path) -> None:
+    moved = "packages/embedded/tests/unit/query-cursor.ts"
+    (tmp_path / "tools").mkdir()
+    (tmp_path / Layout.LIST).write_text(json.dumps({"pending": [moved]}))
+    layout = Layout.open(Listing(tmp_path), tmp_path)
+    [line] = layout.check()
+    assert (
+        line
+        == f"{moved}: listed as pending but no longer breaks the rule; drop it from {Layout.LIST}"
+    )

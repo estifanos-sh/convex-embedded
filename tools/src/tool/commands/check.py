@@ -111,8 +111,12 @@ class Check(Command):
 
     def shape(self) -> None:
         self.shell.run(self.workspace.vp, "run", "shape")
-        if found := Layout.open(self.shell).check():
-            raise ToolError("test layout (AGENTS.md, Shape):\n" + "\n".join(found))
+        if found := Layout.open(self.shell, self.workspace.root).check():
+            # The first finding rides on the first line, which is all a step's summary shows.
+            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+            raise ToolError(
+                f"test layout (AGENTS.md, Shape): {found[0]}{more}\n" + "\n".join(found[1:]),
+            )
 
     def ts(self) -> None:
         self.vp()

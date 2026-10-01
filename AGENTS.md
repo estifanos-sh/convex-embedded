@@ -742,7 +742,7 @@ tests, never for the tool that runs it (no `hegel_`, `_tests`, `test_`, undersco
 TypeScript test files follow the same rule. Release cost gates live in each crate's `bench`
 binary (`tool test rust --cost`), and process-exclusive gates in `bench` and `cost`.
 `tool check shape` enforces this (`.ast-grep/rules/no-test-module-file.yml`,
-`tools/src/tool/core/layout.py`, whose `PENDING` list of not-yet-moved paths only shrinks).
+`tools/src/tool/core/layout.py`, whose list of not-yet-moved paths, `tools/layout.json`, only shrinks and is read from the tree it checks).
 
 No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
 bounded by what it touches or returns times a logarithmic factor, never by the product of two
