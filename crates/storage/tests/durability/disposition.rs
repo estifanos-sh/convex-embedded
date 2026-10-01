@@ -302,7 +302,7 @@ impl MergeEdge {
     }
 }
 
-fn open_merge(dir: &Path) -> EmbeddedStore {
+pub(crate) fn open_merge(dir: &Path) -> EmbeddedStore {
     let store = EmbeddedStore::open(dir.join("store.db").to_str().unwrap(), "", "").unwrap();
     store
         .setup(&StoreSchema {

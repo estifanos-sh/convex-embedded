@@ -8,3 +8,5 @@ mod disposition;
 mod fence;
 #[path = "durability/power.rs"]
 mod power;
+#[path = "durability/reopen.rs"]
+mod reopen;
