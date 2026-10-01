@@ -5,6 +5,8 @@ mod support;
 
 #[path = "field/bounds.rs"]
 mod bounds;
+#[path = "field/checkpoint.rs"]
+mod checkpoint;
 #[path = "field/divergence.rs"]
 mod divergence;
 #[path = "field/edit.rs"]

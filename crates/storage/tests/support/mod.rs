@@ -3,6 +3,7 @@
     reason = "shared by several test crates, each using a subset"
 )]
 
+pub(crate) mod history;
 pub(crate) mod linear;
 pub(crate) mod rows;
 
