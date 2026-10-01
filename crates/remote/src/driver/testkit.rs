@@ -65,8 +65,8 @@ impl RemoteDriver {
         self.push_after_remote_write(should_yield).await
     }
 
-    pub fn release_rebase_wait(&mut self) -> RemoteResult<()> {
-        self.release_unsatisfiable_rebase_wait()
+    pub fn release_rebase_wait(&mut self) {
+        self.release_unsatisfiable_rebase_wait();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

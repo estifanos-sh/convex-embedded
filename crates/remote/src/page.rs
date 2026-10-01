@@ -81,8 +81,8 @@ impl Inbox {
                 "embedded:pull inbox must be an object",
             ));
         };
-        if let Some(rebase) = Answered::rebase(&fields)? {
-            return Ok(rebase);
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(epoch));
         }
         let ids = fields.remove("pageIds");
         if !fields.is_empty() {
@@ -102,10 +102,6 @@ impl Inbox {
 
 /// One `embedded:page` request.
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one request lives for one send; boxing its JSON would cost code for no memory saved"
-)]
 pub enum PageRequest {
     Open {
         function: String,
@@ -121,6 +117,14 @@ pub enum PageRequest {
     },
     Close {
         page_id: String,
+    },
+    /// A watching replica's subscription to one page it holds, read through `embedded:pull`.
+    Watch {
+        page_id: String,
+    },
+    /// Holds what a watching replica's read answered, under the registration it named.
+    Hold {
+        registration: JsonValue,
     },
     /// Every page of a replica this store left, which the deployment removes in slices.
     Remove {
@@ -187,9 +191,17 @@ impl PageRequest {
                 request.insert("pageIds".to_owned(), JsonValue::from(page_ids.as_slice()));
                 "rerun"
             }
-            Self::Close { page_id } => {
+            Self::Close { page_id } | Self::Watch { page_id } => {
                 request.insert("pageId".to_owned(), JsonValue::from(page_id.as_str()));
-                "close"
+                if matches!(self, Self::Close { .. }) {
+                    "close"
+                } else {
+                    "watch"
+                }
+            }
+            Self::Hold { registration } => {
+                request.insert("registration".to_owned(), registration.clone());
+                "hold"
             }
             Self::Remove { replica_id: left } => {
                 replica_id = left.as_str();
@@ -255,15 +267,10 @@ impl PageRead {
         replica_id: &str,
         epoch: i64,
     ) -> RemoteResult<ConvexArgs> {
-        codec::args(&Envelope {
-            request: serde_json::json!({
-                "kind": "hold",
-                "replicaId": replica_id,
-                "epoch": codec::Number::encode(epoch),
-                "runtime": runtime,
-                "registration": self.registration,
-            }),
-        })
+        PageRequest::Hold {
+            registration: self.registration.clone(),
+        }
+        .args(runtime, replica_id, epoch)
     }
 
     /// Each page this read answered, named by the registration `held` answered.
@@ -322,15 +329,10 @@ impl Watch {
         epoch: i64,
         page_id: &str,
     ) -> RemoteResult<ConvexArgs> {
-        codec::args(&Envelope {
-            request: serde_json::json!({
-                "kind": "watch",
-                "replicaId": replica_id,
-                "epoch": codec::Number::encode(epoch),
-                "runtime": runtime,
-                "pageId": page_id,
-            }),
-        })
+        PageRequest::Watch {
+            page_id: page_id.to_owned(),
+        }
+        .args(runtime, replica_id, epoch)
     }
 
     pub fn decode(value: Value) -> RemoteResult<Watched> {
@@ -353,7 +355,14 @@ impl Watch {
                 ))
             };
         }
-        PageAnswer::decode_one(JsonValue::Object(fields)).map(Watched::Page)
+        match PageAnswer::pages(vec![JsonValue::Object(fields)])? {
+            Answered::Pages(mut pages) if pages.len() == 1 => {
+                Ok(Watched::Page(pages.swap_remove(0)))
+            }
+            _ => Err(RemoteError::protocol(
+                "embedded:pull watch answered no page",
+            )),
+        }
     }
 }
 
@@ -397,8 +406,8 @@ impl PageAnswer {
                 "embedded:page result must be an object",
             ));
         };
-        if let Some(rebase) = Answered::rebase(&fields)? {
-            return Ok(rebase);
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(epoch));
         }
         let Some(JsonValue::Array(pages)) = fields.remove("pages") else {
             return Err(RemoteError::protocol("embedded:page result has no pages"));

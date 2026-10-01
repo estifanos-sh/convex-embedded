@@ -485,7 +485,7 @@ impl RemoteDriver {
         // turn: otherwise a wait whose witness can no longer move leaves `pending.mutations`
         // climbing with no settlement.
         if !self.fenced && self.pushes.replay.is_waiting_for_remote_write() {
-            self.release_unsatisfiable_rebase_wait()?;
+            self.release_unsatisfiable_rebase_wait();
             if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
                 tick.merge(self.pushes.dispatch(&mut self.session).await?);
             }
@@ -573,7 +573,7 @@ impl RemoteDriver {
         // The wait only ever clears on a completed page write, and a page write is only queued for
         // a subscription result that differs from the one already observed. Waiting longer cannot
         // produce one, so the pull must be able to conclude the wait is unsatisfiable here.
-        self.release_unsatisfiable_rebase_wait()?;
+        self.release_unsatisfiable_rebase_wait();
         if self.pushes.replay.is_waiting_for_remote_write() {
             return Ok(tick);
         }
@@ -594,14 +594,14 @@ impl RemoteDriver {
     /// moving therefore leaves nothing that can ever clear it, and the push lane stays blocked with
     /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
     /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
-    fn release_unsatisfiable_rebase_wait(&mut self) -> RemoteResult<()> {
+    fn release_unsatisfiable_rebase_wait(&mut self) {
         if !self.pushes.replay.is_waiting_for_remote_write() {
             self.pushes.rebased = None;
-            return Ok(());
+            return;
         }
         if let Some(rows) = self.pushes.rebased.as_mut() {
             if !rows.is_empty() {
-                self.rows.reread(&self.session, &std::mem::take(rows))?;
+                self.rows.reread(&std::mem::take(rows));
             }
         }
         let has_ingress = self.subscriptions.writes.active.is_some()
@@ -612,7 +612,6 @@ impl RemoteDriver {
             self.pushes.rebased = None;
             self.pushes.replay = self.pushes.replay.release_remote_write_wait();
         }
-        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -977,7 +976,7 @@ impl RemoteDriver {
             }
         }
         if !self.fenced {
-            self.release_unsatisfiable_rebase_wait()?;
+            self.release_unsatisfiable_rebase_wait();
         }
         Ok(tick)
     }
