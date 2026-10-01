@@ -214,13 +214,12 @@ pub(crate) fn changes(
     for (new_lo, new_hi, old_lo, old_hi) in merged {
         let (left, right) = context(&text, new_lo, new_hi, chunks.len());
         let mut before = left.clone();
-        for (label, _, digest) in &previous[old_lo..old_hi] {
-            let kept_at = chunks[new_lo..new_hi]
-                .iter()
-                .position(|(new, _, _)| format!("{new:032x}") == *label)
-                .filter(|at| kept[new_lo + at].is_some());
-            match kept_at {
-                Some(at) => before.push_str(&text(new_lo + at)),
+        let mut held = (new_lo..new_hi)
+            .filter_map(|at| kept[at].map(|old| (old, at)))
+            .peekable();
+        for (old, (_, _, digest)) in previous.iter().enumerate().take(old_hi).skip(old_lo) {
+            match held.next_if(|(kept, _)| *kept == old) {
+                Some((_, at)) => before.push_str(&text(at)),
                 None => before.push_str(&chunk_text(store, digest)?),
             }
         }
