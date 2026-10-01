@@ -40,19 +40,6 @@ impl Upload<'_> {
         })
     }
 
-    pub fn delete(&self, local_storage_id: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver.keys(&mut |keys| {
-                    keys.upload_delete(&identity, local_storage_id)?;
-                    Ok(())
-                })?;
-                txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())
-            })
-        })
-    }
-
     pub fn complete(
         &self,
         local_storage_id: &str,

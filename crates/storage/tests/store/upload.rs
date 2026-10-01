@@ -311,6 +311,11 @@ fn a_file_keeps_its_bytes_until_its_upload_maps_it_whatever_deletes_and_reopens_
                 .filter(|file| file.mapped().is_none())
                 .map(|file| file.id.clone())
                 .collect();
+            assert_eq!(
+                store.upload().has_pending().unwrap(),
+                !held.is_empty(),
+                "a held upload is pending"
+            );
             assert_eq!(listed, held, "uploads in creation order");
         }
     })

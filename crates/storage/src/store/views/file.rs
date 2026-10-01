@@ -1,12 +1,10 @@
-use super::{scoped, subviews};
+use super::scoped;
 use crate::store::{
     millis, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
     PendingUpload, StorageError, UploadLease,
 };
 
-scoped! { File, Meta }
-
-subviews!(File { meta: Meta });
+scoped! { File }
 
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
@@ -102,11 +100,5 @@ impl File<'_> {
                 txn.origin_upload_write(&upload)
             })
         })
-    }
-}
-
-impl Meta<'_> {
-    pub fn write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.file_meta_write(metadata))
     }
 }
