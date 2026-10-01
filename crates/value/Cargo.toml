@@ -20,4 +20,5 @@ hegeltest = { workspace = true, optional = true }
 
 [dev-dependencies]
 hegeltest = { workspace = true }
+testkit = { workspace = true }
 value = { path = ".", features = ["testkit"] }

@@ -996,6 +996,7 @@ name = "value"
 version = "0.0.0"
 dependencies = [
  "hegeltest",
+ "testkit",
  "value",
 ]
 
