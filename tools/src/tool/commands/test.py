@@ -79,6 +79,13 @@ class Test(Command):
     HOSTED = frozenset({"browser", "webkit"})
     # The vitest lanes that run against the shared dev or fixture deployment.
     DEPLOYED = frozenset({"remote", "demo", "gauntlet"})
+    # The vitest lanes that load the Node addon. `dist/native` holds whatever the last native build
+    # left there, a bench's or a package's shipped profile without the testkit hooks or one behind
+    # the binding contract, so each of these builds its own first (`validate` builds it once, as
+    # its `native` step, and calls the lanes directly).
+    ADDON = frozenset(
+        {Lane.UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SURFACE, Lane.REMOTE, Lane.WAL_FENCE},
+    )
     LANES = (
         "A vitest project (unit, demo-unit, storage, runtime, server, surface, cost, remote, demo, "
         "soak, gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
@@ -140,7 +147,7 @@ class Test(Command):
             typer.Option(
                 "--built",
                 help="Test the dist already built (a CI job's artifact); build and pack nothing.",
-                rich_help_panel="Browser lane",
+                rich_help_panel="Browser and Node lanes",
             ),
         ] = False,
         require_deployment: Annotated[
@@ -171,6 +178,9 @@ class Test(Command):
                 fix="name one: `tool test mobile ios` or `tool test mobile android`",
             )
         filters = (*(file or ()), *(("-t", name) if name else ()))
+        if not built and (lane is None or lane in self.ADDON):
+            # The build takes its own `dist` lock and jobserver tokens, never a slot.
+            self.addon()
         match lane:
             case None:
                 return self.default()
@@ -204,6 +214,9 @@ class Test(Command):
             if platform is not None:
                 Expo(self.workspace, building).compile(platform)
             return None
+
+    def addon(self) -> None:
+        Build(self.workspace, self.shell, self.output).native("testkit")
 
     def rust(self, *, changed: bool, cost: bool, extra: list[str]) -> Outcome | None:
         tally = Rust(self.workspace, self.shell).run(extra, changed=changed, cost=cost)
