@@ -690,3 +690,127 @@ fn body(store: &EmbeddedStore, row: &str) -> Option<String> {
         .unwrap()
         .map(MergeProjectedValue::into_json)
 }
+
+/// Authors `commands` into `row` and returns the group and what its plan's `result` names.
+fn authored(
+    store: &EmbeddedStore,
+    row: &str,
+    commands: &Value,
+    result: &Value,
+) -> (Vec<u8>, Value) {
+    let executed = store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                table: "lists".to_owned(),
+                row_id: row.to_owned(),
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                &json!({ "commands": commands, "result": result }).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    (executed.update, executed.result)
+}
+
+/// A position, element, node or scalar token minted by one field, named by an authoring in
+/// another field that holds a container of the same kind, is refused `scopeMismatch` and the
+/// authoring lands nothing; the same command naming its own field's token is authored.
+#[test]
+fn a_position_token_from_another_field_is_refused_at_authoring() {
+    use hegel::{generators as gs, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let store = store(&format!("reference_position_scope_{case}.db"));
+        let (kind, output) = tc.draw(gs::sampled_from(vec![
+            ("sequence", "position"),
+            ("sequence", "element"),
+            ("text", "scalar"),
+            ("tree", "node"),
+            ("tree", "position"),
+        ]));
+        let word: String = tc.draw(gs::text().min_size(1).max_size(6));
+        let value = json!({"type": "string", "value": word});
+        let insert = |slot: u32| match kind {
+            "sequence" => json!({"type": "sequenceInsert", "slot": slot,
+                                 "target": {"type": "slot", "slot": 0},
+                                 "anchor": {"type": "start"}, "value": value}),
+            "text" => json!({"type": "textInsert", "slot": slot,
+                             "target": {"type": "slot", "slot": 0},
+                             "anchor": {"type": "start"}, "text": word}),
+            _ => json!({"type": "treeInsert", "slot": slot,
+                        "target": {"type": "slot", "slot": 0},
+                        "anchor": {"type": "start"}, "value": value}),
+        };
+        let mut minting = published(kind).as_array().unwrap().clone();
+        minting.push(insert(2));
+        let minted = if output == "scalar" {
+            json!({"type": "slot", "slot": 2, "output": "scalar", "scalarOffset": 0})
+        } else {
+            json!({"type": "slot", "slot": 2, "output": output})
+        };
+        let result = json!({"type": "object", "entries": [
+            {"key": "container", "value": {"type": "slot", "slot": 0, "output": "container"}},
+            {"key": "token", "value": minted},
+        ]});
+        let mut held = Vec::new();
+        for row in ["list-1", "list-2"] {
+            let (update, result) = authored(&store, row, &json!(minting), &result);
+            apply(&store, row, update, &format!("mint-{row}")).unwrap();
+            held.push(result);
+        }
+        let reference = |token: &Value| json!({"type": "external", "token": token});
+        let naming = |token: &Value| {
+            let container = reference(&held[1]["container"]);
+            match (kind, output) {
+                ("sequence", "position") => json!({"type": "sequenceInsert", "slot": 0,
+                    "target": container, "anchor": {"type": "after", "ref": reference(token)},
+                    "value": value}),
+                ("sequence", _) => json!({"type": "sequenceRetract", "slot": 0,
+                    "target": container, "element": reference(token)}),
+                ("text", _) => json!({"type": "textInsert", "slot": 0, "target": container,
+                    "anchor": {"type": "after", "ref": {"type": "externalScalar", "selector": token}},
+                    "text": "x"}),
+                (_, "node") => json!({"type": "treeInsert", "slot": 0, "target": container,
+                    "parent": reference(token), "anchor": {"type": "start"}, "value": value}),
+                _ => json!({"type": "treeInsert", "slot": 0, "target": container,
+                    "anchor": {"type": "after", "ref": reference(token)}, "value": value}),
+            }
+        };
+        let before = body(&store, "list-2");
+        let refused = store.merge().author().execute(
+            MergeFieldAuthorRequest {
+                table: "lists".to_owned(),
+                row_id: "list-2".to_owned(),
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                &json!({"commands": [naming(&held[0]["token"])],
+                        "result": {"type": "null"}})
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(
+            matches!(&refused, Err(StorageError::InvalidArgument(message)) if message.ends_with(": scopeMismatch")),
+            "{kind} {output}: answered {:?}",
+            refused.map(|_| ())
+        );
+        assert_eq!(body(&store, "list-2"), before);
+        let (own, _) = authored(
+            &store,
+            "list-2",
+            &json!([naming(&held[1]["token"])]),
+            &json!({"type": "null"}),
+        );
+        apply(&store, "list-2", own, "own-token").unwrap();
+    })
+    .settings(settings(30))
+    .run();
+}
