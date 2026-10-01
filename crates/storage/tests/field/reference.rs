@@ -5,6 +5,7 @@
 use crate::support;
 use serde_json::{json, Value};
 use storage::*;
+use support::history::KINDS;
 use support::*;
 
 fn store(name: &str) -> EmbeddedStore {
@@ -495,4 +496,197 @@ fn a_deleted_rows_field_is_reclaimed_in_bounded_resumable_slices() {
     delete(&store, drafted);
     assert_eq!(store.merge().manifest().clear(None, 16).unwrap().cleared, 0);
     assert!(manifest(&store, drafted).is_some());
+}
+
+/// The forged groups no author writes: a container created and never published, and an
+/// operation whose container address names one of its own group's operations that is not a
+/// container create.
+#[derive(Clone, Copy, Debug)]
+enum Forgery {
+    Unpublished,
+    Reference,
+}
+
+/// How a group reaches the store: this store's own writer's commit, a forward of another
+/// device's group, or a pull import.
+#[derive(Clone, Copy, Debug)]
+enum Ingest {
+    Commit,
+    Forward,
+    Pull,
+}
+
+/// One operation of `kind` writing into `container`.
+fn written(kind: merge::protocol::ContainerKind, container: [u8; 25]) -> merge::AuthoredOperation {
+    use merge::protocol::{CanonicalValue, ContainerKind};
+    use merge::AuthoredOperation as Op;
+    let container = Some(container);
+    let value = CanonicalValue::String {
+        value: "forged".into(),
+    };
+    match kind {
+        ContainerKind::Cell => Op::CellAssign { container, value },
+        ContainerKind::Count => Op::CountAdd {
+            container,
+            delta: "1".into(),
+        },
+        ContainerKind::Set => Op::SetAdd { container, value },
+        ContainerKind::Map => Op::MapAssign {
+            container,
+            key: "k".into(),
+            value,
+        },
+        ContainerKind::Sequence => Op::SequenceInsert {
+            container,
+            after: None,
+            value,
+        },
+        ContainerKind::Text => Op::TextInsert {
+            container,
+            after: None,
+            text: "forged".into(),
+        },
+        ContainerKind::Tree => Op::TreeInsert {
+            container,
+            parent: None,
+            after: None,
+            value,
+        },
+    }
+}
+
+/// `forgery` as the group `actor` writes at `counter` after the frames in `held`, into `row`.
+fn forged(
+    forgery: Forgery,
+    kind: merge::protocol::ContainerKind,
+    (actor, counter): ([u8; 16], u64),
+    held: &[Vec<u8>],
+    row: &str,
+) -> Vec<u8> {
+    use merge::protocol::CanonicalValue;
+    use merge::AuthoredOperation as Op;
+    let mut own = [0; 25];
+    own[..16].copy_from_slice(&actor);
+    own[16..24].copy_from_slice(&counter.to_be_bytes());
+    let plain = Op::MapAssign {
+        container: None,
+        key: "plain".into(),
+        value: CanonicalValue::Null,
+    };
+    let operations = match forgery {
+        Forgery::Unpublished => vec![
+            plain,
+            Op::ContainerCreate {
+                kind: u8::try_from(KINDS.iter().position(|each| *each == kind).unwrap()).unwrap(),
+            },
+        ],
+        Forgery::Reference => vec![plain, written(kind, own)],
+    };
+    frame((actor, counter), held, row, &operations)
+}
+
+/// The group `actor` writes at `counter` into `row`'s field, having seen the frames in `held`.
+fn frame(
+    (actor, counter): ([u8; 16], u64),
+    held: &[Vec<u8>],
+    row: &str,
+    operations: &[merge::AuthoredOperation],
+) -> Vec<u8> {
+    use merge::protocol::{Container, ContainerKind};
+    let lineage = storage::testkit::final_lineage("lists", &format!("hosted-{row}"), "body");
+    let mut engine = merge::Engine::new(
+        "0",
+        &[Container {
+            id: String::new(),
+            kind: ContainerKind::Map,
+        }],
+    )
+    .unwrap()
+    .scoped(lineage);
+    for frame in held {
+        engine
+            .deliver(&merge::decode_group(frame).unwrap())
+            .unwrap();
+    }
+    merge::encode_group(
+        &merge::GroupHeader {
+            actor,
+            counter,
+            epoch: 0,
+            context_root: engine.context_root().unwrap(),
+            lineage,
+            context: engine.context_leaves().unwrap_or_default(),
+        },
+        operations,
+    )
+    .unwrap()
+}
+
+fn ingest(store: &EmbeddedStore, path: Ingest, frame: &[u8]) -> Result<(), StorageError> {
+    match path {
+        Ingest::Commit | Ingest::Forward => {
+            apply(store, "list-1", frame.to_vec(), "forged").map(drop)
+        }
+        Ingest::Pull => store
+            .remote()
+            .page()
+            .write(&pulled("list-1", frame, "forged"))
+            .map(drop),
+    }
+}
+
+/// An unpublished container is `ownerNotUnique`, and an operation addressing a non-create
+/// operation as its container `referenceKindMismatch`, for any drawn container kind, on every
+/// device ingest path: this store's own writer's commit, a forward of another device's group,
+/// and a pull. The refusal lands nothing, and the field takes its next group afterwards.
+#[test]
+fn an_unpublished_container_or_a_wrong_kind_reference_is_refused_on_every_ingest_path() {
+    use hegel::{generators as gs, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let store = store(&format!("reference_ingest_{case}.db"));
+        let forgery = [Forgery::Unpublished, Forgery::Reference]
+            [tc.draw(gs::integers::<usize>().max_value(1))];
+        let kind = support::history::kind(&tc);
+        let path = [Ingest::Commit, Ingest::Forward, Ingest::Pull]
+            [tc.draw(gs::integers::<usize>().max_value(2))];
+        let own = author(&store, "list-1", &published("text")).unwrap();
+        apply(&store, "list-1", own.clone(), "own").unwrap();
+        let writer: [u8; 16] = own[4..20].try_into().unwrap();
+        let (author_at, held) = match path {
+            Ingest::Commit => ((writer, 1), vec![own]),
+            Ingest::Forward | Ingest::Pull => (([0x44; 16], 0), Vec::new()),
+        };
+        let frame = forged(forgery, kind, author_at, &held, "list-1");
+        let before = body(&store, "list-1");
+        let expected = match forgery {
+            Forgery::Unpublished => "ownerNotUnique",
+            Forgery::Reference => "referenceKindMismatch",
+        };
+        match ingest(&store, path, &frame) {
+            Err(StorageError::Inadmissible(refusal)) => {
+                assert_eq!(refusal.code(), expected, "{path:?} {forgery:?} {kind:?}");
+            }
+            other => panic!("{path:?} {forgery:?} {kind:?}: answered {other:?}"),
+        }
+        assert_eq!(
+            body(&store, "list-1"),
+            before,
+            "{path:?}: a refused group lands nothing"
+        );
+        let next = author(&store, "list-1", &published("cell")).unwrap();
+        apply(&store, "list-1", next, "next").unwrap();
+    })
+    .settings(settings(60))
+    .run();
+}
+
+fn body(store: &EmbeddedStore, row: &str) -> Option<String> {
+    store
+        .merge()
+        .value()
+        .read(&FieldAt::new("lists", row, "body"), &[])
+        .unwrap()
+        .map(MergeProjectedValue::into_json)
 }

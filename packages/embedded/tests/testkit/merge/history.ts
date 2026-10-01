@@ -157,7 +157,10 @@ function authored(
 
 /**
  * What a replica or a hostile peer can send in place of the next authored group; `field` is the
- * same group authored for another field, which every path refuses as `foreignField`.
+ * same group authored for another field, which every path refuses as `foreignField`;
+ * `unpublished` adds a container no operation publishes (`ownerNotUnique`), and `kind` an
+ * operation whose container address names one of its group's operations that creates no container
+ * (`referenceKindMismatch`).
  */
 export const FORGERIES = [
   "none",
@@ -169,6 +172,8 @@ export const FORGERIES = [
   "replay",
   "truncate",
   "field",
+  "unpublished",
+  "kind",
 ] as const;
 export type Forgery = (typeof FORGERIES)[number];
 
@@ -257,6 +262,19 @@ export function forge(
         { ...header, lineage: new Uint8Array(32).fill(0xf0 + (byte % 15) + 1) },
         decoded.operations,
       ).bytes;
+    case "unpublished":
+      return new Frame(header, [...decoded.operations, { type: "containerCreate", kind: byte % 7 }])
+        .bytes;
+    case "kind": {
+      const ordinal = decoded.operations.findIndex(({ type }) => type !== "containerCreate");
+      const address = new Uint8Array(25);
+      address.set(decoded.groupId);
+      address[24] = ordinal;
+      return new Frame(header, [
+        ...decoded.operations,
+        { type: "countAdd", address, delta: BigInt(byte) },
+      ]).bytes;
+    }
     case "replay":
       return accepted[byte % accepted.length] ?? frame;
     case "truncate":

@@ -2835,6 +2835,49 @@ describe("field scope", () => {
   }, 600_000);
 });
 
+/**
+ * The next group of any drawn history with a container no operation publishes is refused
+ * `ownerNotUnique`, and with an operation addressing one of its own non-create operations as its
+ * container `referenceKindMismatch`, by every ingest path alike.
+ */
+describe("references", () => {
+  test("every ingest path refuses an unpublished container and a wrong-kind reference", async () => {
+    let cases = 0;
+    await hegel.testAsync(async (tc) => {
+      const { kind, frames } = history(tc);
+      // The next authored group, so the forgery is the only fault the attempt carries.
+      if (frames.length < 2) return;
+      const split = tc.draw(gs.integers({ minValue: 1, maxValue: frames.length - 1 }));
+      const forgery = tc.draw(gs.sampledFrom(["unpublished", "kind"] as const));
+      const byte = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      const accepted = frames.slice(0, split);
+      const next = frames[split]!;
+      const production = {
+        field: kind,
+        accepted: accepted.map((frame) => hex(frame)),
+        attempt: [hex(forge(next, accepted, forgery, byte))],
+      };
+      const verdicts: Record<string, string | undefined> = {};
+      for (const path of [...hostedPaths, ...devicePaths]) {
+        const outcome = await path.run(production);
+        if (typeof outcome === "string" && outcome.startsWith("accepted prefix refused")) return;
+        verdicts[path.name] =
+          typeof outcome === "string"
+            ? outcome
+            : outcome.admission === "refused"
+              ? outcome.code
+              : outcome.admission;
+      }
+      cases += 1;
+      const code = forgery === "unpublished" ? "ownerNotUnique" : "referenceKindMismatch";
+      expect(verdicts, forgery).toEqual(
+        Object.fromEntries([...hostedPaths, ...devicePaths].map(({ name }) => [name, code])),
+      );
+    }, settings(16));
+    expect(cases).toBeGreaterThan(0);
+  }, 600_000);
+});
+
 describe("object keys are data", () => {
   // `cell/projection-values` assigns an object whose keys are `__proto__`, `constructor` and
   // `prototype`, and one nesting an object under `__proto__`. Every path must hold them as own
