@@ -23,9 +23,14 @@ class Conflicts:
         self.workspace = workspace
         self.shell = shell
 
-    def read(self) -> list[str]:
+    def read(self) -> dict[str, str]:
+        """Map each conflicted path to jj's account of it (`2-sided conflict`, say)."""
         listed = self.shell.read("jj", "resolve", "--list", check=False)
-        return [line.split()[0] for line in listed.splitlines() if line.strip()]
+        return {
+            path: kind.strip()
+            for path, _, kind in (line.partition(" ") for line in listed.splitlines())
+            if path
+        }
 
     def regenerate(self, source: str, files: list[str]) -> None:
         """Restore generated files from `source`, then regenerate them from this commit."""

@@ -66,6 +66,8 @@ class Stack(Command):
         super().__init__(workspace, shell, output, extra)
         # Each commit the stack touched: its change, its fate, a note, and its title.
         self.fates: list[tuple[str, str, str, str]] = []
+        # Each revision stacked, the revset it named, and the change at the top of its commits.
+        self.tops: list[tuple[str, str, str]] = []
 
     @Command.line
     def run(
@@ -95,10 +97,12 @@ class Stack(Command):
     def stack(self, revisions: list[str], onto: str) -> str:
         """Stack `revisions` onto `onto`, resolved; return the change id of the stack's top."""
         try:
-            self.shell.run("jj", "workspace", "update-stale", check=False)
+            self.shell.run("jj", "workspace", "update-stale", "--quiet", check=False)
             destination = self.change(onto)
             for revision in revisions:
-                destination = self.move(self.commit(self.revset(revision)), destination)
+                revset = self.revset(revision)
+                destination = self.move(self.commit(revset), destination)
+                self.tops.append((revision, revset, destination))
             self.resolve(onto, destination)
             self.release(revisions)
         finally:
@@ -434,21 +438,7 @@ class Stack(Command):
             regen = [path for path in listed if Conflicts.GENERATED.match(path)]
             hand = [path for path in listed if not Conflicts.GENERATED.match(path)]
             if hand:
-                title = self.shell.read(
-                    "jj",
-                    "log",
-                    "-r",
-                    change,
-                    "--no-graph",
-                    "-T",
-                    "description.first_line()",
-                )
-                self.fates.append((change, "conflict", " ".join(hand), title.strip()))
-                raise RefusalError(
-                    action=f"regenerate past {change} ({title.strip()})",
-                    reason=f"hand-written conflicts in {' '.join(hand)}",
-                    fix=f"resolve them in the working copy on {change} (`jj resolve`), then rerun",
-                )
+                self.refuse(change, base, {path: listed[path] for path in hand})
             # A merge commit has several parents; the choice does not matter, since the generated
             # files are regenerated from the commit's own sources.
             parents = self.shell.read(
@@ -466,3 +456,37 @@ class Stack(Command):
                 raise FailureError(what=f"generation at {change}", detail=str(failure)) from None
             self.shell.run("jj", "squash", "--quiet")
             self.fates.append((change, "resolved", f"{len(regen)} generated files", ""))
+
+    def refuse(self, change: str, base: str, hand: dict[str, str]) -> None:
+        """Stop at `change`'s hand-written conflicts, naming the lane whose rebase fixes them."""
+        title = self.shell.read(
+            "jj",
+            "log",
+            "-r",
+            change,
+            "--no-graph",
+            "-T",
+            "description.first_line()",
+        ).strip()
+        self.fates.append((change, "conflict", " ".join(hand), title))
+        lane, revset = next(
+            (
+                (revision, revset)
+                for revision, revset, top in self.tops
+                if self.listed(f"{change} & ::{top}")
+            ),
+            (change, change),
+        )
+        target = f"rift/{lane}" if revset.startswith("bookmarks(") else revset
+        files = "; ".join(
+            f"{path} (deleted on one side, changed on the other)"
+            if "deletion" in kind
+            else f"{path} ({kind})"
+            for path, kind in hand.items()
+        )
+        raise RefusalError(
+            action=f"stack {lane} past {change} ({title})",
+            reason=f"{lane} conflicts with {base} by hand in {files}",
+            fix=f"rebase {lane} onto {base} in its own workspace (`jj rebase -b {target} -d "
+            f"{base}`), resolve the conflict there, then stack it again",
+        )

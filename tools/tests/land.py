@@ -1,12 +1,14 @@
 import json
 from typing import TYPE_CHECKING
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
 import pytest
 from repo import Repo
 
 from tool.commands.land import Land
 from tool.commands.validate import Validate
-from tool.core.error import FailureError
+from tool.core.error import FailureError, RefusalError, ToolError
 from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
@@ -84,52 +86,192 @@ def test_lanes_touching_no_common_file_land_as_one_batch(tmp_path: Path) -> None
 
 # The landing's `uv run tool ...` runs the stacked checkout's own `tools/tool`: it generates
 # nothing, plans the `py` gate, and runs that gate as `tools/gate`, which a lane can change.
+# `FAIL_GENERATE` fails generation, and `FOREIGN` names a lane workspace whose agent starts
+# a new change while the validation runs.
 TOOL = """\
 echo "$*" >> "$CALLS"
 case "$1" in
-generate) ;;
+generate) [ -z "$FAIL_GENERATE" ] ;;
 validate)
   case "$*" in
   *--plan*) echo '{"steps": ["py"], "lease": false}' ;;
-  *) sh tools/gate ;;
+  *)
+    if [ -n "$FOREIGN" ]; then
+      (cd "$FOREIGN" && JJ_OP_USERNAME=lane jj new --quiet -m later)
+    fi
+    sh tools/gate ;;
   esac ;;
 esac
 """
 
 
-def _landable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str) -> tuple[Repo, Land]:
-    """Return a repo whose `main` gate fails and a lane `a` whose change writes `gate`."""
+def _landable(
+    tmp_path: Path,
+    gate: str,
+    *,
+    shared: bool = True,
+    conflict: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[Repo, Land]:
+    """Return a repo whose `main` gate fails, a lane `a` whose change writes `gate`, and a lane `b`.
+
+    `a` holds `rift/a` and `base/a`; `shared` keeps its working copy on its work, so the stack
+    copies it. `conflict` moves main past it: `both` writes the file `a` writes, `deleted`
+    deletes the file `s` that `a` changes.
+    """
     repo = Repo(tmp_path)
     repo.commit("base")
     (repo.root / "tools").mkdir()
     (repo.root / "tools/tool").write_text(TOOL)
     (repo.root / "tools/gate").write_text("exit 1\n")
+    (repo.root / "s").write_text("s")
     repo.jj("bookmark", "set", "main", "-r", "@")
     repo.jj("new", "--quiet", "main")
     repo.lane("a", "main")
     (tmp_path / "a/tools/gate").write_text(gate)
+    if conflict == "deleted":
+        (tmp_path / "a/s").write_text("a changes s")
     repo.jj("bookmark", "set", "rift/a", "-r", "a@", cwd=tmp_path / "a")
-    repo.jj("new", "--quiet", "a@", cwd=tmp_path / "a")
+    repo.jj("bookmark", "set", "base/a", "-r", "main", cwd=tmp_path / "a")
+    repo.jj("new", "--quiet", "a@" if shared else "main", cwd=tmp_path / "a")
+    repo.lane("b", "main")
+    repo.jj("bookmark", "set", "rift/b", "-r", "b@", cwd=tmp_path / "b")
+    if conflict:
+        repo.jj("new", "--quiet", "main", "-m", "main moves on")
+        if conflict == "both":
+            (repo.root / "a").write_text("main writes a")
+        else:
+            (repo.root / "s").unlink()
+        repo.jj("bookmark", "set", "main", "-r", "@")
+        repo.jj("new", "--quiet", "main")
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    for name, script in (("uv", 'shift 2\nexec sh tools/tool "$@"\n'), ("pnpm", "")):
+    for name, script in (
+        ("uv", 'shift 2\nexec sh tools/tool "$@"\n'),
+        ("pnpm", '[ -z "$FAIL_INSTALL" ]\n'),
+    ):
         (bin_ / name).write_text(f"#!/bin/sh\n{script}")
         (bin_ / name).chmod(0o755)
-    repo.env = {**repo.env, "PATH": f"{bin_}:{repo.env['PATH']}", "CALLS": str(tmp_path / "calls")}
-    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo.env = {
+        **repo.env,
+        "PATH": f"{bin_}:{repo.env['PATH']}",
+        "CALLS": str(tmp_path / "calls"),
+        **(env or {}),
+    }
     return repo, Land(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
+
+
+def _view(repo: Repo, beside: str = "none()") -> tuple[list[str], str, str]:
+    """Return the repository's visible commits, bookmarks and working copies, `beside` aside."""
+    commits = repo.jj("log", "-r", f"all() ~ ({beside})", "--no-graph", "-T", 'commit_id ++ "\\n"')
+    copies = repo.jj(
+        "log",
+        "-r",
+        f"working_copies() ~ ({beside})",
+        "--no-graph",
+        "-T",
+        'working_copies ++ " " ++ commit_id ++ "\\n"',
+    )
+    return sorted(commits.split()), repo.jj("bookmark", "list"), copies
+
+
+class Interrupted(Land):
+    """A landing stopped by the person running it while it validates."""
+
+    def validate(self, *_: object, **__: object) -> list[str]:
+        raise KeyboardInterrupt
+
+
+FAILURES = ("validate", "generate", "install", "interrupt", "both", "deleted")
+
+
+@settings(max_examples=12, deadline=None, derandomize=True, database=None)
+@given(
+    failure=st.sampled_from(FAILURES),
+    shared=st.booleans(),
+    foreign=st.booleans(),
+)
+def test_a_failed_landing_leaves_the_repository_as_it_started(
+    tmp_path_factory: pytest.TempPathFactory,
+    failure: str,
+    shared: bool,  # noqa: FBT001
+    foreign: bool,  # noqa: FBT001
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("land")
+    foreign = foreign and failure == "validate"
+    env = {
+        "generate": {"FAIL_GENERATE": "1"},
+        "install": {"FAIL_INSTALL": "1"},
+        "validate": {"FOREIGN": str(tmp_path / "b")} if foreign else {},
+    }.get(failure, {})
+    conflict = failure if failure in {"both", "deleted"} else None
+    repo, land = _landable(tmp_path, "exit 1\n", shared=shared, conflict=conflict, env=env)
+    if failure == "interrupt":
+        land = Interrupted(land.workspace, land.shell, land.output)
+    beside = "b@ | rift/b" if foreign else "none()"
+    before = _view(repo, beside)
+
+    with pytest.raises((ToolError, KeyboardInterrupt)) as raised:
+        land.run(["a"])
+
+    assert _view(repo, beside) == before
+    assert repo.field("@-", "commit_id") == repo.field("main", "commit_id")
+    assert not repo.jj("diff", "--name-only", "-r", "@").strip()
+    if foreign:
+        assert repo.described("b@") == ["later"]
+    if conflict == "both":
+        assert "a conflicts with main by hand in a (2-sided conflict)" in str(raised.value)
+    if conflict == "deleted":
+        assert "s (deleted on one side, changed on the other)" in str(raised.value)
+        assert "jj rebase -b rift/a -d main" in str(raised.value)
+
+
+def test_a_landing_refuses_a_working_copy_holding_changes_and_names_them(
+    tmp_path: Path,
+) -> None:
+    repo, land = _landable(tmp_path, "exit 0\n")
+    (repo.root / "loose").write_text("loose")
+    before = _view(repo)
+
+    with pytest.raises(RefusalError, match="holds changes to loose"):
+        land.run(["a"])
+
+    assert _view(repo) == before
+
+
+@settings(max_examples=4, deadline=None, derandomize=True, database=None)
+@given(debris=st.sampled_from(["leftover", "stale"]))
+def test_a_landing_starts_from_an_empty_change_on_main(
+    tmp_path_factory: pytest.TempPathFactory,
+    debris: str,
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("start")
+    repo, land = _landable(tmp_path, "exit 0\n")
+    if debris == "leftover":
+        repo.jj("new", "--quiet", "main", "-m", "leftover")
+        repo.jj("new", "--quiet")
+    else:
+        repo.jj("abandon", "--quiet", "default@", cwd=tmp_path / "b")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+        land.run(["a"])
+
+    assert repo.described("main") == ["a"]
+    assert repo.parents("@") == ["a"]
 
 
 def test_a_landed_lane_moves_main_and_leaves_no_bookmark_or_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo, land = _landable(tmp_path, monkeypatch, "exit 0\n")
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
 
     land.run(["a"])
 
     assert repo.described("main") == ["a"]
-    assert repo.described("::visible_heads() ~ ::main ~ @") == []
+    assert repo.described("::visible_heads() ~ ::main ~ @ ~ ::b@") == []
     assert not repo.jj("bookmark", "list").strip().count("rift/a")
     assert "a" not in repo.jj("workspace", "list", "-T", 'name ++ "\\n"').split()
     assert not (tmp_path / "a").exists()
@@ -139,7 +281,8 @@ def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo, land = _landable(tmp_path, monkeypatch, "exit 0\n")
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    repo, land = _landable(tmp_path, "exit 0\n")
 
     land.run(["a"])
 
@@ -151,11 +294,8 @@ def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
     assert repo.described("main") == ["a"]
 
 
-def test_a_lane_that_leaves_main_s_failing_gate_alone_does_not_land(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo, land = _landable(tmp_path, monkeypatch, "exit 1  # still failing\n")
+def test_a_lane_that_leaves_main_s_failing_gate_alone_does_not_land(tmp_path: Path) -> None:
+    repo, land = _landable(tmp_path, "exit 1  # still failing\n")
 
     with pytest.raises(FailureError, match="landing a"):
         land.run(["a"])

@@ -43,21 +43,39 @@ class Land(Command):
             typer.Option("--full", help="Run every validate step, not only what the diff affects."),
         ] = False,
     ) -> None:
-        """Land each batch in turn; a batch that fails leaves main where it was."""
-        self.refuse()
+        """Land each batch in turn; a batch that fails is rolled back, leaving main as it was."""
+        self.start()
         batches = self.batches(lanes)
         sizes = []
         for number, batch in enumerate(batches, 1):
             if len(batches) > 1:
                 self.output.progress(f"batch {number} of {len(batches)}: {' '.join(batch)}")
-            if self.land(batch, full=full) and (line := self.size()):
+            if self.attempt(batch, full=full) and (line := self.size()):
                 sizes.append(line)
         for line in sizes:
             self.output.result(line)
         self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
 
+    def start(self) -> None:
+        """Take an empty change on main in the integration checkout, refusing over any work.
+
+        A lane that rebased what the checkout's working copy sat on leaves it stale, so it is
+        brought up to date first.
+        """
+        self.shell.run("jj", "workspace", "update-stale", "--quiet", check=False)
+        self.refuse()
+        held = self.paths("@-", "@")
+        if held:
+            raise RefusalError(
+                action="land",
+                reason=f"the working copy holds changes to {' '.join(held)}",
+                fix="commit them (`jj commit`) or move them aside first",
+            )
+        if self.one("@-", "commit_id") != self.one("main", "commit_id"):
+            self.shell.run("jj", "new", "--quiet", "main")
+
     def refuse(self) -> None:
-        """Land only from the integration checkout, and never over work in its working copy."""
+        """Land only from the integration checkout."""
         copies = self.one("@", "working_copies")
         if "default@" not in copies.split():
             raise RefusalError(
@@ -65,12 +83,6 @@ class Land(Command):
                 reason=f"it is {copies or 'not a workspace'}; landing moves the integration "
                 "checkout's main",
                 fix="run it from the `default` workspace",
-            )
-        if not self.one("@ & empty()", "change_id"):
-            raise RefusalError(
-                action="land",
-                reason="the working copy holds changes",
-                fix="commit them (`jj commit`) or move them aside first",
             )
 
     def batches(self, lanes: list[str]) -> list[list[str]]:
@@ -87,8 +99,69 @@ class Land(Command):
                 batches.append(([lane], touched))
         return [batch for batch, _ in batches]
 
-    def land(self, batch: list[str], *, full: bool) -> bool:
-        """Land `batch` and return whether its validation built the browser module."""
+    def attempt(self, batch: list[str], *, full: bool) -> bool:
+        """Land `batch`, or roll the repository back to where it started, whatever stopped it.
+
+        Every jj operation the landing runs, its children's included, is recorded under a user
+        name of its own, so a rollback can tell them from a lane's working at the same time.
+        """
+        start = self.shell.read("jj", "op", "log", "--no-graph", "-n", "1", "-T", "id").strip()
+        marker = f"land.{start[:12]}"
+        shell = self.shell
+        self.shell = shell.with_env({"JJ_OP_USERNAME": marker})
+        try:
+            built, stack = self.land(batch, full=full)
+        except BaseException:
+            self.rollback(start, marker)
+            raise
+        finally:
+            self.shell = shell
+        self.settle(batch, stack)
+        return built
+
+    def rollback(self, start: str, marker: str) -> None:
+        """Undo every operation the landing ran since `start`, and nothing a lane ran.
+
+        With no other operation since, the repository is restored to `start` as it was; else
+        each of the landing's own is reverted, newest first, and the lane's work stays.
+        """
+        listed = self.shell.read(
+            "jj",
+            "op",
+            "log",
+            "--no-graph",
+            "-T",
+            'id ++ " " ++ user ++ "\\n"',
+        )
+        ours: list[str] = []
+        foreign = 0
+        for line in listed.splitlines():
+            operation, user = line.split(" ", 1)
+            if operation == start:
+                break
+            if user.startswith(f"{marker}@"):
+                ours.append(operation)
+            else:
+                foreign += 1
+        try:
+            if not foreign:
+                self.shell.run("jj", "op", "restore", "--quiet", start)
+            else:
+                self.output.warning(
+                    f"land: {foreign} operations ran beside the landing; reverting only its own",
+                )
+                for operation in ours:
+                    self.shell.run("jj", "op", "revert", "--quiet", operation)
+        except Exception:
+            self.output.warning(f"land: the rollback failed; `jj op restore {start}` finishes it")
+            raise
+        self.output.warning(
+            f"land: rolled back to operation {start[:12]}; main stays at "
+            f"{self.one('main', 'change_id')}",
+        )
+
+    def land(self, batch: list[str], *, full: bool) -> tuple[bool, Stack]:
+        """Stack, validate and move main to `batch`; return whether it built the browser module."""
         stack = Stack(self.workspace, self.shell, self.output)
         top = stack.stack(batch, "main")
         self.shell.run("jj", "new", "--quiet", top)
@@ -96,7 +169,7 @@ class Land(Command):
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
         self.shell.run("uv", "run", "tool", "generate")
-        built = "wasm" in self.validate(batch, top, full=full)
+        built = "wasm" in self.validate(batch, full=full)
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
             landed = "@"
@@ -110,6 +183,10 @@ class Land(Command):
         self.shell.run("jj", "bookmark", "set", "--quiet", "main", "-r", landed)
         if landed == "@":
             self.shell.run("jj", "new", "--quiet", "main")
+        return built, stack
+
+    def settle(self, batch: list[str], stack: Stack) -> None:
+        """Release the landed lanes and the copies the stack no longer needs."""
         for lane in batch:
             self.release(lane)
         # A commit the stack copied because a lane's working copy built on it is spent once that
@@ -119,9 +196,8 @@ class Land(Command):
             spent = f"({' | '.join(copied)}) ~ ::(working_copies() | bookmarks())"
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
-        return built
 
-    def validate(self, batch: list[str], top: str, *, full: bool) -> list[str]:
+    def validate(self, batch: list[str], *, full: bool) -> list[str]:
         """Run the stacked tree's validate over what `batch` can break, as a child process.
 
         This process holds the dev lease while it runs when a step the child chose needs it; the
@@ -147,8 +223,7 @@ class Land(Command):
             summary = self.workspace.scratch / "validate" / name / "summary.txt"
             raise FailureError(
                 what=f"landing {' '.join(batch)}",
-                detail=f"validation failed (see {summary}); main stays at "
-                f"{self.one('main', 'change_id')}, the stack at {top}",
+                detail=f"validation failed (see {summary})",
             )
         return steps
 
