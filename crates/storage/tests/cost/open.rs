@@ -2,7 +2,7 @@
 //! 10x pulled rows, reopening, one point read and one first page stay flat in engine work, and a
 //! reopen allocates nothing that grows with the rows beyond the engine's own open, which is
 //! bounded by the segment block indexes and filters it keeps resident (read, parsed, and each key
-//! its own allocation).
+//! its own allocation), and the blocks it decodes, at most two per segment.
 
 use storage::{
     AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Order, ReadSpec, RemoteMember,
@@ -13,6 +13,9 @@ use crate::HEAP;
 
 const PAGE_ROWS: usize = 500;
 const FIRST_PAGE: usize = 20;
+/// The bytes one decoded block may cost a reopen: written at 4 KiB, it is read whole and decoded
+/// with each entry its own allocation.
+const DECODED_BLOCK_MOST: u64 = 32 * 1024;
 
 fn schema() -> StoreSchema {
     StoreSchema {
@@ -98,6 +101,9 @@ struct Opened {
     engine_bytes: u64,
     /// Bytes of the segment block indexes and filters the reopened engine keeps.
     indexes: u64,
+    /// Blocks the reopen decoded, and the segments it could decode them from.
+    decoded: u64,
+    segments: u64,
     point_steps: u64,
     page_steps: u64,
 }
@@ -128,6 +134,8 @@ fn reopened(rows: usize) -> Opened {
         store
     });
     let open_steps = store.work();
+    let decoded = store.decoded() as u64;
+    let segments = store.stored().expect("stored").count;
     let before = store.work();
     assert!(store
         .doc()
@@ -152,6 +160,8 @@ fn reopened(rows: usize) -> Opened {
         open_bytes: usage.allocated,
         engine_bytes: engine.allocated,
         indexes: store.memory().expect("memory").indexes as u64,
+        decoded,
+        segments,
         point_steps,
         page_steps: store.work() - before,
     }
@@ -179,11 +189,6 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
     );
     for (label, small, large) in [
         ("reopen work", small.open_steps, large.open_steps),
-        (
-            "reopen bytes beyond the engine's own open",
-            small.open_bytes.saturating_sub(small.engine_bytes),
-            large.open_bytes.saturating_sub(large.engine_bytes),
-        ),
         ("point read work", small.point_steps, large.point_steps),
         ("first page work", small.page_steps, large.page_steps),
     ] {
@@ -204,6 +209,21 @@ fn opening_a_store_and_its_first_reads_cost_the_same_at_1x_and_10x_rows() {
         large.page_steps
     );
     for opened in [&small, &large] {
+        // Opening finds the layout by scanning the bootstrap table, which visits every segment,
+        // and the segment count grows with the log of the rows: so a reopen is held to the blocks
+        // it decodes, and its bytes to those blocks, rather than to a ratio across sizes.
+        assert!(
+            opened.decoded <= 2 * opened.segments,
+            "a reopen decodes {} blocks from {} segments",
+            opened.decoded,
+            opened.segments
+        );
+        let beyond = opened.open_bytes.saturating_sub(opened.engine_bytes);
+        assert!(
+            beyond <= opened.decoded * DECODED_BLOCK_MOST,
+            "a reopen allocates {beyond} bytes beyond the engine's open for {} decoded blocks",
+            opened.decoded
+        );
         assert!(
             opened.engine_bytes <= 3 * opened.indexes,
             "the engine's open allocates {} bytes beyond its resident indexes' {}",

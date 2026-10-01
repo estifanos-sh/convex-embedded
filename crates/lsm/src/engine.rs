@@ -92,6 +92,8 @@ pub struct Memory {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
     pub log: u64,
+    /// Segments the engine holds.
+    pub count: u64,
     pub segments: u64,
     pub blocks: u64,
     pub block_bytes: u64,

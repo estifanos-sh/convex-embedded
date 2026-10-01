@@ -753,6 +753,7 @@ impl Segment {
     pub(crate) fn stored(&self, into: &mut crate::engine::Stored) -> Result<(), Error> {
         let table = &self.table;
         let size = self.file.size()?;
+        into.count += 1;
         into.segments += size;
         into.filter += table.filter.bytes() as u64;
         into.footer += FOOTER as u64;
