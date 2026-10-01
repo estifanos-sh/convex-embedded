@@ -19,6 +19,8 @@ mod dirty;
 mod edges;
 #[path = "cost/files.rs"]
 mod files;
+#[path = "cost/identity.rs"]
+mod identity;
 #[path = "cost/inert.rs"]
 mod inert;
 #[path = "cost/ledger.rs"]
