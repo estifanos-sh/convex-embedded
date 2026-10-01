@@ -428,4 +428,69 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
       expect(ten.step.queries).toBeLessThanOrEqual(2 * one.step.queries + 8);
     }, settings(3));
   });
+
+  test("each orphan sweep call spends its limit, and a whole sweep steps linear in the blobs it visits", async () => {
+    await hegel.testAsync(async (tc) => {
+      const limit = tc.draw(gs.integers({ minValue: 4, maxValue: 64 }));
+      const sizes = tc.draw(
+        gs.arrays(gs.integers({ minValue: 1, maxValue: 4 }), { minSize: 1, maxSize: 6 }),
+      );
+      const orphaned = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+      const sweep = async (blobs: number) => {
+        const host = new Host();
+        await folded(host);
+        await host.convex.run(async (ctx) => {
+          for (let at = 0; at < blobs; at += 1) {
+            const chunks = sizes[at % sizes.length] ?? 1;
+            const blob = await ctx.db.insert("blobs", {
+              hash: `blob${at}`,
+              bytes: 2 * chunks,
+              chunks,
+              createdAt: 0,
+              updatedAt: 0,
+            });
+            for (let ordinal = 0; ordinal < chunks; ordinal += 1)
+              await ctx.db.insert("chunks", {
+                blobId: blob,
+                ordinal,
+                bytes: new ArrayBuffer(2),
+                hash: `c${at}:${ordinal}`,
+              });
+            // Every `orphaned`th blob has lost its row, leaving its chunks to the chunk phase.
+            if (at % orphaned === 0) await ctx.db.delete(blob);
+          }
+        });
+        const calls: Cost[] = [];
+        let cursor: string | null = null;
+        for (;;) {
+          const swept = await host.measure((ctx) =>
+            ctx.runMutation(api.protocol.orphans, { cursor, limit }),
+          );
+          calls.push(swept.cost);
+          expect(swept.result.deleted).toBeLessThanOrEqual(limit);
+          if (swept.result.isDone) break;
+          cursor = swept.result.cursor;
+        }
+        return calls;
+      };
+      const small = await sweep(40);
+      const large = await sweep(400);
+      const [one, ten] = [small, large].map((calls) => ({
+        calls: calls.length,
+        documentsRead: total(calls, "documentsRead"),
+        call: {
+          queries: widest(calls, "queries"),
+          documentsRead: widest(calls, "documentsRead"),
+          documentsWritten: widest(calls, "documentsWritten"),
+        },
+      }));
+      if (one === undefined || ten === undefined) throw new Error("two sweeps");
+      console.log(JSON.stringify({ limit, sizes, orphaned, one, ten }));
+      expect(ten.calls).toBeLessThanOrEqual(12 * one.calls + 2);
+      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
+      expect(ten.call.documentsWritten).toBeLessThanOrEqual(limit);
+      expect(ten.call.documentsRead).toBeLessThanOrEqual(2 * one.call.documentsRead + 8);
+      expect(ten.call.queries).toBeLessThanOrEqual(2 * one.call.queries + 8);
+    }, settings(3));
+  });
 });
