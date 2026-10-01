@@ -531,14 +531,15 @@ and the device diffs each answer against the page's held members. `embedded:page
 tiles one that no longer fits (`split`); it registers a watched page without holders, so no write
 fans to it. The fan and the inbox keep only the pages a device holds without watching them.
 
-| Law      | Guarantee                                                                                                                                                                         |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave. |
-| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                              |
-| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.            |
-| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                        |
-| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                     |
-| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.     |
+| Law      | Guarantee                                                                                                                                                                                                                                                                   |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave.                                                                                           |
+| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                                                                                                                        |
+| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.                                                                                                      |
+| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                                                                                                                  |
+| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                                                                                                               |
+| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.                                                                                               |
+| Rebase   | A watching replica's rebased replay is sent again only after a re-read, issued after the verdict, of each held page holding a row it witnessed has landed, never on a page write prepared before the verdict; a replay whose rows no held page holds is sent again at once. |
 
 ### Files
 

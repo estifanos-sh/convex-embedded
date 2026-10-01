@@ -222,6 +222,8 @@ pub struct RowsLane {
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
     backlog: VecDeque<String>,
+    /// Held pages a rebased replay is waiting on a re-read of, issued after its verdict.
+    rereads: BTreeSet<String>,
     /// Each held page's watch subscription, and the answer this lane last took up from it.
     watches: BTreeMap<String, (SubscriberId, Option<FunctionResult>)>,
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
@@ -666,16 +668,20 @@ impl RowsLane {
         let InboxState::Open {
             subscriber_id,
             observed,
-            ..
+            fence,
         } = &self.inbox
         else {
             return false;
         };
+        // An inbox result behind its fence is one `take` will not take up until a later
+        // transition, which a quiet deployment never sends.
+        let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
         let results = session.base.latest_results();
         !self.backlog.is_empty()
+            || !self.rereads.is_empty()
             || results
                 .get(subscriber_id)
-                .is_some_and(|latest| Some(latest) != observed.as_ref())
+                .is_some_and(|latest| current && Some(latest) != observed.as_ref())
             || self.watches.values().any(|(watch, taken)| {
                 results
                     .get(watch)
@@ -691,6 +697,45 @@ impl RowsLane {
             session.base.unsubscribe(subscriber_id);
         }
         self.backlog.clear();
+        self.rereads.clear();
+    }
+
+    /// Re-reads, after a rebase verdict, each held page holding one of `rows`: its watch may not
+    /// have answered the effect that moved the field yet, and a re-read issued now does.
+    pub fn reread(&mut self, session: &Session, rows: &[(String, String)]) -> RemoteResult<()> {
+        let keys = self
+            .pages
+            .keys()
+            .map(|page_id| (page_id.clone(), Self::key(page_id)))
+            .collect::<Vec<_>>();
+        let rows = rows.to_vec();
+        let holding = session.store.read(move |store| {
+            let mut holding = Vec::new();
+            for (page_id, key) in keys {
+                let members = store.remote().member().list(&key)?;
+                if members.iter().any(|member| {
+                    rows.iter().any(|(table, id)| {
+                        member.table == *table && member.server_document_id == *id
+                    })
+                }) {
+                    holding.push(page_id);
+                }
+            }
+            Ok(holding)
+        })?;
+        for page_id in holding {
+            if !self.backlog.contains(&page_id) {
+                self.backlog.push_front(page_id.clone());
+            }
+            self.rereads.insert(page_id);
+        }
+        Ok(())
+    }
+
+    /// Whether a re-read a rebased replay waits on has yet to land.
+    #[must_use]
+    pub fn rereading(&self) -> bool {
+        !self.rereads.is_empty()
     }
 
     /// The deployment holds pages at `epoch`, and none of this replica's: every page held is
@@ -709,6 +754,7 @@ impl RowsLane {
         self.stale.clear();
         self.closing.clear();
         self.opening.clear();
+        self.rereads.clear();
         self.waiting = 0;
         self.refused = 0;
         for (key, standing) in &mut self.standings {
@@ -1404,6 +1450,7 @@ impl RowsLane {
             if self.pages.contains_key(&page_id) {
                 batch.push(page_id);
             } else {
+                self.rereads.remove(&page_id);
                 self.closing.insert(page_id);
             }
         }
@@ -1413,7 +1460,12 @@ impl RowsLane {
             return Ok(tick);
         }
         match self.rerun(session, pushes, pulls, &batch).await {
-            Ok(rerun) => tick.merge(rerun),
+            Ok(rerun) => {
+                for page_id in &batch {
+                    self.rereads.remove(page_id);
+                }
+                tick.merge(rerun);
+            }
             Err(error) => {
                 for page_id in batch.into_iter().rev() {
                     self.backlog.push_front(page_id);

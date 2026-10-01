@@ -344,7 +344,7 @@ impl PullLane {
                 tick.changed_results.push(key);
             }
         }
-        if active.held {
+        if active.held && pushes.rebased.is_none() {
             pushes.replay = pushes.replay.release_remote_write_wait();
         }
         Ok(tick)

@@ -158,6 +158,11 @@ pub struct PushLane {
     /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
     /// cannot ride inside [`ReplayLane::RebaseWait`].
     pub rebase_retried: Option<(String, i64)>,
+    /// The rows a rebase verdict witnessed merge fields of, while a watching replica has yet to
+    /// re-read the pages holding them. A watch learns of the effect that moved the field only from
+    /// a later transition, and a page write prepared before the verdict carries nothing the replay
+    /// lacked, so the wait is released only once a re-read issued after the verdict has landed.
+    pub rebased: Option<Vec<(String, String)>>,
     pub progress: Option<InflightProgress>,
     /// The latest consumed sequence acknowledged by this driver session. A new driver reports
     /// its persisted sequence again, while failed reports remain retryable.

@@ -719,7 +719,7 @@ fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_again() {
                     "the first rebase is not terminal"
                 );
                 assert!(driver.pushes.replay.is_waiting_for_remote_write());
-                driver.release_rebase_wait();
+                driver.release_rebase_wait().unwrap();
             } else {
                 assert_eq!(tick.push_failed, 1);
                 assert_eq!(tick.settlements.len(), 1);
@@ -980,10 +980,10 @@ fn a_queued_page_write_keeps_the_replay_waiting() {
         subscription: "queued".to_owned(),
         write: empty_remote_write("queued"),
     });
-    driver.release_rebase_wait();
+    driver.release_rebase_wait().unwrap();
     assert!(driver.pushes.replay.is_waiting_for_remote_write());
     driver.subscriptions.writes.pending.clear();
     driver.subscriptions.writes.order.clear();
-    driver.release_rebase_wait();
+    driver.release_rebase_wait().unwrap();
     assert!(!driver.pushes.replay.is_waiting_for_remote_write());
 }

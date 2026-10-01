@@ -200,6 +200,9 @@ impl PushLane {
             return Ok((tick, PushOutcome::Rejected));
         }
         self.rebase_retried = Some(key);
+        if session.config.watch {
+            self.rebased = Some(rebased_rows(envelope));
+        }
         self.replay = self.replay.wait_for_remote_write();
         tick.merge(result_tick);
         Ok((tick, PushOutcome::Rebase))
@@ -985,4 +988,18 @@ fn revision_of<'r>(
         .iter()
         .find(|((table, id), _)| (table.as_str(), id.as_str()) == key)
         .map(|(_, revision)| revision)
+}
+
+/// The rows whose merge fields a rebased envelope witnessed.
+fn rebased_rows(envelope: &PushEnvelope) -> Vec<(String, String)> {
+    envelope
+        .read_set
+        .iter()
+        .filter_map(|base| match base {
+            crate::push::BaseVersion::Point {
+                table, id, merge, ..
+            } if !merge.is_empty() => Some((table.clone(), id.clone())),
+            _ => None,
+        })
+        .collect()
 }

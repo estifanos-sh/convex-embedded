@@ -1939,3 +1939,112 @@ fn a_restored_page_is_reopened_only_when_it_ends_away_from_the_pin() {
     )
     .run();
 }
+
+/// A queued envelope whose optimistic run point-read `row`'s `title` merge field.
+fn witnessing(mutation_id: &str, row: &str) -> String {
+    let mut envelope: JsonValue =
+        serde_json::from_str(&replay_envelope_json(mutation_id, 1)).unwrap();
+    envelope["reads"] = serde_json::json!([{
+        "kind": "point",
+        "table": "t",
+        "rowId": row,
+        "plainHash": "hash",
+        "merge": [{ "field": "title", "epoch": 0 }],
+    }]);
+    envelope.to_string()
+}
+
+/// What `sent` asked of the deployment, in order: `push` for a replicated push and `reread:<page>`
+/// for each page a re-run read named.
+fn asked(sent: &[ClientMessage]) -> Vec<String> {
+    let mut asked = Vec::new();
+    for message in sent {
+        match message {
+            ClientMessage::Mutation { udf_path, .. }
+                if udf_path.get() != storage::WIRE_ENDPOINT_PAGE =>
+            {
+                asked.push("push".to_owned());
+            }
+            ClientMessage::ModifyQuerySet { modifications, .. } => {
+                for modification in modifications {
+                    let QuerySetModification::Add(query) = modification else {
+                        continue;
+                    };
+                    let args: JsonValue = serde_json::from_str(query.args.get()).unwrap();
+                    let request = args
+                        .get(0)
+                        .map_or(&args["request"], |first| &first["request"]);
+                    if request["kind"] == "rerun" {
+                        for page in request["pageIds"].as_array().into_iter().flatten() {
+                            asked.push(format!("reread:{}", page.as_str().unwrap_or_default()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    asked
+}
+
+/// Law (Rebase): a rebase verdict answers at a commit a watching replica's pages may not have
+/// reached, since a watch learns of the effect that moved the field only from a later transition.
+/// So the replay is sent again only after a re-read of each held page holding a row it witnessed,
+/// issued after the verdict, and never on the strength of a page write prepared before it; a replay
+/// whose rows no held page holds is sent again at once. Either way it is sent again exactly once.
+#[test]
+fn a_rebased_replay_waits_for_a_re_read_of_the_pages_holding_its_rows() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let held = tc.draw(gs::booleans());
+        let name = format!("rows-rebase-reread-{}.db", tc.draw(gs::integers::<u32>()));
+        let mut model = seeded(1, 3);
+        model.settlements =
+            VecDeque::from([rebase_push_result("edit"), applied_push_result("edit")]);
+        let mut device = Device::watching(&name, model);
+        device.scope.push(subscription(0, 8));
+        device.write_scope();
+        let page = device.page_of(0);
+        let row = if held { "r000000" } else { "r999999" };
+        storage::testkit::envelope_write(
+            &device.driver().db(),
+            "edit",
+            1,
+            &witnessing("edit", row),
+            1,
+        )
+        .unwrap();
+        let from = device.model().sent.len();
+        device.settle();
+        // `settle` stops once nothing arrives or lands, which a retry the push lane still owes
+        // does not count as; one more turn lets it go out.
+        device.settle();
+        let asked = asked(&device.model().sent[from..]);
+        let pushes = asked
+            .iter()
+            .enumerate()
+            .filter(|(_, ask)| *ask == "push")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(pushes.len(), 2, "pushed once, then again once: {asked:?}");
+        let between = &asked[pushes[0] + 1..pushes[1]];
+        let reread = format!("reread:{page}");
+        if held {
+            assert!(
+                between.contains(&reread),
+                "the page holding the row is re-read before the retry: {asked:?}"
+            );
+        } else {
+            assert!(
+                between.is_empty(),
+                "no page holds the row, so nothing is re-read: {asked:?}"
+            );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(8)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
