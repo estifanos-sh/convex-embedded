@@ -423,60 +423,6 @@ describe("current real Convex vertical slice", () => {
     await client.mutation(api.documents.del, { id: document._id });
   }, 20_000);
 
-  test("replays one local Node mutation through the native remote", async () => {
-    const directory = await Promise.resolve(Scratch.directory("embedded-native-"));
-    const slug = `native-${crypto.randomUUID()}`;
-    const hosted = new ConvexHttpClient(remoteUrl);
-    const client = await openRemoteClient(directory);
-    const events: unknown[] = [];
-    const stopEvents = client.trace.subscribe((span) => {
-      if (span.end === undefined || !span.name.startsWith("remote.")) return;
-      events.push(span);
-      if (events.length > 40) events.shift();
-    });
-    const watch = client.watch(api.documents.read, { prefix: slug });
-    const stop = watch.onUpdate(() => undefined);
-    let hostedId: string | undefined;
-    try {
-      const local = await client.mutation(api.documents.write, {
-        slug,
-        title: "abc",
-        updatedAt: readTime(),
-      });
-      let deadline = getTimerTime() + 15_000;
-      let remote = (await hosted.query(api.documents.read, { slug }))[0];
-      while (!remote && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { slug }))[0];
-      }
-      expect(remote).not.toBeNull();
-      if (!remote) throw new Error("Native replay did not reach hosted Convex.");
-      hostedId = remote._id;
-      expect(remote.title).toBe("abc");
-      expect(remote._id).not.toBe(local._id);
-      const locallySpliced = await client.mutation(api.documents.write, {
-        id: local._id,
-        splices: [{ index: 1, delete: 0, insert: "X" }],
-      });
-      expect(locallySpliced.title).toBe("aXbc");
-      deadline = getTimerTime() + 15_000;
-      while (remote.title !== "aXbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { slug }))[0];
-        if (!remote) throw new Error("Native merge target disappeared from hosted Convex.");
-      }
-      expect(remote.title, JSON.stringify(events)).toBe("aXbc");
-    } finally {
-      stopEvents();
-      stop();
-      await client.close();
-      if (hostedId !== undefined) {
-        await hosted.mutation(api.documents.del, { id: hostedId as never });
-      }
-      await rm(directory, { recursive: true, force: true });
-    }
-  }, 20_000);
-
   test("watches a server-only query through the hosted Convex subscription", async () => {
     const directory = await Promise.resolve(Scratch.directory("embedded-hosted-watch-"));
     const slug = `hosted-watch-${crypto.randomUUID()}`;

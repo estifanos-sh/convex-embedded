@@ -17,6 +17,7 @@ import type * as files from "../files.js";
 import type * as hosted from "../hosted.js";
 import type * as invalid from "../invalid.js";
 import type * as migrations from "../migrations.js";
+import type * as model from "../model.js";
 import type * as remote from "../remote.js";
 import type * as replay from "../replay.js";
 import type * as rev from "../rev.js";
@@ -41,6 +42,7 @@ declare const fullApi: ApiFromModules<{
   hosted: typeof hosted;
   invalid: typeof invalid;
   migrations: typeof migrations;
+  model: typeof model;
   remote: typeof remote;
   replay: typeof replay;
   rev: typeof rev;
