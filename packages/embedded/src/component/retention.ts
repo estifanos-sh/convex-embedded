@@ -14,6 +14,7 @@ import { read as readTime } from "./time";
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs this module in the browser.
 const COLLECT_PASS = Reference.make<typeof internal.protocol.collectPass>("protocol:collectPass");
+const SWEEP_PASS = Reference.make<typeof internal.protocol.sweepPass>("protocol:sweepPass");
 
 type Reason = Infer<typeof retentionReasonValidator>;
 type Collected = Infer<typeof collectedValidator>;
@@ -87,6 +88,37 @@ export class Retention {
       return;
     }
     await this.ctx.db.delete("passes", marker._id);
+    await this.sweep();
+  }
+
+  /**
+   * Schedule the orphan sweep unless one is in flight. A field's finished collection pass is what
+   * can leave a blob nothing names, so it schedules one; the marker serializes racing schedules.
+   */
+  async sweep(): Promise<void> {
+    if ((await this.#sweep()) !== null) return;
+    await this.ctx.db.insert("sweeps", { name: "orphans", cursor: null });
+    await this.ctx.scheduler.runAfter(0, SWEEP_PASS, {});
+  }
+
+  /** One bounded step of the orphan sweep: reschedule from its cursor until nothing is left. */
+  async sweepPass(): Promise<void> {
+    const marker = await this.#sweep();
+    if (marker === null) return;
+    const swept = await this.orphans(marker.cursor ?? null, COLLECT_SLICE);
+    if (!swept.isDone) {
+      await this.ctx.db.patch("sweeps", marker._id, { cursor: swept.cursor });
+      await this.ctx.scheduler.runAfter(0, SWEEP_PASS, {});
+      return;
+    }
+    await this.ctx.db.delete("sweeps", marker._id);
+  }
+
+  async #sweep(): Promise<Doc<"sweeps"> | null> {
+    return await this.ctx.db
+      .query("sweeps")
+      .withIndex("by_name", (q) => q.eq("name", "orphans"))
+      .first();
   }
 
   /**

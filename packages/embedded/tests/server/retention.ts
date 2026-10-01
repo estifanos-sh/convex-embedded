@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Fields } from "../../src/component/merge/field";
-import { Retention } from "../../src/component/retention";
+import { COLLECT_SLICE, Retention } from "../../src/component/retention";
 import { Host, type Address, type Cost } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
 
@@ -89,7 +89,7 @@ async function hold(
   ttlMs = 60_000,
 ) {
   const fieldId = await host.fieldId(views);
-  return await host.convex.mutation(api.protocol.hold, {
+  return await host.convex.mutation(internal.protocol.hold, {
     fieldId,
     epoch,
     reason,
@@ -100,7 +100,7 @@ async function hold(
 
 async function collect(host: Host, limit = 1024) {
   const fieldId = await host.fieldId(views);
-  return await host.convex.mutation(api.protocol.collect, { fieldId, limit });
+  return await host.convex.mutation(internal.protocol.collect, { fieldId, limit });
 }
 
 describe("history retention", () => {
@@ -206,11 +206,8 @@ describe("scheduled collection and orphan blobs", () => {
     expect(Number(await value(host))).toBe(70);
     const third = await host.convex.mutation(api.rev.create, { ...row, value: {}, deleted: false });
     await host.convex.mutation(api.rev.restore, { ...row, revId: third.revId });
-    for (const revId of [first.revId, second.revId]) {
-      let removed = { isDone: false };
-      while (!removed.isDone)
-        removed = await host.convex.mutation(api.rev.remove, { ...row, revId, numItems: 64 });
-    }
+    for (const revId of [first.revId, second.revId])
+      await host.convex.mutation(api.rev.remove, { ...row, revId });
     await host.folds();
     expect(await rows(host, "groups", 0)).toBe(0);
   });
@@ -220,7 +217,7 @@ describe("scheduled collection and orphan blobs", () => {
     await folded(host);
     await rotate(host);
     const fieldId = await host.fieldId(views);
-    await host.convex.mutation(api.protocol.schedule, { fieldId, limit: 16 });
+    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     expect(await passes(host)).toBe(1);
     await host.folds();
     expect(await rows(host, "effects", 0)).toBe(0);
@@ -235,8 +232,8 @@ describe("scheduled collection and orphan blobs", () => {
     await rotate(host);
     const fieldId = await host.fieldId(views);
     const before = await scheduled(host);
-    await host.convex.mutation(api.protocol.schedule, { fieldId, limit: 16 });
-    await host.convex.mutation(api.protocol.schedule, { fieldId, limit: 16 });
+    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
+    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
     expect((await scheduled(host)) - before).toBe(1);
     await host.folds();
     expect(await rows(host, "effects", 0)).toBe(0);
@@ -248,9 +245,35 @@ describe("scheduled collection and orphan blobs", () => {
     await folded(host);
     await rotate(host);
     const held = await hold(host, "export", 0);
-    await host.convex.mutation(api.protocol.release, { holdId: held });
+    await host.convex.mutation(internal.protocol.release, { holdId: held });
     await host.folds();
     expect(await rows(host, "effects", 0)).toBe(0);
+  });
+
+  test("a finished collection pass sweeps orphan blobs itself, slice by slice", async () => {
+    const host = new Host();
+    await folded(host);
+    await rotate(host);
+    const orphaned = COLLECT_SLICE + 8;
+    await host.convex.run(async (ctx) => {
+      for (let at = 0; at < orphaned; at += 1) {
+        await ctx.db.insert("blobs", {
+          hash: `orphan${at}`,
+          bytes: 0,
+          chunks: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        });
+      }
+    });
+    const before = await blobs(host);
+    const fieldId = await host.fieldId(views);
+    await host.convex.mutation(internal.protocol.schedule, { fieldId, limit: 16 });
+    await host.folds();
+    expect((await blobs(host)).blobs).toBeLessThanOrEqual(before.blobs - orphaned);
+    expect(await host.convex.run(async (ctx) => await ctx.db.query("sweeps").collect())).toEqual(
+      [],
+    );
   });
 
   test("orphan blobs and their chunks go, and blobs a checkpoint holds stay", async () => {
@@ -292,7 +315,7 @@ describe("scheduled collection and orphan blobs", () => {
     let cursor: string | null = null;
     let swept;
     do {
-      swept = await host.convex.mutation(api.protocol.orphans, { cursor, limit: 2 });
+      swept = await host.convex.mutation(internal.protocol.orphans, { cursor, limit: 2 });
       expect(swept.deleted).toBeLessThanOrEqual(2);
       cursor = swept.cursor;
     } while (!swept.isDone);
@@ -322,7 +345,7 @@ describe("scheduled collection and orphan blobs", () => {
       });
       await hold(host, "read", 0, latest.id);
       const collected = await host.measure((ctx) =>
-        ctx.runMutation(api.protocol.collect, { fieldId, limit: 1024 }),
+        ctx.runMutation(internal.protocol.collect, { fieldId, limit: 1024 }),
       );
       expect(collected.result.held).toEqual([
         { epoch: 0, reason: "read", checkpointId: latest.id },
@@ -354,7 +377,7 @@ describe("scheduled collection and orphan blobs", () => {
       await rotate(host);
       const fieldId = await host.fieldId(views);
       const pass = await host.measure((ctx) =>
-        ctx.runMutation(api.protocol.collect, { fieldId, limit: 1024 }),
+        ctx.runMutation(internal.protocol.collect, { fieldId, limit: 1024 }),
       );
       expect(pass.result.isDone).toBe(true);
       expect(await rows(host, "effects", epochs)).toBe(0);
@@ -391,7 +414,7 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
         const fieldId = await host.fieldId(views);
         // The pass's own reschedules stay queued, so each step is measured as it runs here.
         vi.useFakeTimers();
-        await host.convex.mutation(api.protocol.schedule, { fieldId, limit });
+        await host.convex.mutation(internal.protocol.schedule, { fieldId, limit });
         const steps: Cost[] = [];
         while (
           (await host.convex.run(async (ctx) => await ctx.db.query("passes").first())) !== null
@@ -464,7 +487,7 @@ describe("collection passes and orphan sweeps at 1x and 10x", () => {
         let cursor: string | null = null;
         for (;;) {
           const swept = await host.measure((ctx) =>
-            ctx.runMutation(api.protocol.orphans, { cursor, limit }),
+            ctx.runMutation(internal.protocol.orphans, { cursor, limit }),
           );
           calls.push(swept.cost);
           expect(swept.result.deleted).toBeLessThanOrEqual(limit);

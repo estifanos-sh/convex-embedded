@@ -753,11 +753,11 @@ test("the fold that stops the values index writes what it folds, and collection 
     const stopped = await host.arena(at);
     expect(stopped.root).not.toHaveProperty("values");
     const fieldId = await host.fieldId(at);
-    let collected = await host.convex.mutation(api.protocol.collect, { fieldId, limit: 16 });
+    let collected = await host.convex.mutation(internal.protocol.collect, { fieldId, limit: 16 });
     let passes = 1;
     while (!collected.isDone) {
       expect(collected.deleted).toBeLessThanOrEqual(16);
-      collected = await host.convex.mutation(api.protocol.collect, { fieldId, limit: 16 });
+      collected = await host.convex.mutation(internal.protocol.collect, { fieldId, limit: 16 });
       passes += 1;
     }
     const left = await host.arena(at);

@@ -380,7 +380,6 @@ describe("current real Convex vertical slice", () => {
         await client.mutation(api.rev.remove, {
           id: revision.rowId as never,
           revId: revision.revId,
-          numItems: 2,
         });
       }
       if (documentId !== undefined) {
@@ -860,12 +859,8 @@ describe("current real Convex vertical slice", () => {
         ).page.map((row) => row.revId),
       ).toContain(revision.revId);
       expect(
-        await hosted.mutation(api.rev.remove, {
-          id: created._id,
-          revId: revision.revId,
-          numItems: 100,
-        }),
-      ).toMatchObject({ isDone: true });
+        await hosted.mutation(api.rev.remove, { id: created._id, revId: revision.revId }),
+      ).toBeNull();
     } finally {
       stopFirst();
       stopSecond?.();
@@ -1734,11 +1729,7 @@ describe("current real Convex vertical slice", () => {
         ).page.flatMap((rev) => (rev.status === "retained" ? [rev.revId] : [])),
       ).toEqual([second.revId]);
       await expect(
-        client.mutation(api.rev.remove, {
-          id: document._id,
-          revId: first.revId,
-          numItems: 1,
-        }),
+        client.mutation(api.rev.remove, { id: document._id, revId: first.revId }),
       ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
       expect(
@@ -1747,21 +1738,9 @@ describe("current real Convex vertical slice", () => {
       expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(
         `${title}-two`,
       );
-      let removal = await client.mutation(api.rev.remove, {
-        id: document._id,
-        revId: first.revId,
-        numItems: 1,
-      });
-      expect(removal.deleted).toBeGreaterThanOrEqual(1);
-      for (let calls = 0; !removal.isDone && calls < 16; calls += 1) {
-        removal = await client.mutation(api.rev.remove, {
-          id: document._id,
-          revId: first.revId,
-          numItems: 1,
-        });
-        expect(removal.deleted).toBeLessThanOrEqual(1);
-      }
-      expect(removal.isDone).toBe(true);
+      expect(
+        await client.mutation(api.rev.remove, { id: document._id, revId: first.revId }),
+      ).toBeNull();
       // Each restore kept the version it displaced; only `second` was kept any other way.
       const kept = (
         await client.query(api.rev.list, {

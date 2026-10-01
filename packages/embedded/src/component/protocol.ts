@@ -106,7 +106,7 @@ export const edit = mutation({
   handler: (ctx, args) => new Commit(ctx).edit(args),
 });
 
-export const hold = mutation({
+export const hold = internalMutation({
   args: {
     fieldId: v.id("fields"),
     epoch: v.number(),
@@ -118,7 +118,7 @@ export const hold = mutation({
   handler: (ctx, args) => new Retention(ctx).hold(args),
 });
 
-export const release = mutation({
+export const release = internalMutation({
   args: { holdId: v.id("holds") },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -127,13 +127,13 @@ export const release = mutation({
   },
 });
 
-export const collect = mutation({
+export const collect = internalMutation({
   args: { fieldId: v.id("fields"), limit: v.number() },
   returns: collectedValidator,
   handler: (ctx, args) => new Retention(ctx).collect(args.fieldId, args.limit),
 });
 
-export const schedule = mutation({
+export const schedule = internalMutation({
   args: { fieldId: v.id("fields"), limit: v.number() },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -151,10 +151,19 @@ export const collectPass = internalMutation({
   },
 });
 
-export const orphans = mutation({
+export const orphans = internalMutation({
   args: { cursor: v.union(v.string(), v.null()), limit: v.number() },
   returns: sweptValidator,
   handler: (ctx, args) => new Retention(ctx).orphans(args.cursor, args.limit),
+});
+
+export const sweepPass = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await new Retention(ctx).sweepPass();
+    return null;
+  },
 });
 
 export const pull = query({

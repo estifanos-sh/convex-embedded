@@ -98,10 +98,12 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => {
 });
 
 import { Fields } from "../../src/component/merge/field";
+import { Reference } from "../../src/lib/reference";
 import {
   create as revisionCreate,
   get as revisionGet,
   remove as revisionRemove,
+  removePass as revisionRemovePass,
   restore as revisionRestore,
 } from "../../src/component/rev";
 import type { MutationCtx } from "../../src/component/server";
@@ -190,6 +192,38 @@ const lineageExample = async () => {
 /** Restores schedule their field's collection; these tests run no scheduled work. */
 const scheduler = { runAfter: async () => undefined };
 
+const removal = (ref: unknown): boolean =>
+  typeof ref === "object" && ref !== null && Reference.read(ref) === "rev:removePass";
+
+/**
+ * Removes a revision, then runs every removal pass it schedules, each at `limit` rows when given;
+ * answers how many rows each pass deleted.
+ */
+async function removeAll(
+  store: ReturnType<typeof database>,
+  target: { table: string; rowId: string; revId: string },
+  limit?: number,
+): Promise<number[]> {
+  const queued: Array<{ revId: string; limit: number }> = [];
+  const passes = {
+    runAfter: async (_delay: number, ref: unknown, args: { revId: string; limit: number }) => {
+      if (removal(ref)) queued.push(args);
+    },
+  };
+  await fn.invoke(revisionRemove, { db: store.db, scheduler: passes }, target);
+  const spent: number[] = [];
+  for (let next = queued.shift(); next !== undefined; next = queued.shift()) {
+    const before = store.deleted.length;
+    await fn.invoke(
+      revisionRemovePass,
+      { db: store.db, scheduler: passes },
+      { ...next, limit: limit ?? next.limit },
+    );
+    spent.push(store.deleted.length - before);
+  }
+  return spent;
+}
+
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
 function blobRow(blob: string | Blob): Row {
   const value = typeof blob === "string" ? { _id: blob } : blob;
@@ -259,18 +293,7 @@ describe("merge maintenance", () => {
       blobs: [blobRow("blob:1")],
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
     });
-    await expect(
-      fn.invoke(
-        revisionRemove,
-        { db: store.db, scheduler },
-        {
-          table: "documents",
-          rowId: "documents:1",
-          revId: "revision:1",
-          numItems: 10,
-        },
-      ),
-    ).resolves.toEqual({ deleted: 4, isDone: true });
+    await removeAll(store, { table: "documents", rowId: "documents:1", revId: "revision:1" });
     expect(store.deleted).toEqual([
       { table: "revisions", id: "revisions:1" },
       { table: "blobs", id: "blob:1" },
@@ -311,31 +334,40 @@ describe("merge maintenance", () => {
       ],
     });
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
+    const queued: Array<{ revId: string; limit: number }> = [];
+    const passes = {
+      runAfter: async (_delay: number, ref: unknown, args: { revId: string; limit: number }) => {
+        if (removal(ref)) queued.push(args);
+      },
+    };
 
     await expect(
-      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 2 }),
-    ).resolves.toEqual({ deleted: 3, isDone: false });
-    expect(store.table("blobs")).toEqual([]);
-    expect(store.table("chunks")).toHaveLength(1);
-
+      fn.invoke(revisionRemove, { db: store.db, scheduler: passes }, target),
+    ).resolves.toBeNull();
     await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
     await expect(
       fn.invoke(revisionRestore, { db: store.db, scheduler }, target),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
 
-    await expect(
-      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 10 }),
-    ).resolves.toEqual({ deleted: 2, isDone: true });
+    await fn.invoke(
+      revisionRemovePass,
+      { db: store.db, scheduler: passes },
+      {
+        revId: target.revId,
+        limit: 2,
+      },
+    );
+    expect(store.table("blobs")).toEqual([]);
+    expect(store.table("chunks")).toHaveLength(1);
+    expect(queued.at(-1)).toEqual({ revId: target.revId, limit: 2 });
+
+    await removeAll(store, target);
     expect(store.table("chunks")).toEqual([]);
     expect(store.table("snapshots")).toEqual([]);
     expect(store.table("revisions")).toEqual([]);
-
-    await expect(
-      fn.invoke(revisionRemove, { db: store.db, scheduler }, { ...target, numItems: 10 }),
-    ).resolves.toEqual({ deleted: 0, isDone: true });
   });
 
-  test("a revision removal spends at most numItems units per call once its row is gone", async () => {
+  test("a revision removal pass spends at most its limit and reschedules itself", async () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer;
     const store = database({
       revisions: [
@@ -364,18 +396,9 @@ describe("merge maintenance", () => {
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" }],
     });
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
-    const calls: unknown[] = [];
-    for (let call = 0; call < 8; call += 1) {
-      const result = await fn.invoke(
-        revisionRemove,
-        { db: store.db, scheduler },
-        { ...target, numItems: 1 },
-      );
-      calls.push(result);
-      if (at(result, "isDone") === true) break;
-    }
-    expect(at(calls.at(-1), "isDone")).toBe(true);
-    for (const later of calls.slice(1)) expect(at(later, "deleted")).toBeLessThanOrEqual(1);
+    const spent = await removeAll(store, target, 1);
+    expect(spent.length).toBeGreaterThan(1);
+    for (const deleted of spent) expect(deleted).toBeLessThanOrEqual(1);
     expect(store.table("snapshots")).toEqual([]);
     expect(store.table("chunks")).toEqual([]);
   });

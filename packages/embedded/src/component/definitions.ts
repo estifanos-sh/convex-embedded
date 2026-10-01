@@ -28,7 +28,7 @@ const listed = {
   where: v.object({ table: v.string(), rowId: v.string() }),
   paginationOpts: paginationOptsValidator,
 };
-const removed = { ...at, numItems: v.number() };
+const removePass = { revId: v.string(), limit: v.number() };
 /** A page's run asks for each revision's row too, which it discloses to the replica. */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -93,9 +93,17 @@ export const revisionFunctions = {
   },
 
   remove: {
-    args: removed,
-    returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
-    handler: (ctx: MutationCtx, args: ObjectType<typeof removed>, holder?: Holder) =>
-      new Revisions(ctx, holder).remove(args.table, args.rowId, args.revId, args.numItems),
+    args: at,
+    returns: v.null(),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof at>, holder?: Holder) =>
+      new Revisions(ctx, holder).remove(args.table, args.rowId, args.revId),
+  },
+  removePass: {
+    args: removePass,
+    returns: v.null(),
+    handler: async (ctx: MutationCtx, args: ObjectType<typeof removePass>, holder?: Holder) => {
+      await new Revisions(ctx, holder).removePass(args.revId, args.limit);
+      return null;
+    },
   },
 };

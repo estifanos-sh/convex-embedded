@@ -1,5 +1,5 @@
 import { at, revisionFunctions as functions } from "./definitions";
-import { mutation, query } from "./server";
+import { internalMutation, mutation, query } from "./server";
 
 export { at };
 
@@ -10,3 +10,4 @@ export const get = query(functions.get);
 export const list = query(functions.list);
 export const restore = mutation(functions.restore);
 export const remove = mutation(functions.remove);
+export const removePass = internalMutation(functions.removePass);

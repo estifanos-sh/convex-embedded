@@ -83,22 +83,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
-      collect: FunctionReference<
-        "mutation",
-        "internal",
-        { fieldId: string; limit: number },
-        {
-          deleted: number;
-          held: Array<{
-            checkpointId?: string;
-            epoch: number;
-            reason: "restore" | "export" | "read";
-          }>;
-          invalidated: Array<string>;
-          isDone: boolean;
-        },
-        Name
-      >;
       commit: FunctionReference<
         "mutation",
         "internal",
@@ -514,19 +498,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { update: ArrayBuffer },
         Name
       >;
-      hold: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          checkpointId?: string;
-          epoch: number;
-          fieldId: string;
-          reason: "restore" | "export" | "read";
-          ttlMs: number;
-        },
-        string,
-        Name
-      >;
       locate: FunctionReference<
         "query",
         "internal",
@@ -548,13 +519,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         Array<{ rowId: string; table: string; values: any }>,
-        Name
-      >;
-      orphans: FunctionReference<
-        "mutation",
-        "internal",
-        { cursor: string | null; limit: number },
-        { cursor: string | null; deleted: number; isDone: boolean },
         Name
       >;
       preview: FunctionReference<
@@ -637,20 +601,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
         },
-        Name
-      >;
-      release: FunctionReference<
-        "mutation",
-        "internal",
-        { holdId: string },
-        null,
-        Name
-      >;
-      schedule: FunctionReference<
-        "mutation",
-        "internal",
-        { fieldId: string; limit: number },
-        null,
         Name
       >;
       writer: FunctionReference<
@@ -771,8 +721,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       remove: FunctionReference<
         "mutation",
         "internal",
-        { numItems: number; revId: string; rowId: string; table: string },
-        { deleted: number; isDone: boolean },
+        { revId: string; rowId: string; table: string },
+        null,
         Name
       >;
       restore: FunctionReference<

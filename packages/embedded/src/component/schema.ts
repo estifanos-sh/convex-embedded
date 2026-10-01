@@ -89,8 +89,15 @@ export default defineSchema({
     .index("by_tokenhash", ["tokenHash"])
     .index("by_expiresat", ["expiresAt"]),
 
-  /** The replay sweep in flight, so the cron starts no second chain of passes beside it. */
-  sweeps: defineTable({ name: v.literal("replays") }).index("by_name", ["name"]),
+  /**
+   * Each sweep in flight, so nothing starts a second chain of passes beside it: the replay sweep
+   * the cron starts, and the orphan sweep a finished collection pass starts, at the cursor its
+   * next slice resumes from.
+   */
+  sweeps: defineTable({
+    name: v.union(v.literal("replays"), v.literal("orphans")),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  }).index("by_name", ["name"]),
 
   /**
    * The provenance of a row a replica inserted: who inserted it, under which mutation and
@@ -301,7 +308,6 @@ export default defineSchema({
   passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
     "fieldId",
   ]),
-
   /**
    * The C2 arena's pages, per field and build: each tree's leaves keyed by position, and under
    * `root` its directories and causal page. Rewritten in place by the fold, so a dead build is

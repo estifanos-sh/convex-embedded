@@ -39,6 +39,7 @@ const MAX_LINEAGE = 256;
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs this module in the browser.
 const FAN = Reference.make<typeof internal.rows.fan>("rows:fan");
+const REMOVE_PASS = Reference.make<typeof internal.rev.removePass>("rev:removePass");
 
 /**
  * The revisions table as a replica's store names it: a page that reads a row's revisions
@@ -329,38 +330,47 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return admitted;
   }
 
-  /** Delete a retained revision and up to `numItems` rows of its snapshots. */
+  /**
+   * Delete a retained revision and schedule the removal of its snapshots. The revision leaves
+   * every read at once; its snapshots' bytes go a bounded slice a pass.
+   */
   async remove(
     this: Revisions<MutationCtx>,
     table: string,
     rowId: string,
     revId: string,
-    numItems: number,
-  ): Promise<{ deleted: number; isDone: boolean }> {
+  ): Promise<null> {
     const row = await this.ctx.db
       .query("revisions")
       .withIndex("by_revid", (q) => q.eq("revId", revId))
       .unique();
-    if (row && (row.table !== table || row.rowId !== rowId)) return { deleted: 0, isDone: true };
+    if (row && (row.table !== table || row.rowId !== rowId)) return null;
     if (row?.status === "active")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "The active revision cannot be removed.");
-    let deleted = 0;
     if (row) {
       await this.ctx.db.delete("revisions", row._id);
       await this.#changed(table, rowId);
-      deleted = 1;
     }
-    const limit = Math.min(MAX_DELETE, Math.max(1, numItems)) + deleted;
+    await this.ctx.scheduler.runAfter(0, REMOVE_PASS, { revId, limit: MAX_DELETE });
+    return null;
+  }
+
+  /**
+   * One slice of a removed revision's snapshots: at most `limit` rows, rescheduling itself while
+   * any remain.
+   */
+  async removePass(this: Revisions<MutationCtx>, revId: string, limit: number): Promise<void> {
     const blobs = new Blobs(this.ctx);
+    let deleted = 0;
     while (deleted < limit) {
       const [link] = await this.ctx.db
         .query("snapshots")
         .withIndex("by_revid", (q) => q.eq("revId", revId))
         .take(1);
-      if (!link) return { deleted, isDone: true };
+      if (!link) return;
       const released = await blobs.remove(link.blobId, link._id, limit - deleted);
       deleted += released.deleted;
-      if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
+      if (!released.isDone || deleted >= limit) break;
       await this.ctx.db.delete("snapshots", link._id);
       deleted += 1;
       if (link.fieldId !== undefined) {
@@ -369,7 +379,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         await retention.schedule(link.fieldId);
       }
     }
-    return { deleted, isDone: false };
+    await this.ctx.scheduler.runAfter(0, REMOVE_PASS, { revId, limit });
   }
 
   async #read(table: string, rowId: string, revId: string): Promise<Revision | null> {

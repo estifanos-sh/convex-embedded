@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import { Host, type Address } from "../testkit/hosted";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -11,10 +11,10 @@ describe("the component answers every failure with a typed code", () => {
   test("an argument the component does not accept is EMBEDDED_INVALID_ARGUMENT", async () => {
     const host = new Host();
     await expect(
-      host.convex.mutation(api.protocol.orphans, { cursor: null, limit: 0 }),
+      host.convex.mutation(internal.protocol.orphans, { cursor: null, limit: 0 }),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
     await expect(
-      host.convex.mutation(api.protocol.orphans, { cursor: "not a cursor", limit: 1 }),
+      host.convex.mutation(internal.protocol.orphans, { cursor: "not a cursor", limit: 1 }),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_INVALID_ARGUMENT" } });
   });
 

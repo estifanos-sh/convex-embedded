@@ -138,6 +138,11 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.pull = new Pull(this).query;
     this.push = new Push(this).mutation;
     this.page = new Page(this).mutation;
+    // The transport endpoints run on the deployment but are no application function: the bundler
+    // leaves them out of the manifest, so the module exporting them stays importable by device
+    // code beside the replicated builders.
+    for (const endpoint of [this.pull, this.push, this.page, this.upload])
+      Object.assign(endpoint, { __embeddedPlacement: "transport" });
     this.revisions = this.revisions.bind(this);
   }
 
@@ -252,15 +257,10 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
         },
       }),
       remove: mutation({
-        args: { id: v.id(table), revId: v.string(), numItems: v.number() },
-        returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
+        args: { id: v.id(table), revId: v.string() },
+        returns: v.null(),
         handler: async (ctx, args) =>
-          await ctx.runMutation(rev.remove, {
-            table,
-            rowId: args.id,
-            revId: args.revId,
-            numItems: args.numItems,
-          }),
+          await ctx.runMutation(rev.remove, { table, rowId: args.id, revId: args.revId }),
       }),
     };
   }

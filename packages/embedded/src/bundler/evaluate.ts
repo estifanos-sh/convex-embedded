@@ -211,7 +211,9 @@ function workerMain(): void {
             ? "action"
             : undefined;
     if (kind === undefined) return undefined;
-    const placement = field("__embeddedPlacement") === "replicated" ? "replicated" : "remote";
+    const declared = field("__embeddedPlacement");
+    if (declared === "transport") return undefined;
+    const placement = declared === "replicated" ? "replicated" : "remote";
     const merge = field("__embeddedMergeDisclosure");
     return {
       kind,

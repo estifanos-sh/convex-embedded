@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Blobs } from "../../src/component/blob";
 import { Retention } from "../../src/component/retention";
@@ -44,7 +44,7 @@ async function hold(
   ttlMs = 60_000,
 ) {
   const fieldId = await host.fieldId(views);
-  return await host.convex.mutation(api.protocol.hold, {
+  return await host.convex.mutation(internal.protocol.hold, {
     fieldId,
     epoch,
     reason,
@@ -55,7 +55,7 @@ async function hold(
 
 async function collect(host: Host, limit = 1024) {
   const fieldId = await host.fieldId(views);
-  return await host.convex.mutation(api.protocol.collect, { fieldId, limit });
+  return await host.convex.mutation(internal.protocol.collect, { fieldId, limit });
 }
 
 const LIMITS = [1, 2, 3, 5, 8, 64] as const;
@@ -188,7 +188,7 @@ class Retained {
     const live = this.holds.filter((held) => held.live);
     if (live.length === 0) return;
     const held = this.tc.draw(gs.sampledFrom(live));
-    await this.host.convex.mutation(api.protocol.release, { holdId: held.id });
+    await this.host.convex.mutation(internal.protocol.release, { holdId: held.id });
     held.live = false;
   }
 
@@ -241,7 +241,7 @@ class Retained {
     if (this.adds.size === 0) return;
     for (const held of this.holds) {
       if (!held.live) continue;
-      await this.host.convex.mutation(api.protocol.release, { holdId: held.id });
+      await this.host.convex.mutation(internal.protocol.release, { holdId: held.id });
       held.live = false;
     }
     const limit = this.tc.draw(gs.sampledFrom(LIMITS));
