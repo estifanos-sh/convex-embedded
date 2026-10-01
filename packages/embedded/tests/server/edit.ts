@@ -1,3 +1,5 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
@@ -13,7 +15,9 @@ import { e } from "../../src/schema/values";
 import { Host, type Address } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
+import { settings } from "../testkit/merge/history";
 import * as fn from "../testkit/registered";
+import { Typist, grow } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -98,6 +102,14 @@ const reread = embedded.replicated.internalMutation({
     await ctx.db.field("documents", jobRow, "views").add({ delta: 3n });
     const after = await ctx.db.get(jobRow);
     return { before, middle, after: after?.title, views: Number(after?.views) };
+  },
+});
+
+const appendRead = embedded.replicated.internalMutation({
+  args: { text: v.string() },
+  handler: async (ctx, { text }) => {
+    await ctx.db.field("documents", jobRow, "title").insert({ at: { type: "end" }, text });
+    return (await ctx.db.get(jobRow))?.title;
   },
 });
 
@@ -287,6 +299,37 @@ describe("ctx.db.field in a mutation no device ran", () => {
     const held = await hosted.held(fields.text);
     expect(held.value).toBe("a");
     expect(held.groups).toHaveLength(1);
+  });
+
+  // Read cost laws: a mutation's read of a text it edited is the deployment's preview, the visible
+  // text with the plan placed on it. With the edit that precedes it, it reads the projection along
+  // the path to what renders, so ten times the hidden history adds at most a level on each path.
+  test("a job's read of a text it edited previews the visible text, flat at 1x and 10x its history", async () => {
+    await hegel.testAsync(async (tc) => {
+      const visible = tc.draw(gs.integers({ minValue: 1, maxValue: 64 }));
+      const text = tc.draw(gs.text({ alphabet: "xyz", minSize: 1, maxSize: 16 }));
+      const previewed = async (history: number) => {
+        const hosted = new Hosted();
+        const typist = new Typist(fields.text);
+        await grow(hosted.host, typist, history);
+        for (let left = typist.length; left > visible; left = typist.length) {
+          const step = await typist.splice(0, Math.min(left - visible, 1_024), "");
+          expect((await hosted.host.push([step.effect])).result.outcome).toBe("applied");
+          step.commit();
+        }
+        await hosted.host.folds();
+        const read = await hosted.measure<string>(appendRead, { text });
+        expect(read.result).toBe(`${"a".repeat(visible)}${text}`);
+        return read.cost;
+      };
+      const small = await previewed(256);
+      const large = await previewed(2_560);
+      console.log(JSON.stringify({ visible, text, small, large }));
+      const factor = Math.log(2_560) / Math.log(256);
+      expect(large.queries).toBeLessThanOrEqual(Math.ceil(small.queries * factor));
+      expect(large.documentsRead).toBeLessThanOrEqual(Math.ceil(small.documentsRead * factor));
+      expect(large.bytesRead).toBeLessThanOrEqual(large.documentsRead * LEAF_BYTES);
+    }, settings(3));
   });
 
   // Read cost laws: a locate and an anchored insertion read the text's projection along the path
