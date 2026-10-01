@@ -272,3 +272,60 @@ fn a_snapshot_of_a_restored_epoch_restores_against_its_checkpoint() {
     restore(&store, "a", emptied).unwrap();
     assert_eq!(body(&store, "a"), "x");
 }
+
+/// A restore's engine work and allocation over a body of `groups` drawn splices, snapshotted then
+/// written past twice.
+fn restored(name: &str, runs: &[(u8, String)], groups: usize) -> (u64, ::testkit::Usage) {
+    let store = store(name);
+    insert(&store, "a");
+    let mut length = 0i64;
+    for (fraction, run) in runs.iter().cycle().take(groups) {
+        let at = length * i64::from(*fraction) / 255;
+        write(&store, splice(&store, "a", at, run));
+        length += i64::try_from(run.chars().count()).unwrap();
+    }
+    let saved = snapshot(&store, "a", &[]);
+    write(&store, splice(&store, "a", 0, "x"));
+    write(&store, splice(&store, "a", 0, "y"));
+    let before = store.work();
+    let (usage, outcome) = crate::HEAP.measure(|| restore(&store, "a", saved));
+    outcome.unwrap();
+    (store.work() - before, usage)
+}
+
+/// A restore certifies its snapshot against the field's held groups and installs it: work and
+/// allocation linear in the field's history, never its square, at 1x and 10x the groups.
+#[test]
+fn a_restore_costs_its_history_linearly_at_1x_and_10x() {
+    use hegel::{generators as gs, tuples, Hegel, TestCase};
+    let mut case = 0;
+    Hegel::new(|tc: TestCase| {
+        let runs = tc.draw(
+            gs::vecs(tuples!(
+                gs::integers::<u8>(),
+                gs::text().alphabet("abc ").min_size(1).max_size(6)
+            ))
+            .min_size(1)
+            .max_size(8),
+        );
+        case += 1;
+        let (one_work, one) = restored(&format!("restore_scale_{case}_1.db"), &runs, 100);
+        let (ten_work, ten) = restored(&format!("restore_scale_{case}_10.db"), &runs, 1_000);
+        eprintln!("RESTORE x1 work={one_work} {one:?} | x10 work={ten_work} {ten:?}");
+        assert!(
+            ten_work <= 12 * one_work + 256,
+            "restore work grew faster than its history: {one_work}, then {ten_work}"
+        );
+        assert!(
+            ten.allocated <= 12 * one.allocated + 65_536 && ten.blocks <= 12 * one.blocks + 256,
+            "restore allocation grew faster than its history: {one:?}, then {ten:?}"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(3)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
