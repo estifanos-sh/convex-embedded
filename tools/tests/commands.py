@@ -153,7 +153,6 @@ def test_off_a_terminal_the_header_spends_no_process(
 
 # Every spelling a workflow in .github/workflows runs, with its shell values filled in.
 WORKFLOWS = (
-    "bench causal",
     "build mobile eas",
     "build mobile verify",
     "build native",

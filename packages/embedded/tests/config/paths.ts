@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 
 const packageRootUrl = new URL("../../", import.meta.url);
-export const packageRoot = fileURLToPath(packageRootUrl);
 export const browserDistPath = fileURLToPath(new URL("./dist/browser.mjs", packageRootUrl));
 export const browserConvexDir = fileURLToPath(new URL("./tests/browser/convex", packageRootUrl));
 export const browserLocalDir = fileURLToPath(new URL("./tests/browser/local", packageRootUrl));

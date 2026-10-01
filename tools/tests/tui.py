@@ -554,10 +554,16 @@ def _walk(keys: tuple[str, ...]) -> tuple[list[list[str]], bool]:
     return asyncio.run(scenario())
 
 
-def test_the_keyboard_reaches_a_verb_sets_a_flag_and_runs_it() -> None:
-    keys = (*_open("bench"), "right", "right", "right", "down", "y", "ctrl+r")
+def test_the_keyboard_reaches_a_verb_fills_a_field_and_runs_it() -> None:
+    keys = (*_open("release"), "right", "down", "2", "ctrl+r")
     assert len(keys) <= SHORT
-    assert _walk(keys) == ([["bench", "fold-cost", "--full"]], True)
+    assert _walk(keys) == ([["release", "prepare", "--version", "2"]], True)
+
+
+def test_the_keyboard_sets_a_flag_and_runs_the_bench() -> None:
+    keys = (*_open("bench"), "y", "ctrl+r")
+    assert len(keys) <= SHORT
+    assert _walk(keys) == ([["bench", "--smoke"]], True)
 
 
 def test_the_keyboard_toggles_changed_picks_steps_and_runs_validate() -> None:
@@ -574,7 +580,7 @@ def test_arrows_on_the_verb_tabs_show_each_form_without_entering_it() -> None:
     async def scenario() -> list[tuple[str, bool]]:
         app = Recorder()
         async with app.run_test(size=(110, 40)) as pilot:
-            await app.push_screen(Editor(next(e for e in CATALOG.entries if e.name == "bench")))
+            await app.push_screen(Editor(next(e for e in CATALOG.entries if e.name == "release")))
             await pilot.pause()
             seen = []
             for key in ("right", "right", "left", "down"):
@@ -586,15 +592,15 @@ def test_arrows_on_the_verb_tabs_show_each_form_without_entering_it() -> None:
             return seen
 
     assert asyncio.run(scenario()) == [
-        ("causal", True),
-        ("size", True),
-        ("causal", True),
-        ("causal", False),
+        ("prepare", True),
+        ("platforms", True),
+        ("prepare", True),
+        ("prepare", False),
     ]
 
 
 def test_a_form_holding_a_number_below_its_floor_does_not_run() -> None:
-    keys = (*_open("bench"), "right", "down", "0", "ctrl+r")
+    keys = (*_open("bench"), "down", "down", "0", "ctrl+r")
     assert _walk(keys) == ([], True)
 
 
@@ -609,17 +615,17 @@ def test_the_header_sparkline_is_a_dim_baseline_until_the_history_moves() -> Non
     assert Sparkline((2, 2, 2), theme.cool).levels(8) == [0, 0, 0]
 
 
-def _form(verb: str) -> tuple[Tool, Editor]:
-    return Recorder(), Editor(next(e for e in CATALOG.entries if e.name == "bench"), verb)
+def _form() -> tuple[Tool, Editor]:
+    return Recorder(), Editor(next(e for e in CATALOG.entries if e.name == "bench"))
 
 
 def test_an_empty_number_field_stays_neutral_and_a_bad_one_says_why() -> None:
     async def scenario() -> list[tuple[bool, bool, str]]:
-        app, editor = _form("run")
+        app, editor = _form()
         async with app.run_test(size=(110, 50)) as pilot:
             await app.push_screen(editor)
             await pilot.pause()
-            rows = next(c for c in editor.query(Control) if c.field.name == "rows")
+            rows = next(c for c in editor.query(Control) if c.field.name == "operations")
             seen = []
             for keys in ((), ("minus",), ("backspace",)):
                 editor.go(editor.stops.index(rows.edit))
@@ -634,14 +640,14 @@ def test_an_empty_number_field_stays_neutral_and_a_bad_one_says_why() -> None:
 
     assert asyncio.run(scenario()) == [
         (False, False, ""),
-        (True, False, "Rows cannot start with -"),
+        (True, False, "Operations cannot start with -"),
         (False, False, ""),
     ]
 
 
 def test_every_kind_of_input_has_one_height_and_left_edge() -> None:
     async def scenario() -> tuple[set[int], set[int], set[int]]:
-        app, editor = _form("causal")
+        app, editor = _form()
         async with app.run_test(size=(110, 80)) as pilot:
             await app.push_screen(editor)
             await pilot.pause()
@@ -665,7 +671,7 @@ def test_every_kind_of_input_has_one_height_and_left_edge() -> None:
 
 def test_a_collapsed_multi_select_says_its_default_and_how_to_open_it() -> None:
     async def scenario() -> str:
-        app, editor = _form("run")
+        app, editor = _form()
         async with app.run_test(size=(110, 50)) as pilot:
             await app.push_screen(editor)
             await pilot.pause()

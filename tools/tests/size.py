@@ -2,15 +2,17 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from textual.widgets import DataTable
 
 from tool.commands.size import Size
 from tool.size.breakdown import Breakdown
 from tool.size.delta import Delta
+from tool.size.entry import Entry
 from tool.size.native import Native
 from tool.size.record import Record
+from tool.size.report import Sizes
 from tool.size.symbol import Symbol
 from tool.theme.theme import Theme
 from tool.tui.app import Tool
@@ -163,6 +165,26 @@ def test_the_summary_reads_as_tables() -> None:
     assert "Browser WASM: biggest movers since main abc" in titles
     head = Size.tables(report)[0].plain().splitlines()
     assert head[2].split()[-1] == "+100"
+
+
+@given(
+    st.lists(st.integers(0, 10**9), min_size=3, max_size=3),
+    st.sampled_from(sorted(Sizes.TOTALS)),
+)
+@settings(max_examples=30, derandomize=True, database=None)
+def test_the_package_payload_reads_as_one_row_per_kind(sizes: list[int], name: str) -> None:
+    raw, gzip, brotli = sorted(sizes, reverse=True)
+    entry = {"path": name, "raw": raw, "gzip": gzip, "brotli": brotli}
+    report = {"package": {"exports": {}, "payload": {name: entry}}}
+    payload = Size.tables(report)[-1]
+    assert payload.title == "Package payload, by kind and profile"
+    [row] = payload.rows
+    assert [cell for cell, _ in row] == [
+        name,
+        Entry.human(raw),
+        Entry.human(gzip),
+        Entry.human(brotli),
+    ]
 
 
 def test_the_size_screen_opens_a_crate_and_backs_out_to_the_menu(tmp_path: Path) -> None:

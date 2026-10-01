@@ -51,11 +51,6 @@ class Entry:
             for matcher in matchers
         )
 
-    def line(self) -> str:
-        human = self.human
-        sizes = f"raw {human(self.raw)}, gzip {human(self.gzip)}, brotli {human(self.brotli)}"
-        return f"  {self.path}: {sizes}"
-
     @staticmethod
     def human(value: int) -> str:
         if value < KIBIBYTE:
@@ -63,9 +58,3 @@ class Entry:
         if value < KIBIBYTE * KIBIBYTE:
             return f"{value / KIBIBYTE:.1f} KiB"
         return f"{value / KIBIBYTE / KIBIBYTE:.2f} MiB"
-
-    @classmethod
-    def delta(cls, now: int, then: int) -> str:
-        difference = now - then
-        sign = "+" if difference >= 0 else ""
-        return f"{sign}{cls.human(difference)} ({sign}{difference / then * 100:.1f}%)"

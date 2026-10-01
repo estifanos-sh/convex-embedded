@@ -32,7 +32,6 @@ class Layout:
     # moves; the check fails on any listed path that no longer breaks the rule.
     PENDING: ClassVar[frozenset[str]] = frozenset(
         {
-            "packages/embedded/tests/bench/fold-cost.ts",
             "packages/embedded/tests/bench/wal-fence.ts",
             "packages/embedded/tests/browser/durability-worker.ts",
             "packages/embedded/tests/browser/field-author.ts",
@@ -41,7 +40,6 @@ class Layout:
             "packages/embedded/tests/browser/paged-field-worker.ts",
             "packages/embedded/tests/browser/paged-field.ts",
             "packages/embedded/tests/browser/paged-worker.ts",
-            "packages/embedded/tests/config/bench-options.ts",
             "packages/embedded/tests/config/paged-field.ts",
             "packages/embedded/tests/remote/editor-concurrency.ts",
             "packages/embedded/tests/server/fold-cost.ts",

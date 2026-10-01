@@ -92,7 +92,7 @@ function shipped(): Plugin {
 const numbers = (value: string | undefined, fallback: readonly number[]): readonly number[] =>
   value === undefined || value === "" ? fallback : value.split(",").map(Number);
 
-/** The Linear-shaped storage bench in each browser Playwright drives; `tool bench linear` runs it. */
+/** The Linear-shaped storage bench in each browser Playwright drives; `tool bench` runs it. */
 export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
   (browser) =>
     ({

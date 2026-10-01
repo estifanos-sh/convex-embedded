@@ -11,14 +11,14 @@
  */
 import { describe, expect, test } from "vitest";
 
-import memoryBudget from "../bench/memory.json";
+import memoryBudget from "./memory.json";
 import {
   compareMemory,
   readMemoryBaseline,
   summarizeMemory,
   type MemorySample,
   type MemoryScenario,
-} from "../bench/harness/memory";
+} from "./harness/memory";
 import { runWorker } from "../testkit/browser/worker";
 import type { CycleSample, WatchSample } from "./memoryworker";
 

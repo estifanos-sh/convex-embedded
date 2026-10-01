@@ -18,6 +18,7 @@ from tool.size.delta import Delta
 from tool.size.entry import Entry
 from tool.size.native import Native
 from tool.size.record import Record
+from tool.size.report import Sizes
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -45,7 +46,7 @@ class Size(Command):
         ("tool size", "every artifact, against main's report"),
         ("tool size wasm", "the browser module, by twiggy"),
         ("tool size native", "the Node addon, by nm"),
-        ("tool size package", "each JavaScript export"),
+        ("tool size package", "each export, and what the package ships"),
         ("tool size --compare a.json", "against another report"),
     )
 
@@ -111,7 +112,10 @@ class Size(Command):
         if part in {Part.WASM, Part.ALL}:
             report["wasm"] = self.wasm(build=not no_build)
         if part in {Part.PACKAGE, Part.ALL}:
-            report["package"] = {"exports": Bundles(self.workspace, self.shell).read()}
+            report["package"] = {
+                "exports": Bundles(self.workspace, self.shell).read(),
+                "payload": Sizes(self.workspace, self.shell).payload(),
+            }
         if part in {Part.NATIVE, Part.ALL}:
             report["native"] = self.native()
         record = Record.open(self.shell)
@@ -201,6 +205,8 @@ class Size(Command):
                     tables.append(cls.movers(f"{title}: biggest movers {since}", moved["movers"]))
         if package := report.get("package"):
             tables.append(cls.exports(package["exports"]))
+            if payload := package.get("payload"):
+                tables.append(cls.payload(payload))
             if movers := parts.get("package", {}).get("movers"):
                 tables.append(cls.movers(f"Exports, brotli: biggest movers {since}", movers))
         return tables
@@ -298,6 +304,24 @@ class Size(Command):
         moved = after - before
         style = "warn" if moved > 0 else "ok" if moved < 0 else "dim"
         return (f"{moved:+,}", style)
+
+    @staticmethod
+    def payload(payload: dict[str, Any]) -> Table:
+        human = Entry.human
+        return Table(
+            ("shipped", "raw", "gzip", "brotli"),
+            tuple(
+                (
+                    (name, "label"),
+                    (human(entry["raw"]), ""),
+                    (human(entry["gzip"]), "dim"),
+                    (human(entry["brotli"]), "bold"),
+                )
+                for name, entry in payload.items()
+            ),
+            title="Package payload, by kind and profile",
+            right=frozenset({1, 2, 3}),
+        )
 
     @staticmethod
     def exports(exports: dict[str, Any]) -> Table:
