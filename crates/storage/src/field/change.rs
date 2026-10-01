@@ -248,7 +248,7 @@ pub(crate) struct MergeChangeVersion {
     pub(crate) epoch: i64,
     pub(crate) version: i64,
     pub(crate) items: Vec<ChangeItem>,
-    pub(crate) items_json: Vec<u8>,
+    pub(crate) encoded_items: Vec<u8>,
     pub(crate) encoded_item_bytes: usize,
 }
 
@@ -263,7 +263,7 @@ impl MergeChangeVersion {
             epoch,
             version,
             items: Vec::new(),
-            items_json: Vec::new(),
+            encoded_items: Vec::new(),
             encoded_item_bytes: 0,
         })
     }
@@ -308,14 +308,12 @@ impl MergeChangeVersion {
                 "derived merge change version exceeds its canonical bounds".to_owned(),
             ));
         }
-        let items_json = serde_json::to_vec(&items).map_err(|error| {
-            StorageError::Unsatisfiable(format!("merge change items do not serialize: {error}"))
-        })?;
+        let encoded_items = super::items::ChangeItems::encode(&items);
         Ok(Self {
             epoch,
             version,
             items,
-            items_json,
+            encoded_items,
             encoded_item_bytes,
         })
     }
@@ -431,9 +429,8 @@ mod tests {
                 .expect("measurement")
         );
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&version.items_json).expect("items JSON")
-                [0]["version"],
-            "2"
+            crate::field::items::ChangeItems::encode(&version.items),
+            version.encoded_items
         );
     }
 

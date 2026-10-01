@@ -13,6 +13,8 @@ mod clock;
 mod doc;
 #[path = "store/identity.rs"]
 mod identity;
+#[path = "store/items.rs"]
+mod items;
 #[path = "store/json.rs"]
 mod json;
 #[path = "store/key.rs"]

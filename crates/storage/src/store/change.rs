@@ -17,7 +17,7 @@ pub(super) struct StoredMergeChangeVersion {
     pub(super) epoch: i64,
     pub(super) version: i64,
     pub(super) after_image: Option<Vec<u8>>,
-    pub(super) items_json: Vec<u8>,
+    pub(super) encoded_items: Vec<u8>,
     pub(super) item_count: usize,
     pub(super) reset: bool,
 }
@@ -123,10 +123,9 @@ fn steady_cursor(
 fn stored_change_items(
     row: &StoredMergeChangeVersion,
 ) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
-    let items: Vec<merge::change::ChangeItem> =
-        serde_json::from_slice(&row.items_json).map_err(|error| {
-            StorageError::Unsatisfiable(format!("stored merge change items are invalid: {error}"))
-        })?;
+    let items = crate::field::items::ChangeItems::decode(&row.encoded_items).map_err(|error| {
+        StorageError::Unsatisfiable(format!("stored merge change items are invalid: {error}"))
+    })?;
     if items.len() != row.item_count || items.is_empty() {
         return Err(StorageError::Unsatisfiable(
             "stored merge change item count is invalid".to_owned(),
@@ -1091,7 +1090,7 @@ impl Txn<'_> {
             epoch: change.epoch,
             version: change.version,
             after_image: None,
-            items: change.items_json.clone(),
+            items: change.encoded_items.clone(),
             item_count: i64::try_from(change.items.len()).map_err(|_| {
                 StorageError::Unsatisfiable("merge change item count exceeds storage".to_owned())
             })?,
@@ -1162,7 +1161,7 @@ impl Txn<'_> {
                     epoch: change.epoch,
                     version: change.version,
                     after_image: change.after_image,
-                    items_json: change.items,
+                    encoded_items: change.items,
                     item_count: usize::try_from(change.item_count).map_err(|_| {
                         StorageError::Unsatisfiable("invalid merge change item count".to_owned())
                     })?,
@@ -1377,7 +1376,7 @@ mod tests {
         assert_eq!(rows[0].epoch, 0);
         assert_eq!(rows[0].version, 7);
         assert_eq!(rows[0].after_image, None);
-        assert_eq!(rows[0].items_json, change.items_json);
+        assert_eq!(rows[0].encoded_items, change.encoded_items);
         assert_eq!(rows[0].item_count, change.items.len());
         assert_eq!(rows[0].reset, change.is_reset());
     }
@@ -1528,11 +1527,13 @@ mod tests {
         let origins = rows
             .iter()
             .map(|row| {
-                let items: serde_json::Value =
-                    serde_json::from_slice(&row.items_json).expect("change JSON");
+                let items = crate::field::items::ChangeItems::decode(&row.encoded_items)
+                    .expect("change items");
+                let origin =
+                    serde_json::to_value(&items[0]).expect("change JSON")["origin"].clone();
                 (
-                    items[0]["origin"]["type"].as_str().unwrap().to_owned(),
-                    items[0]["origin"]["groupId"].as_str().unwrap().to_owned(),
+                    origin["type"].as_str().unwrap().to_owned(),
+                    origin["groupId"].as_str().unwrap().to_owned(),
                 )
             })
             .collect::<Vec<_>>();

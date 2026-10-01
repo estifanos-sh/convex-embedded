@@ -5,6 +5,7 @@ mod change;
 pub(crate) mod corpus;
 mod cursor;
 mod hydrate;
+pub(crate) mod items;
 mod limits;
 mod materialized;
 mod member;
