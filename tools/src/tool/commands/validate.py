@@ -15,7 +15,6 @@ from tool.commands.build import Build
 from tool.commands.check import Check
 from tool.commands.generate import Generate
 from tool.commands.mutants import Mutants
-from tool.commands.size import Size
 from tool.commands.test import Test
 from tool.core.budget import Budget
 from tool.core.command import Command
@@ -52,7 +51,6 @@ class Step(StrEnum):
     NATIVE = "native"
     WASM = "wasm"
     WASM_TESTKIT = "wasm-testkit"
-    SIZE = "size"
     DEPLOY = "deploy"
     RUST = "rust"
     UNIT = "unit"
@@ -91,7 +89,6 @@ class Validate(Command):
         "native",
         "wasm",
         "wasm-testkit",
-        "size",
         "deploy",
         "rust",
         *LANES,
@@ -101,9 +98,9 @@ class Validate(Command):
     # The steps that deploy to, or test against, the shared dev and fixture deployments.
     DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", "demo", *BROWSER})
     # The development loop: one host build and what it proves, cached like the full run. The WASM,
-    # size, deploy, hosted and browser steps prove the other targets and run before main moves.
+    # deploy, hosted and browser steps prove the other targets and run before main moves.
     TARGETS: ClassVar[frozenset[str]] = frozenset(
-        {"wasm", "wasm-testkit", "size", "deploy", "remote", *BROWSER},
+        {"wasm", "wasm-testkit", "deploy", "remote", *BROWSER},
     )
     DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
     # Steps whose certifications run smaller in the development loop, so a dev pass never stands in
@@ -117,7 +114,6 @@ class Validate(Command):
             ("generate",),
         ),
         **dict.fromkeys(("native", "wasm", "wasm-testkit", "deploy", "rust"), ("generate",)),
-        "size": ("wasm",),
         **dict.fromkeys(LANES, ("native",)),
         "remote": ("native", "deploy"),
         # The surface lane checks the packaged WASM artifact too.
@@ -145,7 +141,7 @@ class Validate(Command):
             (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
         ),
         **dict.fromkeys(
-            ("contract", "check", "shape", "py", "dead", "size", *LANES, *BROWSER, "smoke"),
+            ("contract", "check", "shape", "py", "dead", *LANES, *BROWSER, "smoke"),
             (),
         ),
     }
@@ -177,7 +173,7 @@ class Validate(Command):
         (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape", "affected")),
         (
             re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),
-            ("contract", "fmt", "clippy", "shape", "affected", "size"),
+            ("contract", "fmt", "clippy", "shape", "affected"),
         ),
         (re.compile(r"\.ast-grep/|sgconfig\.yml$"), ("shape",)),
         (re.compile(r"packages/embedded/src/"), ("contract", "check", "shape", "dead")),
@@ -404,7 +400,6 @@ class Validate(Command):
             "wasm-testkit": lambda shell: Validate(workspace, shell, self.output).wasm(
                 testkit=True,
             ),
-            "size": lambda shell: Validate(workspace, shell, self.output).size(),
             "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
             "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
             **{lane: self.lane(lane) for lane in self.LANES},
@@ -526,11 +521,6 @@ class Validate(Command):
 
     def wasm(self, *, testkit: bool = False) -> None:
         Build(self.workspace, self.shell, self.output).wasm(testkit=testkit)
-
-    def size(self) -> None:
-        sizes = Size(self.workspace, self.shell, self.output)
-        sizes.wasm(build=True)
-        sizes.gate(accept=False)
 
     def deploy(self) -> None:
         with Deployments.open(self.shell.env).hold(self.shell, "deploy") as leased:

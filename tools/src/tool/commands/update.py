@@ -11,7 +11,6 @@ import typer
 
 from tool.commands.generate import Generate
 from tool.commands.setup import Browser, Setup
-from tool.commands.size import Size
 from tool.core.command import Command
 from tool.core.error import FailureError, RefusalError
 from tool.pnpm.patch import Patch
@@ -34,7 +33,7 @@ class Update(Command):
     moves only what it owns, then runs what depends on it:
 
     - `rust`: cargo dependencies, `Cargo.lock` and the dated nightly (with rust-lld's libLLVM
-      link), then the contracts and the third-party size baseline;
+      link), then the contracts;
     - `package`: every catalog entry a non-demo workspace declares (one the demos share too),
       those manifests' own ranges, their patches, and each `@vitest/*` at exactly the version
       vite-plus pins, so the lock never holds two; Playwright's browsers when it moved; then the
@@ -57,7 +56,7 @@ class Update(Command):
     panel = "Set up"
     examples = (
         ("tool update", "every scope"),
-        ("tool update rust", "cargo, the nightly, contracts, size"),
+        ("tool update rust", "cargo, the nightly, contracts"),
         ("tool update package demos", "the JavaScript side"),
     )
 
@@ -101,8 +100,6 @@ class Update(Command):
             self.shell.run("uv", "lock", "--upgrade")
         if chosen & {Scope.RUST, Scope.PACKAGE}:
             self.generate()
-        if Scope.RUST in chosen:
-            self.size()
         self.output.result("next: uv run tool validate")
 
     def rust(self) -> None:
@@ -112,13 +109,6 @@ class Update(Command):
 
     def generate(self) -> None:
         Generate(self.workspace, self.shell, self.output).run()
-
-    def size(self) -> None:
-        """Accept third-party and std size moves, naming each; our crates stay gated."""
-        moves = Size(self.workspace, self.shell, self.output).rebase()
-        for crate, (before, after) in moves.items():
-            self.output.item(("~ ", "accent"), crate, f"{before:,} → {after:,} bytes")
-        self.output.result(f"size baseline: {len(moves)} third-party crates moved")
 
     def javascript(self, scopes: frozenset[Scope]) -> None:
         """Move the scopes' ranges, refresh the lockfile, align Expo, and carry every patch."""

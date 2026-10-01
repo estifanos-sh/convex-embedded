@@ -56,11 +56,11 @@ def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
     assert not steps & {*Validate.LANES, "native", "smoke", "demo"}
 
 
-def test_a_crate_source_landing_runs_its_rust_tests_and_the_size_gate(tmp_path: Path) -> None:
+def test_a_crate_source_landing_runs_its_rust_tests_and_no_size_step(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "crates/merge/src/field.rs")
 
-    assert {"contract", "fmt", "clippy", "affected", "size", "wasm"} <= steps
-    assert not steps & {*Validate.LANES, *Validate.BROWSER, "deploy", "mutants"}
+    assert {"contract", "fmt", "clippy", "affected"} <= steps
+    assert not steps & {*Validate.LANES, *Validate.BROWSER, "deploy", "mutants", "size", "wasm"}
 
 
 def test_a_runtime_landing_runs_the_hosted_lanes_it_can_break(tmp_path: Path) -> None:

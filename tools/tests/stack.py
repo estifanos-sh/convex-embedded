@@ -262,13 +262,11 @@ def test_a_copy_amended_after_it_landed_is_still_recognised(
 def test_a_landed_commit_with_more_and_regenerated_files_is_recognised(repo: Repo) -> None:
     trunk = repo.commit("trunk")
     first = repo.commit("first", trunk)
-    (repo.root / "tools").mkdir()
-    (repo.root / "tools" / "size.json").write_text('{"lane": 1}\n')
+    (repo.root / "Cargo.lock").write_text("# lane\n")
     repo.workspace("other", first)
     target = repo.commit("target", trunk)
     landed = repo.commit("first", target)
-    (repo.root / "tools").mkdir()
-    (repo.root / "tools" / "size.json").write_text('{"landed": 2}\n')
+    (repo.root / "Cargo.lock").write_text("# landed\n")
     (repo.root / "mutants.toml").write_text("exclude = []\n")
     repo.jj("new", "--quiet", landed)
 

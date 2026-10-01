@@ -99,6 +99,30 @@ class Symbol:
         return "::".join(segments[:2]) if len(segments) > 1 else self.crate
 
     @property
+    def generic(self) -> str:
+        """Return the name with every generic argument list elided, so one body's copies share it.
+
+        A `<` that follows a name or `::` opens arguments (`Vec<T>`, `f::<T>`); any other opens a
+        qualified path (`<T as Trait>::f`), which is kept with its arguments elided inside it.
+        """
+        kept: list[str] = []
+        depth = 0
+        name = self.plain
+        for index, character in enumerate(name):
+            before = name[index - 1] if index else ""
+            if character == "<" and (depth or before.isalnum() or (before and before in "_:")):
+                if not depth:
+                    kept.append("<…>")
+                depth += 1
+                continue
+            if character == ">" and before != "-" and depth:
+                depth -= 1
+                continue
+            if not depth:
+                kept.append(character)
+        return "".join(kept)
+
+    @property
     def serves(self) -> str | None:
         """Return the first non-standard crate a standard-library instantiation names."""
         if self.crate not in self.STANDARD:

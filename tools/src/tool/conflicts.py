@@ -16,11 +16,8 @@ class Conflicts:
         r"^(crates/storage/src/contract\.rs|crates/mobile/src/dispatch\.rs"
         r"|packages/embedded/src/(contract/generated|expo/contract|storage/contract"
         r"|browser/coordinator/contract)\.ts|packages/embedded/src/component/_generated/.*"
-        r"|Cargo\.lock|pnpm-lock\.yaml|tools/size\.json)$",
+        r"|Cargo\.lock|pnpm-lock\.yaml)$",
     )
-    # Each lane accepts its own bytes, so the size baseline merges both sides' changes (`tool size
-    # --merge`) instead of taking one; the size gate then measures the stacked build against it.
-    SIZE: ClassVar[str] = "tools/size.json"
 
     def __init__(self, workspace: Workspace, shell: Shell) -> None:
         self.workspace = workspace
@@ -32,20 +29,6 @@ class Conflicts:
 
     def regenerate(self, source: str, files: list[str]) -> None:
         """Restore generated files from `source`, then regenerate them from this commit."""
-        if self.SIZE in files:
-            self.shell.run(
-                "jj",
-                "resolve",
-                "--config",
-                'merge-tools.size.program="uv"',
-                "--config",
-                'merge-tools.size.merge-args=["run", "tool", "size", "--merge", "$base", "$left",'
-                ' "$right", "$output"]',
-                "--tool",
-                "size",
-                self.SIZE,
-            )
-            files = [path for path in files if path != self.SIZE]
         if files:
             self.shell.run("jj", "restore", "--from", source, *files)
         if "pnpm-lock.yaml" in files:

@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 from enum import StrEnum
-from functools import cached_property
 import json
 import os
 from pathlib import Path
@@ -11,58 +10,64 @@ import typer
 
 from tool.commands.build import Build
 from tool.core.command import Command
-from tool.core.error import MissingError, OutcomeError
+from tool.core.error import MissingError
 from tool.core.table import Table
 from tool.size.attribution import Attribution
-from tool.size.baseline import Baseline
 from tool.size.bundle import Bundles
+from tool.size.delta import Delta
 from tool.size.entry import Entry
+from tool.size.native import Native
+from tool.size.record import Record
 
 if TYPE_CHECKING:
+    from tool.core.shell import Shell
     from tool.core.table import Cell
 
 
 class Part(StrEnum):
     WASM = "wasm"
-    JS = "js"
+    PACKAGE = "package"
     NATIVE = "native"
     ALL = "all"
 
 
 class Size(Command):
+    """`tool size`: where the shipped bytes go, and what moved since main's last report.
+
+    A report, never a gate: nothing here fails on growth. It writes `target/tool/size/report.json`
+    and, taken over main's tree, records it as the report every later one compares against.
+    """
+
     name = "size"
-    summary = "Attribute the shipped bytes, against the size baseline."
+    summary = "Break the shipped bytes down by crate, module and function."
     panel = "Measure"
     examples = (
-        ("tool size wasm", "by crate, against tools/size.json"),
-        ("tool size wasm --check", "the gate: fail on growth, ratchet down"),
-        ("tool size js", "what each export ships"),
-        ("tool size --compare old.json", "against an earlier report"),
+        ("tool size", "every artifact, against main's report"),
+        ("tool size wasm", "the browser module, by twiggy"),
+        ("tool size native", "the Node addon, by nm"),
+        ("tool size package", "each JavaScript export"),
+        ("tool size --compare a.json", "against another report"),
     )
 
     LIBRARIES: ClassVar[tuple[str, ...]] = (
-        "dist/native/*/convex-embedded.node",
         "native/android/*/libconvex_embedded_mobile.so",
         "native/apple/ConvexEmbedded.xcframework/*/libconvex_embedded_mobile.a",
     )
-    ROWS: ClassVar[int] = 25
-    # Crates the crate table always lists, largest first; a smaller one shows only if it moved.
-    LEADING: ClassVar[int] = 12
-    # Rows of the smaller breakdowns (kinds, families, standard, modules, data).
-    FEW: ClassVar[int] = 10
-    SECTIONS: ClassVar[tuple[tuple[str, str], ...]] = (
-        ("kinds", "by kind"),
-        ("families", "by family"),
-        ("standard", "std, by the crate it serves"),
-        ("modules", "by module"),
+    ADDON: ClassVar[str] = "dist/native/*/convex-embedded.node"
+    # Rows of each table on the command line; the TUI's Size screen holds every row.
+    ROWS: ClassVar[int] = 12
+    FEW: ClassVar[int] = 8
+    PARTS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("wasm", "Browser WASM"),
+        ("native", "Node addon"),
     )
 
     @Command.line
-    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
+    def run(
         self,
         part: Annotated[
             Part,
-            typer.Argument(metavar="PART", help="wasm, js, native, or all of them."),
+            typer.Argument(metavar="PART", help="wasm, package, native, or all of them."),
         ] = Part.ALL,
         *,
         no_build: Annotated[
@@ -70,26 +75,6 @@ class Size(Command):
             typer.Option(
                 "--no-build",
                 help="Profile the names build a previous run kept, and the dist artifact.",
-                rich_help_panel="wasm",
-            ),
-        ] = False,
-        check: Annotated[
-            bool,
-            typer.Option(
-                "--check",
-                help=(
-                    f"Fail when one of our crates or the whole module grows over "
-                    f"{Baseline.TOLERANCE:.0%} past tools/size.json, or a function of ours "
-                    "crosses 16 KiB; lower the baseline to anything that shrank."
-                ),
-                rich_help_panel="wasm",
-            ),
-        ] = False,
-        accept: Annotated[
-            bool,
-            typer.Option(
-                "--accept",
-                help="Record the current sizes as tools/size.json, growth included.",
                 rich_help_panel="wasm",
             ),
         ] = False,
@@ -105,89 +90,68 @@ class Size(Command):
             typer.Option(
                 exists=True,
                 dir_okay=False,
-                help="A previous JSON report to compare against.",
-                show_default=False,
-            ),
-        ] = None,
-        merge: Annotated[
-            tuple[Path, Path, Path, Path] | None,
-            typer.Option(
-                metavar="BASE OURS THEIRS OUTPUT",
-                help="Merge two baselines' changes since BASE into OUTPUT (tool stack's resolver).",
+                help="A previous report to compare against, in place of main's last one.",
                 show_default=False,
             ),
         ] = None,
     ) -> None:
-        if merge:
-            base, ours, theirs, output = merge
-            Baseline.open(ours).merge(Baseline.open(base), Baseline.open(theirs)).write(output)
-            return
-        report: dict[str, Any] = {}
+        report: dict[str, Any] = {
+            "change": self.shell.read(
+                "jj",
+                "log",
+                "--no-graph",
+                "-r",
+                "@",
+                "-T",
+                "change_id.short(8)",
+            ).strip(),
+            "main": self.at_main,
+            "measured": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
         if part in {Part.WASM, Part.ALL}:
             report["wasm"] = self.wasm(build=not no_build)
-            if check or accept:
-                self.gate(accept=accept)
-            else:
-                self.output.table(self.crates(Baseline.open(self.baseline), self.measure()))
-        if part in {Part.JS, Part.ALL}:
-            report["js"] = Bundles(self.workspace, self.shell).read()
+        if part in {Part.PACKAGE, Part.ALL}:
+            report["package"] = {"exports": Bundles(self.workspace, self.shell).read()}
         if part in {Part.NATIVE, Part.ALL}:
             report["native"] = self.native()
+        record = Record.open(self.shell)
+        then = json.loads(compare.read_text()) if compare else record.report
+        if then is not None:
+            report = Delta(report, then).marked() | {"delta": Delta(report, then).read()}
         out = out or self.workspace.scratch / "size/report.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report, indent=2) + "\n")
-        previous = json.loads(compare.read_text()) if compare else None
-        for table in self.tables(report, previous):
+        for table in self.tables(report):
             self.output.result()
             self.output.table(table)
-        self.output.result(f"\nreport: {out}")
+        self.output.result()
+        if report["main"] and part == Part.ALL:
+            record.keep(report)
+            self.output.result(f"recorded as main's report in {record.directory}")
+        elif then is None:
+            self.output.result(
+                "no report of main to compare against: run `uv run tool size` in a checkout "
+                "of main",
+            )
+        self.output.result(f"report: {out}")
+
+    @property
+    def at_main(self) -> bool:
+        """Whether this checkout holds main's tree exactly, so its report is main's."""
+        changed = self.shell.read("jj", "diff", "--name-only", "--from", "main", "--to", "@")
+        return not changed.strip()
 
     @property
     def names(self) -> Path:
         return self.workspace.scratch / "size/names.wasm"
 
-    @property
-    def baseline(self) -> Path:
-        return self.workspace.root / "tools/size.json"
-
-    @cached_property
-    def ours(self) -> frozenset[str]:
-        """Return the workspace's crates, by package and library name, as symbols name them."""
-        metadata = json.loads(
-            self.shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"),
-        )
-        return frozenset(
-            name.replace("-", "_")
-            for package in metadata["packages"]
-            for name in (
-                package["name"],
-                *(target["name"] for target in package["targets"]),
-            )
-        )
-
-    def measure(self) -> Baseline:
-        return Baseline.measure(self.attribution.symbols(self.names), self.ours)
-
-    def rebase(self) -> dict[str, tuple[int, int]]:
-        """Record a fresh build's third-party and std bytes as the baseline, and return the moves.
-
-        Our own crates keep their accepted bytes, so the next gate still judges them.
-        """
-        self.wasm(build=True)
-        baseline = Baseline.open(self.baseline)
-        now = self.measure()
-        baseline.rebase(now).write(self.baseline)
-        return baseline.moves(now)
-
-    @cached_property
-    def attribution(self) -> Attribution:
-        """Attribute through twiggy, found in cargo's install directory when PATH omits it."""
+    def profiler(self, program: str, fix: str) -> Shell:
+        """Return a shell that finds `program` in cargo's install directory when PATH omits it."""
         cargo = self.shell.env.get("CARGO_HOME") or str(Path.home() / ".cargo")
         path = os.pathsep.join([self.shell.env.get("PATH", ""), str(Path(cargo) / "bin")])
-        shell = self.shell.with_env({"PATH": path})
-        if shutil.which("twiggy", path=path) is None:
-            raise MissingError(what="twiggy", fix="run `cargo install twiggy --locked`")
-        return Attribution(shell, self.workspace.root)
+        if shutil.which(program, path=path) is None:
+            raise MissingError(what=program, fix=fix)
+        return self.shell.with_env({"PATH": path})
 
     def wasm(self, *, build: bool) -> dict[str, Any]:
         """Profile a names build beside the shipped artifact, building it too when it is missing."""
@@ -201,84 +165,17 @@ class Size(Command):
         for artifact in (self.names, shipped):
             if not artifact.exists():
                 raise MissingError(what=artifact, fix="run `uv run tool size wasm` to build it")
-        return self.attribution.read(self.names, shipped)
+        shell = self.profiler("twiggy", "run `uv run tool setup --profilers`")
+        return Attribution(shell, self.workspace.root).read(self.names, shipped)
 
-    def gate(self, *, accept: bool) -> None:
-        """Hold the browser module's code to its baseline, ratcheting it down on any shrink."""
-        path = self.baseline
-        now = self.measure()
-        if accept:
-            now.write(path)
-            self.output.result(f"Recorded the current sizes in {path}")
-            return
-        baseline = Baseline.open(path)
-        self.output.table(self.crates(baseline, now))
-        problems = baseline.problems(now)
-        if problems:
-            raise OutcomeError(problems=tuple(problems))
-        lowered = baseline.ratchet(now)
-        if lowered != baseline:
-            lowered.write(path)
-            self.output.result(f"Size gate passed; lowered the baseline in {path}")
-        else:
-            self.output.result("Size gate passed.")
-
-    @classmethod
-    def crates(cls, baseline: Baseline, now: Baseline) -> Table:
-        """Return our largest crates and every one that moved beside its baseline, then totals.
-
-        Our crates that neither lead nor moved collapse into one row; third-party crates and std
-        are one row, judged only through the total.
-        """
-        rows = []
-        rest = [0, 0, 0]
-        ordered = sorted(
-            now.crates.keys() | baseline.crates.keys(),
-            key=lambda c: -now.crates.get(c, 0),
-        )
-        for index, crate in enumerate(ordered):
-            before, after = baseline.crates.get(crate, 0), now.crates.get(crate, 0)
-            if index >= cls.LEADING and before == after:
-                rest = [rest[0] + 1, rest[1] + before, rest[2] + after]
-                continue
-            rows.append(cls.moved(crate, before, after))
-        if rest[0]:
-            rows.append(cls.moved(f"{rest[0]} more, unchanged", rest[1], rest[2], style="dim"))
-        external = sum(baseline.external.values()), sum(now.external.values())
-        rows.append(cls.moved("third-party and std", *external, style="dim"))
-        rows.append(cls.moved("total", baseline.total, now.total))
-        return Table(
-            ("crate", "baseline", "now", "delta", "change"),
-            tuple(rows),
-            title=f"WASM code by crate, ours and the total (fail above +{Baseline.TOLERANCE:.0%})",
-            right=frozenset({1, 2, 3, 4}),
-        )
-
-    @staticmethod
-    def moved(crate: str, before: int, after: int, style: str = "label") -> tuple[Cell, ...]:
-        """One crate's bytes beside its baseline, colored by how far it moved."""
-        change = (after - before) / before if before else 1.0 if after else 0.0
-        moved = (
-            "fail"
-            if change > Baseline.TOLERANCE
-            else "warn"
-            if change > 0
-            else "ok"
-            if change < 0
-            else "dim"
-        )
-        return (
-            (crate, style),
-            (f"{before:,}", "dim"),
-            (f"{after:,}", ""),
-            (f"{after - before:+,}", moved),
-            (f"{change:+.1%}", moved),
-        )
-
-    def native(self) -> list[dict[str, Any]]:
-        """Return each native library's raw size; an app store or npm compresses them itself."""
+    def native(self) -> dict[str, Any]:
+        """Attribute the addon's code, beside the addon and mobile libraries `dist` holds."""
         package = self.workspace.package
-        return [
+        shell = self.profiler("nm", "install the Xcode command line tools or binutils")
+        report = Native(self.workspace, shell).read()
+        addon = sorted(package.glob(self.ADDON))
+        artifact = Attribution.entry(addon[0]) if addon else {"raw": report["file"]}
+        libraries = [
             {
                 "path": file.relative_to(package).as_posix(),
                 "raw": file.stat().st_size,
@@ -287,90 +184,123 @@ class Size(Command):
             for pattern in self.LIBRARIES
             for file in sorted(package.glob(pattern))
         ]
+        return {**report, "artifact": artifact, "libraries": libraries}
 
     @classmethod
-    def tables(cls, report: dict[str, Any], previous: dict[str, Any] | None) -> list[Table]:
-        """Return the report as tables: the module, its breakdowns, the exports, the libraries."""
+    def tables(cls, report: dict[str, Any]) -> list[Table]:
+        delta = report.get("delta", {})
+        parts = delta.get("parts", {})
+        since = f"since main {delta['against']}" if delta.get("against") else ""
         tables: list[Table] = []
-        if wasm := report.get("wasm"):
-            then = (previous or {}).get("wasm")
-            tables.append(
-                cls.shipped(wasm["artifact"]["shipped"], then and then["artifact"]["shipped"]),
-            )
-            tables += [
-                cls.rows(f"WASM {title} (raw bytes)", wasm[key][: cls.FEW])
-                for key, title in cls.SECTIONS
-            ]
-            data = wasm["data"]
-            caption = (
-                f"{data['bytes']:,} bytes: text {data['text']:,}, zero {data['zero']:,}, "
-                f"other {data['binary']:,}; text by the crate whose literal it matches"
-            )
-            tables.append(
-                cls.rows("WASM data section", data["crates"][: cls.FEW], caption=caption),
-            )
-            tables.append(cls.rows("largest functions", wasm["functions"][: cls.ROWS]))
-        if js := report.get("js"):
-            tables.append(cls.exports(js))
-        if native := report.get("native"):
-            human = Entry.human
-            tables.append(
-                Table(
-                    ("library", "raw", "built"),
-                    tuple(
-                        (
-                            (row["path"], "label"),
-                            (human(row["raw"]), ""),
-                            (row["built"][:19], "dim"),
-                        )
-                        for row in native
-                    ),
-                    title="Native and mobile libraries",
-                    right=frozenset({1}),
-                    wide=0,
-                ),
-            )
+        for part, title in cls.PARTS:
+            if data := report.get(part):
+                moved = parts.get(part, {})
+                tables.append(cls.artifact(title, data, moved.get("totals", {}), since))
+                tables += cls.breakdown(title, data)
+                if moved.get("movers"):
+                    tables.append(cls.movers(f"{title}: biggest movers {since}", moved["movers"]))
+        if package := report.get("package"):
+            tables.append(cls.exports(package["exports"]))
+            if movers := parts.get("package", {}).get("movers"):
+                tables.append(cls.movers(f"Exports, brotli: biggest movers {since}", movers))
         return tables
 
-    @staticmethod
-    def shipped(shipped: dict[str, int], before: dict[str, int] | None) -> Table:
-        human = Entry.human
+    @classmethod
+    def artifact(
+        cls,
+        title: str,
+        data: dict[str, Any],
+        totals: dict[str, list[int]],
+        since: str,
+    ) -> Table:
+        sizes = {**data["artifact"], "code": data["total"]}
         rows = tuple(
             (
                 (kind, "label"),
-                (human(shipped[kind]), "bold"),
-                *(() if before is None else ((Entry.delta(shipped[kind], before[kind]), "dim"),)),
+                (Entry.human(sizes[kind]), "bold"),
+                cls.change(*totals[kind]) if kind in totals else ("", "dim"),
             )
-            for kind in ("raw", "gzip", "brotli")
+            for kind in ("raw", "gzip", "brotli", "code")
+            if kind in sizes
         )
         return Table(
-            ("", "shipped", *(() if before is None else ("change",))),
+            ("", "bytes", since),
             rows,
-            title="Browser WASM",
+            title=title,
+            caption=f"code: {data['count']:,} functions, attributed by {data['tool']}",
             right=frozenset({1, 2}),
         )
 
+    @classmethod
+    def breakdown(cls, title: str, data: dict[str, Any]) -> list[Table]:
+        total = max(data["total"], 1)
+        groups = data["monomorphs"][: cls.FEW]
+        return [
+            cls.rows(f"{title} by crate", data["crates"][: cls.ROWS], total),
+            cls.rows(f"{title} by module", data["modules"][: cls.ROWS], total),
+            cls.rows(f"{title}: largest functions", data["functions"][: cls.ROWS], total),
+            Table(
+                ("bytes", "copies", "largest", "generic body"),
+                tuple(
+                    (
+                        (f"{group['size']:,}", ""),
+                        (f"{group['count']:,}", "dim"),
+                        (f"{group['largest']:,}", "dim"),
+                        (group["name"], "label"),
+                    )
+                    for group in groups
+                ),
+                title=f"{title}: generic bodies compiled many times",
+                right=frozenset({0, 1, 2}),
+                wide=3,
+            ),
+        ]
+
     @staticmethod
-    def rows(title: str, rows: list[dict[str, Any]], caption: str = "") -> Table:
-        counted = any("count" in row for row in rows)
+    def rows(title: str, rows: list[dict[str, Any]], total: int) -> Table:
         return Table(
-            ("bytes", *(("items",) if counted else ()), "name"),
+            ("bytes", "share", "name"),
             tuple(
                 (
                     (f"{row['size']:,}", ""),
-                    *(((f"{row['count']:,}", "dim"),) if counted else ()),
-                    (row["name"], "label" if not counted else ""),
+                    (f"{row['size'] / total:.1%}", "dim"),
+                    (row["name"], "label"),
                 )
                 for row in rows
             ),
             title=title,
-            caption=caption,
-            right=frozenset({0, 1} if counted else {0}),
-            wide=2 if counted else 1,
+            right=frozenset({0, 1}),
+            wide=2,
+        )
+
+    @classmethod
+    def movers(cls, title: str, movers: list[dict[str, Any]]) -> Table:
+        return Table(
+            ("delta", "before", "after", "kind", "name"),
+            tuple(
+                (
+                    cls.change(mover["before"], mover["after"]),
+                    (f"{mover['before']:,}", "dim"),
+                    (f"{mover['after']:,}", ""),
+                    (mover["kind"], "dim"),
+                    (mover["name"], "label"),
+                )
+                for mover in movers[: cls.ROWS]
+            ),
+            title=title,
+            right=frozenset({0, 1, 2}),
+            wide=4,
         )
 
     @staticmethod
-    def exports(js: dict[str, Any]) -> Table:
+    def change(before: int, after: int) -> Cell:
+        """Return a move in bytes, coloured by its direction; growth is never a failure."""
+        moved = after - before
+        style = "warn" if moved > 0 else "ok" if moved < 0 else "dim"
+        return (f"{moved:+,}", style)
+
+    @staticmethod
+    def exports(exports: dict[str, Any]) -> Table:
         human = Entry.human
         rows = tuple(
             (
@@ -381,7 +311,7 @@ class Size(Command):
                 (human(entry["dist"]["raw"]), "dim"),
                 (", ".join(entry["externals"]) or "-", "dim"),
             )
-            for name, entry in sorted(js.items(), key=lambda item: -item[1]["minified"]["raw"])
+            for name, entry in sorted(exports.items(), key=lambda item: -item[1]["minified"]["raw"])
         )
         return Table(
             ("export", "raw", "gzip", "brotli", "dist closure", "externals"),

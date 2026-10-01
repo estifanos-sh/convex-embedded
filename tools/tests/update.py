@@ -173,8 +173,7 @@ class Checkout:
         return (self.root / "calls").read_text().splitlines()
 
     def run(self, monkeypatch: pytest.MonkeyPatch, *scopes: Scope) -> None:
-        for step in ("generate", "size"):
-            monkeypatch.setattr(self.update, step, lambda step=step: self.after.append(step))
+        monkeypatch.setattr(self.update, "generate", lambda: self.after.append("generate"))
         self.update.run(list(scopes) or None)
 
     @property
@@ -226,7 +225,7 @@ def test_ranges_move_where_they_are_declared_and_nothing_is_held(
     assert expo["dependencies"] == {"expo": "catalog:", "react": "catalog:"}
     assert not any("--latest" in call for call in checkout.calls)
     assert "update --recursive --no-save" in checkout.calls
-    assert checkout.after == ["generate", "size"]
+    assert checkout.after == ["generate"]
 
 
 def test_the_scopes_partition_everything_the_full_run_moves(

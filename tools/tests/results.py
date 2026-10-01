@@ -1,12 +1,11 @@
 import io
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from tool.commands.budget import Status
 from tool.commands.lane import Lane
 from tool.commands.mutants import Mutants
-from tool.commands.size import Size
 from tool.commands.stack import Stack
 from tool.core.budget import Holder
 from tool.core.meter import Meter
@@ -15,7 +14,6 @@ from tool.core.screen import Screen
 from tool.core.shell import Shell
 from tool.core.tally import Tally
 from tool.core.workspace import Workspace
-from tool.size.attribution import Attribution
 from tool.suite.linear import Linear
 
 if TYPE_CHECKING:
@@ -130,34 +128,3 @@ def test_the_linear_bench_marks_the_fastest_contender_never_the_floor(tmp_path: 
     assert header.split() == ["scale", "workload", "phase", "embedded", "indexeddb", "opfs-floor"]
     assert line.split() == ["10,000", "read", "warm", "12.5", "*", "30.0", "2.0"]
     assert Linear.open(tmp_path / "missing.json") is None
-
-
-def test_the_size_report_reads_as_tables() -> None:
-    shipped = {"raw": 3_000_000, "gzip": 1_400_000, "brotli": 1_000_000}
-    table = Size.shipped(shipped, {"raw": 2_900_000, "gzip": 1_400_000, "brotli": 990_000})
-    title, header, raw, _, brotli = table.plain().splitlines()
-    assert title == "Browser WASM"
-    assert header.split() == ["shipped", "change"]
-    assert raw.split()[:3] == ["raw", "2.86", "MiB"]
-    assert "+" in brotli
-    crates = Size.rows("by crate", [{"name": "storage", "size": 1_044_228, "count": 900}])
-    assert crates.plain().splitlines()[-1].split() == ["1,044,228", "900", "storage"]
-
-
-class Twiggy(Shell):
-    """A shell whose every `read` is a twiggy listing, kept in `reads`."""
-
-    reads: ClassVar[list[tuple[object, ...]]] = []
-
-    def read(self, *args: object, **_: object) -> str:
-        Twiggy.reads.append(args)
-        return json.dumps([{"name": "merge::State::apply::h0123", "shallow_size": 40}])
-
-
-def test_the_report_the_crate_table_and_the_gate_read_twiggy_once(tmp_path: Path) -> None:
-    attribution = Attribution(Twiggy(tmp_path), tmp_path)
-    names = tmp_path / "names.wasm"
-    first = attribution.symbols(names)
-    again = attribution.symbols(names)
-    assert first is again
-    assert len(Twiggy.reads) == 1

@@ -7,6 +7,7 @@ from textual.app import App
 from textual.binding import Binding
 
 from tool.core.screen import Screen as Terminal
+from tool.core.workspace import Workspace
 from tool.theme.glyph import Glyph
 from tool.theme.theme import Theme
 from tool.tui.banner import Banner
@@ -19,6 +20,7 @@ from tool.tui.menu import Menu
 from tool.tui.results import Results
 from tool.tui.run import Run
 from tool.tui.runs import Runs
+from tool.tui.size import Size
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -56,6 +58,7 @@ class Tool(App):
         Binding("r", "runs", "runs"),
         Binding("b", "budget", "budget"),
         Binding("c", "results", "results"),
+        Binding("s", "size", "size"),
         Binding("t", "theme", "theme"),
     ]
     # Seconds between readings of the machine budget.
@@ -110,7 +113,7 @@ class Tool(App):
             banner.show(gauge, self.look)
         if isinstance(self.screen, Machine):
             self.screen.show(gauge, self.look)
-        if isinstance(self.screen, Results):
+        if isinstance(self.screen, (Results, Size)):
             self.screen.show(self.look)
 
     def on_banner_ready(self) -> None:
@@ -150,6 +153,9 @@ class Tool(App):
 
     def action_results(self) -> None:
         self.push_screen(Results(self.look))
+
+    def action_size(self) -> None:
+        self.push_screen(Size(self.look, Workspace.open().scratch / "size/report.json"))
 
     def action_theme(self) -> None:
         self.look = self.palettes["light" if self.look.palette.dark else "dark"]

@@ -11,6 +11,8 @@ from tool.commands.stack import Stack
 from tool.core.command import Command
 from tool.core.deployments import Deployments
 from tool.core.error import FailureError, RefusalError
+from tool.size.attribution import Attribution
+from tool.size.record import Record
 
 
 class Land(Command):
@@ -44,10 +46,14 @@ class Land(Command):
         """Land each batch in turn; a batch that fails leaves main where it was."""
         self.refuse()
         batches = self.batches(lanes)
+        sizes = []
         for number, batch in enumerate(batches, 1):
             if len(batches) > 1:
                 self.output.progress(f"batch {number} of {len(batches)}: {' '.join(batch)}")
-            self.land(batch, full=full)
+            if self.land(batch, full=full) and (line := self.size()):
+                sizes.append(line)
+        for line in sizes:
+            self.output.result(line)
         self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
 
     def refuse(self) -> None:
@@ -81,7 +87,8 @@ class Land(Command):
                 batches.append(([lane], touched))
         return [batch for batch, _ in batches]
 
-    def land(self, batch: list[str], *, full: bool) -> None:
+    def land(self, batch: list[str], *, full: bool) -> bool:
+        """Land `batch` and return whether its validation built the browser module."""
         stack = Stack(self.workspace, self.shell, self.output)
         top = stack.stack(batch, "main")
         self.shell.run("jj", "new", "--quiet", top)
@@ -89,7 +96,7 @@ class Land(Command):
         # The stacked tree's own `tool` generates and validates it, never this process's: a lane
         # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
         self.shell.run("uv", "run", "tool", "generate")
-        self.validate(batch, top, full=full)
+        built = "wasm" in self.validate(batch, top, full=full)
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
             landed = "@"
@@ -112,8 +119,9 @@ class Land(Command):
             spent = f"({' | '.join(copied)}) ~ ::(working_copies() | bookmarks())"
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
+        return built
 
-    def validate(self, batch: list[str], top: str, *, full: bool) -> None:
+    def validate(self, batch: list[str], top: str, *, full: bool) -> list[str]:
         """Run the stacked tree's validate over what `batch` can break, as a child process.
 
         This process holds the dev lease while it runs when a step the child chose needs it; the
@@ -127,7 +135,7 @@ class Land(Command):
             f"{len(paths)} paths changed; validating {', '.join(steps) or 'nothing'}",
         )
         if not steps:
-            return
+            return steps
         name = f"land-{'-'.join(batch)}"
         with contextlib.ExitStack() as held:
             shell = self.shell
@@ -142,6 +150,22 @@ class Land(Command):
                 detail=f"validation failed (see {summary}); main stays at "
                 f"{self.one('main', 'change_id')}, the stack at {top}",
             )
+        return steps
+
+    def size(self) -> str | None:
+        """Measure the browser module the landing built against the one main last shipped.
+
+        A report line, never a verdict: it reads the module the validation already built, and
+        an unreadable one only leaves the line out.
+        """
+        record = Record(self.workspace.scratch / "size")
+        try:
+            now = Attribution.entry(self.workspace.package / "dist/wasm/index.wasm")
+        except OSError:
+            return None
+        then = record.shipped
+        record.ship(self.one("main", "change_id.short(8)"), now)
+        return Record.moved(now, then)
 
     def release(self, lane: str) -> None:
         """Delete a landed lane's bookmarks, and its workspace once nothing unlanded is in it."""
