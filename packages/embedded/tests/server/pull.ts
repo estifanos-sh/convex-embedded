@@ -1,0 +1,149 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+import { expect, test, vi } from "vitest";
+
+import { api } from "../../src/component/_generated/api";
+import { Effects } from "../../src/component/merge/effect";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
+import { settings } from "../testkit/merge/history";
+import { Typist } from "../testkit/typist";
+
+vi.setConfig({ testTimeout: 1_800_000 });
+
+const at: Address = { table: "documents", rowId: "documents:pulled", field: "body" };
+const runtime = {
+  schemaHash: "schema",
+  moduleGraphHash: "modules",
+  contractId: CURRENT_WIRE_CONTRACT_ID,
+};
+
+/** A drawn typing pattern: the splice each group makes and how many groups each push carries. */
+type Shape = { runs: string[]; batch: number };
+
+async function typed(host: Host, typist: Typist, shape: Shape, groups: number) {
+  for (let done = 0; done < groups;) {
+    const effects: MergeEffect[] = [];
+    for (let index = 0; index < shape.batch && done < groups; index += 1, done += 1) {
+      const run = shape.runs[done % shape.runs.length] ?? "a";
+      const step = await typist.splice(typist.length, 0, run);
+      effects.push(step.effect);
+      step.commit();
+    }
+    const pushed = await host.push(effects);
+    expect(pushed.result.outcome).toBe("applied");
+    await host.folds();
+  }
+}
+
+type Read = { cost: Cost; returned: number; effects: number };
+
+const payloads = (effects: readonly { bytes: ArrayBuffer }[]) =>
+  effects.reduce((total, effect) => total + effect.bytes.byteLength, 0);
+
+/** Every read a replica makes to catch up on the field, each with what it returned. */
+async function reads(shape: Shape, groups: number, recent: number) {
+  const host = new Host();
+  const typist = new Typist(at);
+  await typed(host, typist, shape, groups);
+  const pull = await host.measure((ctx) =>
+    ctx.runQuery(api.protocol.pull, {
+      runtime,
+      rows: [
+        {
+          table: at.table,
+          rowId: at.rowId,
+          fields: {},
+          mergeFields: [at.field],
+          mergeKinds: ["text"],
+          openedFields: [at.field],
+        },
+      ],
+    }),
+  );
+  const [manifest] = pull.result.merge;
+  if (manifest?.checkpoint === undefined) throw new Error("the pulled field names no checkpoint");
+  const named = manifest.checkpoint.id;
+  const checkpointId = await host.convex.run(async (ctx) =>
+    ctx.db.normalizeId("checkpoints", named),
+  );
+  if (checkpointId === null) throw new Error("the pulled checkpoint is no checkpoint id");
+  const chunks = await host.measure((ctx) =>
+    ctx.runQuery(api.protocol.checkpointRead, { ...at, epoch: 0, checkpointId, cursor: null }),
+  );
+  if ("kind" in chunks.result) throw new Error("the checkpoint read is stale");
+  const past = await host.measure((ctx) =>
+    ctx.runQuery(api.protocol.checkpointRead, {
+      ...at,
+      epoch: 0,
+      checkpointId,
+      cursor: chunks.result.continueCursor ?? null,
+    }),
+  );
+  if ("kind" in past.result) throw new Error("the read past the checkpoint is stale");
+  // A replica that held all but the field's last `recent` pushes asks for the rest; the effects
+  // of one push share its commit's cursor.
+  const behind = await host.convex.run(async (ctx) => {
+    const fieldId = await host.fieldIdIn(ctx, at);
+    const rows = await ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", 0),
+      )
+      .order("desc")
+      .take((recent + 1) * shape.batch);
+    const cursors = [...new Set(rows.map((row) => Effects.encode(Effects.cursor(row))))];
+    const cursor = cursors[recent];
+    if (cursor === undefined) throw new Error("fewer pushes than the read is behind");
+    return cursor;
+  });
+  const causal = await host.measure((ctx) =>
+    ctx.runQuery(api.protocol.causalRead, { ...at, epoch: 0, cursor: behind }),
+  );
+  if ("kind" in causal.result) throw new Error("the causal read is stale");
+  expect(causal.result.effects.length).toBeGreaterThan(0);
+  const tail = manifest.recent?.effects ?? [];
+  const read = (cost: Cost, returned: number, effects: number): Read => ({
+    cost,
+    returned,
+    effects,
+  });
+  return {
+    pull: read(pull.cost, payloads(tail), tail.length),
+    chunks: read(
+      chunks.cost,
+      chunks.result.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
+      0,
+    ),
+    past: read(past.cost, payloads(past.result.effects), past.result.effects.length),
+    causal: read(causal.cost, payloads(causal.result.effects), causal.result.effects.length),
+  };
+}
+
+test("pull, checkpointRead and causalRead read what they return, flat beside 1x and 10x history", async () => {
+  await hegel.testAsync(async (tc) => {
+    const shape: Shape = {
+      runs: tc.draw(
+        gs.arrays(gs.text({ minSize: 1, maxSize: 8, alphabet: "abcdef " }), {
+          minSize: 1,
+          maxSize: 8,
+        }),
+      ),
+      batch: tc.draw(gs.integers({ minValue: 1, maxValue: 16 })),
+    };
+    const recent = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const small = await reads(shape, 96, recent);
+    const large = await reads(shape, 960, recent);
+    console.log(JSON.stringify({ shape, recent, small, large }));
+    for (const name of ["pull", "chunks", "past", "causal"] as const) {
+      const [one, ten] = [small[name], large[name]];
+      expect(ten.cost.queries, name).toBe(one.cost.queries);
+      expect(ten.cost.documentsRead - ten.effects, name).toBeLessThanOrEqual(
+        one.cost.documentsRead - one.effects,
+      );
+      expect(ten.cost.bytesRead - ten.returned, name).toBeLessThanOrEqual(
+        2 * (one.cost.bytesRead - one.returned),
+      );
+    }
+  }, settings(3));
+});
