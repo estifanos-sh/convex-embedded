@@ -18,8 +18,6 @@ const DEFAULT_PATH = "convex-embedded.sqlite3";
  * @public
  */
 export interface ConvexEmbeddedClientOptions {
-  /** Value sent in the Convex-Client request header when `url` enables replication. */
-  convexClientHeader?: string;
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
   /** SQLite database path. @defaultValue `"convex-embedded.sqlite3"` */
@@ -56,10 +54,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
       randomUUID: () => Crypto.randomUUID(),
     });
     super({
-      hosted:
-        options.url === undefined
-          ? undefined
-          : { url: options.url, convexClientHeader: options.convexClientHeader },
+      hosted: options.url === undefined ? undefined : { url: options.url },
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,

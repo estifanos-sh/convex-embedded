@@ -1559,10 +1559,6 @@ describe("embedded unplugin adapter", () => {
 });
 
 describe("embedded Vite adapter", () => {
-  test("disables app, worker, HTML, and server integration together", () => {
-    expect(convexEmbedded({ disabled: true, schema: fixtureSchema })).toEqual([]);
-  });
-
   test("installs cross-origin isolation headers for dev and preview", () => {
     const [configPlugin] = convexEmbedded({ schema: fixtureSchema });
     const config = call(configPlugin, "config");

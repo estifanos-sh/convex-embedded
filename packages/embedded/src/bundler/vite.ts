@@ -32,7 +32,6 @@ const CROSS_ORIGIN_ISOLATION = {
  * plugin to any worker graph Vite creates for the client runtime, so both share one scan.
  */
 export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
-  if (options.disabled) return [];
   // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.
   const plugin: VitePlugin = convexEmbeddedUnplugin.vite(options) as VitePlugin;
   return [

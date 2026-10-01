@@ -13,9 +13,6 @@ import { VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
  * instance to both the application and worker graphs so they share that scan.
  */
 export interface ConvexEmbeddedPluginOptions extends Layout {
-  /** Leaves the host bundler unchanged. */
-  disabled?: boolean;
-
   /** Placement-aware Convex schema used to generate the device graph. */
   schema: EmbeddedSchema;
 }
@@ -33,7 +30,6 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
     );
   }
   const name = "convex-embedded";
-  if (options.disabled) return { name };
   const plugin = new Plugin(options.schema, options);
 
   return {

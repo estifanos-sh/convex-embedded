@@ -39,7 +39,7 @@ import {
 import { e } from "../../src/schema/values";
 import { Codec } from "../../src/storage/call";
 import { NativeStore } from "../../src/storage/native";
-import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
+import { nativeClient, nativeModule, openBinding, openNativeStore } from "../testkit/native";
 import { scheduler } from "../testkit/context";
 import { at, fields, forged, method } from "../testkit/value";
 import { withScriptedSocketServer } from "../testkit/socket";
@@ -445,7 +445,6 @@ describe("current embedded client", () => {
       schema,
       modules: { messages: modules },
       path,
-      native: nativeModule(),
     });
     const count = makeFunctionReference<"mutation", { by: bigint }, bigint>("messages:count");
     try {
@@ -467,7 +466,6 @@ describe("current embedded client", () => {
       schema,
       modules: { messages: modules },
       path,
-      native: nativeModule(),
     });
     try {
       expect(client.connection.get()).toMatchObject({
@@ -493,7 +491,6 @@ describe("current embedded client", () => {
       schema,
       modules: { messages: modules },
       path,
-      native: nativeModule(),
     });
     const unstamped = device.internalAction({
       args: {},
@@ -563,7 +560,6 @@ describe("current embedded client", () => {
       schema,
       modules: { messages: modules },
       path,
-      native,
     });
     try {
       await client.open();
@@ -582,7 +578,6 @@ describe("current embedded client", () => {
       schema: mergeSchema,
       modules: { documents: mergeModules },
       path,
-      native: nativeModule(),
     });
     try {
       await client.open();
@@ -609,13 +604,11 @@ describe("current embedded client", () => {
       schema: mergeSchema,
       modules: { documents: mergeModules },
       path: elsewhere,
-      native: nativeModule(),
     });
     const client = new ConvexEmbeddedClient({
       schema: mergeSchema,
       modules: { documents: mergeModules },
       path,
-      native: nativeModule(),
     });
     const targetNotLive = (error: unknown) =>
       error instanceof ConvexError &&
@@ -656,7 +649,6 @@ describe("current embedded client", () => {
       schema: pagedSchema,
       modules: { documents: pagedModules },
       path,
-      native: nativeModule(),
     });
     let stop: (() => void) | undefined;
     try {
@@ -693,7 +685,6 @@ describe("current embedded client", () => {
       schema: pagedSchema,
       modules: { documents: pagedModules },
       path,
-      native: nativeModule(),
     });
     try {
       await client.open();
@@ -716,12 +707,10 @@ describe("current embedded client", () => {
 
   test("keeps paged field content out of ordinary row reactivity and reopens bounded reads", async () => {
     const path = Scratch.path(`convex-embedded-paged-field-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     let client = new ConvexEmbeddedClient({
       schema: pagedSchema,
       modules: { documents: pagedModules },
       path,
-      native,
     });
     let closeField: (() => Promise<void>) | undefined;
     try {
@@ -786,7 +775,6 @@ describe("current embedded client", () => {
         schema: pagedSchema,
         modules: { documents: pagedModules },
         path,
-        native,
       });
       await client.open();
       const reopenedField = await client.doc({
@@ -813,12 +801,10 @@ describe("current embedded client", () => {
 
   test("carries merge field state through a compatible schema upgrade", async () => {
     const path = Scratch.path(`convex-embedded-merge-upgrade-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     const first = new ConvexEmbeddedClient({
       schema: mergeSchema,
       modules: { documents: mergeModules },
       path,
-      native,
     });
     try {
       await first.open();
@@ -828,7 +814,6 @@ describe("current embedded client", () => {
         schema: upgradedMergeSchema,
         modules: { documents: mergeModules },
         path,
-        native,
       });
       try {
         await expect(second.open()).resolves.toBeUndefined();
@@ -840,7 +825,6 @@ describe("current embedded client", () => {
           schema: twiceUpgradedMergeSchema,
           modules: { documents: mergeModules },
           path,
-          native,
         });
         try {
           await expect(third.open()).resolves.toBeUndefined();
@@ -871,7 +855,6 @@ describe("current embedded client", () => {
         upgrade: async () => droppedPreferencesModule,
       },
       path,
-      native: nativeModule(),
     });
     try {
       await expect(client.open()).resolves.toBeUndefined();
@@ -884,14 +867,13 @@ describe("current embedded client", () => {
 
   test("blocks cutover when carried local data violates the target validator", async () => {
     const path = Scratch.path(`convex-embedded-invalid-upgrade-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     const originalOptions = {
       schema,
       modules: { messages: modules },
       local: { prefs: async () => prefs },
       path,
     };
-    const original = new ConvexEmbeddedClient({ ...originalOptions, native: native });
+    const original = new ConvexEmbeddedClient({ ...originalOptions });
     try {
       await original.open();
       await original.mutation(prefs.setCompact, { compact: false });
@@ -907,12 +889,11 @@ describe("current embedded client", () => {
         schema: incompatibleSchema,
         modules: { messages: modules },
         path,
-        native,
       });
       await expect(incompatible.open()).rejects.toThrow("preferences.compact must be a string");
       await incompatible.close();
 
-      const reopened = new ConvexEmbeddedClient({ ...originalOptions, native: native });
+      const reopened = new ConvexEmbeddedClient({ ...originalOptions });
       await reopened.open();
       await expect(reopened.query(prefs.readCompact, {})).resolves.toEqual([false]);
       await reopened.close();
@@ -929,7 +910,6 @@ describe("current embedded client", () => {
       modules: { messages: modules },
       local: { setup: async () => replicatedSetupModule },
       path,
-      native: nativeModule(),
     });
     try {
       await expect(client.open(replicatedFromSetup)).rejects.toThrow(
@@ -943,14 +923,13 @@ describe("current embedded client", () => {
 
   test("runs a stamped internal local action before first publication and reuses its identity", async () => {
     const path = Scratch.path(`convex-embedded-setup-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     const options = {
       schema,
       modules: { messages: modules },
       local: { setup: async () => setupModule },
       path,
     };
-    const first = new ConvexEmbeddedClient({ ...options, native: native });
+    const first = new ConvexEmbeddedClient({ ...options });
     try {
       await Promise.all([first.open(setup), first.open(setup)]);
       await expect(first.open(writeThenFail)).rejects.toMatchObject({
@@ -959,12 +938,12 @@ describe("current embedded client", () => {
       await expect(first.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await first.close();
 
-      const second = new ConvexEmbeddedClient({ ...options, native: native });
+      const second = new ConvexEmbeddedClient({ ...options });
       await expect(second.open(setup)).resolves.toBeUndefined();
       await expect(second.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await second.close();
 
-      const omitted = new ConvexEmbeddedClient({ ...options, native: native });
+      const omitted = new ConvexEmbeddedClient({ ...options });
       await expect(omitted.open()).resolves.toBeUndefined();
       await expect(omitted.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await omitted.close();
@@ -976,12 +955,10 @@ describe("current embedded client", () => {
 
   test("quarantines a validator-incompatible queued suffix before setup materialization", async () => {
     const path = Scratch.path(`convex-embedded-queue-setup-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     const original = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
       path,
-      native,
     });
     try {
       await original.open();
@@ -993,7 +970,6 @@ describe("current embedded client", () => {
         modules: { messages: modules },
         local: { narrowed: async () => narrowedSetupModule },
         path,
-        native,
       });
       await expect(upgraded.open(narrowedSetup)).resolves.toBeUndefined();
       await expect(upgraded.query(list, { channel: "general" })).resolves.toEqual([]);
@@ -1011,7 +987,6 @@ describe("current embedded client", () => {
       modules: { messages: modules },
       local: { setup: async () => currentSetupModule },
       path,
-      native: nativeModule(),
     });
     try {
       await expect(client.open(setup)).rejects.toThrow(
@@ -1030,7 +1005,6 @@ describe("current embedded client", () => {
       modules: { messages: modules },
       local: { nested: async () => nestedSetupModule },
       path,
-      native: nativeModule(),
     });
     try {
       await expect(client.open(nestedSetup)).rejects.toThrow(
@@ -1044,14 +1018,13 @@ describe("current embedded client", () => {
 
   test("keeps the published generation unchanged and makes a failed setup open terminal", async () => {
     const path = Scratch.path(`convex-embedded-setup-failure-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
     const baselineOptions = {
       schema,
       modules: { messages: modules },
       local: { prefs: async () => prefs },
       path,
     };
-    const baseline = new ConvexEmbeddedClient({ ...baselineOptions, native: native });
+    const baseline = new ConvexEmbeddedClient({ ...baselineOptions });
     try {
       await baseline.open();
       await baseline.mutation(prefs.setCompact, { compact: false });
@@ -1060,7 +1033,6 @@ describe("current embedded client", () => {
       const failing = new ConvexEmbeddedClient({
         ...baselineOptions,
         local: { failing: async () => failingSetupModule },
-        native,
       });
       await expect(failing.open(writeThenFail)).rejects.toThrow(
         "setup failed after a durable batch",
@@ -1070,7 +1042,7 @@ describe("current embedded client", () => {
       );
       await failing.close();
 
-      const reopened = new ConvexEmbeddedClient({ ...baselineOptions, native: native });
+      const reopened = new ConvexEmbeddedClient({ ...baselineOptions });
       await reopened.open();
       await expect(reopened.query(prefs.readCompact, {})).resolves.toEqual([false]);
       await reopened.close();
@@ -1088,12 +1060,10 @@ describe("current embedded client", () => {
   test("issues no scheduler lease after close", async () => {
     const path = Scratch.path(`convex-embedded-pump-stop-${crypto.randomUUID()}.sqlite3`);
     const counts = { lease: 0 };
-    const client = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      path,
-      native: leaseCountingNative(counts),
-    });
+    const client = nativeClient(
+      { schema, modules: { messages: modules }, path },
+      leaseCountingNative(counts),
+    );
     vi.useFakeTimers();
     try {
       await client.open();
@@ -1832,7 +1802,7 @@ function leaseCountingNative(counts: { lease: number }): unknown {
 async function createClient(name: string, local?: Record<string, () => Promise<unknown>>) {
   const path = Scratch.path(`convex-embedded-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { schema, local, modules: { messages: modules }, path };
-  const client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
+  const client = new ConvexEmbeddedClient(options);
   const close = client.close.bind(client);
   client.close = async () => {
     await close();

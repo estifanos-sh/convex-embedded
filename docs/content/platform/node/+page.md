@@ -27,7 +27,9 @@ await client.open();
 
 Use `@estifanos-sh/convex-embedded/bun` for Bun. Both clients accept `schema`,
 `modules`, a writable `path`, optional local module loaders, and an optional
-Convex `url`.
+Convex `url`. A Bun program built with `bun build --compile` also passes
+`native` from `@estifanos-sh/convex-embedded/bun/native`, so the binary embeds
+the addon.
 
 The package selects a native artifact for the current operating system and
 architecture. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a

@@ -17,8 +17,6 @@ import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtua
  * project's Metro cache and resolves only sources admitted to that graph.
  */
 export interface ConvexEmbeddedMetroOptions extends Layout {
-  /** Leaves the Metro resolver unchanged. */
-  disabled?: boolean;
   /** Application root used for source and cache resolution. */
   root?: string;
   /** Placement-aware Convex schema used to generate the device graph. */
@@ -163,8 +161,6 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,
   options: ConvexEmbeddedMetroOptions,
 ): Promise<Config> {
-  if (options.disabled) return config;
-
   const root = path.resolve(options.root ?? config.projectRoot ?? process.cwd());
   const bundle = await Bundle.open(
     new Project({ ...options, analysis: options.schema.analysis, root }),

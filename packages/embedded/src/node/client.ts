@@ -1,16 +1,10 @@
 import type { OpenTelemetry } from "../runtime/otel";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedClient, type ConvexModules } from "../runtime/client";
 import type { EmbeddedSchema } from "../schema/define";
-import { Artifact } from "../storage/artifact";
-import { NativeStore } from "../storage/native";
-import { Store } from "../storage/store";
-
-// A static `node:module` import is hoisted into browser entry chunks when this package is packed.
-const require = process.getBuiltinModule("module").createRequire(import.meta.url);
+import { NativeHost } from "./host";
 
 /**
- * Options for the Node and Bun native-storage client.
+ * Options for the Node native-storage client.
  *
  * @remarks Provide the generated module graph and schema when opening a process. The native
  * store owns durable local state; a hosted `url` is optional.
@@ -32,21 +26,16 @@ export interface ConvexEmbeddedClientOptions {
   /** Hosted Convex deployment URL. Omit it for device-only execution. */
   url?: string;
 
-  /** Value sent in the Convex-Client request header. */
-  convexClientHeader?: string;
-
-  /** Explicit native storage artifact, primarily for a platform adapter or test harness. */
-  native?: unknown;
-
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
 }
 
 /**
- * Node and Bun client backed by the packaged native storage artifact.
+ * Node client backed by the packaged native storage artifact; `CONVEX_EMBEDDED_NATIVE` names a
+ * source-built one instead.
  *
  * @remarks One instance owns its local store until {@link close} resolves. Call `open()` before
- * running functions or opening collaborative fields.
+ * running functions.
  * @public
  */
 export class ConvexEmbeddedClient extends EmbeddedClient {
@@ -56,43 +45,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
    * @param options Module graph, store, and optional hosted replication settings.
    */
   constructor(options: ConvexEmbeddedClientOptions) {
-    const artifact =
-      options.native === undefined
-        ? Artifact.open({
-            platform: process.platform,
-            arch: process.arch,
-            explicit: process.env.CONVEX_EMBEDDED_NATIVE,
-            require,
-            trace: (line) => {
-              if (process.env.CONVEX_EMBEDDED_NATIVE_TRACE === "1") console.error(line);
-            },
-          })
-        : Artifact.decode(options.native, "ConvexEmbeddedClientOptions.native");
-    super({
-      hosted:
-        options.url === undefined
-          ? undefined
-          : { url: options.url, convexClientHeader: options.convexClientHeader },
-      localModules:
-        options.local === undefined
-          ? undefined
-          : Object.fromEntries(
-              Object.entries(options.local).map(([path, load]) => [`local/${path}`, load]),
-            ),
-      otel: options.otel,
-      store: {
-        modules: options.modules,
-        schema: options.schema.runtime,
-        open: async () =>
-          new Store(
-            await NativeStore.open(
-              artifact.module.Store,
-              options.path,
-              options.path,
-              EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-            ),
-          ),
-      },
-    });
+    super(NativeHost.options(options, NativeHost.artifact()));
   }
 }

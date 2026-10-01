@@ -3,7 +3,6 @@ import { expect, test } from "vitest";
 
 import { EmbeddedClosedError } from "../../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../../src/node";
-import { nativeModule } from "../../testkit/native";
 import { embeddedModule, embeddedSchema } from "../../testkit/parity";
 import { temporaryPath } from "../../testkit/runtime";
 
@@ -15,7 +14,6 @@ const count = makeFunctionReference<"query">("parity:countItems");
 test("close settles a mutation already accepted and refuses the next call", async () => {
   const options = {
     modules: { parity: embeddedModule },
-    native: nativeModule(),
     path: temporaryPath("parity_close"),
     schema: embeddedSchema,
   };

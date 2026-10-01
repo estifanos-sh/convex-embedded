@@ -11,6 +11,9 @@ import {
   type NativeWal,
 } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
+import { EmbeddedClient } from "../../src/runtime/client";
+import type { ConvexEmbeddedClientOptions } from "../../src/node/client";
+import { NativeHost } from "../../src/node/host";
 import { unhex } from "../../src/merge/identity";
 import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
 import { type Drawn, FakeBinding } from "./fake/binding";
@@ -28,6 +31,14 @@ let cached: ArtifactModule | undefined;
 export function nativeModule(): ArtifactModule {
   cached ??= Artifact.open(host()).module;
   return cached;
+}
+
+/** A Node client over a given addon: one a test wraps or faults, which no env var can name. */
+export function nativeClient(
+  options: ConvexEmbeddedClientOptions,
+  native: unknown,
+): EmbeddedClient {
+  return new EmbeddedClient(NativeHost.options(options, Artifact.decode(native, "native")));
 }
 
 /**

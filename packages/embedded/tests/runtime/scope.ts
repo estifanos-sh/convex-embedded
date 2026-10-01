@@ -415,7 +415,6 @@ describe("local-only watch scope", () => {
       schema,
       modules: { messages: modules },
       path,
-      native: nativeModule(),
     });
     const events: Span[] = [];
     const unsubscribe = client.trace.subscribe((span) => events.push(span));

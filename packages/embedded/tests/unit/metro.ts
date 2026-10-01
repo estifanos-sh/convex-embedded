@@ -246,18 +246,6 @@ export const echo = action({ args: {}, handler: async () => null });
       }
     });
   });
-
-  test("returns the original config without scanning when disabled", async () => {
-    const root = Scratch.directory("embedded-metro-disabled-");
-    try {
-      const config = { projectRoot: root };
-      await expect(
-        withConvexEmbedded(config, { disabled: true, schema: fixtureSchema }),
-      ).resolves.toBe(config);
-    } finally {
-      await rm(root, { force: true, recursive: true });
-    }
-  });
 });
 
 async function withFixture(

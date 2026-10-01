@@ -30,7 +30,7 @@ await client.open();
 
 Pass `local` to the adapter when the application has device-only function
 roots. `convexDir`, `schemaPath`, and `generatedPath` override their conventional
-paths. `disabled: true` disables the complete integration.
+paths.
 
 Production responses must include:
 

@@ -14,7 +14,6 @@ import type { Span, SpanEvent } from "../../src/runtime/trace";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
-import { nativeModule } from "../testkit/native";
 import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { Scratch } from "../testkit/scratch";
 
@@ -58,7 +57,6 @@ async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
     path,
     schema: faultSchema,
     url: "http://deployment.invalid",
-    native: nativeModule(),
   });
   await client.open().catch(() => undefined);
   const state = client.connection.get();

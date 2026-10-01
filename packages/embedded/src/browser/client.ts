@@ -10,8 +10,6 @@ import { WorkerRunner } from "./proxy";
  * @public
  */
 export interface ConvexEmbeddedClientOptions {
-  /** Value sent in the Convex-Client request header when hosted replication is enabled. */
-  convexClientHeader?: string;
   /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
   url?: string;
 
@@ -31,10 +29,7 @@ export class BrowserClient extends EmbeddedClient {
     localModules: LocalModuleMap | undefined,
   ) {
     const authState = new EmbeddedAuthState();
-    const remote =
-      options.url === undefined
-        ? undefined
-        : { url: options.url, convexClientHeader: options.convexClientHeader };
+    const remote = options.url === undefined ? undefined : { url: options.url };
     super({
       authState,
       hosted: remote,

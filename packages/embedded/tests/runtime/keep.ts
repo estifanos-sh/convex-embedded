@@ -155,7 +155,6 @@ function client(
     schema,
     modules: { documents: modules },
     path,
-    native: nativeModule(),
   });
 }
 
