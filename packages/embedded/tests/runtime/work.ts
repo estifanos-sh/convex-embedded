@@ -71,6 +71,22 @@ const issues = {
         .withIndex("by_priority", (q) => q.eq("priority", 0))
         .take(limit),
   }),
+  page: local.query({
+    args: { numItems: v.number(), cursor: v.union(v.string(), v.null()) },
+    handler: (ctx, paginationOpts) =>
+      ctx.db
+        .query("issues")
+        .withIndex("by_priority", (q) => q.eq("priority", 0))
+        .paginate(paginationOpts),
+  }),
+  tally: local.query({
+    args: { priority: v.number() },
+    handler: (ctx, { priority }) =>
+      ctx.db
+        .query("issues")
+        .withIndex("by_priority", (q) => q.eq("priority", priority))
+        .count(),
+  }),
   swap: local.mutation({
     args: { out: v.id("issues"), into: v.id("issues") },
     handler: async (ctx, { out, into }) => {
@@ -386,7 +402,8 @@ describe("the rows a draft moves across index bounds", () => {
 /**
  * A transaction's commit and a store's open cost what they touch, not what the store holds: a
  * drawn patch commits in the same store calls, artifact crossings and walks beside 1x
- * and 10x rows, and a reopen and its first page cross into the artifact the same at both sizes.
+ * and 10x rows, and a reopen and its first page, a page past a cursor, and a count cross into the
+ * artifact the same at both sizes.
  */
 describe("the work a commit and an open do beside the rows a store holds", () => {
   test("a drawn patch commits in the same work beside 1x and 10x rows held", async () => {
@@ -411,6 +428,38 @@ describe("the work a commit and an open do beside the rows a store holds", () =>
         const tally = (of: Calls) =>
           Object.fromEntries([...of.counts].filter(([path]) => !path.startsWith("schedule.")));
         return { calls: tally(calls), crossings: tally(crossings), walks: walks.total };
+      };
+      const one = await measured(100);
+      const ten = await measured(1_000);
+      expect(ten).toEqual(one);
+    }, settings(4));
+  });
+
+  test("a first page, a page past its cursor and a count cross into the artifact the same beside 1x and 10x rows", async () => {
+    await hegel.testAsync(async (tc) => {
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 10 }));
+      const priority = tc.draw(gs.integers({ minValue: 0, maxValue: 4 }));
+      const measured = async (held: number) => {
+        const { runner: counted, store, crossings } = await runner();
+        await counted.mutation(issues.insert, { rows: rows(held) }, crossing(0));
+        const read = async <T>(run: () => Promise<T>) => {
+          store.clearReadCacheForBench();
+          crossings.counts.clear();
+          const result = await run();
+          // The scheduler's lease is the runner's own timer, read whenever it falls due.
+          const counts = [...crossings.counts].filter(([path]) => !path.startsWith("schedule."));
+          return { result, crossings: Object.fromEntries(counts) };
+        };
+        const first = await read(() => counted.query(issues.page, { numItems, cursor: null }));
+        const page = first.result as { page: unknown[]; continueCursor: string };
+        expect(page.page).toHaveLength(numItems);
+        const next = await read(() =>
+          counted.query(issues.page, { numItems, cursor: page.continueCursor }),
+        );
+        expect((next.result as { page: unknown[] }).page).toHaveLength(numItems);
+        const tally = await read(() => counted.query(issues.tally, { priority }));
+        expect(tally.result).toBe(held / 5);
+        return { first: first.crossings, next: next.crossings, tally: tally.crossings };
       };
       const one = await measured(100);
       const ten = await measured(1_000);
