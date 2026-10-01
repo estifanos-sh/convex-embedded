@@ -107,7 +107,9 @@ export type WorkerRequest =
   | { id: number; op: "owner"; runnerId: string }
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
   | { id: number; op: "program"; program?: ProgramImage; runnerId: string }
-  | { id: number; op: "close"; runnerId: string };
+  | { id: number; op: "close"; runnerId: string }
+  /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
+  | { id: number; op: "reset"; runnerId: string };
 
 export type WorkerResponse =
   | { error?: SerializedError; id: number; op: "result"; result?: unknown }

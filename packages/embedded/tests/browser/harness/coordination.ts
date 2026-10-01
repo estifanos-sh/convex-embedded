@@ -1,5 +1,10 @@
 import { browserDistPath } from "../../config/paths.js";
-import { playwright, poll, type PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import {
+  playwright,
+  poll,
+  within,
+  type PlaywrightCommandContext,
+} from "../../testkit/browser/context.js";
 import {
   installEmbeddedPage,
   observePageFailures,
@@ -24,6 +29,103 @@ interface Scope {
 }
 
 export const coordinationCommands = {
+  /**
+   * Every tab writes, then followers reset at once: the leader deletes the store and reopens it,
+   * and every tab finds it empty, with no pending write, and keeps working.
+   */
+  embeddedResetFromFollower: async (
+    commandContext: unknown,
+    channel: string,
+    shape: { tabs: number; writes: number[]; resetters: number },
+  ) => {
+    const scope = open(commandContext);
+    const tabs = await pages(scope, shape.tabs);
+    try {
+      for (const tab of tabs) await within(install(scope, tab, channel), "a tab to open", 30_000);
+      const [leader, ...followers] = await roles(...tabs);
+      if (leader === undefined) throw new Error("no leader");
+      const before = new Set<string>();
+      for (const [index, tab] of [leader, ...followers].entries()) {
+        for (let at = 0; at < (shape.writes[index] ?? 0); at += 1) {
+          await write(tab, `before-${index}-${at}`, before);
+        }
+      }
+      if (before.size > 0) await waitForPageBodies(tabs, before);
+      const pendingBefore = await within(
+        Promise.all(tabs.map((tab) => idMappings(tab))),
+        "the id mappings before the reset",
+      );
+      const resets = Promise.all(
+        followers
+          .slice(0, shape.resetters)
+          .map((tab) =>
+            tab.evaluate(async () => await globalThis.__embeddedPageState.client.reset()),
+          ),
+      );
+      try {
+        await within(resets, "the followers' resets to resolve");
+      } catch (error) {
+        const states = await Promise.all(
+          tabs.map((tab) =>
+            within(
+              tab.evaluate(() => ({
+                connection: globalThis.__embeddedPageState.client.connection.get(),
+                errors: globalThis.__embeddedPageState.errors,
+              })),
+              "a tab's state",
+              5_000,
+            ).catch((cause: unknown) => String(cause)),
+          ),
+        );
+        const locks = await Promise.all(
+          tabs.map((tab) => within(lockReport(tab), "locks", 5_000).catch(String)),
+        );
+        throw new Error(
+          `${String(error)}\n${JSON.stringify({ states, locks, failures: scope.failures }, null, 2)}`,
+        );
+      }
+      const rows = await within(
+        Promise.all(
+          tabs.map((tab) =>
+            tab.evaluate(async (channel) => {
+              const { client } = globalThis.__embeddedPageState;
+              const read = (await client.query("documents:read", {})) as Array<{ title: string }>;
+              return read.filter((row) => row.title.startsWith(`${channel}:`)).length;
+            }, channel),
+          ),
+        ),
+        "every tab's read after the reset",
+      );
+      const pendingAfter = await within(
+        Promise.all(tabs.map((tab) => idMappings(tab))),
+        "the id mappings after the reset",
+      );
+      const after = new Set<string>();
+      for (const [index, tab] of tabs.entries()) {
+        await within(write(tab, `after-${index}`, after), "a write after the reset");
+      }
+      await waitForPageBodies(tabs, after);
+      const stateErrors = (
+        await Promise.all(
+          tabs.map((tab) => tab.evaluate(() => globalThis.__embeddedPageState.errors)),
+        )
+      )
+        .flat()
+        .filter((error) => error !== "observed empty query result after data had existed");
+      return {
+        failures: [...scope.failures, ...stateErrors],
+        leaders: (await Promise.all(tabs.map((tab) => lockReport(tab)))).filter((report) =>
+          report.held.includes(report.me),
+        ).length,
+        pendingAfter,
+        pendingBefore,
+        rows,
+      };
+    } finally {
+      await close(scope);
+    }
+  },
+
   /** Two tabs open at once: one leads, the other follows, and writes cross both ways. */
   embeddedSimultaneousOpen: async (commandContext: unknown, channel: string) => {
     const scope = open(commandContext);
@@ -452,6 +554,22 @@ async function write(page: Page, body: string, expected: Set<string>): Promise<v
     await globalThis.__embeddedPageState.writeDocument(body);
   }, body);
   expected.add(body);
+}
+
+/** The id mappings a tab's store holds: one per insert the deployment has not mapped yet. */
+function idMappings(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const internal: unknown = Reflect.get(
+      globalThis.__embeddedPageState.client,
+      Symbol.for("convex-embedded.handle"),
+    );
+    const store: unknown = Reflect.get(internal as object, "store");
+    const rows = Reflect.get(store as object, "rows") as (
+      table: string,
+      cursor: string | null,
+    ) => Promise<{ rows: unknown[] }>;
+    return (await rows("_id_mappings", null)).rows.length;
+  });
 }
 
 function lockReport(page: Page): Promise<LockReport> {

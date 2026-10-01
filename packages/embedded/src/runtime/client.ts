@@ -746,6 +746,19 @@ export class EmbeddedClient {
     const watches = Array.from(this.watches);
     const { runner, store } = this.options;
     const wasOpen = this.opened;
+    if (runner?.reset !== undefined && wasOpen) {
+      // A live runner resets with every tab of its scope and reopens the store itself; the calls
+      // and watches it holds wait for the fresh store there.
+      const live = await this.started.then(
+        () => true,
+        () => false,
+      );
+      if (live) {
+        await runner.reset();
+        this.localRoutes.clear();
+        return;
+      }
+    }
     if (wasOpen) {
       const state = await this.started.catch(() => undefined);
       await Promise.allSettled(this.inflight);

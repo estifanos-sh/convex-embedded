@@ -46,7 +46,7 @@
     "packages/embedded/tests/browser/demo.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",
     "packages/embedded/tests/browser/devtools.ts",
-    "packages/embedded/tests/browser/{coordination,demo,field-author,gauntlet,memory,protocol,recovery,runtime,scroll,search,stress,webkit}.ts",
+    "packages/embedded/tests/browser/{coordination,demo,field-author,gauntlet,memory,protocol,recovery,reset,runtime,scroll,search,stress,webkit}.ts",
     "packages/embedded/tests/bench/{soak,idb}.ts",
     "packages/embedded/tests/bench/linear/shipped.ts",
     "packages/embedded/tests/bench/linear/worker/*.ts",

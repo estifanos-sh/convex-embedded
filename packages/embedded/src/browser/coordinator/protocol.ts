@@ -24,6 +24,8 @@ export interface Term {
 export type Message =
   | { op: "seek"; workerId: string }
   | { op: "lead"; term: Term }
+  /** The term's leader is deleting the store: followers hold their requests for the next term. */
+  | { op: "resetting"; term: Term }
   | {
       identity: RuntimeIdentity;
       op: "attach";

@@ -98,6 +98,13 @@ export class Coordinator {
   private inbox: Peer | undefined;
   private promotion: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
+  private erasing: Promise<void> | undefined;
+  /** The fence a reset left behind: the deleted store counts its fences from zero again. */
+  private floor: string | undefined;
+  /** Set by the leader's `resetting` frame: requests wait for the next term's attach. */
+  private paused = false;
+  /** Resets this worker's page asked for that the leader's reset in progress answers. */
+  private readonly joined = new Set<number>();
   private closing: Promise<void> | undefined;
   private closeRequestId: number | undefined;
 
@@ -150,6 +157,8 @@ export class Coordinator {
     private readonly locks: LockManagerLike,
     private readonly channels: Channels,
     private readonly runtime: OpenRuntime = openBundledRuntime,
+    /** Deletes the scope's store once no worker holds it: its OPFS files in a browser. */
+    private readonly remove: (path: string) => Promise<void> = (path) => new Opfs().delete(path),
   ) {
     if (!init.identity)
       throw new EmbeddedInvariantError("ConvexEmbeddedClient did not send runtime identity.");
@@ -208,6 +217,7 @@ export class Coordinator {
         return this.program.resolve(request.program);
     }
     if (this.closing) return this.refuse(request.id, new EmbeddedClosedError());
+    if (request.op === "reset") return this.reset(request);
     if (this.state.kind === "leader") {
       // A reopen replaces this leader with one that knows none of the page's watches.
       if (request.op === "watch.open") this.desired.set(request.watchId, request);
@@ -226,7 +236,58 @@ export class Coordinator {
       }
     }
     this.inflight.set(request.id, { accepted: false, request, sent: false });
-    if (this.state.kind === "follower") this.forward(request);
+    if (this.state.kind === "follower" && !this.paused) this.forward(request);
+  }
+
+  /**
+   * A reset this worker's page asked for. The leader runs it; a follower forwards it, and is
+   * answered once it attaches to the term the reset opens.
+   */
+  private reset(request: Extract<WorkerRequest, { op: "reset" }>): void {
+    if (this.erasing !== undefined || this.state.kind === "leader") {
+      void this.erase().then(
+        () => this.post({ id: request.id, op: "result" }),
+        (error: unknown) => this.refuse(request.id, toError(error)),
+      );
+      return;
+    }
+    this.inflight.set(request.id, { accepted: false, request, sent: false });
+    if (this.paused) this.joined.add(request.id);
+    else if (this.state.kind === "follower") this.forward(request);
+  }
+
+  /**
+   * Deletes the store and opens it again under a new term. Followers hold their requests from
+   * the `resetting` frame until they attach to that term, and a reset asked meanwhile joins this
+   * one. Closing the leader releases its OPFS handles, the only ones any worker of the scope holds.
+   */
+  private erase(): Promise<void> {
+    this.erasing ??= this.wipe().finally(() => {
+      this.erasing = undefined;
+    });
+    return this.erasing;
+  }
+
+  private async wipe(): Promise<void> {
+    await this.reopening;
+    if (this.state.kind !== "leader") {
+      throw new EmbeddedInvariantError("Only the leader of a storage scope resets its store.");
+    }
+    const { leader } = this.state;
+    this.control?.send({ op: "resetting", term: leader.term });
+    this.floor = leader.term.fence;
+    this.state = { kind: "promoting" };
+    this.promotion = undefined;
+    try {
+      await leader.close().catch((error: unknown) => {
+        if (!storeReopen(error)) throw error;
+      });
+      await this.remove(this.init.storagePath);
+      await this.promote();
+    } catch (error) {
+      this.dead(toError(error));
+      throw error;
+    }
   }
 
   close(): Promise<void> {
@@ -279,7 +340,10 @@ export class Coordinator {
       requests.push(request);
     }
     for (const request of requests) {
-      if (this.state.kind === "leader") void this.state.leader.handle(this.runner, request);
+      if (request.op === "reset") {
+        this.inflight.delete(request.id);
+        this.reset(request);
+      } else if (this.state.kind === "leader") void this.state.leader.handle(this.runner, request);
       else this.forward(request);
     }
   }
@@ -312,16 +376,35 @@ export class Coordinator {
       case "request": {
         if (message.workerId === this.workerId || !this.accept(message.term)) return;
         if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+        if (message.request.op === "reset") {
+          void this.erase().catch(() => undefined);
+          return;
+        }
         const { leader } = this.state;
         const runner = leader.runners.get(message.workerId);
         if (runner) void leader.handle(runner, message.request);
         return;
       }
+      case "resetting":
+        if (!this.accept(message.term)) return;
+        if (this.state.kind !== "follower" && this.state.kind !== "attaching") return;
+        if (!sameTerm(message.term, this.state.term)) return;
+        this.paused = true;
+        for (const [id, entry] of this.inflight) {
+          if (entry.request.op === "reset") this.joined.add(id);
+        }
+        return;
       case "attached":
         if (!this.accept(message.term) || this.state.kind !== "attaching") return;
         if (!sameTerm(message.term, this.state.term)) return;
         clearInterval(this.state.timer);
         this.state = { kind: "follower", leader: this.state.leader, term: message.term };
+        this.paused = false;
+        for (const id of this.joined) {
+          this.inflight.delete(id);
+          this.post({ id, op: "result" });
+        }
+        this.joined.clear();
         this.replay();
         this.started(message.localConfigured);
         return;
@@ -487,7 +570,15 @@ export class Coordinator {
     const runtime = opened.value;
     let leader: Leader | undefined;
     try {
-      const fence = canonicalFence(await runtime.store.leader.fence.write());
+      let fence = canonicalFence(await runtime.store.leader.fence.write());
+      // Every worker still knows the reset store's last term, so the new one must rise above it.
+      while (
+        fence !== undefined &&
+        this.floor !== undefined &&
+        compareFence(fence, this.floor) <= 0
+      )
+        fence = canonicalFence(await runtime.store.leader.fence.write());
+      this.floor = undefined;
       if (fence === undefined) {
         throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
       }
@@ -722,6 +813,10 @@ function globalValue(name: string): unknown {
   return value;
 }
 
+function toError(error: unknown): Error {
+  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
+}
+
 function indeterminateMutation(): Error {
   return new IndeterminateMutationError(
     "The mutation was accepted but its result was lost during a runtime ownership change.",
@@ -740,6 +835,7 @@ function indeterminate(): Error {
 // `route` only decides where a call runs; a subscription or hint frame is idempotent, while an
 // auth answer belongs to the leader that asked.
 function replaySafe(request: WorkerRequest): boolean {
+  if (request.op === "reset") return true;
   if (request.op !== "call") return request.op !== "auth";
   return request.path === "route" || REPLAY_SAFE.has(request.path);
 }

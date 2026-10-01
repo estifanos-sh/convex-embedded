@@ -4,7 +4,9 @@ use binding::{
     Column, ColumnDef, CommitOptions, DocWrite, Failure, IndexDef, Placement, Reader, Refusal,
     Reply, RowRef, Scalar, Schema, Source, StoreCall, TableDef, Value, WriteBatch, Writer,
 };
-use convex_embedded_mobile::{cem_buffer_free, cem_close, cem_open_path, cem_request, Idle};
+use convex_embedded_mobile::{
+    cem_buffer_free, cem_close, cem_delete_path, cem_open_path, cem_request, Idle,
+};
 
 /// One store behind the mobile C ABI, reached only by encoded calls.
 pub(crate) struct Store(u64);
@@ -18,6 +20,23 @@ impl Store {
             unsafe { cem_open_path(path.as_ptr(), ptr::null(), ptr::null(), ptr::null_mut()) };
         assert_ne!(handle, 0, "the store should open");
         Self(handle)
+    }
+
+    /// Deletes the store at `path` through the bridge, answering its failure's text.
+    pub(crate) fn delete(path: &Path) -> Result<(), String> {
+        let path = CString::new(path.to_string_lossy().into_owned()).expect("a path without NUL");
+        // SAFETY: `path` is a NUL-terminated string that outlives this synchronous call.
+        let buffer = unsafe { cem_delete_path(path.as_ptr()) };
+        let failure = if buffer.len == 0 {
+            None
+        } else {
+            // SAFETY: a non-empty buffer from `cem_delete_path` owns `len` bytes at `ptr`.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) };
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        };
+        // SAFETY: `buffer` was returned by `cem_delete_path` and is freed exactly once.
+        unsafe { cem_buffer_free(buffer) };
+        failure.map_or(Ok(()), Err)
     }
 
     pub(crate) fn idle(path: &Path, idle: Duration) -> Self {

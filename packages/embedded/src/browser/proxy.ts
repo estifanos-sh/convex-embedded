@@ -260,10 +260,24 @@ export class WorkerRunner implements EmbeddedRunner {
   }
 
   /**
-   * Ends the current generation, so its worker lets go of the store, and deletes the store; the
-   * next `open` starts fresh.
+   * Deletes the store. A live worker asks its scope's leader, which closes the store, deletes it
+   * and reopens it while every tab's worker waits for the new term. Without one (the open failed)
+   * the page deletes the files itself, and the next `open` starts fresh.
    */
   async reset(): Promise<void> {
+    const link = this.link;
+    const live =
+      link !== undefined &&
+      link.ended === undefined &&
+      this.error === undefined &&
+      (await link.ready.then(
+        () => true,
+        () => false,
+      ));
+    if (live) {
+      await this.request(link, { op: "reset" }, {});
+      return;
+    }
     await this.end();
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }

@@ -40,7 +40,7 @@ fn a_store_round_trips_a_blob_then_closes() {
 }
 
 #[test]
-fn a_store_round_trips_a_row_and_its_device_field_then_closes() {
+fn a_store_round_trips_a_row_then_closes() {
     let store = Store::open(&storage::testkit::Scratch::path("mobile-round-trip.db"));
     store
         .done(&StoreCall::Setup {
@@ -101,5 +101,52 @@ fn a_store_round_trips_a_row_and_its_device_field_then_closes() {
     rows.f64().expect("creation time");
     rows.slice().expect("row");
     rows.finish().expect("one row");
+    store.close();
+}
+
+/// A store the bridge deletes reopens empty and takes writes again; an open one refuses.
+#[test]
+fn a_store_deleted_through_the_bridge_reopens_empty() {
+    let path = storage::testkit::Scratch::path("mobile-delete.db");
+    let store = Store::open(&path);
+    store
+        .done(&StoreCall::Setup {
+            schema: schema('0', vec![issues()]),
+        })
+        .expect("setup");
+    store
+        .call(&issue("issues|gone", "open", 1.0), &mut |input| {
+            binding::CommitResult::decode(input)
+        })
+        .expect("commit");
+    assert!(
+        Store::delete(&path).is_err(),
+        "an open store refuses deletion"
+    );
+    store.close();
+
+    Store::delete(&path).expect("delete");
+    let store = Store::open(&path);
+    store
+        .done(&StoreCall::Setup {
+            schema: schema('0', vec![issues()]),
+        })
+        .expect("setup");
+    let gone = store
+        .call(
+            &StoreCall::DocRead {
+                table: "issues".to_owned(),
+                id: "issues|gone".to_owned(),
+                merge: None,
+            },
+            &mut |input| input.option(&mut binding::Row::decode),
+        )
+        .expect("doc.read");
+    assert!(gone.is_none(), "the deleted store reopens without its rows");
+    store
+        .call(&issue("issues|fresh", "open", 2.0), &mut |input| {
+            binding::CommitResult::decode(input)
+        })
+        .expect("a write after the delete");
     store.close();
 }

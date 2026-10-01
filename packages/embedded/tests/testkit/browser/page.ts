@@ -24,6 +24,7 @@ export interface EmbeddedPageState {
     doc: { write(table: string, id: string, fields: Record<string, unknown>): Promise<void> };
     mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
     query(name: string, args: Record<string, unknown>): Promise<unknown>;
+    reset(): Promise<void>;
     trace: {
       subscribe(
         listener: (span: { name: string; end?: number; error?: string }) => void,

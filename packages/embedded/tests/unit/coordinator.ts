@@ -843,6 +843,69 @@ describe("browser deployment coordination", () => {
 
   // A field read changes nothing, so the next leader answers it again; an upload may have
   // completed on the dead leader, so it is refused rather than run again.
+  test("a follower's reset deletes the store once and answers every tab on the fresh one", async () => {
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const leaderResponses: WorkerResponse[] = [];
+    const followerResponses: WorkerResponse[] = [];
+    const removed: string[] = [];
+    let fence = 7;
+    const runtime = () =>
+      withRemote({
+        runner: {
+          local: { configured: false },
+          changes: { subscribe: () => () => undefined },
+          query: async () => [],
+        },
+        store: {
+          close: async () => undefined,
+          leader: { fence: { write: async () => String(++fence) } },
+        },
+      });
+    const remove = async (path: string) => {
+      removed.push(path);
+      // A deleted store starts its fences over.
+      fence = 0;
+    };
+    const leader = new Coordinator(
+      initRequest("first-leader"),
+      bundle,
+      { postMessage: (response) => leaderResponses.push(response) },
+      locks,
+      { open: (name) => channels.open(name) },
+      async () => runtime(),
+      remove,
+    );
+    const follower = new Coordinator(
+      initRequest("second", { storageOwner: false }),
+      bundle,
+      { postMessage: (response) => followerResponses.push(response) },
+      locks,
+      { open: (name) => channels.open(name) },
+      async () => runtime(),
+      remove,
+    );
+    await leader.start();
+    await follower.start();
+    expect(follower.state.kind).toBe("follower");
+
+    follower.handle({ id: 9, op: "reset", runnerId: "second" });
+    follower.handle({ id: 10, op: "reset", runnerId: "second" });
+    leader.handle({ id: 11, op: "reset", runnerId: "first-leader" });
+    await until(() => result(followerResponses, 9) !== undefined);
+    await until(() => result(followerResponses, 10) !== undefined);
+    await until(() => result(leaderResponses, 11) !== undefined);
+
+    expect(result(followerResponses, 9)).toEqual({ id: 9, op: "result" });
+    expect(result(followerResponses, 10)).toEqual({ id: 10, op: "result" });
+    expect(result(leaderResponses, 11)).toEqual({ id: 11, op: "result" });
+    expect(removed).toEqual(["documents.db"]);
+    expect(leader.state.kind).toBe("leader");
+    expect(follower.state.kind).toBe("follower");
+    await follower.close();
+    await leader.close();
+  });
+
   test("a leader change re-sends an unanswered field read and refuses an unanswered upload", async () => {
     const channels = new ChannelBus();
     const locks = new LockQueue();
