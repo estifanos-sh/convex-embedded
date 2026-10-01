@@ -58,6 +58,7 @@ class Commands:
             "size": "tool.commands.size:Size",
             "budget": "tool.commands.budget:Status",
             "stack": "tool.commands.stack:Stack",
+            "dev": "tool.commands.dev:Dev",
             "demo": "tool.commands.demo:Demo",
             "release": "tool.commands.release:Release",
         },

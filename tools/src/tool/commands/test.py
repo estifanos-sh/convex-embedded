@@ -8,6 +8,7 @@ from tool.commands.demo import Demo
 from tool.core.budget import Budget
 from tool.core.choice import Choice
 from tool.core.command import Command
+from tool.core.deployments import Deployments
 from tool.core.dist import Dist
 from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
@@ -76,6 +77,8 @@ class Test(Command):
     SLOTS: ClassVar[dict[str, int]] = {"server": 3}
     # The browser lanes whose hosted tests skip when no deployment is on this revision's contract.
     HOSTED = frozenset({"browser", "webkit"})
+    # The vitest lanes that run against the shared dev or fixture deployment.
+    DEPLOYED = frozenset({"remote", "demo", "gauntlet"})
     LANES = (
         "A vitest project (unit, demo-unit, storage, runtime, server, surface, cost, remote, demo, "
         "soak, gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
@@ -219,7 +222,13 @@ class Test(Command):
                 return self.stress()
 
     def lane(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
-        """Run one vitest lane and judge it by its report."""
+        """Run one vitest lane and judge it by its report; a hosted one under the dev lease."""
+        if name in self.DEPLOYED:
+            with Deployments.open(self.shell.env).hold(self.shell, f"test {name}") as leased:
+                return Test(self.workspace, leased, self.output).vitest(name, filters=filters)
+        return self.vitest(name, filters=filters)
+
+    def vitest(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
         if name == Lane.DEMO:
             Demo(self.workspace, self.shell, self.output).build()
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
@@ -258,7 +267,14 @@ class Test(Command):
         return outcome
 
     def project(self, name: str, *, filters: tuple[str, ...] = (), pack: bool = True) -> Outcome:
-        """Run one browser project over the built WASM artifacts."""
+        """Run one browser project over the built WASM artifacts; a hosted one under the lease."""
+        if name in self.HOSTED and self.workspace.deployment_url():
+            what = f"test {name}"
+            with Deployments.open(self.shell.env).hold(self.shell, what) as leased:
+                return Test(self.workspace, leased, self.output).browse(name, filters, pack=pack)
+        return self.browse(name, filters, pack=pack)
+
+    def browse(self, name: str, filters: tuple[str, ...], *, pack: bool) -> Outcome:
         hosted = Hosted(self.workspace, self.shell)
         unhosted = hosted.unhosted()
         if unhosted is not None:

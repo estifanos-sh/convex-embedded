@@ -1,3 +1,4 @@
+import contextlib
 from dataclasses import replace
 from enum import StrEnum
 import hashlib
@@ -18,6 +19,7 @@ from tool.commands.size import Size
 from tool.commands.test import Test
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.deployments import Deployments
 from tool.core.error import InvalidError
 from tool.core.fingerprint import Fingerprint
 from tool.core.meter import Meter
@@ -94,6 +96,8 @@ class Validate(Command):
         *BROWSER,
         "smoke",
     )
+    # The steps that deploy to, or test against, the shared dev and fixture deployments.
+    DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", *BROWSER})
     # The development loop: one host build and what it proves, cached like the full run. The WASM,
     # size, deploy, hosted and browser steps prove the other targets and run before main moves.
     TARGETS: ClassVar[frozenset[str]] = frozenset(
@@ -252,15 +256,21 @@ class Validate(Command):
         }
         # The development loop runs the limits certifications at a tenth of their size.
         shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
-        report.run(
-            chosen,
-            shell,
-            {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})}
-            if changed
-            else self.NEEDS,
-            cache,
-            refresh=no_cache,
-        )
+        with contextlib.ExitStack() as held:
+            # A deploy and the hosted steps that test it hold the dev lease as one, so no other
+            # lane's deploy rotates the contract between them.
+            if chosen.keys() & self.DEPLOYED:
+                lease = Deployments.open(shell.env).hold(shell, scope)
+                shell = held.enter_context(lease)
+            report.run(
+                chosen,
+                shell,
+                {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})}
+                if changed
+                else self.NEEDS,
+                cache,
+                refresh=no_cache,
+            )
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(
@@ -414,6 +424,10 @@ class Validate(Command):
         sizes.gate(accept=False)
 
     def deploy(self) -> None:
+        with Deployments.open(self.shell.env).hold(self.shell, "deploy") as leased:
+            Validate(self.workspace, leased, self.output).push()
+
+    def push(self) -> None:
         self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once")
         self.shell.run(
             self.workspace.vp,
