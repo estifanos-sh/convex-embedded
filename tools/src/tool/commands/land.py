@@ -1,14 +1,15 @@
+import contextlib
+import json
 from pathlib import Path
 import shutil
 from typing import Annotated
 
 import typer
 
-from tool.commands.generate import Generate
 from tool.commands.lane import Lane
 from tool.commands.stack import Stack
-from tool.commands.validate import Validate
 from tool.core.command import Command
+from tool.core.deployments import Deployments
 from tool.core.error import FailureError, RefusalError
 
 
@@ -85,28 +86,10 @@ class Land(Command):
         top = stack.stack(batch, "main")
         self.shell.run("jj", "new", "--quiet", top)
         self.shell.run("pnpm", "install", "--offline")
-        Generate(self.workspace, self.shell, self.output).write()
-        paths = self.paths("main", "@")
-        validate = Validate(self.workspace, self.shell, self.output)
-        if full:
-            whole = validate.full()
-            bodies = {
-                step: body for step, body in whole.items() if step not in {"install", "generate"}
-            }
-        else:
-            bodies = validate.landing(paths)
-        self.output.progress(
-            f"{len(paths)} paths changed; validating {', '.join(bodies) or 'nothing'}",
-        )
-        if bodies:
-            report = validate.execute(bodies, Validate.NEEDS, "land", f"land-{'-'.join(batch)}")
-            failed = [step.name for step in report.steps if step.state == "failed"]
-            if failed:
-                raise FailureError(
-                    what=f"landing {' '.join(batch)}",
-                    detail=f"{', '.join(failed)} failed; main stays at "
-                    f"{self.one('main', 'change_id')}, the stack at {top}",
-                )
+        # The stacked tree's own `tool` generates and validates it, never this process's: a lane
+        # that changes `tools/` (a gate, the affected-steps table) is judged by its own code.
+        self.shell.run("uv", "run", "tool", "generate")
+        self.validate(batch, top, full=full)
         landed = "@-"
         if self.one("@ ~ empty()", "change_id"):
             landed = "@"
@@ -129,6 +112,36 @@ class Land(Command):
             spent = f"({' | '.join(copied)}) ~ ::(working_copies() | bookmarks())"
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
+
+    def validate(self, batch: list[str], top: str, *, full: bool) -> None:
+        """Run the stacked tree's validate over what `batch` can break, as a child process.
+
+        This process holds the dev lease while it runs when a step the child chose needs it; the
+        child finds the lease held in its environment and never asks for it again.
+        """
+        chosen = ("--skip", "install", "generate") if full else ("--landing", "main")
+        plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
+        steps = [str(step) for step in plan["steps"]]
+        paths = self.paths("main", "@")
+        self.output.progress(
+            f"{len(paths)} paths changed; validating {', '.join(steps) or 'nothing'}",
+        )
+        if not steps:
+            return
+        name = f"land-{'-'.join(batch)}"
+        with contextlib.ExitStack() as held:
+            shell = self.shell
+            if plan["lease"]:
+                lease = Deployments.open(shell.env).hold(shell, f"land {' '.join(batch)}")
+                shell = held.enter_context(lease)
+            code = shell.run("uv", "run", "tool", "validate", name, *chosen, tty=True, check=False)
+        if code:
+            summary = self.workspace.scratch / "validate" / name / "summary.txt"
+            raise FailureError(
+                what=f"landing {' '.join(batch)}",
+                detail=f"validation failed (see {summary}); main stays at "
+                f"{self.one('main', 'change_id')}, the stack at {top}",
+            )
 
     def release(self, lane: str) -> None:
         """Delete a landed lane's bookmarks, and its workspace once nothing unlanded is in it."""

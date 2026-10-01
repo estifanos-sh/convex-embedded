@@ -246,10 +246,36 @@ class Validate(Command):
             Path | None,
             typer.Option(help="The report directory.", show_default="target/tool/validate/NAME"),
         ] = None,
+        landing: Annotated[
+            str | None,
+            typer.Option(
+                "--landing",
+                metavar="REV",
+                help=(
+                    "A landing's steps instead: what the diff from REV can affect, "
+                    "the install and generation already done."
+                ),
+                show_default=False,
+            ),
+        ] = None,
+        plan: Annotated[
+            bool,
+            typer.Option(
+                "--plan",
+                help="Print the chosen steps and whether they need the dev lease (JSON); run none.",
+            ),
+        ] = False,
     ) -> Outcome:
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
-        bodies = self.changed(self.unhosted()) if changed else self.full()
+        if changed:
+            bodies = self.changed(self.unhosted())
+        elif landing is not None:
+            bodies = self.landing(
+                self.shell.read("jj", "diff", "--name-only", "--from", landing).split(),
+            )
+        else:
+            bodies = self.full()
         unknown = {*dropped, *picked} - bodies.keys()
         if unknown:
             expected = f"among {', '.join(bodies)}"
@@ -263,7 +289,11 @@ class Validate(Command):
         needs = (
             {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
         )
-        scope = "validate --changed" if changed else "validate"
+        if plan:
+            lease = bool(chosen.keys() & self.DEPLOYED)
+            self.output.result(json.dumps({"steps": list(chosen), "lease": lease}))
+            return Outcome()
+        scope = "validate --changed" if changed else "land" if landing else "validate"
         report = self.execute(chosen, needs, scope, name, out, refresh=no_cache, dev=dev)
         return Outcome(
             problems=()

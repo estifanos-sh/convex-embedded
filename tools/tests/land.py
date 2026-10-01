@@ -1,19 +1,18 @@
+import json
 from typing import TYPE_CHECKING
 
+import pytest
 from repo import Repo
 
-from tool.commands.generate import Generate
 from tool.commands.land import Land
 from tool.commands.validate import Validate
+from tool.core.error import FailureError
 from tool.core.output import Output
-from tool.core.report import Report
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def _landing(tmp_path: Path, *paths: str) -> set[str]:
@@ -74,31 +73,52 @@ def test_lanes_touching_no_common_file_land_as_one_batch(tmp_path: Path) -> None
     assert land.batches(["a", "b", "c"]) == [["a", "b"], ["c"]]
 
 
+# The landing's `uv run tool ...` runs the stacked checkout's own `tools/tool`: it generates
+# nothing, plans the `py` gate, and runs that gate as `tools/gate`, which a lane can change.
+TOOL = """\
+echo "$*" >> "$CALLS"
+case "$1" in
+generate) ;;
+validate)
+  case "$*" in
+  *--plan*) echo '{"steps": ["py"], "lease": false}' ;;
+  *) sh tools/gate ;;
+  esac ;;
+esac
+"""
+
+
+def _landable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str) -> tuple[Repo, Land]:
+    """Return a repo whose `main` gate fails and a lane `a` whose change writes `gate`."""
+    repo = Repo(tmp_path)
+    repo.commit("base")
+    (repo.root / "tools").mkdir()
+    (repo.root / "tools/tool").write_text(TOOL)
+    (repo.root / "tools/gate").write_text("exit 1\n")
+    repo.jj("bookmark", "set", "main", "-r", "@")
+    repo.jj("new", "--quiet", "main")
+    repo.lane("a", "main")
+    (tmp_path / "a/tools/gate").write_text(gate)
+    repo.jj("bookmark", "set", "rift/a", "-r", "a@", cwd=tmp_path / "a")
+    repo.jj("new", "--quiet", "a@", cwd=tmp_path / "a")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for name, script in (("uv", 'shift 2\nexec sh tools/tool "$@"\n'), ("pnpm", "")):
+        (bin_ / name).write_text(f"#!/bin/sh\n{script}")
+        (bin_ / name).chmod(0o755)
+    repo.env = {**repo.env, "PATH": f"{bin_}:{repo.env['PATH']}", "CALLS": str(tmp_path / "calls")}
+    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
+    return repo, Land(Workspace(repo.root), Shell(repo.root, repo.env, output=Output()), Output())
+
+
 def test_a_landed_lane_moves_main_and_leaves_no_bookmark_or_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo = Repo(tmp_path)
-    repo.commit("base")
-    repo.jj("bookmark", "set", "main", "-r", "@")
-    repo.jj("new", "--quiet", "main")
-    repo.lane("a", "main")
-    repo.jj("bookmark", "set", "rift/a", "-r", "a@", cwd=tmp_path / "a")
-    repo.jj("new", "--quiet", "a@", cwd=tmp_path / "a")
-    monkeypatch.setenv("CONVEX_EMBEDDED_LANES", str(tmp_path))
-    monkeypatch.setattr(Generate, "write", lambda _self: [])
-    ran: list[set[str]] = []
+    repo, land = _landable(tmp_path, monkeypatch, "exit 0\n")
 
-    def execute(_self: Validate, chosen: dict[str, object], *_: object) -> Report:
-        ran.append(set(chosen))
-        return Report.open("land", tmp_path / "report")
+    land.run(["a"])
 
-    monkeypatch.setattr(Validate, "execute", execute)
-    shell = Recording(repo.root, repo.env, output=Output())
-
-    Land(Workspace(repo.root), shell, Output()).run(["a"])
-
-    assert ran == [{"check"}]
     assert repo.described("main") == ["a"]
     assert repo.described("::visible_heads() ~ ::main ~ @") == []
     assert not repo.jj("bookmark", "list").strip().count("rift/a")
@@ -106,10 +126,49 @@ def test_a_landed_lane_moves_main_and_leaves_no_bookmark_or_workspace(
     assert not (tmp_path / "a").exists()
 
 
-class Recording(Shell):
-    """Runs jj; every other command (the install) is only recorded as run."""
+def test_a_landing_judges_a_lane_by_the_gate_the_lane_itself_changed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, land = _landable(tmp_path, monkeypatch, "exit 0\n")
 
-    def run(self, *args: object, **_: object) -> int:
-        if str(args[0]) == "jj":
-            return Shell.run(self, *map(str, args))
-        return 0
+    land.run(["a"])
+
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "generate",
+        "validate --landing main --plan",
+        "validate land-a --landing main",
+    ]
+    assert repo.described("main") == ["a"]
+
+
+def test_a_lane_that_leaves_main_s_failing_gate_alone_does_not_land(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, land = _landable(tmp_path, monkeypatch, "exit 1  # still failing\n")
+
+    with pytest.raises(FailureError, match="landing a"):
+        land.run(["a"])
+
+    assert repo.described("main") == ["base"]
+
+
+def test_a_landing_plan_names_its_steps_and_whether_they_need_the_lease(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = Repo(tmp_path)
+    repo.commit("base")
+    repo.jj("bookmark", "set", "main", "-r", "@")
+    repo.jj("new", "--quiet", "main")
+    demo = repo.root / "demos/browser/vite/src/app.tsx"
+    demo.parent.mkdir(parents=True)
+    demo.write_text("")
+    shell = Shell(repo.root, repo.env, output=Output())
+
+    Validate(Workspace(repo.root), shell, Output()).run(landing="main", plan=True)
+
+    plan = json.loads(capsys.readouterr().out)
+    assert {"demo", "deploy"} <= set(plan["steps"])
+    assert plan["lease"] is True
