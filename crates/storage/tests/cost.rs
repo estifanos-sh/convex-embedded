@@ -23,6 +23,8 @@ mod files;
 mod ledger;
 #[path = "cost/list.rs"]
 mod list;
+#[path = "cost/log.rs"]
+mod log;
 #[path = "cost/membership.rs"]
 mod membership;
 #[path = "cost/memory.rs"]
