@@ -35,6 +35,7 @@ from tool.tui.job import Job
 from tool.tui.launcher import Launcher
 from tool.tui.machine import Machine
 from tool.tui.menu import Menu
+from tool.tui.notes import Notes
 from tool.tui.paint import Paint
 from tool.tui.picker import Picker
 from tool.tui.results import Results
@@ -389,7 +390,10 @@ def test_a_text_field_takes_typing_and_enter_or_esc_hand_back_the_keys() -> None
 
 def _screens() -> tuple[Page, ...]:
     job = _job()
-    return (Editor(_size()), Run(job), Runs([job]), Machine(), Results(Tool({}).look))
+    return (
+        Editor(_size()), Run(job), Runs([job]), Machine(), Results(Tool({}).look),
+        Notes(Path("no/such.md")),
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize("height", [12, 24, 60])

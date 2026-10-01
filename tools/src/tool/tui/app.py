@@ -8,6 +8,7 @@ from textual.binding import Binding
 
 from tool.core.screen import Screen as Terminal
 from tool.core.workspace import Workspace
+from tool.notes.report import Report
 from tool.theme.glyph import Glyph
 from tool.theme.theme import Theme
 from tool.tui.banner import Banner
@@ -17,6 +18,7 @@ from tool.tui.gauge import Gauge
 from tool.tui.job import Job
 from tool.tui.machine import Machine
 from tool.tui.menu import Menu
+from tool.tui.notes import Notes
 from tool.tui.results import Results
 from tool.tui.run import Run
 from tool.tui.runs import Runs
@@ -24,6 +26,7 @@ from tool.tui.size import Size
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 
 class Tool(App):
@@ -59,6 +62,7 @@ class Tool(App):
         Binding("b", "budget", "budget"),
         Binding("c", "results", "results"),
         Binding("s", "size", "size"),
+        Binding("u", "notes", "notes"),
         Binding("t", "theme", "theme"),
     ]
     # Seconds between readings of the machine budget.
@@ -70,6 +74,7 @@ class Tool(App):
         *,
         catalog: Catalog | None = None,
         poll: bool = True,
+        notes: Path | None = None,
     ) -> None:
         super().__init__()
         Job.prepare()
@@ -90,6 +95,8 @@ class Tool(App):
         self.gauge = Gauge()
         # Whether the budget is read: a test's app draws no machine state.
         self.polling = poll
+        # Where `tool update` writes its release notes, which the Notes screen shows after one.
+        self.notes = notes or Workspace.open().scratch / "update" / Report.MARKDOWN
 
     def on_mount(self) -> None:
         self.push_screen(Menu(self.catalog))
@@ -125,6 +132,9 @@ class Tool(App):
             if job.running or job in self.told:
                 continue
             self.told.add(job)
+            if job.ok and job.argv[:1] == [Notes.COMMAND]:
+                self.push_screen(Notes(self.notes))
+                continue
             if isinstance(self.screen, Run) and self.screen.job is job:
                 continue
             seconds = Terminal.span(job.seconds)
@@ -156,6 +166,9 @@ class Tool(App):
 
     def action_size(self) -> None:
         self.push_screen(Size(self.look, Workspace.open().scratch / "size/report.json"))
+
+    def action_notes(self) -> None:
+        self.push_screen(Notes(self.notes))
 
     def action_theme(self) -> None:
         self.look = self.palettes["light" if self.look.palette.dark else "dark"]

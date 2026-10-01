@@ -1,11 +1,10 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from functools import cached_property
 import json
 from pathlib import Path
 import re
-from typing import Annotated, Any, ClassVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 import typer
 
@@ -13,17 +12,15 @@ from tool.commands.generate import Generate
 from tool.commands.setup import Browser, Setup
 from tool.core.command import Command
 from tool.core.error import FailureError, RefusalError
+from tool.notes.changelog import Changelog
+from tool.notes.scope import Scope
 from tool.pnpm.patch import Patch
 from tool.pnpm.settings import Settings
 from tool.pnpm.spec import Spec
 from tool.release.manifest import Manifest
 
-
-class Scope(StrEnum):
-    RUST = "rust"
-    PACKAGE = "package"
-    DEMOS = "demos"
-    TOOLS = "tools"
+if TYPE_CHECKING:
+    from tool.notes.locks import Locks
 
 
 class Update(Command):
@@ -47,6 +44,12 @@ class Update(Command):
     and writing ranges over `catalog:` in manifests. Each pnpm patch is then keyed by the version
     its package resolves to, and rebased onto it when that moved.
 
+    Every run ends by collecting the release notes of each direct dependency it moved, old to
+    new, into `target/tool/update/changelog.md` (and `changelog.json`), with the places in our
+    source a new feature, a fixed bug or a held override may simplify (`tool/notes/`).
+    `--changelog` writes that report again, moving nothing, for what moved since before the
+    latest commit titled `deps: move …`, which opens an update's stack.
+
     The nightly stays a dated channel because the contract IDs digest rustdoc JSON, whose shape
     moves between nightlies; every machine on one date derives the same IDs.
     """
@@ -58,6 +61,7 @@ class Update(Command):
         ("tool update", "every scope"),
         ("tool update rust", "cargo, the nightly, contracts"),
         ("tool update package demos", "the JavaScript side"),
+        ("tool update --changelog", "the last update's release notes, moving nothing"),
     )
 
     SECTIONS: ClassVar[tuple[str, ...]] = (
@@ -90,7 +94,23 @@ class Update(Command):
                 show_default=False,
             ),
         ] = None,
+        *,
+        changelog: Annotated[
+            bool,
+            typer.Option(
+                "--changelog",
+                help=(
+                    "Move nothing: write the release notes of what moved since before the latest "
+                    "commit titled `deps: move`."
+                ),
+            ),
+        ] = False,
     ) -> None:
+        notes = Changelog(self.workspace, self.shell, self.output)
+        if changelog:
+            notes.since()
+            return
+        before = notes.locks()
         chosen = frozenset(scopes or Scope)
         if chosen & {Scope.PACKAGE, Scope.DEMOS}:
             self.javascript(chosen)
@@ -100,7 +120,11 @@ class Update(Command):
             self.shell.run("uv", "lock", "--upgrade")
         if chosen & {Scope.RUST, Scope.PACKAGE}:
             self.generate()
+        self.notes(notes, before)
         self.output.result("next: uv run tool validate")
+
+    def notes(self, changelog: Changelog, before: Locks) -> None:
+        changelog.write(before.moves(changelog.locks()), "the update just run")
 
     def rust(self) -> None:
         self.shell.run("cargo", "upgrade", "--incompatible", "allow")
