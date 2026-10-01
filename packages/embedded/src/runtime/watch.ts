@@ -322,6 +322,17 @@ export class Watch {
 
   private enroll(watcher: Watcher, scoped: boolean): void {
     if (scoped === this.scoped.has(watcher)) return;
+    if (scoped) {
+      // A done answer pinned while no hosted copy existed said only what the device held; kept,
+      // it would pin the hosted page at the end of the range and pull the whole table.
+      let unpinned = false;
+      for (const [key, end] of watcher.ends) {
+        if (PageCursor.decode(end)?.boundary !== undefined) continue;
+        watcher.ends.delete(key);
+        unpinned = true;
+      }
+      if (unpinned) this.keep(watcher, undefined);
+    }
     const kept = watcher.described;
     if (scoped) {
       this.scoped.add(watcher);
@@ -470,7 +481,10 @@ export class Watch {
     const { core } = this;
     const { store } = core;
     const { authority } = reads;
-    if (authority === undefined) return { value, cache: false, complete: true };
+    // A run that read with no hosted copy is complete only while the watcher still has none: one
+    // scoped while it ran answers before the deployment's copy of its page reached the device.
+    if (authority === undefined)
+      return { value, cache: false, complete: !this.scoped.has(watcher) };
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false, complete: true };
     }

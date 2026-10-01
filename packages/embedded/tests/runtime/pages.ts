@@ -623,3 +623,59 @@ describe("a cursor stands at its row", () => {
     }, settings(100));
   }, 300_000);
 });
+
+describe("a page pinned before its watch is hosted", () => {
+  /**
+   * The hosted page a watch asks for once it becomes remote-scoped, after a done first answer it
+   * gave while unscoped over `held` of `size` rows the device holds, as a coordinator's shared
+   * watch answers before its first remote subscriber joins.
+   */
+  async function asked(size: number, held: number, numItems: number, during: boolean) {
+    const device = new Served(size, numItems);
+    let scoped = false;
+    try {
+      for (let rank = 1; rank <= held; rank += 1) device.land(rank);
+      if (during) {
+        // The first remote subscriber joins while the unscoped first run is still reading.
+        const { page } = device.store.doc;
+        const read = page.read.bind(page);
+        page.read = async (spec) => {
+          if (!scoped) {
+            scoped = true;
+            void device.runner.remote.scope.write();
+          }
+          return await read(spec);
+        };
+      }
+      await settled(device.runner.trace, () =>
+        device.runner.watch(
+          "served:page",
+          { channel: "c", paginationOpts: { cursor: null, numItems } },
+          (value) => device.updates.push(value as PaginationResult<Row>),
+          undefined,
+          { remoteScope: () => scoped },
+        ),
+      );
+      expect(device.updates.at(-1)?.isDone).toBe(true);
+      scoped = true;
+      await settled(device.runner.trace, () => device.runner.invalidate(["messages"], "remote"));
+      await until(() => device.store.scope !== undefined);
+      return device.store.subscription;
+    } finally {
+      device.runner.close();
+    }
+  }
+
+  test("a done answer given while no hosted copy existed pins nothing, so the page asks its count at 1x and 10x the rows", async () => {
+    await hegel.testAsync(async (tc) => {
+      const numItems = tc.draw(gs.integers({ minValue: 2, maxValue: 8 }));
+      const held = tc.draw(gs.integers({ minValue: 0, maxValue: numItems - 1 }));
+      const during = tc.draw(gs.booleans());
+      for (const size of [10 * numItems, 100 * numItems]) {
+        const subscription = await asked(size, held, numItems, during);
+        expect(subscription.end).toBeUndefined();
+        expect(subscription.args).toMatchObject({ paginationOpts: { numItems } });
+      }
+    }, settings(10));
+  }, 300_000);
+});
