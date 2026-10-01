@@ -7,7 +7,7 @@
  *
  * @packageDocumentation
  */
-import { EmbeddedDefinitionError, hostedError } from "../lib/error";
+import { EmbeddedDefinitionError, EmbeddedInvariantError, hostedError } from "../lib/error";
 import {
   defineSchema,
   defineTable,
@@ -212,16 +212,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   readonly tables: HostedTables<Tables>;
   readonly strictTableNameTypes = true;
   readonly schemaValidation: boolean;
-  readonly placements: EmbeddedSchemaPlacements = {
-    indexes: {},
-    localTables: [],
-    merge: {},
-    remoteTables: [],
-    replicatedTables: [],
-    validators: {},
-  };
-  /** The device store layout of the application's tables. */
-  readonly store: StoreSchema;
 
   /**
    * @param unmarked The placement of a table declared with Convex's own `defineTable`: hosted-only
@@ -233,13 +223,21 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     unmarked: "remote" | "replicated" = "remote",
   ) {
     this.source = Object.freeze({ ...tables });
+    const placements: EmbeddedSchemaPlacements = {
+      indexes: {},
+      localTables: [],
+      merge: {},
+      remoteTables: [],
+      replicatedTables: [],
+      validators: {},
+    };
     this.schemaValidation = options?.schemaValidation ?? true;
     const hosted: GenericSchema = {};
     const stored: TableDef[] = [];
     for (const [name, table] of Object.entries(tables)) {
       const marked = tableMark.decode(table);
       const placement = marked ?? unmarked;
-      this.placements[`${placement}Tables`].push(name);
+      placements[`${placement}Tables`].push(name);
       const merge = mergeFieldsForValidator(table.validator);
       const validators: Record<string, ValidatorJSON> = {};
       for (const [field, validator] of Object.entries(
@@ -258,9 +256,9 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
         );
       }
       for (const list of Object.values(indexes)) list.sort();
-      this.placements.merge[name] = merge.map(({ field }) => field).sort();
-      this.placements.validators[name] = validators;
-      this.placements.indexes[name] = indexes;
+      placements.merge[name] = merge.map(({ field }) => field).sort();
+      placements.validators[name] = validators;
+      placements.indexes[name] = indexes;
       if (placement !== "local") {
         hosted[name] = marked === "replicated" ? projectTableForServer(name, table) : table;
       }
@@ -268,16 +266,19 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       stored.push(storeTable(name, placement, exported, indexes.remote, merge));
     }
     for (const list of [
-      this.placements.localTables,
-      this.placements.remoteTables,
-      this.placements.replicatedTables,
+      placements.localTables,
+      placements.remoteTables,
+      placements.replicatedTables,
     ]) {
       list.sort();
     }
     // The hosted record is built by placement one table at a time; the mapped type over `Tables`
     // is what that loop computes.
     this.tables = hosted as HostedTables<Tables>;
-    this.store = { hash: schemaFingerprint({ tables: stored }), tables: stored };
+    layoutMark.write(this, {
+      placements,
+      store: { hash: schemaFingerprint({ tables: stored }), tables: stored },
+    });
     schemaMark.write(this, this);
   }
 
@@ -307,7 +308,7 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
 
   /** The embedded component's own store layout, as the device runtime materializes it. */
   static get component(): StoreSchema {
-    return new EmbeddedSchema(componentSchema.tables, undefined, "replicated").store;
+    return layout(new EmbeddedSchema(componentSchema.tables, undefined, "replicated")).store;
   }
 
   // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
@@ -339,17 +340,21 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       assertPhysicalIdentifiers(physical);
       return physical;
     });
-    const tables = [...this.store.tables, ...component];
-    return { ...this.store, hash: schemaFingerprint({ tables }), tables };
+    const { store } = layout(this);
+    const tables = [...store.tables, ...component];
+    return { ...store, hash: schemaFingerprint({ tables }), tables };
   }
 
   /** The placement and storage products the bundler serializes into the application artifact. */
   get analysis(): EmbeddedSchemaAnalysis {
     return {
-      placements: this.placements,
-      storeSchema: this.store,
+      placements: layout(this).placements,
+      storeSchema: layout(this).store,
       runtimeStoreSchema: this.runtime,
-      tables: [...this.placements.replicatedTables, ...this.placements.localTables].sort(),
+      tables: [
+        ...layout(this).placements.replicatedTables,
+        ...layout(this).placements.localTables,
+      ].sort(),
     };
   }
 }
@@ -365,6 +370,22 @@ function hostedTable(tables: GenericSchema, name: string): TableDefinition {
 }
 
 const schemaMark = new Annotated<EmbeddedSchema>("convex-embedded:schema");
+
+/** What the schema places where and the device store layout, kept off its declared shape. */
+interface SchemaLayout {
+  placements: EmbeddedSchemaPlacements;
+  store: StoreSchema;
+}
+
+const layoutMark = new Annotated<SchemaLayout>("convex-embedded:schema-layout");
+
+// A module function, not a private member: a private member would make every separately bundled
+// declaration of `EmbeddedSchema` refuse another's instances.
+function layout(schema: EmbeddedSchema): SchemaLayout {
+  const held = layoutMark.decode(schema);
+  if (held === undefined) throw new EmbeddedInvariantError("an embedded schema has no layout");
+  return held;
+}
 const tableMark = new Annotated<EmbeddedTablePlacement>("convex-embedded:table");
 
 /**

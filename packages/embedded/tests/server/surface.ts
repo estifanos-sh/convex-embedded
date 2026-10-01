@@ -2519,7 +2519,7 @@ describe("server surface", () => {
         { searchField: "title" },
       ),
     });
-    expect(searched.placements.indexes.documents?.replicated).toContain("search_title");
+    expect(searched.analysis.placements.indexes.documents?.replicated).toContain("search_title");
     const embedded = defineEmbedded({ component, schema: searched });
     const search = embedded.replicated.query({
       args: {},

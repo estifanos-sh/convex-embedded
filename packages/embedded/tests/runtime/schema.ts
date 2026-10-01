@@ -25,7 +25,9 @@ describe("Convex schema storage conversion", () => {
     const local = defineEmbeddedSchema({
       articles: localTable({ body: v.string() }).searchIndex("by_body", { searchField: "body" }),
     });
-    expect(local.store.tables[0]?.searchIndexes).toEqual([{ name: "by_body", fields: ["body"] }]);
+    expect(local.analysis.storeSchema.tables[0]?.searchIndexes).toEqual([
+      { name: "by_body", fields: ["body"] },
+    ]);
     expect(() =>
       defineEmbeddedSchema({
         articles: localTable({ title: e.text() }).searchIndex("by_title", { searchField: "title" }),
@@ -212,7 +214,7 @@ describe("Convex schema storage conversion — generated", () => {
       }
       tables[name] = builder as unknown as ReturnType<typeof defineTable>;
     }
-    return embedded(defineSchema(tables)).store;
+    return embedded(defineSchema(tables)).analysis.storeSchema;
   }
 
   test("every table carries the reserved by_id and by_creation_time indexes", () => {
