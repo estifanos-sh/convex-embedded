@@ -1,8 +1,11 @@
+import os
 from pathlib import Path
+import shutil
 import sys
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import ToolError
+from tool.mobile.prepare import JAVA_HOMES
 from tool.mobile.sdk import Sdk
 
 if TYPE_CHECKING:
@@ -31,7 +34,14 @@ class Preflight:
         self.sdk = Sdk(workspace)
 
     def prerequisites(self) -> list[Missing]:
-        return [*self.targets(), *self.xcode(), *self.ndk(), *self.cargo_ndk()]
+        return [
+            *self.targets(),
+            *self.xcode(),
+            *self.pods(),
+            *self.jdk(),
+            *self.ndk(),
+            *self.cargo_ndk(),
+        ]
 
     def targets(self) -> list[Missing]:
         try:
@@ -78,6 +88,29 @@ class Preflight:
             )
         )
         return [(what, f"sudo xcode-select -s {developer}")]
+
+    def pods(self) -> list[Missing]:
+        if sys.platform != "darwin" or shutil.which("pod") is not None:
+            return []
+        return [
+            (
+                "CocoaPods (`pod`), which installs the iOS app's pods, is not on PATH.",
+                "brew install cocoapods",
+            ),
+        ]
+
+    def jdk(self) -> list[Missing]:
+        if os.environ.get("JAVA_HOME") or any(Path(home).exists() for home in JAVA_HOMES):
+            return []
+        return [
+            (
+                (
+                    "No JDK 17 was found (JAVA_HOME or Homebrew's openjdk@17); the Android "
+                    "Gradle build refuses a newer system JDK."
+                ),
+                "brew install openjdk@17",
+            ),
+        ]
 
     def ndk(self) -> list[Missing]:
         try:
