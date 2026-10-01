@@ -13,6 +13,7 @@ import urllib.request
 
 from tool.core.error import FailureError, MismatchError, MissingError, RefusalError, ToolError
 from tool.core.shell import Shell
+from tool.mobile.jdk import Jdk
 from tool.mobile.sdk import Sdk
 
 if TYPE_CHECKING:
@@ -35,10 +36,6 @@ ANDROID_TARGETS = MappingProxyType(
         "x86": "i686-linux-android",
         "x86_64": "x86_64-linux-android",
     },
-)
-JAVA_HOMES = (
-    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
-    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
 )
 
 
@@ -144,11 +141,7 @@ class Toolchain:
             )
 
     def _android(self, channel: str) -> None:
-        if "JAVA_HOME" not in self.env:
-            home = next((path for path in JAVA_HOMES if Path(path).exists()), None)
-            if home is not None:
-                self.env["JAVA_HOME"] = home
-                self._path(str(Path(home) / "bin"))
+        self.env.update(Jdk(self.current()).env)
         if Sdk.CARGO_NDK_VERSION not in self.read("cargo", "ndk", "--version"):
             self.run(
                 "cargo",

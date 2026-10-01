@@ -9,9 +9,12 @@ from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import MissingError
+from tool.mobile.jdk import Jdk
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from tool.core.shell import Env
 
 
 class Action(StrEnum):
@@ -119,7 +122,8 @@ class Demo(Command):
                     prepare=True,
                     dry_run=False,
                 )
-                self.expo(f"run:{action}", "--no-bundler")
+                java = Jdk(self.shell).env if action == Action.ANDROID else {}
+                self.expo(f"run:{action}", "--no-bundler", env=java)
             case Action.EXPORT:
                 self.export()
             case _:
@@ -158,14 +162,14 @@ class Demo(Command):
                     output,
                 )
 
-    def expo(self, *args: str, tty: bool = False) -> None:
+    def expo(self, *args: str, tty: bool = False, env: Env | None = None) -> None:
         self.shell.run(
             self.workspace.vp,
             "exec",
             "expo",
             *args,
             cwd=self.workspace.root / self.EXPO,
-            env=self.deployment(),
+            env={**self.deployment(), **(env or {})},
             tty=tty,
         )
 

@@ -1,11 +1,10 @@
 import json
-import os
 from pathlib import Path
 import shutil
 from typing import TYPE_CHECKING
 
 from tool.core.error import MissingError
-from tool.mobile.prepare import JAVA_HOMES
+from tool.mobile.jdk import Jdk
 from tool.mobile.sdk import Sdk
 from tool.pnpm.settings import Settings
 
@@ -117,14 +116,10 @@ class Expo:
             )
 
     def android(self, android: Path) -> None:
-        jdk = os.environ.get("JAVA_HOME") or next(
-            (path for path in JAVA_HOMES if Path(path).exists()),
-            None,
-        )
         sdk = Sdk(self.workspace)
         home = sdk.android_sdk()
         env: Env = {
-            **({"JAVA_HOME": jdk} if jdk else {}),
+            **Jdk(self.shell).env,
             **({"ANDROID_HOME": str(home), "ANDROID_SDK_ROOT": str(home)} if home else {}),
         }
         abis = ",".join(sdk.slices(Sdk.ANDROID_ABIS))

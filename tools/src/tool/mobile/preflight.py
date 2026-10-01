@@ -1,11 +1,10 @@
-import os
 from pathlib import Path
 import shutil
 import sys
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import ToolError
-from tool.mobile.prepare import JAVA_HOMES
+from tool.mobile.jdk import Jdk
 from tool.mobile.sdk import Sdk
 
 if TYPE_CHECKING:
@@ -32,6 +31,7 @@ class Preflight:
         self.workspace = workspace
         self.shell = shell
         self.sdk = Sdk(workspace)
+        self.jdk_home = Jdk(shell).home
 
     def prerequisites(self) -> list[Missing]:
         return [
@@ -100,15 +100,15 @@ class Preflight:
         ]
 
     def jdk(self) -> list[Missing]:
-        if os.environ.get("JAVA_HOME") or any(Path(home).exists() for home in JAVA_HOMES):
+        if self.jdk_home is not None:
             return []
         return [
             (
                 (
-                    "No JDK 17 was found (JAVA_HOME or Homebrew's openjdk@17); the Android "
-                    "Gradle build refuses a newer system JDK."
+                    f"No JDK {Jdk.MAJOR} was found (JAVA_HOME, java_home or Homebrew); the "
+                    "Android Gradle build refuses a newer JDK."
                 ),
-                "brew install openjdk@17",
+                f"brew install openjdk@{Jdk.MAJOR}",
             ),
         ]
 
@@ -155,6 +155,10 @@ class Preflight:
     def report(self) -> None:
         """Print every unmet prerequisite with its fix; install or change nothing."""
         missing = self.prerequisites()
+        if self.jdk_home is not None:
+            self.shell.output.result(
+                f"Android builds run Gradle on JDK {Jdk.MAJOR}: {self.jdk_home}",
+            )
         if not missing:
             self.shell.output.result(
                 "Mobile toolchain ready: every prerequisite the iOS and Android builds pin is "
