@@ -1,13 +1,14 @@
 use super::{
-    hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
-    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, result_disclosed_rows,
-    result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev, AuthoritativeApplyResult,
-    AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite,
-    EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
-    MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp, RowHead, Sha256,
-    StorageError, SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    hex, json_array_values, json_array_values_mut, json_bytes, json_decode, json_i64, json_map_str,
+    json_str, merge_effect_reference_encode, merge_hydrated_field_key, origin_key,
+    result_disclosed_rows, result_paths_encode, revision_checkpoint_blob_keys, ArchivedRev,
+    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap, FxHashSet, IdMapping,
+    IdMappingContent, Ident, LocalEditBase, MergeChangeField, MutationStatus, OriginKind,
+    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionState, TableDef, Txn,
+    WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::ledger::{Outcome, Seq};
 use crate::keyspace::memberships::Range;
@@ -446,8 +447,10 @@ impl Txn<'_> {
     }
 
     // The manifest a pull page lands on: the existing one carried forward, or a fresh one for a
-    // field this replica has never seen. A page older than the local epoch is ignored, and an
-    // epoch cannot be replaced under local effects still waiting to settle.
+    // field this replica has never seen. A page older than the local epoch is ignored. A newer
+    // one replaces the epoch even under local effects still waiting to settle: the deployment
+    // never admits a group of a replaced epoch again, so they keep their own epoch and settle
+    // there, and the field renders and authors on the new one at once.
     fn pull_manifest(
         &self,
         change: &crate::types::RemoteMergeChange,
@@ -470,11 +473,6 @@ impl Txn<'_> {
             }
             if existing.epoch > change.epoch {
                 return Ok(None);
-            }
-            if existing.epoch < change.epoch && self.merge_repository_has_pending(existing)? {
-                return Err(StorageError::Unsatisfiable(
-                    "remote pull cannot replace an epoch with pending local effects".to_owned(),
-                ));
             }
         }
         let epoch = PullEpoch {
@@ -716,9 +714,18 @@ impl Txn<'_> {
                 got: "missing merge".to_owned(),
             });
         }
+        let mut references = Vec::with_capacity(result.merge_ops.len());
+        for op in &result.merge_ops {
+            let manifest = self
+                .merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("queued merge effect has no manifest".to_owned())
+                })?;
+            references.push((op, manifest.epoch));
+        }
         object.insert(
             "merge".to_owned(),
-            merge_effect_reference_encode(&result.merge_ops),
+            merge_effect_reference_encode(&references),
         );
         for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
             self.revision_checkpoint_blob_write(mutation_id, checkpoint)?;
@@ -797,6 +804,7 @@ impl Txn<'_> {
                 got: "non-object effect".to_owned(),
             })?;
             let payload = self.merge_effect_payload_read(effect)?;
+            effect.remove("epoch");
             effect.insert(
                 "payload".to_owned(),
                 serde_json::json!({ "$bytes": base64::engine::general_purpose::STANDARD.encode(payload) }),
@@ -1013,13 +1021,34 @@ impl Txn<'_> {
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
-        let revision_blob_keys = self
+        let envelope = self
             .watermark_read(&push_watermark)?
-            .and_then(|row| row.envelope)
-            .map(|json| revision_checkpoint_blob_keys(&json))
+            .and_then(|row| row.envelope);
+        let revision_blob_keys = envelope
+            .as_deref()
+            .map(revision_checkpoint_blob_keys)
             .transpose()?;
-        for write in merge {
-            self.merge_effect_settle(write)?;
+        if !merge.is_empty() {
+            let envelope = envelope.as_deref().ok_or_else(|| {
+                StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
+            })?;
+            let envelope: serde_json::Value =
+                serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))?;
+            let mut epochs = FxHashMap::default();
+            for reference in json_array_values(&envelope, "merge")? {
+                epochs.insert(
+                    json_str(reference, "effectId")?,
+                    json_i64(reference, "epoch")?,
+                );
+            }
+            for write in merge {
+                let epoch = epochs.get(write.effect_id.as_str()).ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "settled merge effect is not in its push envelope".to_owned(),
+                    )
+                })?;
+                self.merge_effect_settle(write, *epoch)?;
+            }
         }
         self.watermark_delete(&push_watermark)?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
@@ -1052,6 +1081,7 @@ impl Txn<'_> {
     fn merge_effect_settle(
         &self,
         write: &crate::types::MergeRemoteWrite,
+        epoch: i64,
     ) -> Result<(), StorageError> {
         let mut manifest = self
             .merge_manifest_read(&FieldAt::new(&write.table, &write.id, &write.field))?
@@ -1068,10 +1098,14 @@ impl Txn<'_> {
         }
         self.merge_effect_accept(
             &FieldAt::new(&write.table, &write.id, &write.field),
-            manifest.epoch,
+            epoch,
             &write.effect_id,
             &write.hash,
         )?;
+        // A group of an epoch a pulled restore replaced is history the field no longer renders.
+        if epoch < manifest.epoch {
+            return Ok(());
+        }
         let (hydrated, bytes) = self.merge_field_current(&manifest)?;
         manifest.advance()?;
         manifest.accepted_frontier =
@@ -1272,13 +1306,14 @@ impl Txn<'_> {
             let field = json_str(reference, "field")?;
             let effect_id = json_str(reference, "effectId")?;
             let hash = json_str(reference, "hash")?;
+            let epoch = json_i64(reference, "epoch")?;
             let manifest = self
                 .merge_manifest_read(&FieldAt::new(table, row_id, field))?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge field is missing".to_owned())
                 })?;
             let effect = self
-                .merge_effect_read(&FieldAt::new(table, row_id, field), effect_id)?
+                .merge_effect_row_read(&FieldAt::new(table, row_id, field), epoch, effect_id)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
@@ -1286,6 +1321,18 @@ impl Txn<'_> {
                 return Err(StorageError::Unsatisfiable(
                     "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
+            }
+            if epoch < manifest.epoch {
+                // A pulled restore replaced the epoch this group stands on: nothing renders it
+                // and no writer of the current epoch named it, so it is only marked refused.
+                self.merge_effect_status_write(
+                    &FieldAt::new(table, row_id, field),
+                    epoch,
+                    effect_id,
+                    crate::types::MergeEffectStatus::Rejected,
+                    None,
+                )?;
+                continue;
             }
             self.merge_reject_descendants(&FieldAt::new(table, row_id, field), effect_id)?;
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));

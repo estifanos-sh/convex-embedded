@@ -455,6 +455,7 @@ fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_dupli
         .unwrap();
         envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        envelope["merge"][0]["epoch"] = pending.epoch.into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
 
         let mut driver = test_driver(Arc::clone(&store), transport);
@@ -658,6 +659,7 @@ fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
         .unwrap();
         envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
         envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        envelope["merge"][0]["epoch"] = pending.epoch.into();
         storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
         store
             .remote()

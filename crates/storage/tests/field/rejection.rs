@@ -117,8 +117,16 @@ fn title(store: &EmbeddedStore, mutation: &str, value: &str) -> (String, i64) {
         )
         .expect("commit the group");
     let op = committed.merge_ops.first().expect("one merge effect");
+    let epoch = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
+        .expect("read the manifest")
+        .expect("the field's manifest")
+        .epoch;
     let envelope = json!({
         "merge": [{
+            "epoch": epoch,
             "table": op.table,
             "rowId": op.row_id,
             "field": op.field,

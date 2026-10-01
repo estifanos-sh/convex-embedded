@@ -20,8 +20,12 @@ impl Txn<'_> {
         let kind = crate::types::MergeFieldKind::decode(json_map_str(effect, "kind", "kind")?)
             .ok_or_else(|| json_decode("kind"))?;
         let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
+        let epoch = effect
+            .get("epoch")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| json_decode("epoch"))?;
         let record = self
-            .merge_effect_read(&FieldAt::new(table, row_id, field), effect_id)?
+            .merge_effect_row_read(&FieldAt::new(table, row_id, field), epoch, effect_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "queued merge effect id is absent from the effect repository: {table}.{field}:{row_id}"
@@ -202,9 +206,11 @@ impl Txn<'_> {
         effect_id: &str,
         hash: &str,
     ) -> Result<(), StorageError> {
-        let existing = self.merge_effect_read(at, effect_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
-        })?;
+        let existing = self
+            .merge_effect_row_read(at, epoch, effect_id)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
+            })?;
         if existing.epoch != epoch || existing.hash != hash {
             return Err(StorageError::Unsatisfiable(
                 "accepted merge effect does not match the effect held locally".to_owned(),

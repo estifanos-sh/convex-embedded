@@ -11,6 +11,8 @@ mod checkpoint;
 mod divergence;
 #[path = "field/edit.rs"]
 mod edit;
+#[path = "field/epoch.rs"]
+mod epoch;
 #[path = "field/fork.rs"]
 mod fork;
 #[path = "field/marks.rs"]

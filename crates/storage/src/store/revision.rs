@@ -177,8 +177,9 @@ impl Txn<'_> {
         for reference in list("merge").filter(addresses) {
             let field = super::json_str(reference, "field")?;
             let effect_id = super::json_str(reference, "effectId")?;
+            let epoch = super::json_i64(reference, "epoch")?;
             let effect = self
-                .merge_effect_read(&FieldAt::new(table, local_id, field), effect_id)?
+                .merge_effect_row_read(&FieldAt::new(table, local_id, field), epoch, effect_id)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
