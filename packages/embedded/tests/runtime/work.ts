@@ -1,5 +1,8 @@
 import { AsyncResource, createHook } from "node:async_hooks";
 
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+
 import { v } from "convex/values";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -12,6 +15,7 @@ import { defineEmbeddedSchema, localTable } from "../../src/schema/define";
 import type { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { nativeModule, openNativeStore } from "../testkit/native";
+import { settings } from "../testkit/merge/history";
 import { temporaryPath } from "../testkit/runtime";
 
 vi.mock("../../src/lib/hash", async (original) => {
@@ -376,5 +380,40 @@ describe("the rows a draft moves across index bounds", () => {
     const seen = await counted.mutation(issues.swap, { out, into }, crossing(1));
     const expected = ids.filter((_, at) => at % 5 === 0 && at !== 0).concat([into ?? ""]);
     expect(Array.isArray(seen) ? [...seen].sort() : seen).toEqual([...expected].sort());
+  });
+});
+
+/**
+ * A transaction's commit costs what it touches, not what the store holds: a drawn patch commits
+ * in the same store calls, artifact crossings and walks beside 1x and 10x rows.
+ */
+describe("the work a commit does beside the rows a store holds", () => {
+  test("a drawn patch commits in the same work beside 1x and 10x rows held", async () => {
+    await hegel.testAsync(async (tc) => {
+      const priority = tc.draw(gs.integers({ minValue: 0, maxValue: 9 }));
+      const fraction = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      const measured = async (held: number) => {
+        const { runner: counted, calls, crossings } = await runner();
+        const inserted = await counted.mutation(issues.insert, { rows: rows(held) }, crossing(0));
+        const ids = Array.isArray(inserted) ? inserted : [];
+        const id = ids[Math.floor(((ids.length - 1) * fraction) / 255)];
+        await counted.mutation(issues.prioritize, { id: ids[0], priority }, crossing(1));
+        calls.counts.clear();
+        crossings.counts.clear();
+        const walks = new Walks();
+        try {
+          await counted.mutation(issues.prioritize, { id, priority: priority + 1 }, crossing(2));
+        } finally {
+          walks.restore();
+        }
+        // The scheduler's lease is the runner's own timer, written whenever it falls due.
+        const tally = (of: Calls) =>
+          Object.fromEntries([...of.counts].filter(([path]) => !path.startsWith("schedule.")));
+        return { calls: tally(calls), crossings: tally(crossings), walks: walks.total };
+      };
+      const one = await measured(100);
+      const ten = await measured(1_000);
+      expect(ten).toEqual(one);
+    }, settings(4));
   });
 });
