@@ -19,6 +19,7 @@ import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
 import { UploadFetch } from "../../src/runtime/upload";
 import { UploadToken } from "../../src/runtime/upload-token";
+import { handle } from "../../src/runtime/handle";
 import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -428,7 +429,7 @@ describe("current embedded client", () => {
   test("a devtools read issued before client.open() answers once the runtime is ready", async () => {
     const runner = prebuiltRunner(false);
     const client = new EmbeddedClient({ runner });
-    const schema = client.devtools.schema();
+    const schema = client[handle].store.schema();
     let settled = false;
     void schema.then(() => (settled = true));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -436,7 +437,7 @@ describe("current embedded client", () => {
     await client.open();
     await expect(schema).resolves.toMatchObject([{ name: "messages" }]);
     await client.close();
-    await expect(client.devtools.rows("messages", null)).rejects.toThrow("closed");
+    await expect(client[handle].store.rows("messages", null)).rejects.toThrow("closed");
   });
   test("an int64 argument is a bigint: a fraction, an integral float and NaN are refused", async () => {
     const path = Scratch.path(`convex-embedded-int64-${crypto.randomUUID()}.sqlite3`);

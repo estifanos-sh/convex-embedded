@@ -14,6 +14,7 @@ import type {
 } from "./pagefault";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
+import { storeWindow } from "../testkit/window";
 import { browserStorageId, browserStoragePath } from "../../src/browser/storage";
 import { read as readTime } from "../testkit/time";
 import schema from "./convex/schema";
@@ -104,7 +105,6 @@ interface RuntimeClient {
   readonly devtools: {
     readonly resettable: boolean;
     resetLocalStore(): Promise<void>;
-    rows(table: string, cursor: string | null): Promise<{ rows: Record<string, unknown>[] }>;
   };
 }
 
@@ -154,7 +154,7 @@ function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
 
 /** The store's id mappings for one local row, as the devtools data tab pages them. */
 async function idMappings(client: RuntimeClient, localId?: string): Promise<unknown[]> {
-  const { rows } = await client.devtools.rows("_id_mappings", null);
+  const { rows } = await storeWindow(client).rows("_id_mappings", null);
   return localId === undefined ? rows : rows.filter((row) => row.localId === localId);
 }
 
@@ -404,7 +404,7 @@ describe("browser runtime", () => {
     await expect(
       withTimeout(client.query(listDocuments, {}), "fresh local read after reset"),
     ).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ title })]));
-    await expect(client.devtools.rows("documents", null)).resolves.toMatchObject({
+    await expect(storeWindow(client).rows("documents", null)).resolves.toMatchObject({
       rows: [expect.objectContaining({ title })],
     });
   });

@@ -30,3 +30,4 @@ export type {
   Watch,
 } from "./runtime/client";
 export type { EmbeddedRevision } from "./contract/revision";
+export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./runtime/upload";

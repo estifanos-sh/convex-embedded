@@ -3,6 +3,7 @@
 import type { EmbeddedConnectionState } from "../../../runtime/connection";
 import { wait } from "../../../lib/time";
 import { SYSTEM_TABLES } from "../../../runtime/rows";
+import { handle } from "../../../runtime/handle";
 import type { Span } from "../../../runtime/trace";
 import type { TableDef } from "../../../storage/types";
 import type { PanelClient } from "../../panel";
@@ -74,7 +75,7 @@ export class DataTab implements Tab {
   private connected(state: EmbeddedConnectionState): void {
     if (state.local.status === "ready" && this.tables === undefined) {
       const generation = this.generation;
-      this.client.devtools.schema().then(
+      this.client[handle].store.schema().then(
         (tables) => {
           if (generation !== this.generation) return;
           this.tables = tables;
@@ -126,7 +127,7 @@ export class DataTab implements Tab {
     }
     this.render();
     try {
-      const page = await this.client.devtools.rows(table, cursor);
+      const page = await this.client[handle].store.rows(table, cursor);
       if (generation !== this.generation || this.loaded !== loaded) return;
       loaded.rows = loaded.rows.concat(page.rows);
       loaded.cursor = page.cursor;
@@ -353,7 +354,9 @@ export class DataTab implements Tab {
         { className: "ce-actions" },
         button("Save", () => {
           Promise.resolve()
-            .then(() => this.client.devtools.write(loaded.table, id, parseObject(editor.value)))
+            .then(() =>
+              this.client[handle].store.write(loaded.table, id, parseObject(editor.value)),
+            )
             .then(
               () => {
                 done();
@@ -370,7 +373,7 @@ export class DataTab implements Tab {
           "Delete",
           () => {
             if (!confirm(`Delete ${id} from ${loaded.table}?`)) return;
-            this.client.devtools.remove(loaded.table, id).then(
+            this.client[handle].store.remove(loaded.table, id).then(
               () => {
                 this.selected = null;
                 done();
@@ -394,7 +397,7 @@ export class DataTab implements Tab {
     ) {
       return;
     }
-    await this.client.devtools.clear();
+    await this.client[handle].store.clear();
     if (this.loaded) void this.load(this.loaded.table);
   }
 

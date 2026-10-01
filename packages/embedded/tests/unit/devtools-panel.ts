@@ -6,6 +6,7 @@ import type { Spans } from "../../src/devtools/spans";
 import type { Frame } from "../../src/devtools/ui/app";
 import { Signal } from "../../src/lib/signal";
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import { handle } from "../../src/runtime/handle";
 import { Trace } from "../../src/runtime/trace";
 
 function props(devtoolsOpen: boolean): TanStackDevtoolsPluginProps {
@@ -20,7 +21,12 @@ function client() {
     local: { status: "idle" },
     replication: { status: "disabled" },
   });
-  return { trace: new Trace("test"), connection, devtools: {} as PanelClient["devtools"] };
+  return {
+    trace: new Trace("test"),
+    connection,
+    devtools: {} as PanelClient["devtools"],
+    [handle]: {} as PanelClient[typeof handle],
+  };
 }
 
 /** An app class whose every instance reports where it opened, what it was given, and its close. */

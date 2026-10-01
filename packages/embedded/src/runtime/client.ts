@@ -51,6 +51,7 @@ import {
   reportListenerError,
 } from "../lib/error";
 import { randomId } from "../lib/random";
+import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
 import { Replication } from "./replicate";
@@ -299,13 +300,27 @@ export class EmbeddedClient {
     },
   };
 
-  /**
-   * `client.devtools`: the store as the panel sees it. Every read and write waits for the local
-   * runtime to be ready, so a panel mounted before `client.open()` settles once it does. @internal
-   */
+  /** `client.devtools`: the local-store reset, `resettable` only after the runtime failed to open. */
   readonly devtools = this.window();
 
-  /** The devtools window: `resettable` only after the runtime failed to open. */
+  /**
+   * What only the package's own adapters reach: the upload path and the store as the devtools
+   * panel sees it. Every store read and write waits for the local runtime to be ready, so a panel
+   * mounted before `client.open()` settles once it does.
+   */
+  readonly [handle] = {
+    upload: (url: string, blob: Blob): Promise<{ storageId: string }> => this.upload(url, blob),
+    store: {
+      schema: () => this.ready((runner) => runner.schema.read()),
+      rows: (table: string, cursor: string | null) =>
+        this.ready((runner) => runner.rows.read(table, cursor)),
+      write: (table: string, id: string, fields: Record<string, unknown>) =>
+        this.ready((runner) => runner.rows.write(table, id, fields)),
+      remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
+      clear: () => this.ready((runner) => runner.rows.clear()),
+    },
+  };
+
   private window() {
     const client = this;
     return {
@@ -317,13 +332,6 @@ export class EmbeddedClient {
         );
       },
       resetLocalStore: (): Promise<void> => this.reset(),
-      schema: () => this.ready((runner) => runner.schema.read()),
-      rows: (table: string, cursor: string | null) =>
-        this.ready((runner) => runner.rows.read(table, cursor)),
-      write: (table: string, id: string, fields: Record<string, unknown>) =>
-        this.ready((runner) => runner.rows.write(table, id, fields)),
-      remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
-      clear: () => this.ready((runner) => runner.rows.clear()),
     };
   }
 
@@ -580,14 +588,8 @@ export class EmbeddedClient {
     });
   }
 
-  /**
-   * Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`.
-   *
-   * @param url The local upload URL.
-   * @param blob The bytes to store.
-   * @returns The stored file's storage id.
-   */
-  async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+  /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
+  private async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.runner();
     return this.record("upload", "storage.upload", { url }, async (live) => {
       live.set({ size: blob.size, content_type: blob.type || undefined });

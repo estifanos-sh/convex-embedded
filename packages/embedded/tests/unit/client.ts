@@ -6,6 +6,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_ERROR_CODES, EmbeddedClosedError, EmbeddedError } from "../../src/lib/error";
 import { EmbeddedClient } from "../../src/runtime/client";
+import { handle } from "../../src/runtime/handle";
 import { BrowserClient } from "../../src/browser/client";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import type { WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
@@ -765,18 +766,15 @@ describe("connection invariants", () => {
       identity: { read: async () => undefined, write: async () => undefined },
       trace: new FakeTrace({ subscribe: () => () => undefined }),
     });
-    class TestClient extends EmbeddedClient {
-      override upload(url: string, blob: Blob): Promise<{ storageId: string }> {
-        return super.upload(url, blob);
-      }
-    }
-    const client = new TestClient({ runner });
+    const client = new EmbeddedClient({ runner });
     void client.open();
     const blob = new Blob(["upload"], { type: "text/plain" });
     try {
       const spans: Span[] = [];
       const stop = client.trace.subscribe((span) => spans.push(span));
-      await expect(client.upload("/upload/two", blob)).resolves.toEqual({ storageId: "upload-1" });
+      await expect(client[handle].upload("/upload/two", blob)).resolves.toEqual({
+        storageId: "upload-1",
+      });
       stop();
       expect(spans.map((span) => span.name)).toEqual(["client.upload", "client.upload"]);
       expect(spans.at(-1)).toMatchObject({

@@ -2,6 +2,7 @@
 
 import type { EmbeddedClient } from "./client";
 import { errorMessage } from "../lib/error";
+import { handle } from "./handle";
 import { UploadToken } from "./upload-token";
 
 /**
@@ -40,7 +41,7 @@ export class UploadFetch {
       const blob = new Blob([await request.arrayBuffer()], {
         type: contentType || undefined,
       });
-      return json(await this.client.upload(request.url, blob), 200);
+      return json(await this.client[handle].upload(request.url, blob), 200);
     } catch (error) {
       return json({ error: errorMessage(error) }, 404);
     }

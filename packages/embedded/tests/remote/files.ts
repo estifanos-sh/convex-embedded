@@ -9,7 +9,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { expect, test } from "vitest";
 
 import schema from "../../../../demos/app/convex/schema";
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
+import { ConvexEmbeddedClient, UploadFetch } from "@estifanos-sh/convex-embedded/node";
 import { api } from "../fixture/convex/_generated/api";
 import type { Id } from "../fixture/convex/_generated/dataModel";
 import * as documents from "../fixture/convex/documents";
@@ -99,7 +99,8 @@ test("files stored offline reach the deployment byte for byte under one id", asy
       for (const [at, file] of drawn.entries()) {
         const url = await client.mutation(api.files.generateUploadUrl, {});
         const blob = new Blob([file.bytes], { type: "application/octet-stream" });
-        file.id = (await client.upload(url, blob)).storageId;
+        const response = await new UploadFetch(client).fetch(url, { method: "POST", body: blob });
+        file.id = ((await response.json()) as { storageId: string }).storageId;
         if (file.attached) {
           await client.mutation(api.files.attach, {
             documentId: document._id,

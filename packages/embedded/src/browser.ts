@@ -31,4 +31,3 @@ export class ConvexEmbeddedClient extends BrowserClient {
 
 export * from "./public";
 export type { ConvexEmbeddedClientOptions } from "./browser/client";
-export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./runtime/upload";

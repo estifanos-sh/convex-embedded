@@ -1,5 +1,6 @@
 import "./globals";
 import { getTimerTime } from "../../../src/lib/time.js";
+import { storeWindow } from "../window.js";
 
 type HostedBodyContainer = { id: unknown; kind: "text" };
 
@@ -454,12 +455,12 @@ export async function installHostedDevicePage(
             : [],
         );
       const allDevtoolsRows = async () =>
-        hostedRows((await currentClient().devtools.rows("documents", null)).rows);
+        hostedRows((await storeWindow(currentClient()).rows("documents", null)).rows);
       const devtoolsRows = async () => {
         const rows: HostedDocument[] = [];
         let cursor: string | null = null;
         do {
-          const page = await currentClient().devtools.rows("documents", cursor);
+          const page = await storeWindow(currentClient()).rows("documents", cursor);
           rows.push(...hostedRows(page.rows).filter((row) => row.title.startsWith(`${runId}:`)));
           cursor = page.cursor;
         } while (cursor !== null);
@@ -467,7 +468,7 @@ export async function installHostedDevicePage(
       };
       const idMappings = async () => {
         const currentIds = new Set((await rows()).map((row) => row._id));
-        const page = await currentClient().devtools.rows("_id_mappings", null);
+        const page = await storeWindow(currentClient()).rows("_id_mappings", null);
         return page.rows.filter(
           (row) =>
             row.table === "documents" &&
