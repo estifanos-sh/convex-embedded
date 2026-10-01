@@ -243,7 +243,7 @@ fn pulled(row: &str, update: &[u8], cursor: &str) -> RemotePageWrite {
             .key(),
             checkpoint: None,
             effects: vec![RemoteMergeEffect {
-                effect_id: format!("pulled:{row}"),
+                effect_id: format!("pulled:{row}:{cursor}"),
                 cursor: cursor.into(),
                 payload: update.to_vec(),
                 hash,
@@ -933,5 +933,206 @@ fn a_token_held_across_a_restore_is_refused_as_stale() {
         apply(&device, row, update, "fresh").unwrap();
     })
     .settings(settings(28))
+    .run();
+}
+
+/// The 25 identity bytes of a decoded operation id, `actor:counter:ordinal`.
+fn identity(text: &str) -> [u8; 25] {
+    let mut parts = text.split(':');
+    let actor = parts.next().unwrap();
+    let mut out = [0; 25];
+    for (at, byte) in out.iter_mut().take(16).enumerate() {
+        *byte = u8::from_str_radix(&actor[at * 2..at * 2 + 2], 16).unwrap();
+    }
+    let counter: u64 = parts.next().unwrap().parse().unwrap();
+    out[16..24].copy_from_slice(&counter.to_be_bytes());
+    out[24] = parts.next().unwrap().parse().unwrap();
+    out
+}
+
+/// What makes a group inadmissible after a valid run of cell and set writes.
+#[derive(Clone, Copy, Debug)]
+enum Poison {
+    Context,
+    Dangling,
+    Unpublished,
+}
+
+/// A group publishing a cell at `list-1`'s `child` and a set at its `members`, authored by
+/// `store` and not committed, and the two containers' identities.
+fn cell_and_set(store: &EmbeddedStore) -> (Vec<u8>, [u8; 25], [u8; 25]) {
+    use merge::protocol::{ContainerKind, Operation};
+    let mut setup = published("cell").as_array().unwrap().clone();
+    setup.push(json!({"type": "containerCreate", "slot": 2, "kind": "set"}));
+    setup.push(
+        json!({"type": "mapAssign", "slot": 3, "target": {"type": "root"},
+        "key": "members", "value": {"type": "container", "kind": "set",
+        "ref": {"type": "slot", "slot": 2, "output": "container"}}}),
+    );
+    let base = author(store, "list-1", &json!(setup)).unwrap();
+    let group = merge::decode_group(&base).unwrap();
+    let created = |wanted: ContainerKind| {
+        group
+            .operations
+            .iter()
+            .find_map(|operation| match operation {
+                Operation::ContainerCreate { id, kind, .. } if *kind == wanted => {
+                    Some(identity(id))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (cell, set) = (created(ContainerKind::Cell), created(ContainerKind::Set));
+    (base, cell, set)
+}
+
+/// Drawn cell assignments and set additions and retractions, with what a model of them renders:
+/// the cell's last value, and the members added and not retracted after.
+fn cell_and_set_writes(
+    tc: &hegel::TestCase,
+    (cell, set): ([u8; 25], [u8; 25]),
+) -> (
+    Vec<merge::AuthoredOperation>,
+    Value,
+    std::collections::BTreeSet<String>,
+) {
+    use hegel::{generators as gs, tuples};
+    use merge::protocol::CanonicalValue;
+    use merge::AuthoredOperation as Op;
+    let writes = tc.draw(
+        gs::vecs(tuples!(
+            gs::integers::<u8>().max_value(2),
+            gs::integers::<u8>().max_value(3)
+        ))
+        .min_size(1)
+        .max_size(6),
+    );
+    let mut operations = Vec::new();
+    let mut rendered = Value::Null;
+    let mut members = std::collections::BTreeSet::new();
+    for (verb, byte) in writes {
+        let text = format!("v{byte}");
+        let value = CanonicalValue::String {
+            value: text.clone(),
+        };
+        operations.push(match verb {
+            0 => {
+                rendered = Value::from(text);
+                Op::CellAssign {
+                    container: Some(cell),
+                    value,
+                }
+            }
+            1 => {
+                members.insert(text);
+                Op::SetAdd {
+                    container: Some(set),
+                    value,
+                }
+            }
+            _ => {
+                members.remove(&text);
+                Op::SetRetract {
+                    container: Some(set),
+                    value,
+                }
+            }
+        });
+    }
+    (operations, rendered, members)
+}
+
+/// A group of drawn cell assignments and set additions and retractions, made inadmissible by a
+/// drawn poison (a context no clock digests to, a write into a container no group created, or an
+/// unpublished container), is refused whole on a forward and on a pull: the cell, the set and
+/// every listed effect stand as before. The same writes without the poison land and render as a
+/// model of them says.
+#[test]
+fn a_refused_cell_and_set_group_lands_nothing() {
+    use hegel::{generators as gs, TestCase};
+    use merge::AuthoredOperation as Op;
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let origin = store(&format!("reference_refused_cell_set_origin_{case}.db"));
+        let (base, cell, set) = cell_and_set(&origin);
+        let store = store(&format!("reference_refused_cell_set_{case}.db"));
+        let (operations, cell_value, members) = cell_and_set_writes(&tc, (cell, set));
+        let poison = [Poison::Context, Poison::Dangling, Poison::Unpublished]
+            [tc.draw(gs::integers::<usize>().max_value(2))];
+        let pull = tc.draw(gs::booleans());
+        let held = [base];
+        let clean = frame(([0x44; 16], 0), &held, "list-1", &operations);
+        let mut poisoned = operations;
+        match poison {
+            Poison::Dangling => poisoned.push(Op::CountAdd {
+                container: Some([0x33; 25]),
+                delta: "1".into(),
+            }),
+            Poison::Unpublished => poisoned.push(Op::ContainerCreate { kind: 0 }),
+            Poison::Context => {}
+        }
+        let mut poisoned = frame(([0x44; 16], 0), &held, "list-1", &poisoned);
+        if matches!(poison, Poison::Context) {
+            poisoned[merge::Prelude::offset("contextRoot").unwrap()] ^= 0xff;
+        }
+        let deliver = |update: &[u8], name: &str| -> Result<(), StorageError> {
+            if pull {
+                store
+                    .remote()
+                    .page()
+                    .write(&pulled("list-1", update, name))
+                    .map(drop)
+            } else {
+                apply(&store, "list-1", update.to_vec(), name).map(drop)
+            }
+        };
+        deliver(&held[0], "c0").unwrap();
+        let row = if pull {
+            row_ids(&store).remove(0)
+        } else {
+            "list-1".to_owned()
+        };
+        let row = row.as_str();
+        let at = FieldAt::new("lists", row, "body");
+        let effects = || {
+            format!(
+                "{:?}",
+                store
+                    .merge()
+                    .effect()
+                    .list_after(&at, 0, None, 64)
+                    .unwrap()
+                    .entries
+            )
+        };
+        let before = (body(&store, row), effects());
+        assert!(
+            matches!(deliver(&poisoned, "c1"), Err(StorageError::Inadmissible(_))),
+            "{poison:?} (pull {pull}): the poisoned group was admitted"
+        );
+        assert_eq!(
+            (body(&store, row), effects()),
+            before,
+            "{poison:?}: a refused group landed"
+        );
+        deliver(&clean, "c2").unwrap();
+        let rendered: Value = serde_json::from_str(&body(&store, row).unwrap()).unwrap();
+        assert_eq!(rendered["child"], cell_value, "{rendered}");
+        let mut held_members: Vec<String> = rendered["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member.as_str().unwrap().to_owned())
+            .collect();
+        held_members.sort();
+        assert_eq!(
+            held_members,
+            members.into_iter().collect::<Vec<_>>(),
+            "{rendered}"
+        );
+    })
+    .settings(settings(40))
     .run();
 }
