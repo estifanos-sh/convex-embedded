@@ -59,6 +59,7 @@ fn require_held(manifest: &crate::types::MergeFieldManifest) -> Result<(), Stora
 }
 
 impl Txn<'_> {
+    #[inline(never)]
     pub(super) fn pre_capture_merge_seeds(
         &self,
         batch: &WriteBatch,
@@ -106,6 +107,7 @@ impl Txn<'_> {
         Ok(seeds)
     }
 
+    #[inline(never)]
     pub(super) fn initial_merge_values(
         &self,
         batch: &WriteBatch,
@@ -135,6 +137,7 @@ impl Txn<'_> {
         Ok(values)
     }
 
+    #[inline(never)]
     pub(super) fn capture_initial_merge_wire_ops(
         &self,
         values: &[InitialMergeValue],
@@ -238,6 +241,7 @@ impl Txn<'_> {
         Ok(reservation)
     }
 
+    #[inline(never)]
     pub(super) fn capture_merge_wire_ops(
         &self,
         batch: &WriteBatch,

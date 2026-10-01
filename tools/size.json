@@ -14,7 +14,6 @@
     "<storage::field::read::MergeMaterializedReader>::ordered_read": 48727,
     "<storage::field::author::MergeFieldDraft>::execute_command": 45648,
     "<merge::change::ChangeItem as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::SliceRead>>": 36965,
-    "<storage::store::txn::Txn>::commit": 35816,
     "<storage::store::txn::Txn>::materialize_origin_record": 19862,
     "<remote::driver::dispatch::PushLane>::complete": 18288,
     "<merge::engine::change::ChangeCommit>::derive_value": 17112,

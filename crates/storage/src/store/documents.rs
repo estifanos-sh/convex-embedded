@@ -85,6 +85,7 @@ fn page_merge_fields(
 }
 
 impl EmbeddedStore {
+    #[inline(never)]
     pub(super) fn validate_batch_placement(
         &self,
         batch: &WriteBatch,
@@ -741,6 +742,7 @@ impl Txn<'_> {
         Ok(result)
     }
 
+    #[inline(never)]
     fn write_rows(&self, batch: &WriteBatch, rows: &BatchRows<'_>) -> Result<(), StorageError> {
         if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
             let doc_write = &batch.doc_writes[0];
@@ -775,6 +777,7 @@ impl Txn<'_> {
         Ok(())
     }
 
+    #[inline(never)]
     fn write_local_fields(&self, batch: &WriteBatch) -> Result<(), StorageError> {
         if batch.local_field_writes.is_empty() && batch.local_field_deletes.is_empty() {
             return Ok(());
@@ -838,6 +841,7 @@ impl Txn<'_> {
         Ok(())
     }
 
+    #[inline(never)]
     fn origin_merge_effects_write(&self, result: &CommitResult) -> Result<(), StorageError> {
         for op in &result.merge_ops {
             self.origin_json_write(
@@ -940,6 +944,7 @@ impl Txn<'_> {
         }
     }
 
+    #[inline(never)]
     fn merge_restore(
         &self,
         restore: &crate::types::MergeRestore,

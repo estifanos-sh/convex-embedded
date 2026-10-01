@@ -185,6 +185,7 @@ impl Txn<'_> {
         }
         Ok(())
     }
+    #[inline(never)]
     pub(super) fn merge_capture_insert_provenance(
         &self,
         batch: &WriteBatch,

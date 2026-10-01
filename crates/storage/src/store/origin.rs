@@ -318,6 +318,7 @@ impl Txn<'_> {
         )
     }
 
+    #[inline(never)]
     pub(super) fn origin_committed_mutation_write(
         &self,
         options: &CommitOptions,

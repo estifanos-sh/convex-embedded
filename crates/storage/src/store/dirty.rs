@@ -55,6 +55,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.dirty_delete(&identity, &row))
     }
 
+    #[inline(never)]
     pub(super) fn write_dirty_heads_for_batch(
         &self,
         commit_seq: i64,

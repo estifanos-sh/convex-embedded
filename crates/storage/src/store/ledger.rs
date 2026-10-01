@@ -4,6 +4,7 @@ use super::{
 use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
 
 impl Txn<'_> {
+    #[inline(never)]
     pub(super) fn write_commit(
         &self,
         changed_tables: Vec<String>,

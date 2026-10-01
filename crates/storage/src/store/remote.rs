@@ -674,6 +674,7 @@ impl Txn<'_> {
         Ok(admit)
     }
 
+    #[inline(never)]
     pub(super) fn write_push_envelope(
         &self,
         options: &CommitOptions,
@@ -714,18 +715,9 @@ impl Txn<'_> {
                 got: "missing merge".to_owned(),
             });
         }
-        let mut references = Vec::with_capacity(result.merge_ops.len());
-        for op in &result.merge_ops {
-            let manifest = self
-                .merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("queued merge effect has no manifest".to_owned())
-                })?;
-            references.push((op, manifest.epoch));
-        }
         object.insert(
             "merge".to_owned(),
-            merge_effect_reference_encode(&references),
+            self.merge_effect_references(&result.merge_ops)?,
         );
         for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
             self.revision_checkpoint_blob_write(mutation_id, checkpoint)?;
@@ -747,6 +739,24 @@ impl Txn<'_> {
             mutation_id.as_bytes(),
             envelope_json.as_bytes(),
         )
+    }
+
+    /// The queued references to `ops`, each naming the epoch its field held when it was authored.
+    #[inline(never)]
+    fn merge_effect_references(
+        &self,
+        ops: &[crate::types::MergeWireOp],
+    ) -> Result<serde_json::Value, StorageError> {
+        let mut references = Vec::with_capacity(ops.len());
+        for op in ops {
+            let Some(manifest) =
+                self.merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
+            else {
+                return Err(unmanifested_effect());
+            };
+            references.push((op, manifest.epoch));
+        }
+        Ok(merge_effect_reference_encode(&references))
     }
 
     pub(super) fn revision_checkpoint_blob_write(
@@ -2319,4 +2329,10 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.remote_delete(&identity, watermark))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn unmanifested_effect() -> StorageError {
+    StorageError::Unsatisfiable("queued merge effect has no manifest".to_owned())
 }
