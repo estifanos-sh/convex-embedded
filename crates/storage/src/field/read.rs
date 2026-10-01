@@ -1586,7 +1586,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 })
             }
             PositionKind::Tree => {
-                let _parent_name = parent_id
+                let parent_name = parent_id
                     .as_ref()
                     .map(|parent| {
                         engine
@@ -1595,15 +1595,16 @@ impl<'a> MergeMaterializedReader<'a> {
                             .ok_or_else(|| read_error("unknown tree parent"))
                     })
                     .transpose()?;
-                let entries = engine
+                let tree = engine
                     .materialized()
-                    .tree(container)
-                    .ok_or_else(|| read_error("tree is not active"))?
-                    .into_iter()
-                    .filter(|entry| entry.production_parent_node_id.as_ref() == parent_id)
-                    .collect::<Vec<_>>();
-                capture_anchor(entries.len(), index, affinity, |at| {
-                    let entry = &entries[at];
+                    .tree_read(container)
+                    .ok_or_else(|| read_error("tree is not active"))?;
+                let length = tree.list(parent_name, 0).len();
+                capture_anchor(length, index, affinity, |at| {
+                    let entry = tree
+                        .list(parent_name, at)
+                        .next()
+                        .ok_or_else(|| read_error("position capture index is invalid"))?;
                     let id = required(entry.production_position_id, &entry.position_id)?;
                     Ok(PositionAnchor::Position(*id.operation().as_bytes()))
                 })
