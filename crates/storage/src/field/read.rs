@@ -763,31 +763,40 @@ impl<'a> MergeMaterializedReader<'a> {
                 "inert operations are listed for the field's root",
             ));
         };
-        let entries = self
+        let listed = self
             .field
             .ok_or_else(|| read_error("a paged projection answers only a text list or scalar"))?
-            .inert(self.root_kind)?
-            .into_iter()
-            .map(|(raw_identity, reason)| {
-                let bytes = IdentityTokenValue {
-                    kind: IdentityKind::Operation,
-                    field_lineage_key: self.scope.lineage_key,
-                    epoch: self.scope.epoch,
-                    raw_identity,
-                }
-                .encode()
-                .map_err(read_error)?
-                .to_vec();
-                Ok(MergeReadInertEntry {
-                    operation_id: MergeToken {
-                        key: IdentityTokenValue::key(&bytes),
-                        bytes,
-                    },
-                    reason,
-                })
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        self.page("root:inert.list", entries, pagination)
+            .inert(self.root_kind)?;
+        self.window(
+            "root:inert.list",
+            listed.len(),
+            pagination,
+            |offset, limit| {
+                Ok(listed
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|(raw_identity, reason)| {
+                        let bytes = IdentityTokenValue {
+                            kind: IdentityKind::Operation,
+                            field_lineage_key: self.scope.lineage_key,
+                            epoch: self.scope.epoch,
+                            raw_identity: *raw_identity,
+                        }
+                        .encode()
+                        .map_err(read_error)?
+                        .to_vec();
+                        Ok(MergeReadInertEntry {
+                            operation_id: MergeToken {
+                                key: IdentityTokenValue::key(&bytes),
+                                bytes,
+                            },
+                            reason: *reason,
+                        })
+                    })
+                    .collect())
+            },
+        )
     }
 
     /// One operation of the field, when it is a contribution a slot holds now; a mark is read on

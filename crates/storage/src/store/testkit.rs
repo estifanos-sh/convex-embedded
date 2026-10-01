@@ -494,3 +494,34 @@ impl EmbeddedStore {
         self.read(|txn| txn.driver.keys(&mut |keys| keys.origin_count(kind)))
     }
 }
+
+/// The reasons a field of `kind` lists its inert operations for once it holds the updates
+/// `first`, then again once the same field also holds `then`: what an inert listing reads, kept
+/// between the two and renewed by the second.
+pub fn inert_reasons(
+    kind: crate::MergeFieldKind,
+    first: &[Vec<u8>],
+    then: &[Vec<u8>],
+) -> Result<(Vec<String>, Vec<String>), StorageError> {
+    let reasons = |field: &crate::field::MergeField| -> Result<Vec<String>, StorageError> {
+        Ok(field
+            .inert(kind)?
+            .iter()
+            .map(|(_, reason)| {
+                serde_json::to_value(reason).map_or_else(
+                    |_| String::new(),
+                    |value| value.as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect())
+    };
+    let mut field = crate::field::MergeField::default();
+    for update in first {
+        field.admit(kind, update)?;
+    }
+    let before = reasons(&field)?;
+    for update in then {
+        field.admit(kind, update)?;
+    }
+    Ok((before, reasons(&field)?))
+}

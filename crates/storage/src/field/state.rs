@@ -44,6 +44,16 @@ pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
 /// The reserved address of a field's one schema-typed root container.
 const ROOT: &str = "";
 
+/// A field's inert operations, each with why, in identity order.
+pub(crate) type InertList = Arc<[([u8; 25], InertReason)]>;
+
+#[derive(Clone)]
+struct Inert {
+    kind: MergeFieldKind,
+    held: usize,
+    listed: InertList,
+}
+
 #[derive(Clone)]
 pub(crate) struct MergeField {
     groups: PersistentVector<Arc<Group>>,
@@ -64,6 +74,10 @@ pub(crate) struct MergeField {
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
     /// while it works copies rather than moves under it.
     history: RefCell<Option<Arc<merge::AuthorHistory>>>,
+    /// The field's inert operations as [`Self::inert`] lists them, for the root kind and the count
+    /// of groups held they were derived at: deriving them walks the whole field, so each page of
+    /// an inert listing reads them from here rather than walking it again.
+    inert: RefCell<Option<Inert>>,
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
     counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
@@ -88,6 +102,7 @@ impl Default for MergeField {
             frames: PersistentVector::new(),
             engine: RefCell::new(None),
             history: RefCell::new(None),
+            inert: RefCell::new(None),
             counters: Some(PersistentOrdMap::new()),
             unverified: RefCell::new(PersistentSet::new()),
             projected: Cell::new(None),
@@ -279,6 +294,7 @@ impl MergeField {
         self.frames.truncate(held);
         self.unverified.get_mut().retain(|at| *at < held);
         *self.history.get_mut() = None;
+        *self.inert.get_mut() = None;
     }
 
     fn admit_frame(
@@ -800,7 +816,23 @@ impl MergeField {
     /// follow, edits whose container a concurrent group retired, and tree operations that hold no
     /// place. Sorted by identity bytes, then
     /// reason, so the device and the component list one field the same way.
-    pub(crate) fn inert(
+    pub(crate) fn inert(&self, kind: MergeFieldKind) -> Result<InertList, StorageError> {
+        let held = self.groups.len();
+        if let Some(cached) = self.inert.borrow().as_ref() {
+            if cached.kind == kind && cached.held == held {
+                return Ok(Arc::clone(&cached.listed));
+            }
+        }
+        let listed: InertList = self.inert_derive(kind)?.into();
+        *self.inert.borrow_mut() = Some(Inert {
+            kind,
+            held,
+            listed: Arc::clone(&listed),
+        });
+        Ok(listed)
+    }
+
+    fn inert_derive(
         &self,
         kind: MergeFieldKind,
     ) -> Result<Vec<([u8; 25], InertReason)>, StorageError> {
