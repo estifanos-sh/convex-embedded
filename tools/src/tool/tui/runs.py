@@ -4,27 +4,25 @@ from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Footer, OptionList, Static
+from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
 from tool.theme.glyph import Glyph
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 from tool.tui.paint import Paint
 
 if TYPE_CHECKING:
+    from rich.console import RenderableType
     from textual.app import ComposeResult
 
     from tool.tui.job import Job
 
 
-class Runs(Screen):
+class Runs(Frame):
     """Every job this session started, newest first; ⏎ opens one's run view."""
 
     DEFAULT_CSS = """
-    Runs { background: $background; }
-    Runs #heading { padding: 1 2 0 2; height: auto; }
-    Runs OptionList { border: none; background: $background; margin: 1 1 0 1; height: 1fr; }
+    Runs OptionList { border: none; background: $background; padding: 0; height: 1fr; }
     Runs OptionList > .option-list--option-highlighted { background: $raised; }
     Runs OptionList:focus > .option-list--option-highlighted { background: $raised; }
     """
@@ -45,11 +43,11 @@ class Runs(Screen):
         super().__init__()
         self.jobs = jobs
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(Text("Runs", style="head"), id="heading")
+    def heading(self) -> RenderableType:
+        return Text.assemble(("Runs", "head"), ("  newest first", "dim"))
+
+    def body(self) -> ComposeResult:
         yield OptionList(id="jobs")
-        yield Footer()
 
     def on_mount(self) -> None:
         self.fill()
@@ -57,6 +55,8 @@ class Runs(Screen):
         self.set_interval(1 / Glyph.RATE, self.tick)
 
     def fill(self) -> None:
+        running = sum(job.running for job in self.jobs)
+        self.say(f"{len(self.jobs)} runs this session, {running} running")
         listed = self.query_one("#jobs", OptionList)
         highlighted = listed.highlighted
         listed.clear_options()

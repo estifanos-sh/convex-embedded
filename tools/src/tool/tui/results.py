@@ -4,13 +4,12 @@ from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
-from textual.screen import Screen
-from textual.widgets import Footer, OptionList, Static
+from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from tool.chart.export import Export, Kind
 from tool.chart.race import Race
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 from tool.tui.shelf import Shelf
 
 if TYPE_CHECKING:
@@ -22,26 +21,23 @@ if TYPE_CHECKING:
     from tool.theme.theme import Theme
 
 
-class Results(Screen):
+class Results(Frame):
     """Bench reports, charted: pick a report on the left and read its charts on the right.
 
     s, h and d export what is shown: an SVG screenshot of the screen, a styled HTML page, or the
     charts' data as JSON, each written beside the report.
     """
 
-    DEFAULT_CSS = """
-    Results { background: $background; }
-    Results #title { padding: 1 2 0 2; height: auto; }
-    Results #body { height: 1fr; margin-top: 1; }
-    Results #reports {
-        width: 30; border: none; background: $background; padding: 0 1; margin: 0 1;
-    }
-    Results #reports > .option-list--option-highlighted { background: $raised; }
-    Results #reports:focus > .option-list--option-highlighted { background: $raised; }
-    Results #page { height: 1fr; padding: 0 1; border-left: solid $border; }
-    Results #page:focus { border-left: solid $violet; background-tint: $foreground 0%; }
-    Results #charts { height: auto; }
-    Results #status { color: $text-muted; padding: 0 2; height: 1; }
+    DEFAULT_CSS = f"""
+    Results #split {{ height: 1fr; }}
+    Results #reports {{
+        width: {Frame.SIDE}; border: none; background: $background; padding: 0; margin-right: 1;
+    }}
+    Results #reports > .option-list--option-highlighted {{ background: $raised; }}
+    Results #reports:focus > .option-list--option-highlighted {{ background: $raised; }}
+    Results #page {{ height: 1fr; padding: 0 1; border-left: solid $border; }}
+    Results #page:focus {{ border-left: solid $violet; background-tint: $foreground 0%; }}
+    Results #charts {{ height: auto; }}
     """
 
     BINDINGS: ClassVar = [
@@ -61,15 +57,14 @@ class Results(Screen):
         self.shelves = Shelf.open(folder)
         self.chosen = 0
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(Text("Results", "head"), id="title")
-        with Horizontal(id="body"):
+    def heading(self) -> RenderableType:
+        return Text.assemble(("Results", "head"), ("  the Linear store race, charted", "dim"))
+
+    def body(self) -> ComposeResult:
+        with Horizontal(id="split"):
             yield OptionList(*self.options(), id="reports")
             with VerticalScroll(id="page"):
                 yield Static(id="charts")
-        yield Static(id="status")
-        yield Footer()
 
     def options(self) -> list[Option]:
         if not self.shelves:
@@ -86,7 +81,8 @@ class Results(Screen):
     def on_mount(self) -> None:
         self.query_one("#reports", OptionList).focus()
         self.say(
-            f"{len(self.shelves)} reports in {self.folder}"
+            f"{len(self.shelves)} {'report' if len(self.shelves) == 1 else 'reports'} in "
+            f"{self.folder}"
             if self.shelves
             else f"nothing in {self.folder} — `tool bench --smoke` writes one",
         )
@@ -117,9 +113,6 @@ class Results(Screen):
             self.chosen = int(event.option.id)
             self.query_one("#page", VerticalScroll).scroll_home(animate=False)
             self.draw()
-
-    def say(self, text: str) -> None:
-        self.query_one("#status", Static).update(text)
 
     def action_swap(self) -> None:
         reports = self.query_one("#reports", OptionList)

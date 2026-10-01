@@ -4,27 +4,25 @@ from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Footer, Input, OptionList, Static
+from textual.widgets import Input, OptionList
 from textual.widgets.option_list import Option
 
 from tool.theme.glyph import Glyph
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 
 if TYPE_CHECKING:
+    from rich.console import RenderableType
     from textual.app import ComposeResult
 
     from tool.tui.catalog import Catalog
     from tool.tui.entry import Entry
 
 
-class Menu(Screen):
+class Menu(Frame):
     """Every command in the help's groups, filtered as you type; ⏎ opens one's form."""
 
     DEFAULT_CSS = """
-    Menu { background: $background; }
     Menu #search {
-        margin: 1 2 0 2;
         border: round $border;
         background: $background;
         padding: 0 1;
@@ -33,14 +31,13 @@ class Menu(Screen):
     Menu #commands {
         border: none;
         background: $background;
-        padding: 0 1;
-        margin: 1 1 0 1;
+        padding: 0;
+        margin-top: 1;
         height: 1fr;
     }
     Menu #commands > .option-list--option-disabled { color: $violet; text-style: bold; }
     Menu #commands > .option-list--option-highlighted { background: $raised; }
     Menu #commands:focus > .option-list--option-highlighted { background: $raised; }
-    Menu #count { color: $text-muted; padding: 0 3; height: 1; }
     """
 
     BINDINGS: ClassVar = [
@@ -65,12 +62,12 @@ class Menu(Screen):
         self.catalog = catalog
         self.cursor: str | None = None
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
+    def heading(self) -> RenderableType:
+        return Text.assemble(("Commands", "head"), ("  pick one, fill its form, run it", "dim"))
+
+    def body(self) -> ComposeResult:
         yield Input(placeholder="⌕  filter commands", id="search")
         yield OptionList(id="commands")
-        yield Static(id="count")
-        yield Footer()
 
     def on_mount(self) -> None:
         self.fill("")
@@ -80,7 +77,6 @@ class Menu(Screen):
         listed = self.query_one("#commands", OptionList)
         listed.clear_options()
         found = self.catalog.search(query)
-        count = self.query_one("#count", Static)
         if not found:
             listed.add_option(
                 Option(
@@ -88,7 +84,7 @@ class Menu(Screen):
                     disabled=True,
                 ),
             )
-            count.update("")
+            self.say("")
             return
         if query.strip():
             listed.add_options(self.option(entry) for entry in found)
@@ -100,7 +96,7 @@ class Menu(Screen):
         first = next(index for index, option in enumerate(listed.options) if not option.disabled)
         listed.highlighted = first
         self.mark(listed)
-        count.update(f"{len(found)} of {len(self.catalog.entries)} commands")
+        self.say(f"{len(found)} of {len(self.catalog.entries)} commands")
 
     def option(self, entry: Entry, *, cursor: bool = False) -> Option:
         grid = Grid.grid(padding=(0, 2))

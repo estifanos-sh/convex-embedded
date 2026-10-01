@@ -4,14 +4,13 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from rich.console import Group
 from rich.text import Text
 from textual.binding import Binding
-from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Static
+from textual.widgets import DataTable, Static
 
 from tool.size.entry import Entry
 from tool.theme.bar import Bar
 from tool.theme.glyph import Glyph
-from tool.tui.banner import Banner
 from tool.tui.drill import Drill
+from tool.tui.frame import Frame
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,7 +22,7 @@ if TYPE_CHECKING:
     from tool.tui.drill import Row
 
 
-class Size(Screen):
+class Size(Frame):
     """The last `tool size` report: each artifact's code, from crate down to function.
 
     ⏎ opens a crate's modules and a module's functions, ⌫ goes back up; the bars share the
@@ -31,9 +30,8 @@ class Size(Screen):
     """
 
     DEFAULT_CSS = """
-    Size { background: $background; }
-    Size #heading { padding: 1 2 0 2; height: auto; }
-    Size DataTable { background: $background; margin: 1 1 0 1; height: 1fr; }
+    Size #summary { height: auto; }
+    Size DataTable { background: $background; margin-top: 1; height: 1fr; }
     Size DataTable > .datatable--header { background: $background; color: $text-muted; }
     Size DataTable > .datatable--cursor { background: $raised; }
     """
@@ -63,11 +61,9 @@ class Size(Screen):
             return {}
         return loaded if isinstance(loaded, dict) else {}
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(id="heading")
+    def body(self) -> ComposeResult:
+        yield Static(id="summary")
         yield DataTable(id="rows", cursor_type="row", zebra_stripes=False)
-        yield Footer()
 
     def on_mount(self) -> None:
         self.fill()
@@ -78,7 +74,9 @@ class Size(Screen):
         self.fill()
 
     def fill(self) -> None:
-        self.query_one("#heading", Static).update(self.heading())
+        self.title_row(self.heading())
+        self.query_one("#summary", Static).update(self.summary())
+        self.say(f"report: {self.path}")
         table = self.query_one("#rows", DataTable)
         table.clear(columns=True)
         rows = self.shown = self.drill.rows()
@@ -107,13 +105,22 @@ class Size(Screen):
             table.add_row(*cells, key=str(len(table.rows)))
 
     def heading(self) -> RenderableType:
+        """Return the title and the artifact tabs, with the order the rows are sorted by."""
+        drill = self.drill
+        title = Text("Size", style="head")
+        if not drill.parts:
+            return title
+        title.append("   ")
+        for index, (_, name) in enumerate(drill.parts):
+            title.append(f" {name} ", "chosen" if index == drill.part else "dim")
+        title.append(f"    sorted by {Drill.ORDERS[drill.order]}", "dim")
+        return title
+
+    def summary(self) -> RenderableType:
+        """Return the chosen artifact's sizes and the path the drill has opened."""
         drill = self.drill
         if not drill.parts:
-            return Group(
-                Text("Size", style="head"),
-                Text(),
-                Text(f"no size report at {self.path}: run `uv run tool size`", "dim"),
-            )
+            return Text(f"no size report at {self.path}: run `uv run tool size`", "dim")
         data = drill.data
         artifact = data["artifact"]
         line = Text()
@@ -131,12 +138,7 @@ class Size(Screen):
             crumbs.append(crumb, "accent" if index == len(drill.crumbs) - 1 else "subtle")
         if drill.VIEWS[drill.view] == "code" and len(drill.path) < len(Drill.LEVELS) - 1:
             crumbs.append("    ⏎ opens one", "dim")
-        order = Drill.ORDERS[drill.order]
-        tabs = Text()
-        for index, (_, title) in enumerate(drill.parts):
-            tabs.append(f" {title} ", "chosen" if index == drill.part else "dim")
-        tabs.append(f"    sorted by {order}", "dim")
-        return Group(Text("Size", style="head"), tabs, Text(), line, crumbs)
+        return Group(line, crumbs)
 
     def bar(self, value: int, largest: int) -> Text:
         bar = Bar(value, largest, self.look.accent, self.look.palette.raised, width=self.BAR)

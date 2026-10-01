@@ -4,20 +4,20 @@ from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
-from textual.screen import Screen
-from textual.widgets import Footer, RichLog, Static
+from textual.widgets import RichLog, Static
 
 from tool.theme.glyph import Glyph
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 from tool.tui.paint import Paint
 
 if TYPE_CHECKING:
+    from rich.console import RenderableType
     from textual.app import ComposeResult
 
     from tool.tui.job import Job
 
 
-class Run(Screen):
+class Run(Frame):
     """One job as it runs: its lines, its live tasks or validate board, and how long it has run.
 
     The live region is the flow's last lines, under what the job has printed, so the running step
@@ -26,12 +26,10 @@ class Run(Screen):
     """
 
     DEFAULT_CSS = """
-    Run { background: $background; }
-    Run #state { padding: 1 2 0 2; height: auto; }
-    Run #flow { margin: 1 1 0 2; background: $background; height: 1fr; }
+    Run #flow { background: $background; height: 1fr; }
     Run #flow:focus { background-tint: $foreground 0%; }
-    Run #body { height: auto; padding: 0 1; border-left: solid $border; }
-    Run #flow:focus #body { border-left: solid $violet; }
+    Run #lines { height: auto; padding: 0 1; border-left: solid $border; }
+    Run #flow:focus #lines { border-left: solid $violet; }
     Run #log { height: auto; overflow: hidden; background: $background; }
     Run #live { height: auto; margin-top: 1; }
     Run #live.idle { display: none; }
@@ -51,13 +49,13 @@ class Run(Screen):
         self.shown = 0
         self.paint = Paint()
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(id="state")
-        with VerticalScroll(id="flow"), Vertical(id="body"):
+    def heading(self) -> RenderableType:
+        return self.state()
+
+    def body(self) -> ComposeResult:
+        with VerticalScroll(id="flow"), Vertical(id="lines"):
             yield RichLog(id="log", wrap=False, auto_scroll=False)
             yield Static(id="live")
-        yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#log", RichLog).can_focus = False
@@ -80,7 +78,10 @@ class Run(Screen):
         live = self.query_one("#live", Static)
         live.update(self.paint.live(self.job.live))
         live.set_class(not self.job.live, "idle")
-        self.query_one("#state", Static).update(self.state())
+        self.title_row(self.state())
+        self.say(
+            "esc goes back and leaves it running" if self.job.running else "r lists every run",
+        )
         if following:
             flow.call_after_refresh(flow.scroll_end, animate=False)
 

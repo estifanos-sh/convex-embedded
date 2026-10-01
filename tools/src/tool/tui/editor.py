@@ -4,17 +4,17 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Footer, Static, Tab, Tabs
+from textual.widgets import Static, Tab, Tabs
 
-from tool.tui.banner import Banner
 from tool.tui.catalog import Catalog
 from tool.tui.control import Control
+from tool.tui.frame import Frame
 from tool.tui.launcher import Launcher
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from rich.console import RenderableType
     from textual.app import ComposeResult
     from textual.widget import Widget
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from tool.tui.form import Form
 
 
-class Editor(Screen):
+class Editor(Frame):
     """A command's form: a tab per verb, a field per parameter, and the line they spell.
 
     The line is what runs: the same words the command line would parse. It is the form's last
@@ -34,17 +34,14 @@ class Editor(Screen):
     """
 
     DEFAULT_CSS = """
-    Editor { background: $background; }
-    Editor #title { padding: 1 2 0 2; height: auto; }
-    Editor Tabs { margin: 1 2 0 2; width: auto; }
+    Editor Tabs { width: auto; margin-bottom: 1; }
     Editor Tab { padding: 0 2; color: $text-muted; }
     Editor Tab:hover { color: $text-subtle; }
     Editor Tab.-active { background: $raised; color: $text-strong; text-style: bold; }
     Editor Tabs:focus Tab.-active { background: $violet; color: $background; }
     Editor Tabs Underline { display: none; }
-    Editor #fields { padding: 1 1 0 1; height: 1fr; overflow-y: auto; }
-    Editor #empty { color: $text-muted; padding: 0 3; }
-    Editor #launch { margin: 0 2; }
+    Editor #fields { height: 1fr; overflow-y: auto; }
+    Editor #empty { color: $text-muted; }
     """
 
     BINDINGS: ClassVar = [
@@ -80,20 +77,19 @@ class Editor(Screen):
         self.form: Form = Catalog.form(entry, self.verb)
         self.values: dict[str, Value] = {**self.form.defaults, **(values or {})}
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(
-            Text.assemble((self.entry.name, "bold"), "  ", (self.entry.summary, "subtle")),
-            id="title",
-        )
+    def heading(self) -> RenderableType:
+        return Text.assemble((self.entry.name, "head"), "  ", (self.entry.summary, "subtle"))
+
+    def body(self) -> ComposeResult:
         if self.verb:
             yield Tabs(
                 *(Tab(verb, id=f"verb-{verb}") for verb, _ in self.entry.verbs),
                 active=f"verb-{self.verb}",
             )
         yield Vertical(id="fields")
-        yield Launcher(id="launch")
-        yield Footer()
+
+    def actions(self) -> Widget:
+        return Launcher(id="actions")
 
     async def on_mount(self) -> None:
         await self.build(enter=not self.verb)
@@ -111,7 +107,7 @@ class Editor(Screen):
                 controls[0].edit.focus()
         else:
             if enter:
-                self.query_one("#launch", Launcher).focus()
+                self.query_one("#actions", Launcher).focus()
             await fields.mount(Static("Nothing to set: ctrl+r runs it as it is.", id="empty"))
         fields.styles.opacity = 0.0
         fields.styles.animate("opacity", 1.0, duration=0.15, easing="out_cubic")
@@ -132,7 +128,7 @@ class Editor(Screen):
 
     def spell(self) -> None:
         """Show the command line the fields spell, or what keeps them from spelling one."""
-        launch = self.query_one("#launch", Launcher)
+        launch = self.query_one("#actions", Launcher)
         launch.show(self.form.line(self.values), self.form.problems(self.values))
         for control in self.query(Control):
             field = control.field
@@ -144,7 +140,7 @@ class Editor(Screen):
         """Every field focus moves through, in order: the verb tabs, each field, the line."""
         stops: list[Widget] = list(self.query(Tabs))
         stops.extend(control.edit for control in self.query(Control))
-        stops.append(self.query_one("#launch", Launcher))
+        stops.append(self.query_one("#actions", Launcher))
         return stops
 
     @property

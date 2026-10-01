@@ -30,6 +30,7 @@ from tool.tui.editor import Editor
 from tool.tui.event import Event
 from tool.tui.field import Value
 from tool.tui.form import Form
+from tool.tui.frame import Frame
 from tool.tui.gauge import Gauge
 from tool.tui.job import Job
 from tool.tui.launcher import Launcher
@@ -41,6 +42,7 @@ from tool.tui.picker import Picker
 from tool.tui.results import Results
 from tool.tui.run import Run
 from tool.tui.runs import Runs
+from tool.tui.size import Size
 
 if TYPE_CHECKING:
     from textual.screen import Screen as Page
@@ -390,8 +392,11 @@ def test_a_text_field_takes_typing_and_enter_or_esc_hand_back_the_keys() -> None
 
 def _screens() -> tuple[Page, ...]:
     job = _job()
-    results = Results(Tool({}).look, Path("no/such/folder"))
-    return (Editor(_size()), Run(job), Runs([job]), Machine(), results, Notes(Path("no/such.md")))
+    look = Tool({}).look
+    results = Results(look, Path("no/such/folder"))
+    size = Size(look, Path("no/such/report.json"))
+    notes = Notes(Path("no/such.md"))
+    return (Editor(_size()), Run(job), Runs([job]), Machine(), results, size, notes)
 
 
 @pytest.mark.parametrize("height", [12, 24, 60])
@@ -676,3 +681,43 @@ def test_a_collapsed_multi_select_says_its_default_and_how_to_open_it() -> None:
             return editor.query_one(Picker).render().plain
 
     assert asyncio.run(scenario()) == f"all (default)   {Picker.CHOOSE}"
+
+
+def test_every_screen_is_one_frame_with_one_left_edge_gutter_and_title_row() -> None:
+    async def scenario() -> list[tuple[str, tuple[int, ...], tuple[int, ...], int]]:
+        app = Recorder()
+        seen = []
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause()
+            for screen in (None, *_screens()):
+                if screen is not None:
+                    await app.push_screen(screen)
+                    await pilot.pause()
+                page = app.screen
+                assert isinstance(page, Frame), type(page).__name__
+                parts = [page.query_one(f"#{part}") for part in ("title", "body", "actions")]
+                seen.append(
+                    (
+                        type(page).__name__,
+                        tuple(part.region.x for part in parts),
+                        tuple(part.region.right for part in parts),
+                        parts[0].region.y,
+                    ),
+                )
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert {name for name, *_ in seen} == {
+        "Menu",
+        "Editor",
+        "Run",
+        "Runs",
+        "Machine",
+        "Results",
+        "Size",
+        "Notes",
+    }
+    for name, lefts, rights, title in seen:
+        assert set(lefts) == {Frame.GUTTER}, name
+        assert set(rights) == {110 - Frame.GUTTER}, name
+        assert title == 1 + Frame.GAP, name

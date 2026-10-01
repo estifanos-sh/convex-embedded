@@ -6,14 +6,13 @@ from rich.table import Table as Grid
 from rich.text import Text
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.screen import Screen
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
 from tool.core.screen import Screen as Terminal
 from tool.theme.bar import Bar
 from tool.theme.glyph import Glyph
 from tool.theme.sparkline import Sparkline
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 
 if TYPE_CHECKING:
     from rich.console import RenderableType
@@ -23,13 +22,12 @@ if TYPE_CHECKING:
     from tool.tui.gauge import Gauge
 
 
-class Machine(Screen):
+class Machine(Frame):
     """The machine budget, live: slots and who holds them, the jobserver, and its history."""
 
     DEFAULT_CSS = """
-    Machine { background: $background; }
     Machine #page { height: 1fr; }
-    Machine #budget { padding: 1 2; height: auto; }
+    Machine #budget { height: auto; }
     """
 
     BINDINGS: ClassVar = [
@@ -38,11 +36,15 @@ class Machine(Screen):
         Binding("escape", "back", "menu"),
     ]
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
+    def heading(self) -> RenderableType:
+        return Text.assemble(("Budget", "head"), ("  who holds the machine", "dim"))
+
+    def body(self) -> ComposeResult:
         with VerticalScroll(id="page"):
             yield Static(id="budget")
-        yield Footer()
+
+    def on_mount(self) -> None:
+        self.say("refreshed every two seconds")
 
     def show(self, gauge: Gauge, theme: Theme) -> None:
         self.query_one("#budget", Static).update(self.draw(gauge, theme))
@@ -75,16 +77,11 @@ class Machine(Screen):
         )
         grid.add_row("jobserver", server)
         grid.add_row("builds", Text(gauge.builds or "none holds a token", "subtle"))
-        parts: list[RenderableType] = [
-            Text("Budget", style="head"),
-            Text(),
-            grid,
-        ]
+        parts: list[RenderableType] = [grid]
         if gauge.table is not None:
             parts.extend((Text(), Terminal.grid(gauge.table, 100)))
         else:
             parts.extend((Text(), Text("  every slot is free — a quiet machine", "dim")))
-        parts.extend((Text(), Text("refreshed every two seconds", "muted")))
         return Padding(Group(*parts), (0, 0))
 
     def action_scroll(self, step: int) -> None:

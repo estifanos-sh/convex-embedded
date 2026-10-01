@@ -4,10 +4,9 @@ from rich.markdown import Markdown
 from rich.text import Text
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.screen import Screen
-from textual.widgets import Footer, Static
+from textual.widgets import Static
 
-from tool.tui.banner import Banner
+from tool.tui.frame import Frame
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,14 +15,11 @@ if TYPE_CHECKING:
     from textual.app import ComposeResult
 
 
-class Notes(Screen):
+class Notes(Frame):
     """The release notes the last `tool update` wrote, rendered from their markdown to scroll."""
 
     DEFAULT_CSS = """
-    Notes { background: $background; }
-    Notes #heading { padding: 1 2 0 2; height: auto; }
-    Notes #where { padding: 0 2; height: auto; color: $text-muted; }
-    Notes #page { margin: 1 2 0 2; height: 1fr; padding: 0 1; border-left: solid $border; }
+    Notes #page { height: 1fr; padding: 0 1; border-left: solid $border; }
     Notes #page:focus { border-left: solid $violet; background-tint: $foreground 0%; }
     Notes #notes { height: auto; }
     """
@@ -45,13 +41,9 @@ class Notes(Screen):
         super().__init__()
         self.path = path
 
-    def compose(self) -> ComposeResult:
-        yield Banner(id="banner")
-        yield Static(self.heading(), id="heading")
+    def body(self) -> ComposeResult:
         with VerticalScroll(id="page"):
             yield Static(self.page(), id="notes")
-        yield Static(id="where")
-        yield Footer()
 
     def heading(self) -> RenderableType:
         return Text.assemble(("Release notes", "head"), ("  what the last update moved", "dim"))
@@ -69,8 +61,7 @@ class Notes(Screen):
 
     def on_mount(self) -> None:
         self.query_one("#page", VerticalScroll).focus()
-        where = str(self.path) if self.path.is_file() else f"nothing at {self.path} yet"
-        self.query_one("#where", Static).update(where)
+        self.say(str(self.path) if self.path.is_file() else f"nothing at {self.path} yet")
 
     def action_scroll(self, step: int) -> None:
         self.query_one("#page", VerticalScroll).scroll_relative(y=step, animate=False)
