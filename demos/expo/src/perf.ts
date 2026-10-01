@@ -9,6 +9,7 @@ export type OpenTiming = {
 };
 
 export type PerfSnapshot = {
+  jsStartToStoreMs: number | null;
   jsStartToRenderMs: number | null;
   jsStartToListMs: number | null;
   lastOpen: OpenTiming | null;
@@ -16,6 +17,7 @@ export type PerfSnapshot = {
 };
 
 const jsStartMs = performance.now();
+let jsStartToStoreMs: number | null = null;
 let jsStartToRenderMs: number | null = null;
 let jsStartToListMs: number | null = null;
 let openStartMs = 0;
@@ -23,6 +25,7 @@ let openId = "";
 let openMaterializedMs: number | null = null;
 let openReadyIds = new Set<string>();
 let snapshot: PerfSnapshot = {
+  jsStartToStoreMs: null,
   jsStartToRenderMs: null,
   jsStartToListMs: null,
   lastOpen: null,
@@ -33,6 +36,12 @@ const listeners = new Set<() => void>();
 function publish(next: PerfSnapshot): void {
   snapshot = next;
   for (const listener of listeners) listener();
+}
+
+export function markStoreOpen(): void {
+  if (jsStartToStoreMs !== null) return;
+  jsStartToStoreMs = Math.round(performance.now() - jsStartMs);
+  publish({ ...snapshot, jsStartToStoreMs });
 }
 
 export function markFirstRender(): void {

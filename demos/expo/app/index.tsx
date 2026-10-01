@@ -354,7 +354,7 @@ export default function DocumentsScreen() {
               </Pressable>
             </View>
           </View>
-          {__DEV__ ? <PerfHud /> : null}
+          {__DEV__ || process.env.EXPO_PUBLIC_PERF_HUD === "1" ? <PerfHud /> : null}
         </View>
       </View>
     </>
@@ -367,7 +367,8 @@ function PerfHud() {
   return (
     <View pointerEvents="none" style={styles.perfHud}>
       <Text style={styles.perfText}>
-        JS→render {snapshot.jsStartToRenderMs === null ? "…" : `${snapshot.jsStartToRenderMs}ms`} ·
+        JS→store {snapshot.jsStartToStoreMs === null ? "…" : `${snapshot.jsStartToStoreMs}ms`} ·
+        render {snapshot.jsStartToRenderMs === null ? "…" : `${snapshot.jsStartToRenderMs}ms`} ·
         →list {snapshot.jsStartToListMs === null ? "…" : `${snapshot.jsStartToListMs}ms`}
       </Text>
       {open ? (

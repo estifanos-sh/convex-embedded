@@ -1,5 +1,7 @@
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
 
+import { markStoreOpen } from "./perf";
+
 const scope = globalThis as typeof globalThis & {
   __convexEmbeddedDemoClient?: ConvexEmbeddedClient;
 };
@@ -17,4 +19,4 @@ export const client =
     url: deploymentUrl,
   }));
 
-export const clientReady = client.open();
+export const clientReady = client.open().then(markStoreOpen);
