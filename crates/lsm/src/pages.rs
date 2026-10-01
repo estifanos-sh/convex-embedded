@@ -25,13 +25,20 @@ impl<T> Pages<T> {
     const PER: usize = PAGE_BYTES / std::mem::size_of::<T>();
 
     pub(crate) fn push(&mut self, item: T) {
-        if self.pages.last().is_none_or(|page| page.len() == Self::PER) {
-            self.pages.push(Vec::with_capacity(Self::PER));
-        }
-        if let Some(page) = self.pages.last_mut() {
-            page.push(item);
-            self.len += 1;
-        }
+        let item = match self.pages.last_mut() {
+            Some(page) => match page.push_within_capacity(item) {
+                Ok(_) => {
+                    self.len += 1;
+                    return;
+                }
+                Err(item) => item,
+            },
+            None => item,
+        };
+        let mut page = Vec::with_capacity(Self::PER);
+        page.push(item);
+        self.pages.push(page);
+        self.len += 1;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -44,16 +51,6 @@ impl<T> Pages<T> {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.pages.iter().flatten()
-    }
-
-    /// The first position `before` rejects; `before` holds for a prefix of the items.
-    pub(crate) fn partition_point(&self, before: &dyn Fn(&T) -> bool) -> usize {
-        let page = self
-            .pages
-            .partition_point(|page| page.last().is_some_and(before));
-        self.pages.get(page).map_or(self.len, |held| {
-            page * Self::PER + held.partition_point(before)
-        })
     }
 }
 

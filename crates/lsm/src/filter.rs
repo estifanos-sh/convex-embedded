@@ -13,12 +13,13 @@ const PROBES: u64 = 6;
 /// without one allocation of its whole size.
 #[derive(Default)]
 pub(crate) struct Filter {
-    lines: Pages<[u64; WORDS]>,
+    words: Pages<u64>,
 }
 
-const WORDS: usize = (LINE_BITS / 64) as usize;
+/// Words a line holds.
+pub(crate) const WORDS: usize = (LINE_BITS / 64) as usize;
 /// Bytes a line holds.
-pub(crate) const LINE: usize = (LINE_BITS / 8) as usize;
+const LINE: usize = (LINE_BITS / 8) as usize;
 
 /// A 64-bit hash of `key`: FNV-1a folded through a `SplitMix64` finalizer, so every bit of the
 /// result depends on every byte.
@@ -41,64 +42,67 @@ impl Filter {
 
     /// Lines the filter holds so far.
     pub(crate) fn len(&self) -> usize {
-        self.lines.len()
+        self.words.len() / WORDS
     }
 
-    /// Adds an empty line.
+    /// Words the filter holds so far.
+    pub(crate) fn words(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Adds an empty word; a filter is grown to whole lines before a key is set.
     pub(crate) fn grow(&mut self) {
-        self.lines.push([0; WORDS]);
+        self.words.push(0);
     }
 
     /// Sets the bits of the key whose hash is `hash`; every line is grown first.
     pub(crate) fn insert(&mut self, hash: u64) {
-        let lines = self.lines.len() as u64;
-        for (line, word, mask) in Self::probes(hash, lines) {
-            self.lines[line][word] |= mask;
+        let lines = self.len() as u64;
+        for (word, mask) in Self::probes(hash, lines) {
+            self.words[word] |= mask;
         }
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Self {
         let mut filter = Self::default();
-        for line in bytes.as_chunks::<LINE>().0 {
-            let mut words = [0; WORDS];
-            for (word, held) in words.iter_mut().zip(line.as_chunks::<8>().0) {
-                *word = u64::from_le_bytes(*held);
-            }
-            filter.lines.push(words);
+        let whole = bytes.len() / LINE * LINE;
+        for word in bytes[..whole].as_chunks::<8>().0 {
+            filter.words.push(u64::from_le_bytes(*word));
         }
         filter
     }
 
-    /// Appends line `at`'s bytes to `out`.
-    pub(crate) fn write_line(&self, at: usize, out: &mut Vec<u8>) {
-        for word in &self.lines[at] {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
+    /// Appends word `at`'s bytes to `out`.
+    pub(crate) fn write_word(&self, at: usize, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.words[at].to_le_bytes());
     }
 
     /// Whether the segment may hold the key whose hash is `hash`. An empty filter holds any.
     pub(crate) fn may_hold(&self, hash: u64) -> bool {
-        let lines = self.lines.len() as u64;
+        let lines = self.len() as u64;
         if lines == 0 {
             return true;
         }
-        Self::probes(hash, lines).all(|(line, word, mask)| self.lines[line][word] & mask != 0)
+        Self::probes(hash, lines).all(|(word, mask)| self.words[word] & mask != 0)
     }
 
-    /// The bits a key sets, as its line, a word of it and the bit's mask there: the line from
-    /// the hash's high half, and within it `PROBES` bits by double hashing on the low half.
-    fn probes(hash: u64, lines: u64) -> impl Iterator<Item = (usize, usize, u64)> {
-        let line = usize::try_from(((hash >> 32) * lines) >> 32).unwrap_or(usize::MAX);
+    /// The bits a key sets, as a word and the bit's mask there: its line from the hash's high
+    /// half, and within it `PROBES` bits by double hashing on the low half.
+    fn probes(hash: u64, lines: u64) -> impl Iterator<Item = (usize, u64)> {
+        let line = ((hash >> 32) * lines) >> 32;
         let first = hash & 0xffff;
         let step = ((hash >> 16) & 0xffff) | 1;
         (0..PROBES).map(move |probe| {
-            let bit = (first + probe * step) % LINE_BITS;
-            (line, (bit / 64) as usize, 1 << (bit % 64))
+            let bit = line * LINE_BITS + (first + probe * step) % LINE_BITS;
+            (
+                usize::try_from(bit / 64).unwrap_or(usize::MAX),
+                1 << (bit % 64),
+            )
         })
     }
 
     /// The bytes it holds in memory, and on disk.
     pub(crate) fn bytes(&self) -> usize {
-        self.lines.len() * LINE
+        self.words.len() * 8
     }
 }

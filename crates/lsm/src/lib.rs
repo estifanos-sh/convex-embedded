@@ -6,7 +6,7 @@
 //! deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
 //! the checksum-valid prefix of its log.
 
-#![feature(optimize_attribute)]
+#![feature(optimize_attribute, vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 

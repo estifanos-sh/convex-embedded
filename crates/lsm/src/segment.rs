@@ -97,19 +97,25 @@ struct Tail {
 /// spends on a segment's table what it spends on its entries, however large the segment.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    /// Growing the filter to its lines.
-    Lines,
-    /// Setting the bits of the keys from this one on.
-    Hashes(usize),
+    /// A word-at-a-time pass over the filter, from this word or key on.
+    Words(Words, usize),
     /// Encoding the block index from this block on.
     Index(usize),
     /// The range deletions and the filter's length.
     Ranges,
-    /// The filter from this line on.
-    Filter(usize),
     /// The work and the footer, then the sync.
     Footer,
     Whole,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Words {
+    /// Growing the filter to its size.
+    Grow,
+    /// Setting the bits of each key.
+    Hash,
+    /// Writing the filter.
+    Write,
 }
 
 /// Entry bytes a builder writes between syncs, so the sync that finishes a large segment covers
@@ -233,7 +239,7 @@ impl Builder {
             self.close_block()?;
             self.flush()?;
             self.tail = Some(Tail {
-                stage: Stage::Lines,
+                stage: Stage::Words(Words::Grow, 0),
                 ranges: ranges.clone(),
                 filter: Filter::default(),
                 checksum: Checksum::new(),
@@ -254,30 +260,31 @@ impl Builder {
         while spent < budget && tail.stage != Stage::Whole {
             let left = budget - spent;
             spent += match tail.stage {
-                Stage::Lines => {
-                    let lines = Filter::lines(self.hashes.len());
-                    let grown = (lines - tail.filter.len()).min(left.div_ceil(filter::LINE));
-                    for _ in 0..grown {
-                        tail.filter.grow();
-                    }
-                    if tail.filter.len() == lines {
-                        tail.stage = Stage::Hashes(0);
-                    }
-                    grown * filter::LINE
-                }
-                Stage::Hashes(from) => {
-                    let end = self.hashes.len().min(from + left.div_ceil(8));
+                Stage::Words(pass, from) => {
+                    let total = match pass {
+                        Words::Grow => Filter::lines(self.hashes.len()) * filter::WORDS,
+                        Words::Hash => self.hashes.len(),
+                        Words::Write => tail.filter.words(),
+                    };
+                    let end = total.min(from + left.div_ceil(8));
                     for at in from..end {
-                        tail.filter.insert(self.hashes[at]);
+                        match pass {
+                            Words::Grow => tail.filter.grow(),
+                            Words::Hash => tail.filter.insert(self.hashes[at]),
+                            Words::Write => tail.filter.write_word(at, &mut tail.chunk),
+                        }
                     }
-                    if end == self.hashes.len() {
-                        self.hashes = Pages::default();
-                        let count = length(self.index.len()).to_le_bytes();
-                        tail.chunk.extend_from_slice(&count);
-                        tail.stage = Stage::Index(0);
-                    } else {
-                        tail.stage = Stage::Hashes(end);
-                    }
+                    tail.stage = match pass {
+                        _ if end < total => Stage::Words(pass, end),
+                        Words::Grow => Stage::Words(Words::Hash, 0),
+                        Words::Hash => {
+                            self.hashes = Pages::default();
+                            let count = length(self.index.len()).to_le_bytes();
+                            tail.chunk.extend_from_slice(&count);
+                            Stage::Index(0)
+                        }
+                        Words::Write => Stage::Footer,
+                    };
                     (end - from) * 8
                 }
                 Stage::Index(from) => {
@@ -311,31 +318,22 @@ impl Builder {
                         }
                     }
                     chunk.extend_from_slice(&length(tail.filter.bytes()).to_le_bytes());
-                    tail.stage = Stage::Filter(0);
+                    tail.stage = Stage::Words(Words::Write, 0);
                     chunk.len() - start
-                }
-                Stage::Filter(from) => {
-                    let end = tail.filter.len().min(from + left.div_ceil(filter::LINE));
-                    for at in from..end {
-                        tail.filter.write_line(at, &mut tail.chunk);
-                    }
-                    tail.stage = if end == tail.filter.len() {
-                        Stage::Footer
-                    } else {
-                        Stage::Filter(end)
-                    };
-                    (end - from) * filter::LINE
                 }
                 Stage::Footer => {
                     tail.chunk.extend_from_slice(&self.work.to_le_bytes());
                     self.table(tail)?;
-                    let mut footer = [0u8; FOOTER];
-                    footer[..8].copy_from_slice(&self.at.to_le_bytes());
-                    let size = length(usize::try_from(tail.written).unwrap_or(usize::MAX));
-                    footer[8..12].copy_from_slice(&size.to_le_bytes());
-                    footer[12..16].copy_from_slice(&tail.checksum.finish().to_le_bytes());
-                    footer[16..].copy_from_slice(&MAGIC.to_le_bytes());
-                    self.file.write(self.at + tail.written, &footer)?;
+                    let chunk = &mut tail.chunk;
+                    let table = tail.written + chunk.len() as u64;
+                    let size = length(usize::try_from(table).unwrap_or(usize::MAX));
+                    let checksum = tail.checksum.finish(chunk);
+                    chunk.extend_from_slice(&self.at.to_le_bytes());
+                    chunk.extend_from_slice(&size.to_le_bytes());
+                    chunk.extend_from_slice(&checksum.to_le_bytes());
+                    chunk.extend_from_slice(&MAGIC.to_le_bytes());
+                    self.file.write(self.at + tail.written, chunk)?;
+                    chunk.clear();
                     self.file.sync().map_err(|_| Error::Indeterminate)?;
                     tail.stage = Stage::Whole;
                     FOOTER
@@ -347,15 +345,20 @@ impl Builder {
         Ok((spent, tail.stage == Stage::Whole))
     }
 
-    /// Writes the table bytes encoded so far after those already written.
+    /// Writes the whole checksum stripes of the table bytes encoded so far after those already
+    /// written, keeping the rest for the next call or the footer.
     fn table(&self, tail: &mut Tail) -> Result<(), Error> {
-        if tail.chunk.is_empty() {
+        let whole = tail.chunk.len() / 32 * 32;
+        if whole == 0 {
             return Ok(());
         }
-        self.file.write(self.at + tail.written, &tail.chunk)?;
-        tail.checksum.update(&tail.chunk);
-        tail.written += tail.chunk.len() as u64;
-        tail.chunk.clear();
+        let stripes = &tail.chunk[..whole];
+        self.file.write(self.at + tail.written, stripes)?;
+        tail.checksum.update(stripes);
+        tail.written += whole as u64;
+        let held = tail.chunk.len() - whole;
+        tail.chunk.copy_within(whole.., 0);
+        tail.chunk.truncate(held);
         Ok(())
     }
 
@@ -546,12 +549,26 @@ impl Block {
 }
 
 impl Table {
+    /// The first block whose first key, or with `last` its last key, is past `key`, or is `key`
+    /// itself unless `inclusive`: the end of the blocks before it.
+    fn bound(&self, key: &[u8], last: bool, inclusive: bool) -> usize {
+        let (mut low, mut high) = (0, self.index.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let place = &self.index[middle];
+            let held = if last { &place.last } else { &place.first };
+            if held.as_slice() < key || (inclusive && held.as_slice() == key) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
     /// The last block whose first key is at most `key`, if any is.
     fn preceding(&self, key: &[u8]) -> Option<usize> {
-        let after = self
-            .index
-            .partition_point(&|place| place.first.as_slice() <= key);
-        after.checked_sub(1)
+        self.bound(key, false, true).checked_sub(1)
     }
 
     /// The block whose first and last keys enclose `key`, if any does.
@@ -562,16 +579,15 @@ impl Table {
 
     /// The blocks holding a key within the bounds, `first..=last`, or `None` when none can.
     fn overlapping(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Option<(usize, usize)> {
-        let index = &self.index;
         let first = match lower {
-            Bound::Included(key) => index.partition_point(&|place| place.last.as_slice() < key),
-            Bound::Excluded(key) => index.partition_point(&|place| place.last.as_slice() <= key),
+            Bound::Included(key) => self.bound(key, true, false),
+            Bound::Excluded(key) => self.bound(key, true, true),
             Bound::Unbounded => 0,
         };
         let end = match upper {
-            Bound::Included(key) => index.partition_point(&|place| place.first.as_slice() <= key),
-            Bound::Excluded(key) => index.partition_point(&|place| place.first.as_slice() < key),
-            Bound::Unbounded => index.len(),
+            Bound::Included(key) => self.bound(key, false, true),
+            Bound::Excluded(key) => self.bound(key, false, false),
+            Bound::Unbounded => self.index.len(),
         };
         (first < end).then(|| (first, end - 1))
     }

@@ -23,12 +23,9 @@ fn word(bytes: &[u8]) -> u64 {
 }
 
 /// XXH64 over bytes that arrive in pieces: a segment's table is checksummed as it is written,
-/// a slice at a time.
+/// whole 32-byte stripes at a time, and the bytes past the last stripe at the end.
 pub(crate) struct Checksum {
     lanes: [u64; 4],
-    /// The bytes of a stripe not yet whole.
-    stripe: [u8; 32],
-    held: usize,
     total: u64,
 }
 
@@ -36,44 +33,26 @@ impl Checksum {
     pub(crate) fn new() -> Self {
         Self {
             lanes: [P1.wrapping_add(P2), P2, 0, P1.wrapping_neg()],
-            stripe: [0; 32],
-            held: 0,
             total: 0,
         }
     }
 
-    fn consume(&mut self, stripe: &[u8; 32]) {
-        for (lane, value) in self.lanes.iter_mut().enumerate() {
-            *value = round(*value, word(&stripe[lane * 8..]));
-        }
-    }
-
-    pub(crate) fn update(&mut self, input: &[u8]) {
-        self.total += input.len() as u64;
-        let mut rest = input;
-        if self.held != 0 {
-            let take = (32 - self.held).min(rest.len());
-            self.stripe[self.held..self.held + take].copy_from_slice(&rest[..take]);
-            self.held += take;
-            rest = &rest[take..];
-            if self.held < 32 {
-                return;
-            }
-            let stripe = self.stripe;
-            self.consume(&stripe);
-            self.held = 0;
-        }
+    /// Takes in the whole stripes of `stripes`; a caller hands what is left to `digest`.
+    pub(crate) fn update(&mut self, stripes: &[u8]) {
+        let mut rest = stripes;
         while let Some((stripe, tail)) = rest.split_first_chunk::<32>() {
-            self.consume(stripe);
+            for (lane, value) in self.lanes.iter_mut().enumerate() {
+                *value = round(*value, word(&stripe[lane * 8..]));
+            }
+            self.total += 32;
             rest = tail;
         }
-        self.stripe[..rest.len()].copy_from_slice(rest);
-        self.held = rest.len();
     }
 
-    fn digest(&self) -> u64 {
+    /// The XXH64 of every stripe so far followed by `rest`, fewer than 32 bytes.
+    fn digest(&self, rest: &[u8]) -> u64 {
+        let lanes = self.lanes;
         let mut hash = if self.total >= 32 {
-            let lanes = self.lanes;
             let mut hash = lanes[0]
                 .rotate_left(1)
                 .wrapping_add(lanes[1].rotate_left(7))
@@ -86,8 +65,8 @@ impl Checksum {
         } else {
             P5
         };
-        hash = hash.wrapping_add(self.total);
-        let mut rest = &self.stripe[..self.held];
+        hash = hash.wrapping_add(self.total + rest.len() as u64);
+        let mut rest = rest;
         while let Some((eight, tail)) = rest.split_first_chunk::<8>() {
             hash = (hash ^ round(0, u64::from_le_bytes(*eight)))
                 .rotate_left(27)
@@ -114,17 +93,18 @@ impl Checksum {
         hash ^ (hash >> 32)
     }
 
-    /// The checksum of every byte so far.
-    pub(crate) fn finish(&self) -> u32 {
-        u32::try_from(self.digest() & u64::from(u32::MAX)).unwrap_or_default()
+    /// The checksum of every stripe so far followed by `rest`, fewer than 32 bytes.
+    pub(crate) fn finish(&self, rest: &[u8]) -> u32 {
+        u32::try_from(self.digest(rest) & u64::from(u32::MAX)).unwrap_or_default()
     }
 }
 
 /// The checksum of `bytes`.
 pub(crate) fn of(bytes: &[u8]) -> u32 {
+    let whole = bytes.len() / 32 * 32;
     let mut checksum = Checksum::new();
-    checksum.update(bytes);
-    checksum.finish()
+    checksum.update(&bytes[..whole]);
+    checksum.finish(&bytes[whole..])
 }
 
 #[cfg(test)]
@@ -132,9 +112,10 @@ mod tests {
     use super::Checksum;
 
     fn xxh64(bytes: &[u8]) -> u64 {
+        let whole = bytes.len() / 32 * 32;
         let mut checksum = Checksum::new();
-        checksum.update(bytes);
-        checksum.digest()
+        checksum.update(&bytes[..whole]);
+        checksum.digest(&bytes[whole..])
     }
 
     /// XXH64's published vectors, so the checksum is the one other tools compute.
@@ -156,22 +137,20 @@ mod tests {
         assert_eq!(xxh64(&counted), 0x6AC1_E580_3216_6597);
     }
 
-    /// A checksum fed in pieces is the checksum of their concatenation, wherever they split.
+    /// A checksum fed in stripes is the checksum of their concatenation, wherever they split.
     #[test]
-    fn pieces_checksum_as_their_whole() {
+    fn stripes_checksum_as_their_whole() {
         let bytes: Vec<u8> = (0..200u32).map(|at| (at * 37 % 251) as u8).collect();
-        for first in 0..bytes.len() {
-            for second in first..bytes.len().min(first + 70) {
-                let mut checksum = Checksum::new();
-                checksum.update(&bytes[..first]);
-                checksum.update(&bytes[first..second]);
-                checksum.update(&bytes[second..]);
-                assert_eq!(
-                    checksum.finish(),
-                    super::of(&bytes),
-                    "split at {first}, {second}"
-                );
-            }
+        let whole = bytes.len() / 32 * 32;
+        for split in (0..=whole).step_by(32) {
+            let mut checksum = Checksum::new();
+            checksum.update(&bytes[..split]);
+            checksum.update(&bytes[split..whole]);
+            assert_eq!(
+                checksum.finish(&bytes[whole..]),
+                super::of(&bytes),
+                "split at {split}"
+            );
         }
     }
 }
