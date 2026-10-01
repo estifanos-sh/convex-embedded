@@ -47,7 +47,9 @@ pub(crate) use hydrate::{
 
 pub(crate) use limits::Bounds;
 pub(crate) use member::MemberSchema;
-pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_equal_iteratively};
+pub(crate) use project::{
+    drop_json_iteratively, encode_json_iteratively, json_equal_iteratively, project,
+};
 pub(crate) use read::MergeMaterializedReader;
 pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
 pub(crate) use read::{MergeObjectEntry, MergeValue};

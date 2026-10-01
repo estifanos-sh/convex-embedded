@@ -10,6 +10,7 @@
 //! divergence here is a field that renders one way on the device and another way in the component.
 
 use base64::Engine as _;
+use rustc_hash::FxHashSet;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 use crate::error::StorageError;
@@ -24,7 +25,7 @@ const FIELD_DEPTH: usize = 16;
 /// Why a container reference renders as `null`: the groups that produced it are admitted, so a
 /// read must render the rest of the field instead of refusing it.
 #[derive(
-    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
 )]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum InertReason {
@@ -45,7 +46,7 @@ pub(crate) enum InertReason {
 }
 
 /// One container reference a projection rendered as `null`, and why.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InertReference {
     pub(crate) container_id: String,
@@ -57,6 +58,9 @@ pub(crate) struct InertReference {
 pub(crate) struct Projection {
     pub(crate) value: JsonValue,
     pub(crate) inert: Vec<InertReference>,
+    /// Inert references the walk compared or looked up while recording each once: the work a
+    /// cost gate counts.
+    pub(crate) work: u64,
 }
 
 /// One container's observation, resolved into the value an application reads.
@@ -65,11 +69,14 @@ pub(crate) fn project(table: &JsonValue, id: &str) -> Result<Projection, Storage
         table,
         path: Vec::new(),
         inert: Vec::new(),
+        seen: FxHashSet::default(),
+        work: 0,
     };
     let value = projector.container(id, 1)?;
     Ok(Projection {
         value,
         inert: projector.inert,
+        work: projector.work,
     })
 }
 
@@ -170,6 +177,9 @@ struct Projector<'a> {
     table: &'a JsonValue,
     path: Vec<String>,
     inert: Vec<InertReference>,
+    /// What `inert` holds, so recording a reference again costs one lookup, not a scan.
+    seen: FxHashSet<InertReference>,
+    work: u64,
 }
 
 impl Projector<'_> {
@@ -179,7 +189,9 @@ impl Projector<'_> {
             container_id: id.to_owned(),
             reason,
         };
-        if !self.inert.contains(&inert) {
+        self.work += 1;
+        if !self.seen.contains(&inert) {
+            self.seen.insert(inert.clone());
             self.inert.push(inert);
         }
         JsonValue::Null

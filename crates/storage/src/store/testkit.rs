@@ -495,6 +495,28 @@ impl EmbeddedStore {
     }
 }
 
+/// The container ids and reasons the projection of the observation `table`'s container `id`
+/// renders inert, in the order the walk first met them, and the inert references it compared or
+/// looked up recording each once.
+pub fn projection(
+    table: &serde_json::Value,
+    id: &str,
+) -> Result<(Vec<(String, String)>, u64), StorageError> {
+    let projection = crate::field::project(table, id)?;
+    let inert = projection
+        .inert
+        .into_iter()
+        .map(|reference| {
+            let reason = serde_json::to_value(reference.reason).map_or_else(
+                |_| String::new(),
+                |value| value.as_str().unwrap_or_default().to_owned(),
+            );
+            (reference.container_id, reason)
+        })
+        .collect();
+    Ok((inert, projection.work))
+}
+
 /// The reasons a field of `kind` lists its inert operations for once it holds the updates
 /// `first`, then again once the same field also holds `then`: what an inert listing reads, kept
 /// between the two and renewed by the second.

@@ -19,6 +19,8 @@ mod dirty;
 mod edges;
 #[path = "cost/files.rs"]
 mod files;
+#[path = "cost/inert.rs"]
+mod inert;
 #[path = "cost/ledger.rs"]
 mod ledger;
 #[path = "cost/list.rs"]
