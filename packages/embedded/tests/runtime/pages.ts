@@ -679,3 +679,35 @@ describe("a page pinned before its watch is hosted", () => {
     }, settings(10));
   }, 300_000);
 });
+
+describe("chained pages keep their own hosted results", () => {
+  test("every page of a drawn chain forms a hosted result of its own, whatever the chain's length", async () => {
+    await hegel.testAsync(async (tc) => {
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+      const pages = tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
+      const device = new Served(numItems * (pages + 1), numItems);
+      try {
+        for (let rank = 1; rank <= device.size; rank += 1) device.land(rank);
+        let cursor: string | null = null;
+        for (let at = 0; at < pages; at += 1) {
+          const answers: PaginationResult<Row>[] = [];
+          await settled(device.runner.trace, () =>
+            device.runner.watch(
+              "served:page",
+              { channel: "c", paginationOpts: { cursor, numItems } },
+              (value) => answers.push(value as PaginationResult<Row>),
+            ),
+          );
+          const answer = answers.at(-1);
+          if (answer === undefined) throw new Error("the page never answered");
+          cursor = answer.continueCursor;
+        }
+        await until(() => (device.store.scope?.subscriptions.length ?? 0) === pages);
+        const keys = new Set(device.store.scope?.subscriptions.map((s) => s.resultCacheKey));
+        expect(keys.size).toBe(pages);
+      } finally {
+        device.runner.close();
+      }
+    }, settings(10));
+  }, 300_000);
+});
