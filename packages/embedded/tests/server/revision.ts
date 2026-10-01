@@ -2,10 +2,11 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
+import { WIRE_BLOB_CHUNK_BYTES } from "../../src/contract/generated";
 import { bytesHash } from "../../src/lib/hash";
 import { Recovery } from "../../src/merge/recovery";
-import { Host, type Address } from "../testkit/hosted";
+import { Host, type Address, type Cost } from "../testkit/hosted";
 import { ACTOR, frame } from "../testkit/merge/requirement";
 import { settings } from "../testkit/merge/history";
 
@@ -179,6 +180,135 @@ describe("revisions", () => {
         moved ? Number(before?.values.views ?? 0) : 1 + sum,
       );
     }, settings(10));
+  });
+
+  test("a row's revisions page and read in work linear in what they return at 1x and 10x of them, and a removal's passes linear in its snapshot", async () => {
+    await hegel.testAsync(async (tc) => {
+      // Revisions replayed from one device can share a creation time; a run of them is a tie.
+      const ties = tc.draw(gs.integers({ minValue: 1, maxValue: 400 }));
+      const numItems = tc.draw(gs.integers({ minValue: 1, maxValue: 64 }));
+      const chunks = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+      const limit = tc.draw(gs.integers({ minValue: 1, maxValue: 8 }));
+      const fill = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      const group = new TextEncoder()
+        .encode(tc.draw(gs.text({ minSize: 1, maxSize: 64 })))
+        .slice().buffer;
+      const hash = await bytesHash(group);
+      const walked = async (count: number) => {
+        const host = new Host();
+        const revIds: string[] = [];
+        let retain: Cost | undefined;
+        for (let at = 0; at < count; at += 1) {
+          const kept = await host.measure((ctx) =>
+            ctx.runMutation(api.rev.retain, {
+              ...row,
+              value: { at },
+              deleted: false,
+              origin: "rejected",
+              replay: { mutationId: `m${at}`, ordinal: 0, createdAt: Math.floor(at / ties) },
+              snapshots: [{ field: "views", kind: "count", bytes: group, hash }],
+            }),
+          );
+          revIds.push(kept.result.revId);
+          retain = kept.cost;
+        }
+        const pages: Cost[] = [];
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        for (;;) {
+          const page = await host.measure((ctx) =>
+            ctx.runQuery(api.rev.list, { where: row, paginationOpts: { numItems, cursor } }),
+          );
+          pages.push(page.cost);
+          for (const revision of page.result.page) seen.add(revision.revId);
+          if (page.result.isDone) break;
+          cursor = page.result.continueCursor;
+        }
+        expect(seen.size).toBe(count);
+        const revId = revIds[Math.floor(count / 2)] ?? "";
+        const got = await host.measure((ctx) => ctx.runQuery(api.rev.get, { ...row, revId }));
+        const read = await host.measure((ctx) =>
+          ctx.runQuery(api.rev.restoreRead, { ...row, revId }),
+        );
+        // A savepoint's snapshot is a blob of chunks a decade apart in number; its removal
+        // deletes the row at once and the snapshot in the passes it schedules.
+        const bytes = new Uint8Array((count / 40) * chunks * WIRE_BLOB_CHUNK_BYTES).fill(fill);
+        const saved = await host.convex.mutation(api.rev.retain, {
+          ...row,
+          value: { saved: true },
+          deleted: false,
+          origin: "savepoint",
+          snapshots: [
+            {
+              field: "views",
+              kind: "count",
+              bytes: bytes.buffer,
+              hash: await bytesHash(bytes.buffer),
+            },
+          ],
+        });
+        // The removal's own reschedules stay queued, so each pass is measured as it runs here.
+        vi.useFakeTimers();
+        const passes: Cost[] = [];
+        let removed: Cost | undefined;
+        try {
+          removed = (
+            await host.measure((ctx) =>
+              ctx.runMutation(api.rev.remove, { ...row, revId: saved.revId }),
+            )
+          ).cost;
+          const held = () =>
+            host.convex.run(async (ctx) => ({
+              snapshots: (
+                await ctx.db
+                  .query("snapshots")
+                  .withIndex("by_revid", (q) => q.eq("revId", saved.revId))
+                  .collect()
+              ).length,
+              chunks: (await ctx.db.query("chunks").collect()).length,
+            }));
+          for (let left = await held(); left.snapshots > 0; left = await held()) {
+            const pass = await host.measure((ctx) =>
+              ctx.runMutation(internal.rev.removePass, { revId: saved.revId, limit }),
+            );
+            passes.push(pass.cost);
+            expect(pass.cost.documentsWritten).toBeLessThanOrEqual(limit + 2);
+          }
+          expect(await held()).toEqual({ snapshots: 0, chunks: 0 });
+        } finally {
+          vi.useRealTimers();
+        }
+        if (retain === undefined) throw new Error("a retained revision");
+        return {
+          pages: pages.length,
+          documentsRead: pages.reduce((sum, cost) => sum + cost.documentsRead, 0),
+          page: Math.max(...pages.map((cost) => cost.documentsRead)),
+          retain,
+          get: got.cost,
+          read: read.cost,
+          remove: removed,
+          passes: passes.length,
+          removal: {
+            documentsRead: passes.reduce((sum, cost) => sum + cost.documentsRead, 0),
+            documentsWritten: passes.reduce((sum, cost) => sum + cost.documentsWritten, 0),
+          },
+        };
+      };
+      const one = await walked(40);
+      const ten = await walked(400);
+      console.log(JSON.stringify({ ties, numItems, chunks, limit, one, ten }));
+      expect(ten.pages).toBeLessThanOrEqual(12 * one.pages);
+      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
+      expect(ten.page).toBeLessThanOrEqual(2 * one.page + 4);
+      expect(ten.passes).toBeLessThanOrEqual(12 * one.passes);
+      expect(ten.removal.documentsRead).toBeLessThanOrEqual(12 * one.removal.documentsRead);
+      expect(ten.removal.documentsWritten).toBeLessThanOrEqual(12 * one.removal.documentsWritten);
+      for (const key of ["retain", "get", "read", "remove"] as const) {
+        expect(ten[key].queries, key).toBe(one[key].queries);
+        expect(ten[key].documentsRead, key).toBe(one[key].documentsRead);
+        expect(ten[key].documentsWritten, key).toBe(one[key].documentsWritten);
+      }
+    }, settings(5));
   });
 
   test("a page of revisions asks for 1 to 64 of them", async () => {

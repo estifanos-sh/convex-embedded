@@ -474,8 +474,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * One page of a row's revisions, newest first, walked on the creation index alone so the
-   * component and a replica's store read it alike. A cursor names the last row a page returned;
-   * rows sharing its `createdAt` are re-read up to it, so a page costs its rows plus those ties.
+   * component and a replica's store read it alike. A cursor names the last row a page returned,
+   * and the page resumes past it by index: the rest of its creation time, then every earlier one.
    * With `endCursor`, the page runs to that row whatever `numItems` asks, as Convex's reactive
    * pagination expects.
    */
@@ -483,23 +483,44 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const after = RevisionCursor.decode(opts.cursor);
     const end = RevisionCursor.decode(opts.endCursor ?? null);
     const limit = end === undefined ? opts.numItems : MAX_ROWS;
-    const rows = this.ctx.db
-      .query("revisions")
-      .withIndex("by_table_and_rowid_and_createdat", (q) => {
-        const row = q.eq("table", table).eq("rowId", rowId);
-        return after === undefined ? row : row.lte("createdAt", after.createdAt);
-      })
-      .order("desc");
+    const index = "by_table_and_rowid_and_createdat_and_revid";
+    const ranges =
+      after === undefined
+        ? [
+            this.ctx.db
+              .query("revisions")
+              .withIndex(index, (q) => q.eq("table", table).eq("rowId", rowId))
+              .order("desc"),
+          ]
+        : [
+            this.ctx.db
+              .query("revisions")
+              .withIndex(index, (q) =>
+                q
+                  .eq("table", table)
+                  .eq("rowId", rowId)
+                  .eq("createdAt", after.createdAt)
+                  .lt("revId", after.revId),
+              )
+              .order("desc"),
+            this.ctx.db
+              .query("revisions")
+              .withIndex(index, (q) =>
+                q.eq("table", table).eq("rowId", rowId).lt("createdAt", after.createdAt),
+              )
+              .order("desc"),
+          ];
     const page: Revision[] = [];
     let isDone = true;
-    for await (const row of rows) {
-      if (after !== undefined && !after.before(row)) continue;
-      if (end !== undefined && end.before(row)) break;
-      if (page.length >= limit) {
-        isDone = false;
-        break;
+    walk: for (const rows of ranges) {
+      for await (const row of rows) {
+        if (end !== undefined && end.before(row)) break walk;
+        if (page.length >= limit) {
+          isDone = false;
+          break walk;
+        }
+        page.push(row);
       }
-      page.push(row);
     }
     const last = page.at(-1);
     const continueCursor =
