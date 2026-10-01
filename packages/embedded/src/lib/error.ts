@@ -56,7 +56,6 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_INADMISSIBLE: "the field refused an append, with the admission law it broke",
   EMBEDDED_REBASE: "the write stands on history the deployment has not applied yet",
   EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
-  EMBEDDED_MUTATION_ID_REUSE: "a mutation id or action key was reused for another write",
   EMBEDDED_HOSTED_INDETERMINATE:
     "a hosted write returned no definitive result; the deployment may have committed it",
 } as const;
