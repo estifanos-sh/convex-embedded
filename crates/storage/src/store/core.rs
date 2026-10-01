@@ -49,6 +49,17 @@ pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
 }
 
 impl EmbeddedStore {
+    /// Deletes the store at `path`, whatever layout wrote it, so the next open starts empty:
+    /// every row, pending write, revision and blob it held. Refused while any store holds the
+    /// path open, in this process or another.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete(path: &str) -> Result<(), StorageError> {
+        let _lease = owner_lease(path, &lock_key(path))?;
+        let operation_lock = path_lock(path);
+        let _guard = operation_lock.lock();
+        Driver::delete(path)
+    }
+
     /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
     /// `selector_key` when the store holds one.
     pub fn open(path: &str, selector_key: &str, identity_key: &str) -> Result<Self, StorageError> {

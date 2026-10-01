@@ -183,17 +183,11 @@ export class DataTab implements Tab {
             el("summary", { text: "Show error details" }),
             el("pre", { className: "ce-state-detail", text: local.error.message }),
           ),
-          this.client.devtools.resettable
-            ? el(
-                "div",
-                { className: "ce-state-actions" },
-                button(
-                  "Delete local store and reopen",
-                  () => void this.reset(),
-                  "ce-button-danger",
-                ),
-              )
-            : null,
+          el(
+            "div",
+            { className: "ce-state-actions" },
+            button("Delete local store and reopen", () => void this.reset(), "ce-button-danger"),
+          ),
         ),
       );
       return;
@@ -408,7 +402,7 @@ export class DataTab implements Tab {
       )
     )
       return;
-    await this.client.devtools.resetLocalStore().catch(() => undefined);
+    await this.client.reset().catch(() => undefined);
   }
 }
 

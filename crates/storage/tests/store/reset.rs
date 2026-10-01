@@ -80,3 +80,55 @@ fn an_empty_file_at_the_path_is_no_store_and_opens() {
     std::fs::write(&path, []).unwrap();
     assert!(EmbeddedStore::open(path.to_str().unwrap(), "", "").is_ok());
 }
+
+/// A deleted store reopens empty and takes writes again; a SQL database an earlier layout left at
+/// the path goes too, and a store still open refuses its own deletion.
+#[test]
+fn a_deleted_store_reopens_empty_and_usable() {
+    let path = storage::testkit::Scratch::path("reset-delete.db");
+    let p = path.to_str().unwrap();
+    {
+        let store = EmbeddedStore::open(p, "", "").unwrap();
+        store.setup(&schema()).unwrap();
+        store
+            .doc()
+            .commit(
+                doc_writes(vec![issue(&store, "gone", "gone", "open")]),
+                &CommitOptions::default(),
+            )
+            .unwrap();
+        assert!(EmbeddedStore::delete(p).is_err(), "an open store refuses deletion");
+    }
+    EmbeddedStore::delete(p).unwrap();
+
+    let rows = |store: &EmbeddedStore| {
+        let page = store
+            .doc()
+            .page()
+            .read(&storage::ReadSpec {
+                table: "issues".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        storage::testkit::text(&storage::Value::Array(page.documents().expect("rows")))
+    };
+    {
+        let store = EmbeddedStore::open(p, "", "").expect("a deleted store opens empty");
+        store.setup(&schema()).unwrap();
+        assert!(!rows(&store).contains("gone"));
+        store
+            .doc()
+            .commit(
+                doc_writes(vec![issue(&store, "fresh", "fresh", "open")]),
+                &CommitOptions::default(),
+            )
+            .unwrap();
+        assert!(rows(&store).contains("fresh"));
+    }
+
+    let sql = storage::testkit::Scratch::path("reset-delete-sql.db");
+    write_unreadable_store(&sql);
+    EmbeddedStore::delete(sql.to_str().unwrap()).unwrap();
+    assert!(!sql.exists());
+    assert!(EmbeddedStore::open(sql.to_str().unwrap(), "", "").is_ok());
+}

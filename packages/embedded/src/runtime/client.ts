@@ -180,6 +180,8 @@ export interface EmbeddedStore {
   modules: ConvexModules;
   schema: StoreSchema;
   open(): Promise<StorageBackend>;
+  /** Deletes the store `open` opens; called only while no store of it is open. */
+  delete(): Promise<void>;
 }
 
 /** @internal */
@@ -200,6 +202,8 @@ const HOSTED_TIMEOUT_MS = 30_000;
 
 interface ClientState {
   close: () => Promise<void>;
+  /** Stops listening to a runner another owner built, leaving it to reset its own store. */
+  release?: () => void;
   runner: Runner;
 }
 
@@ -300,9 +304,6 @@ export class EmbeddedClient {
     },
   };
 
-  /** `client.devtools`: the local-store reset, `resettable` only after the runtime failed to open. */
-  readonly devtools = this.window();
-
   /**
    * What only the package's own adapters reach: the upload path and the store as the devtools
    * panel sees it. Every store read and write waits for the local runtime to be ready, so a panel
@@ -320,20 +321,6 @@ export class EmbeddedClient {
       clear: () => this.ready((runner) => runner.rows.clear()),
     },
   };
-
-  private window() {
-    const client = this;
-    return {
-      get resettable(): boolean {
-        return (
-          client.options.runner?.reset !== undefined &&
-          client.opened &&
-          client.state.get().local.status === "failed"
-        );
-      },
-      resetLocalStore: (): Promise<void> => this.reset(),
-    };
-  }
 
   private async ready<T>(call: (runner: Runner) => Promise<T>): Promise<T> {
     const { connection } = this;
@@ -733,32 +720,65 @@ export class EmbeddedClient {
     }
   }
 
-  private reset(): Promise<void> {
-    this.resetPromise ??= (async () => {
-      const { runner } = this.options;
-      if (runner?.reset === undefined) {
-        throw new EmbeddedUnsupportedError("This embedded runtime cannot reset its local store.");
-      }
-      if (!this.devtools.resettable) {
-        throw new EmbeddedInvalidArgumentError(
-          "Local-store reset is available only after the embedded runtime fails to open.",
-        );
-      }
-      await this.started.catch(() => undefined);
-      await runner.reset();
-      const setup = this.openSetup;
-      this.opened = false;
-      this.openSetup = undefined;
-      this.openIdentity = undefined;
-      this.apply({
-        local: { status: "idle" },
-        replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
-      });
-      await this.start(setup);
-    })().finally(() => {
+  /**
+   * Deletes this client's whole local store, and opens it again empty with the same options: every
+   * write not yet synced, every local table, every revision only this device holds, and every file
+   * not yet uploaded is gone. Meant for a store the client cannot open
+   * (`EMBEDDED_STORE_INCOMPATIBLE`), it works whenever it is called; calls made while it runs wait
+   * for the fresh store.
+   *
+   * @returns Resolves once the empty store is open. Concurrent calls share one reset.
+   * @throws {@link EmbeddedClosedError} after `close`.
+   */
+  reset(): Promise<void> {
+    if (this.resetPromise !== undefined) return this.resetPromise;
+    const erasing = this.erase();
+    this.resetPromise = erasing.finally(() => {
       this.resetPromise = undefined;
     });
+    this.reopening = erasing.catch(() => undefined);
     return this.resetPromise;
+  }
+
+  private async erase(): Promise<void> {
+    if (this.closed) throw new EmbeddedClosedError();
+    await this.reopening;
+    const watches = Array.from(this.watches);
+    const { runner, store } = this.options;
+    const wasOpen = this.opened;
+    if (wasOpen) {
+      const state = await this.started.catch(() => undefined);
+      await Promise.allSettled(this.inflight);
+      await Promise.all(watches.map((watch) => watch.detach()));
+      if (store !== undefined) {
+        await state?.close().catch((error: unknown) => {
+          if (!storeReopen(error)) throw error;
+        });
+      } else {
+        state?.release?.();
+      }
+    }
+    if (store !== undefined) await store.delete();
+    else if (runner?.reset !== undefined) await runner.reset();
+    else throw new EmbeddedUnsupportedError("This embedded runtime cannot reset its local store.");
+    this.stranded = undefined;
+    this.uncertain = undefined;
+    this.localRoutes.clear();
+    if (this.closed) throw new EmbeddedClosedError();
+    if (!wasOpen) return this.start(undefined);
+    this.apply({
+      local: { status: "starting" },
+      replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+    });
+    this.started = this.launch(this.openSetup);
+    try {
+      await this.started;
+    } catch (error) {
+      this.failLocalStart(error);
+      throw error;
+    }
+    this.apply({ local: { persistence: "durable", status: "ready" } });
+    for (const watch of watches) watch.attach();
   }
 
   /**
@@ -860,6 +880,7 @@ export class EmbeddedClient {
           stop();
           await runner.close?.();
         },
+        release: stop,
         runner,
       };
     } catch (error) {

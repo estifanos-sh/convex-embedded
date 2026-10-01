@@ -136,6 +136,21 @@ impl Store {
         Ok(promise)
     }
 
+    /// Deletes the store at `path` on a thread of its own, refused while any store holds it open.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn delete(env: &Env, path: String) -> napi::Result<Object<'_>> {
+        let (deferred, promise) = env.create_deferred()?;
+        std::thread::Builder::new()
+            .name("convex-embedded-delete".to_owned())
+            .spawn(move || match EmbeddedStore::delete(&path) {
+                Ok(()) => deferred.resolve(|_| Ok(())),
+                Err(error) => deferred.reject(crate::lane::storage_error(error)),
+            })
+            .map_err(|e| napi::Error::from_reason(format!("failed to spawn delete thread: {e}")))?;
+        Ok(promise)
+    }
+
     /// Close the store. Jobs already posted drain first, then the storage thread is joined.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {

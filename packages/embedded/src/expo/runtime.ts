@@ -19,6 +19,7 @@ export interface NativeModule {
   storageBindingContractId(): string;
   wireContractId(): string;
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
+  delete(path: string): Promise<void>;
 }
 
 const CONTRACTS = [
@@ -57,6 +58,15 @@ export class ExpoRuntime {
       );
     }
     return new ExpoRuntime(native);
+  }
+
+  /** Deletes the store at `path`, refused while a store holds it open. */
+  async delete(path: string): Promise<void> {
+    try {
+      await this.native.delete(path);
+    } catch (error) {
+      throw storageError(error);
+    }
   }
 
   async store(path: string): Promise<Store<NativeStore>> {

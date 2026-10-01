@@ -5,7 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::{clock_read, close_handle, open_path, request_bytes, BridgeError};
+use crate::{clock_read, close_handle, delete_path, open_path, request_bytes, BridgeError};
 
 /// Owned byte buffer returned across the C ABI.
 #[repr(C)]
@@ -122,6 +122,27 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_clock_read_value(handle: u64, error: *mut CemBuffer) -> f64 {
     ffi_result(error, || clock_read(handle)).unwrap_or(f64::NAN)
+}
+
+/// Delete the store at `path`, refused while any store holds it open. The returned UTF-8 buffer
+/// is empty on success and contains an error otherwise.
+///
+/// # Safety
+///
+/// `path` must be a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: this exported function's contract requires `path` to be a valid,
+        // NUL-terminated C string for the duration of this synchronous call.
+        let path = unsafe { required_string(path, "path")? };
+        delete_path(&path)
+    }));
+    match result {
+        Ok(Ok(())) => CemBuffer::empty(),
+        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
+        Err(_) => CemBuffer::from_vec(b"mobile delete panicked".to_vec()),
+    }
 }
 
 /// Close a store. The returned UTF-8 buffer is empty on success and contains an error otherwise.

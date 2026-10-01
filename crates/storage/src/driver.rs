@@ -82,6 +82,32 @@ impl Driver {
         }
     }
 
+    /// Deletes the store at `path`: the engine's files, and a SQL database an earlier layout left
+    /// at the path itself with its log and shared memory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
+        let at = std::path::Path::new(path);
+        let dir = at
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let io = lsm::FsIo::open(dir).map_err(engine)?;
+        lsm::Engine::delete(&io, Self::name(path)).map_err(engine)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let file = format!("{path}{suffix}");
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(engine(lsm::Error::Io {
+                        file,
+                        detail: error.to_string(),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The store's files are named after the path's last component.
     fn name(path: &str) -> &str {
         path.rsplit(['/', '\\']).next().unwrap_or(path)

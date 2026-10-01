@@ -62,6 +62,10 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         manifest: embeddedManifest,
         modules,
         schema: embeddedSchema.runtimeStoreSchema,
+        delete: () =>
+          ExpoRuntime.open(
+            requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"),
+          ).delete(path),
         open: () =>
           ExpoRuntime.open(requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative")).store(
             path,

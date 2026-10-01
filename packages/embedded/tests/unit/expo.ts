@@ -376,5 +376,6 @@ function module(bridgeContractId: string = CURRENT_MOBILE_BRIDGE_CONTRACT_ID): N
     storageBindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
     wireContractId: () => CURRENT_WIRE_CONTRACT_ID,
     open: vi.fn(),
+    delete: vi.fn(),
   };
 }

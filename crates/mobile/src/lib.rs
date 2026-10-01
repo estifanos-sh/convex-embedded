@@ -14,8 +14,8 @@ mod remote;
 mod testkit;
 
 pub use ffi::{
-    cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_open_path,
-    cem_request, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
+    cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
+    cem_open_path, cem_request, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
 };
 #[cfg(feature = "testkit")]
 pub use testkit::Idle;
@@ -63,6 +63,10 @@ pub(crate) fn open_path(
     default_identity_key: Option<String>,
 ) -> BridgeResult<u64> {
     host::open(path, selector_key, default_identity_key)
+}
+
+pub(crate) fn delete_path(path: &str) -> BridgeResult<()> {
+    Ok(storage::EmbeddedStore::delete(path)?)
 }
 
 pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {

@@ -48,6 +48,18 @@ public final class ConvexEmbeddedNativeModule: Module {
       return ConvexEmbeddedNativeStore(handle: handle)
     }
 
+    AsyncFunction("delete") { (path: String) in
+      let resolved = try Self.resolve(path)
+      var failure = resolved.withCString { pathPointer in cem_delete_path(pathPointer) }
+      guard failure.len == 0 else {
+        throw NativeStoreException(Self.consume(
+          &failure,
+          fallback: "Rust storage could not delete the database."
+        ))
+      }
+      cem_buffer_free(failure)
+    }
+
     Class("Store", ConvexEmbeddedNativeStore.self) {
       AsyncFunction("call") { (store: ConvexEmbeddedNativeStore, request: Data) in
         try store.call(request)

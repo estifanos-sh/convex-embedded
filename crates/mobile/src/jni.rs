@@ -11,7 +11,7 @@ use jni::{
     JNIEnv,
 };
 
-use crate::{clock_read, close_handle, open_path, request_bytes, BridgeError};
+use crate::{clock_read, close_handle, delete_path, open_path, request_bytes, BridgeError};
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_bridgeContractId(
@@ -124,6 +124,24 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_clockRead(
             throw(&mut env, "mobile clock read panicked");
             f64::NAN
         }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    path: JString<'_>,
+) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let path = java_string(&mut env, path, "path")?
+            .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
+        delete_path(&path)
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => throw(&mut env, &error.marker()),
+        Err(_) => throw(&mut env, "mobile delete panicked"),
     }
 }
 

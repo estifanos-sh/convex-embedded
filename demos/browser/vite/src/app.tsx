@@ -969,7 +969,7 @@ function OlderStoreNotice(): ReactElement {
   const reset = async () => {
     setResetting(true);
     try {
-      await client.devtools.resetLocalStore();
+      await client.reset();
     } catch (error) {
       setFailure(errorMessage(error));
       setResetting(false);

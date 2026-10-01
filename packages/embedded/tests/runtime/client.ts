@@ -1,6 +1,7 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { emptyRemoteTick } from "../testkit/fake/remote";
+import { storeWindow } from "../testkit/window";
 import { prebuiltClient, until } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
@@ -354,7 +355,7 @@ const pagedWriteBody = makeFunctionReference<
 >("documents:writeBody");
 
 describe("current embedded client", () => {
-  test("devtools resets only a failed local store before reopening the client", async () => {
+  test("a reset of a failed local store shares one deletion and reopens the client", async () => {
     let starts = 0;
     let resets = 0;
     const client = new EmbeddedClient({
@@ -371,17 +372,42 @@ describe("current embedded client", () => {
     });
     await expect(client.open()).rejects.toThrow("incompatible local store");
     try {
-      expect(client.devtools.resettable).toBe(true);
-      await Promise.all([client.devtools.resetLocalStore(), client.devtools.resetLocalStore()]);
+      await Promise.all([client.reset(), client.reset()]);
       expect(resets).toBe(1);
       expect(starts).toBe(2);
       expect(client.connection.get().local.status).toBe("ready");
-      expect(client.devtools.resettable).toBe(false);
     } finally {
       await client.close();
     }
   });
-  test("devtools permits another local-store reset after a failed reopen", async () => {
+  test("a reset leaves the store empty and usable, with no pending write", async () => {
+    await hegel.testAsync(async (tc) => {
+      const bodies = tc.draw(gs.arrays(gs.text({ maxSize: 8 }), { maxSize: 6 }));
+      const compacts = tc.draw(gs.arrays(gs.booleans(), { maxSize: 4 }));
+      const client = await createClient("reset", { prefs: async () => prefs });
+      try {
+        for (const body of bodies) await client.mutation(send, { channel: "reset", body });
+        for (const compact of compacts) await client.mutation(prefs.setCompact, { compact });
+        const pending = await storeWindow(client).rows("_id_mappings", null);
+        expect(pending.rows).toHaveLength(bodies.length);
+
+        await Promise.all([client.reset(), client.reset()]);
+
+        expect(client.connection.get().local.status).toBe("ready");
+        await expect(client.query(list, { channel: "reset" })).resolves.toEqual([]);
+        await expect(client.query(prefs.readCompact, {})).resolves.toEqual([]);
+        await expect(storeWindow(client).rows("_id_mappings", null)).resolves.toMatchObject({
+          rows: [],
+        });
+        await client.mutation(send, { channel: "reset", body: "after" });
+        const after = await client.query(list, { channel: "reset" });
+        expect(after.map((row) => row.body)).toEqual(["after"]);
+      } finally {
+        await client.close();
+      }
+    }, settings(8));
+  });
+  test("a reset whose reopen failed can be reset again", async () => {
     let starts = 0;
     let resets = 0;
     const client = new EmbeddedClient({
@@ -398,13 +424,12 @@ describe("current embedded client", () => {
     });
     await expect(client.open()).rejects.toThrow("incompatible local store 1");
     try {
-      await expect(client.devtools.resetLocalStore()).rejects.toThrow("incompatible local store 2");
+      await expect(client.reset()).rejects.toThrow("incompatible local store 2");
       expect(client.connection.get().local).toMatchObject({
         error: { message: "incompatible local store 2" },
         status: "failed",
       });
-      expect(client.devtools.resettable).toBe(true);
-      await client.devtools.resetLocalStore();
+      await client.reset();
       expect(resets).toBe(2);
       expect(starts).toBe(3);
       expect(client.connection.get().local.status).toBe("ready");
@@ -1198,6 +1223,7 @@ describe("current embedded client device-only functions", () => {
         },
       },
       store: {
+        delete: async () => undefined,
         modules: { messages: modules },
         open: async () => store,
         schema: schema.runtime,
@@ -1468,7 +1494,12 @@ describe("current embedded client local-first remote start", () => {
       fields(store).remote = fakeRemote({});
       const reopened = new EmbeddedClient({
         hosted: { url: "http://remote.invalid" },
-        store: { modules: { messages: modules }, open: async () => store, schema: schema.runtime },
+        store: {
+          delete: async () => undefined,
+          modules: { messages: modules },
+          open: async () => store,
+          schema: schema.runtime,
+        },
       });
       try {
         await reopened.open();
@@ -1519,7 +1550,12 @@ describe("current embedded client local-first remote start", () => {
       fields(store).remote = fakeRemote({});
       const reopened = new EmbeddedClient({
         hosted: { url: "http://remote.invalid" },
-        store: { modules: { messages: modules }, open: async () => store, schema: schema.runtime },
+        store: {
+          delete: async () => undefined,
+          modules: { messages: modules },
+          open: async () => store,
+          schema: schema.runtime,
+        },
       });
       try {
         await reopened.open();
@@ -1596,6 +1632,7 @@ describe("current embedded client local-first remote start", () => {
       const reopened = new EmbeddedClient({
         hosted: { url: "http://remote.invalid" },
         store: {
+          delete: async () => undefined,
           modules: { messages: modules },
           open: async () => reopenedStore,
           schema: schema.runtime,
@@ -1828,6 +1865,7 @@ function reopenableClient(
   const client = new EmbeddedClient({
     hosted: { url: "http://remote.invalid" },
     store: {
+      delete: async () => undefined,
       modules: { messages: modules },
       schema: schema.runtime,
       open: async () => {
@@ -1864,7 +1902,12 @@ async function createRemoteClient(
   fields(store).remote = remote;
   const client = new EmbeddedClient({
     hosted: { url: "http://remote.invalid" },
-    store: { modules: { messages: modules }, open: async () => store, schema: schema.runtime },
+    store: {
+      delete: async () => undefined,
+      modules: { messages: modules },
+      open: async () => store,
+      schema: schema.runtime,
+    },
   });
   observe?.(client);
   await client.open();

@@ -102,10 +102,7 @@ interface RuntimeClient {
     get(): EmbeddedConnectionState;
     subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
   };
-  readonly devtools: {
-    readonly resettable: boolean;
-    resetLocalStore(): Promise<void>;
-  };
+  reset(): Promise<void>;
 }
 
 /** A remote turn or replication transition, in the shape the assertions below read. */
@@ -393,8 +390,7 @@ describe("browser runtime", () => {
         code: "EMBEDDED_STORE_INCOMPATIBLE",
       },
     );
-    expect(client.devtools.resettable).toBe(true);
-    await withTimeout(client.devtools.resetLocalStore(), "reset incompatible local store");
+    await withTimeout(client.reset(), "reset incompatible local store");
     expect(client.connection.get().local.status).toBe("ready");
     const title = `fresh-after-reset-${getTimerTime()}`;
     await withTimeout(

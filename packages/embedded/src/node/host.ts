@@ -1,4 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import { EmbeddedInvariantError, storageError } from "../lib/error";
 import type { EmbeddedClientOptions } from "../runtime/client";
 import { Artifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
@@ -36,6 +37,17 @@ export class NativeHost {
       store: {
         modules: options.modules,
         schema: options.schema.runtime,
+        delete: async () => {
+          const { Store: addon } = artifact.module;
+          if (addon.delete === undefined) {
+            throw new EmbeddedInvariantError("The native artifact cannot delete a store.");
+          }
+          try {
+            await addon.delete(options.path);
+          } catch (error) {
+            throw storageError(error);
+          }
+        },
         open: async () =>
           new Store(
             await NativeStore.open(

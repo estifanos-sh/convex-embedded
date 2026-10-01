@@ -45,6 +45,17 @@ class ConvexEmbeddedNativeModule : Module() {
       ConvexEmbeddedNativeStore(appContext, handle)
     }
 
+    AsyncFunction("delete") { path: String ->
+      val context = appContext.reactContext
+        ?: throw NativeStoreException("React context is unavailable while deleting storage.")
+      val requested = File(path)
+      val resolved = if (requested.isAbsolute) requested else File(
+        File(context.filesDir, "convex-embedded"),
+        path,
+      )
+      Native.delete(resolved.absolutePath)
+    }
+
     Class("Store", ConvexEmbeddedNativeStore::class) {
       AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: ByteArray ->
         store.call(request)

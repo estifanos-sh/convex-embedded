@@ -176,6 +176,20 @@ struct State {
 }
 
 impl Engine {
+    /// Deletes every file the store named `name` keeps in `io`. The manifest goes first, so a
+    /// delete cut short leaves an empty store whose open collects the logs and segments left.
+    pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
+        io.delete(&format!("{name}.manifest"))?;
+        let segments = format!("{name}.segment.");
+        let logs = format!("{name}.log.");
+        for file in io.names()? {
+            if file.starts_with(&segments) || file.starts_with(&logs) {
+                io.delete(&file)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
     /// prefix of its log.
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {

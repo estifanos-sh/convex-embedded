@@ -66,6 +66,8 @@ export interface Addon {
 
 export interface NativeArtifactStore {
   open(name: string, selectorKey?: string, defaultIdentityKey?: string): Promise<Addon> | Addon;
+  /** Absent from the browser artifact, whose page deletes its OPFS files itself. */
+  delete?(name: string): Promise<void>;
 }
 
 /** The call table over an addon's store, and its host answered in this process. */

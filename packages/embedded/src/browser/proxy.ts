@@ -259,8 +259,12 @@ export class WorkerRunner implements EmbeddedRunner {
     await this.link.ready;
   }
 
-  /** Deletes the page's store; the next `open` starts fresh. */
+  /**
+   * Ends the current generation, so its worker lets go of the store, and deletes the store; the
+   * next `open` starts fresh.
+   */
   async reset(): Promise<void> {
+    await this.end();
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
@@ -458,6 +462,11 @@ export class WorkerRunner implements EmbeddedRunner {
     for (const [type, listener] of this.listeners)
       this.global.removeEventListener?.(type, listener);
     this.undamp();
+    await this.end();
+  }
+
+  /** Ends the current generation: its watches, and the worker that holds the store. */
+  private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
     this.started?.terminate?.();

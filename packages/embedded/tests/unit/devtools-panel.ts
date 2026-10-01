@@ -24,7 +24,7 @@ function client() {
   return {
     trace: new Trace("test"),
     connection,
-    devtools: {} as PanelClient["devtools"],
+    reset: async () => undefined,
     [handle]: {} as PanelClient[typeof handle],
   };
 }
