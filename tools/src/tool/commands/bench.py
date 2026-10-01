@@ -7,14 +7,17 @@ from typing import Annotated, ClassVar
 
 import typer
 
+from tool.chart.export import Export, Kind
 from tool.commands.build import Build
 from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.dist import Dist
+from tool.core.error import MissingError
 from tool.core.outcome import Outcome
 from tool.core.quiet import Quiet
 from tool.suite.linear import Linear
 from tool.suite.vitest import Vitest
+from tool.theme.theme import Theme
 from tool.trace.profile import Profile
 
 
@@ -43,6 +46,7 @@ class Bench(Command):
     examples = (
         ("tool bench --smoke --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
+        ("tool bench --export html", "the last race as a chart page"),
     )
     TRACE_TOP = 25
     # What `--smoke` races: a scale and an operation count that finish in a minute or two.
@@ -95,9 +99,22 @@ class Bench(Command):
             Path | None,
             typer.Option(help="A directory for one Chromium trace per workload."),
         ] = None,
+        export: Annotated[
+            Kind | None,
+            typer.Option(
+                help=(
+                    "Chart the reports already at the prefix instead of racing: SVG, a styled "
+                    "HTML page, or JSON, written beside them as PREFIX.KIND."
+                ),
+                show_default=False,
+            ),
+        ] = None,
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then chart the reports."""
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
+        if export is not None:
+            self.export(prefix, export)
+            return
         if smoke:
             scales = scales or [self.SMOKE[0]]
             operations = operations or self.SMOKE[1]
@@ -131,6 +148,21 @@ class Bench(Command):
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
+
+    def export(self, prefix: Path, kind: Kind) -> None:
+        """Write the charts of every browser's report at `prefix` as one `kind` file."""
+        reports = tuple(
+            report
+            for path in sorted(prefix.parent.glob(f"{prefix.name}.*.json"))
+            if (report := Linear.open(path)) is not None
+        )
+        if not reports:
+            raise MissingError(what=f"a bench report at {prefix}.*.json", fix="run `tool bench`")
+        written = Export(reports, Theme.open(self.shell.env)).write(
+            kind,
+            prefix.with_name(f"{prefix.name}.{kind.value}"),
+        )
+        self.output.result(f"{kind.value}: {written}")
 
     @staticmethod
     def flags(**values: object) -> dict[str, str]:

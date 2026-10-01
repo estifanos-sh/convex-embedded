@@ -36,6 +36,7 @@ class Theme:
         ok="#4ade9a",
         fail="#ff5f87",
         warn="#f7c46c",
+        series=("#8b7bff", "#14a891", "#d0742f", "#3d8fe0", "#e055b8", "#86a030"),
     )
     LIGHT: ClassVar[Palette] = Palette(
         dark=False,
@@ -53,6 +54,7 @@ class Theme:
         ok="#15945d",
         fail="#d33562",
         warn="#ad7612",
+        series=("#5a43e6", "#0d9c88", "#c0601c", "#2f74c8", "#d0339c", "#6f8a1e"),
     )
     # `TOOL_THEME` picks the mode; dark is the default.
     VARIABLE: ClassVar[str] = "TOOL_THEME"

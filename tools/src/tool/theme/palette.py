@@ -20,3 +20,6 @@ class Palette:
     ok: str
     fail: str
     warn: str
+    # Chart series in their fixed order, one hue per subject, never cycled: checked for colour-blind
+    # separation between neighbours and contrast against `background` in this mode.
+    series: tuple[str, ...]

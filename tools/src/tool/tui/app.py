@@ -75,6 +75,7 @@ class Tool(App):
         catalog: Catalog | None = None,
         poll: bool = True,
         notes: Path | None = None,
+        bench: Path | None = None,
     ) -> None:
         super().__init__()
         Job.prepare()
@@ -97,6 +98,8 @@ class Tool(App):
         self.polling = poll
         # Where `tool update` writes its release notes, which the Notes screen shows after one.
         self.notes = notes or Workspace.open().scratch / "update" / Report.MARKDOWN
+        # Where `tool bench` writes its reports, which the Results screen lists.
+        self.bench = bench or Workspace.open().scratch / "bench"
 
     def on_mount(self) -> None:
         self.push_screen(Menu(self.catalog))
@@ -162,7 +165,7 @@ class Tool(App):
         self.push_screen(Machine())
 
     def action_results(self) -> None:
-        self.push_screen(Results(self.look))
+        self.push_screen(Results(self.look, self.bench))
 
     def action_size(self) -> None:
         self.push_screen(Size(self.look, Workspace.open().scratch / "size/report.json"))

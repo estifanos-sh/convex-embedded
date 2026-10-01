@@ -390,10 +390,8 @@ def test_a_text_field_takes_typing_and_enter_or_esc_hand_back_the_keys() -> None
 
 def _screens() -> tuple[Page, ...]:
     job = _job()
-    return (
-        Editor(_size()), Run(job), Runs([job]), Machine(), Results(Tool({}).look),
-        Notes(Path("no/such.md")),
-    )  # fmt: skip
+    results = Results(Tool({}).look, Path("no/such/folder"))
+    return (Editor(_size()), Run(job), Runs([job]), Machine(), results, Notes(Path("no/such.md")))
 
 
 @pytest.mark.parametrize("height", [12, 24, 60])
