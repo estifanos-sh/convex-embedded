@@ -1,6 +1,7 @@
 //! The store's field receivers cost what they read: a map's get, list page, conflict listing,
 //! activity and inert page, a set's has, get and list page, and a count's get, each dispatched
-//! through the store on a warm field, spend the same beside 1x and 10x drawn entries.
+//! through the store on a warm field, spend the same beside 1x and 10x drawn entries, and so does
+//! each authoring verb a mutation commits on those roots.
 
 use hegel::{generators as gs, Hegel, TestCase};
 use serde_json::{json, Value};
@@ -269,6 +270,105 @@ fn every_field_receiver_costs_its_answer_not_ten_times_the_field() {
     .settings(
         hegel::Settings::new()
             .test_cases(4)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+/// Every authoring verb on a root a warm field holds, by name, as the plan a mutation commits.
+fn edits(entries: usize) -> Vec<(&'static str, &'static str, Value)> {
+    let key = format!("k{:08}", entries / 2);
+    let member = string(&format!("m{:08}", entries / 2));
+    vec![
+        (
+            "map assign",
+            "outline",
+            json!({"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": key,
+                "value": string("edited")}),
+        ),
+        (
+            "map assign new",
+            "outline",
+            json!({"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "fresh",
+                "value": string("edited")}),
+        ),
+        (
+            "map retract",
+            "outline",
+            json!({"type": "mapRetract", "slot": 0, "target": {"type": "root"}, "key": key}),
+        ),
+        (
+            "set add",
+            "tags",
+            json!({"type": "setAdd", "slot": 0, "target": {"type": "root"},
+                "value": string("fresh")}),
+        ),
+        (
+            "set retract",
+            "tags",
+            json!({"type": "setRetract", "slot": 0, "target": {"type": "root"}, "value": member}),
+        ),
+        (
+            "count add",
+            "votes",
+            json!({"type": "countAdd", "slot": 0, "target": {"type": "root"}, "delta": "3"}),
+        ),
+    ]
+}
+
+/// What each authored edit spends, committed on a warm field one after another.
+fn authored(store: &EmbeddedStore, entries: usize) -> Vec<(&'static str, Spent)> {
+    for (_, field, request) in reads(entries, 1).into_iter().take(1) {
+        let at = storage::FieldAt::new("notes", "n1", field);
+        store
+            .merge()
+            .materialized()
+            .read(
+                &at,
+                MergeMaterializedReadRequest::from_json(&request.to_string()).expect("request"),
+            )
+            .expect("warm");
+    }
+    edits(entries)
+        .into_iter()
+        .map(|(name, field, command)| {
+            let before = store.work();
+            let (usage, ()) = HEAP.measure(|| edit(store, field, &[command]));
+            (
+                name,
+                Spent {
+                    work: store.work() - before,
+                    bytes: usage.allocated,
+                    blocks: usage.blocks,
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_authoring_verb_costs_its_edit_not_ten_times_the_field() {
+    let mut case = 0;
+    Hegel::new(|tc: TestCase| {
+        let values = tc.draw(gs::vecs(gs::text().max_size(24)).min_size(1).max_size(8));
+        let again = tc.draw(gs::integers::<u8>());
+        case += 1;
+        let small = authored(&filled(case, 1_000, &values, again), 1_000);
+        let large = authored(&filled(case, 10_000, &values, again), 10_000);
+        for ((name, one), (_, ten)) in small.iter().zip(&large) {
+            eprintln!("AUTHOR {name} x1={one:?} x10={ten:?}");
+            assert!(
+                ten.work <= one.work + one.work / 4 + 8
+                    && ten.bytes <= one.bytes + one.bytes / 4 + 4_096
+                    && ten.blocks <= one.blocks + one.blocks / 4 + 16,
+                "{name} grew with the field: {one:?}, then {ten:?}"
+            );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(3)
             .derandomize(true)
             .database(None),
     )
