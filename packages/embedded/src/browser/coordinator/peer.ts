@@ -7,7 +7,8 @@ import {
 
 /**
  * One named channel to the other workers of the scope. A peer listens only when it is given a
- * listener: a worker reads its own channel and the control channel, and writes to the rest.
+ * listener: a worker listens on the control channel and its pair, a leader on the door and each
+ * follower's pair too, and a handle that only posts is closed in the task that opened it.
  */
 export class Peer {
   private closed = false;

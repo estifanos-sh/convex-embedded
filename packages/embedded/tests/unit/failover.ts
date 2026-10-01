@@ -2,7 +2,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { Origin, type Tab } from "../testkit/browser/tabs";
+import { Counter, Origin, type Tab, type Work } from "../testkit/browser/tabs";
 import { settings } from "../testkit/merge/history";
 
 beforeEach(() => {
@@ -13,65 +13,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** What one failover spent: channel frames posted, delivered and handled, and page messages. */
-interface Work {
-  /** Frames a worker posted to a channel. */
-  sent: number;
-  /** Frames a listening worker handled. */
-  handled: number;
-  /** Messages between a page and its worker, either way. */
-  messages: number;
-  /** Watches the followers replayed to the new leader, as handled `watch.open` requests. */
-  replayed: number;
-}
-
-type Opened = ReturnType<Origin["channels"]["open"]>;
-
-/** Counts what crosses every channel endpoint the workers open, from `counting` on. */
-class Counter {
-  counting = false;
-  readonly work: Work = { sent: 0, handled: 0, messages: 0, replayed: 0 };
-
-  constructor(origin: Origin) {
-    const open = origin.channels.open.bind(origin.channels);
-    origin.channels.open = (agent, name) => this.endpoint(open(agent, name));
-  }
-
-  private endpoint(endpoint: Opened): Opened {
-    let listening = 0;
-    const add = endpoint.addEventListener.bind(endpoint);
-    const remove = endpoint.removeEventListener.bind(endpoint);
-    const post = endpoint.postMessage.bind(endpoint);
-    const receive = endpoint.receive.bind(endpoint);
-    endpoint.addEventListener = (type, callback) => {
-      listening += 1;
-      add(type, callback);
-    };
-    endpoint.removeEventListener = (type, callback) => {
-      listening -= 1;
-      remove(type, callback);
-    };
-    endpoint.postMessage = (frame) => {
-      if (this.counting) this.work.sent += 1;
-      post(frame);
-    };
-    endpoint.receive = (frame) => {
-      if (this.counting && listening > 0 && endpoint.agent.alive && !endpoint.agent.stopped) {
-        this.work.handled += 1;
-        if (frame.op === "request" && frame.request.op === "watch.open") this.work.replayed += 1;
-      }
-      receive(frame);
-    };
-    return endpoint;
-  }
-}
+/** What one failover spent: the channel work, and the messages between pages and workers. */
+type Spent = Work & { messages: number };
 
 /**
  * An origin of `tabs` open tabs, each watching `watches` queries, whose leader's page closes:
  * the work from the close until every other tab follows the next leader, each of whose watches
- * then sees a write made after the failover.
+ * then sees a write made after the failover. The successor takes `promotion` ms to open the store.
  */
-async function failover(tabs: number, watches: number): Promise<Work> {
+async function failover(tabs: number, watches: number, promotion = 0): Promise<Spent> {
   const origin = new Origin();
   const counter = new Counter(origin);
   const open: Tab[] = Array.from({ length: tabs }, (_, at) => origin.tab(`t${at}`));
@@ -84,6 +34,7 @@ async function failover(tabs: number, watches: number): Promise<Work> {
   const owner = origin.owner();
   expect(owner).toBeDefined();
   const rest = open.filter((tab) => tab !== owner);
+  origin.schedule = { death: () => 0, frame: () => 0, message: () => 0, open: () => promotion };
   origin.log = [];
   counter.counting = true;
   owner?.close();
@@ -118,28 +69,31 @@ async function failover(tabs: number, watches: number): Promise<Work> {
 
 /**
  * A failover costs what the scope holds, linearly: at ten times the tabs, or ten times the watches
- * each tab holds, the channel frames sent and handled and the page messages grow at most as the
- * followers and their watches do, and each follower's watches are replayed once, never a frame
- * per pair of tabs.
+ * each tab holds, the channel frames sent, delivered to any endpoint and handled, and the page
+ * messages grow at most as the followers and their watches do, however long the successor takes
+ * to promote, and each follower's watches are replayed once, never a frame per pair of tabs.
  */
 test("a leader failover spends linear work at 1x and 10x tabs and watches", async () => {
   await hegel.testAsync(async (tc) => {
     const tabs = tc.draw(gs.integers({ minValue: 3, maxValue: 4 }));
     const watches = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+    // A promotion slower than any retry the protocol keeps leaves every follower waiting on it.
+    const promotion = tc.draw(gs.sampledFrom([0, 2_500]));
     // The closing tab's owner goes and the next one leads: frames cross between the rest and it,
     // and messages between every surviving page and its worker.
     const followers = (count: number, each: number) => (count - 2) * each;
     const pages = (count: number, each: number) => (count - 1) * each;
-    const one = await failover(tabs, watches);
+    const one = await failover(tabs, watches, promotion);
     expect(one.replayed).toBe((tabs - 2) * watches);
     const scaled = [
-      { tabs: tabs * 10, watches, work: await failover(tabs * 10, watches) },
-      { tabs, watches: watches * 10, work: await failover(tabs, watches * 10) },
+      { tabs: tabs * 10, watches, work: await failover(tabs * 10, watches, promotion) },
+      { tabs, watches: watches * 10, work: await failover(tabs, watches * 10, promotion) },
     ];
     for (const { tabs: count, watches: each, work } of scaled) {
       expect(work.replayed).toBe((count - 2) * each);
       const frames = followers(count, each) / followers(tabs, watches);
       expect(work.sent).toBeLessThanOrEqual(one.sent * frames + 16);
+      expect(work.delivered).toBeLessThanOrEqual(one.delivered * frames + 16);
       expect(work.handled).toBeLessThanOrEqual(one.handled * frames + 16);
       const messages = pages(count, each) / pages(tabs, watches);
       expect(work.messages).toBeLessThanOrEqual(one.messages * messages + 16);

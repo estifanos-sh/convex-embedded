@@ -18,8 +18,22 @@ export interface Term {
 }
 
 /**
- * What the workers of one storage scope say to each other. `seek` and `lead` cross the scope's
- * control channel; the rest cross the addressed worker's own channel under the leader's term.
+ * The channels of one storage scope. Each frame reaches every other open channel of its name, so
+ * a name more than two workers hold carries only what every one of them must hear:
+ *
+ * - `control`: every worker listens; it carries each term's `lead` and `resetting` once, and a
+ *   worker's one `seek` when nothing answered it for an attach interval, which a leader of
+ *   another build hears and fails on.
+ * - `door`: the leader alone listens; a worker opens it, posts its `seek` or `attach`, and closes
+ *   it in the same task, so the frame reaches the leader and no one else.
+ * - `worker:<id>`: one follower's pair with its leader, each holding one handle; every frame
+ *   between them crosses it.
+ */
+export type Channel = "control" | "door" | `worker:${string}`;
+
+/**
+ * What the workers of one storage scope say to each other. `lead` and `resetting` cross the
+ * control channel, `seek` and `attach` the door, and the rest a follower's pair under the term.
  */
 export type Message =
   | { op: "seek"; workerId: string }
@@ -56,8 +70,8 @@ export type LockManagerLike = {
   request<T>(name: string, callback: () => T | Promise<T>): Promise<T>;
 };
 
-export function controlChannelName(storageId: string): string {
-  return `convex-embedded:storage:${safe(storageId)}:control`;
+export function channelName(scope: string, channel: Channel): string {
+  return `${scope}:${channel}`;
 }
 
 export function storageOwnerLockName(identity: RuntimeIdentity): string {

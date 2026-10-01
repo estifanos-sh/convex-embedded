@@ -32,7 +32,7 @@ import type { Worker } from "../../src/browser/runtime";
 import { RecordingIngress } from "../testkit/ingress";
 import { at, first as one, forged, pluck } from "../testkit/value";
 import {
-  controlChannelName,
+  channelName,
   type BroadcastChannelLike,
   type Frame,
   type LockManagerLike,
@@ -97,13 +97,37 @@ describe("browser deployment coordination", () => {
       openRuntime: async () => pendingRemoteRuntime(),
     });
     const started = runtime.start();
-    const foreign = channels.open(controlChannelName("documents"));
+    const foreign = channels.open(channelName(runtimeScope(identity()), "control"));
 
     foreign.postMessage({ coordinationId: "sha256:old", op: "seek", workerId: "old" });
     await started;
 
     expect(result(responses, 1)?.error?.embeddedCode).toBe("EMBEDDED_RUNTIME");
     foreign.close();
+  });
+
+  test("a worker that hears no term asks once on the control channel, where another build hears it", async () => {
+    vi.useFakeTimers();
+    try {
+      const channels = new ChannelBus();
+      const heard: Frame[] = [];
+      const old = channels.open(channelName(runtimeScope(identity()), "control"));
+      old.addEventListener("message", ({ data }) => heard.push(data));
+      const runtime = coordinator("second", [], {
+        channels,
+        locks: new LockQueue(),
+        openRuntime: async () => pendingRemoteRuntime(),
+      });
+      void runtime.start();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(heard).toEqual([]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(heard.map(({ op }) => op)).toEqual(["seek"]);
+      old.close();
+      await runtime.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("opens storage only after the page grants ownership", async () => {
@@ -658,9 +682,11 @@ describe("browser deployment coordination", () => {
     const newIdentity = identity({ moduleGraphHash: "new", packageVersion: "2.0.0" });
 
     expect(runtimeScope(oldIdentity)).toBe(runtimeScope(newIdentity));
-    expect(controlChannelName(oldIdentity.storageId)).toBe(
-      controlChannelName(newIdentity.storageId),
-    );
+    for (const channel of ["control", "door"] as const) {
+      expect(channelName(runtimeScope(oldIdentity), channel)).toBe(
+        channelName(runtimeScope(newIdentity), channel),
+      );
+    }
   });
 
   test("a setup action mismatch is part of browser runtime ownership", () => {

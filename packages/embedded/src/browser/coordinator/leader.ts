@@ -155,7 +155,7 @@ export class Leader {
       watches: new Map(),
     };
     if (existing) {
-      existing.peer?.close();
+      if (existing.peer !== peer) existing.peer?.close();
       existing.peer = peer;
       existing.post = post;
       this.configure(existing, remote !== undefined);

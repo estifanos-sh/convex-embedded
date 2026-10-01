@@ -270,6 +270,15 @@ class Endpoint implements BroadcastChannelLike {
   private readonly listeners = new Set<(event: { data: Frame }) => void>();
   private closed = false;
 
+  /** Whether a frame reaching it now is delivered: the spec's closed flag and a live agent. */
+  get open(): boolean {
+    return !this.closed && this.agent.alive && !this.agent.stopped;
+  }
+
+  get listening(): boolean {
+    return this.listeners.size > 0;
+  }
+
   constructor(
     readonly agent: Agent,
     readonly name: string,
@@ -294,7 +303,7 @@ class Endpoint implements BroadcastChannelLike {
   }
 
   receive(frame: Frame): void {
-    if (this.closed || !this.agent.alive || this.agent.stopped) return;
+    if (!this.open) return;
     for (const listener of this.listeners) listener({ data: frame });
   }
 }
@@ -739,4 +748,47 @@ function summary(message: object): string {
   return JSON.stringify(message, (key, value: unknown) =>
     key === "identity" || key === "coordinationId" || key === "stack" ? undefined : value,
   );
+}
+
+/** What crossed the workers' channels while a `Counter` counted. */
+export interface Work {
+  /** Frames a worker posted to a channel. */
+  sent: number;
+  /** Frames that reached an open endpoint, listening or not: the spec's destinations. */
+  delivered: number;
+  /** Frames a listening worker handled. */
+  handled: number;
+  /** Watches replayed to a leader, as handled `watch.open` requests. */
+  replayed: number;
+}
+
+/** Counts what crosses every channel endpoint the workers open, from `counting` on. */
+export class Counter {
+  counting = false;
+  readonly work: Work = { delivered: 0, handled: 0, replayed: 0, sent: 0 };
+
+  constructor(origin: Origin) {
+    const open = origin.channels.open.bind(origin.channels);
+    origin.channels.open = (agent, name) => this.endpoint(open(agent, name));
+  }
+
+  private endpoint(endpoint: Endpoint): Endpoint {
+    const post = endpoint.postMessage.bind(endpoint);
+    const receive = endpoint.receive.bind(endpoint);
+    endpoint.postMessage = (frame) => {
+      if (this.counting && endpoint.open) this.work.sent += 1;
+      post(frame);
+    };
+    endpoint.receive = (frame) => {
+      if (this.counting && endpoint.open) {
+        this.work.delivered += 1;
+        if (endpoint.listening) {
+          this.work.handled += 1;
+          if (frame.op === "request" && frame.request.op === "watch.open") this.work.replayed += 1;
+        }
+      }
+      receive(frame);
+    };
+    return endpoint;
+  }
 }

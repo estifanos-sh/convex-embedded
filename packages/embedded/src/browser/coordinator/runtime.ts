@@ -23,7 +23,7 @@ import { Leader, type RunnerState } from "./leader";
 import { Peer } from "./peer";
 import {
   compareFence,
-  controlChannelName,
+  channelName,
   fence as canonicalFence,
   sameTerm,
   workerName,
@@ -34,7 +34,6 @@ import {
   type Timer,
 } from "./protocol";
 
-const HELLO_INTERVAL_MS = 100;
 const ATTACH_RETRY_MS = 1_000;
 
 export interface WorkerGlobalLike {
@@ -55,8 +54,8 @@ export type OpenRuntime = (
 
 type State =
   | { kind: "seeking" }
-  | { kind: "attaching"; leader: Peer; term: Term; timer: Timer }
-  | { kind: "follower"; leader: Peer; term: Term }
+  | { kind: "attaching"; term: Term; timer: Timer }
+  | { kind: "follower"; term: Term }
   | { kind: "promoting" }
   | { kind: "leader"; leader: Leader }
   | { kind: "closed" };
@@ -93,9 +92,13 @@ export class Coordinator {
   private leased: Promise<void> | undefined;
   private highest: Term | undefined;
   private answered = false;
-  private beacon: Timer | undefined;
+  /** The one `seek` a worker that has heard no term sends on the control channel. */
+  private probe: Timer | undefined;
   private control: Peer | undefined;
+  /** This worker's pair with its leader. */
   private inbox: Peer | undefined;
+  /** The door a leader listens on for `seek` and `attach`. */
+  private door: Peer | undefined;
   private promotion: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
@@ -180,8 +183,8 @@ export class Coordinator {
   /** Resolves once the page's init is answered, either way. */
   async start(): Promise<void> {
     try {
-      this.control = this.listen(controlChannelName(this.identity.storageId));
-      this.inbox = this.listen(workerName(this.scope, this.workerId));
+      this.control = this.listen(channelName(this.scope, "control"));
+      this.inbox = this.listen(this.pair(this.workerId));
       this.leased = this.hold(this.workerId, () => this.lease.promise);
       if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
       await this.leased;
@@ -279,6 +282,7 @@ export class Coordinator {
     const { leader } = this.state;
     this.control?.send({ op: "resetting", term: leader.term });
     this.floor = leader.term.fence;
+    this.unlead();
     this.state = { kind: "promoting" };
     this.promotion = undefined;
     try {
@@ -321,7 +325,7 @@ export class Coordinator {
     if (this.state.kind !== "follower") return;
     const entry = this.inflight.get(request.id);
     if (entry) entry.sent = true;
-    this.state.leader.send({
+    this.inbox?.send({
       op: "request",
       request,
       term: this.state.term,
@@ -367,15 +371,15 @@ export class Coordinator {
   private readonly message = (message: Message): void => {
     if (this.closing) return;
     switch (message.op) {
-      case "seek":
-        // Answered on the seeker's own channel: a broadcast answer to each of a scope's seekers
-        // would have every worker handle one frame per seeker.
-        if (message.workerId !== this.workerId && this.state.kind === "leader") {
-          const seeker = this.peer(workerName(this.scope, message.workerId));
-          seeker.send({ op: "lead", term: this.state.leader.term });
-          seeker.close();
-        }
+      case "seek": {
+        if (message.workerId === this.workerId || this.state.kind !== "leader") return;
+        const { leader } = this.state;
+        const known = leader.runners.get(message.workerId)?.peer;
+        const seeker = known ?? this.peer(this.pair(message.workerId));
+        seeker.send({ op: "lead", term: leader.term });
+        if (!known) seeker.close();
         return;
+      }
       case "lead":
         return this.lead(message.term);
       case "attach":
@@ -405,7 +409,7 @@ export class Coordinator {
         if (!this.accept(message.term) || this.state.kind !== "attaching") return;
         if (!sameTerm(message.term, this.state.term)) return;
         clearInterval(this.state.timer);
-        this.state = { kind: "follower", leader: this.state.leader, term: message.term };
+        this.state = { kind: "follower", term: message.term };
         this.paused = false;
         for (const id of this.joined) {
           this.inflight.delete(id);
@@ -444,7 +448,6 @@ export class Coordinator {
     if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
     this.stopSeeking();
     this.leave();
-    const leader = this.peer(workerName(this.scope, term.leaderId));
     const attach: Message = {
       identity: this.identity,
       op: "attach",
@@ -456,29 +459,33 @@ export class Coordinator {
     // The attach is re-sent until the term's leader answers, and the term is left only when its
     // leader's lock or a newer term says so: an answer slower than a retry is still the answer,
     // and a follower that gave up on it would discard every late one and never attach.
-    const timer = setInterval(() => leader.send(attach), ATTACH_RETRY_MS);
-    this.state = { kind: "attaching", leader, term, timer };
+    const timer = setInterval(() => this.knock(attach), ATTACH_RETRY_MS);
+    this.state = { kind: "attaching", term, timer };
     this.watch(term.leaderId, () => {
       if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
       if (!sameTerm(this.state.term, term)) return;
       this.leave();
-      this.seek(true);
+      this.seek();
     });
-    leader.send(attach);
+    this.knock(attach);
   }
 
   private attach(message: Extract<Message, { op: "attach" }>): void {
     if (message.workerId === this.workerId || !this.accept(message.term)) return;
     if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
     const { leader } = this.state;
-    const peer = this.peer(workerName(this.scope, message.workerId));
+    // A repeated attach is answered on the pair the first one opened: a second handle would
+    // hand the leader every request twice, and closing the first would drop those in flight.
+    const known = leader.runners.get(message.workerId)?.peer;
+    const peer = known ?? this.listen(this.pair(message.workerId));
     try {
       leader.admit(message, peer);
     } catch (error) {
       peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
-      peer.close();
+      if (!known) peer.close();
       return;
     }
+    if (known) return;
     this.watch(message.workerId, () => {
       if (this.state.kind !== "leader" || this.state.leader !== leader) return;
       const runner = leader.runners.get(message.workerId);
@@ -529,30 +536,47 @@ export class Coordinator {
   }
 
   /**
-   * Asks the scope's control channel for its leader until one answers. A worker whose leader died
-   * waits a beacon first (`after`): the successor announces its term to every worker as it
-   * promotes, and a seek from each follower meanwhile is one frame every worker handles.
+   * Asks for the scope's leader at the door, which only a leader hears, and then waits: a worker
+   * holds its lock before it seeks, and a leader opens the door before it announces its term on
+   * the control channel this worker already hears, so one of the two reaches it without a
+   * beacon. A worker that has heard no term of its build an attach interval later asks once on
+   * the control channel, where a leader of another build hears it and fails the scope closed.
    */
-  private seek(after = false): void {
-    if (this.closing || this.state.kind !== "seeking" || this.beacon !== undefined) return;
-    const send = () => this.control?.send({ op: "seek", workerId: this.workerId });
-    if (!after) send();
-    this.beacon = setInterval(send, HELLO_INTERVAL_MS);
+  private seek(): void {
+    if (this.closing || this.state.kind !== "seeking") return;
+    const seek: Message = { op: "seek", workerId: this.workerId };
+    this.knock(seek);
+    if (this.highest !== undefined || this.probe !== undefined) return;
+    this.probe = setTimeout(() => {
+      if (this.state.kind === "seeking" && this.highest === undefined) this.control?.send(seek);
+    }, ATTACH_RETRY_MS);
+  }
+
+  /** Posts at the door on a handle closed at once, so no later frame is handed to it. */
+  private knock(message: Message): void {
+    const door = this.peer(channelName(this.scope, "door"));
+    door.send(message);
+    door.close();
   }
 
   /** Back to seeking from an attach or a followed term. */
   private leave(): void {
     if (this.state.kind === "attaching") clearInterval(this.state.timer);
     if (this.state.kind === "attaching" || this.state.kind === "follower") {
-      this.state.leader.close();
       this.state = { kind: "seeking" };
     }
   }
 
   private stopSeeking(): void {
-    if (this.beacon === undefined) return;
-    clearInterval(this.beacon);
-    this.beacon = undefined;
+    if (this.probe === undefined) return;
+    clearTimeout(this.probe);
+    this.probe = undefined;
+  }
+
+  /** Stops hearing the door once this worker no longer leads. */
+  private unlead(): void {
+    this.door?.close();
+    this.door = undefined;
   }
 
   private promote(): Promise<void> {
@@ -617,6 +641,7 @@ export class Coordinator {
       const current = leader;
       this.state = { kind: "leader", leader: current };
       runtime.reopen = () => this.reopen(current);
+      this.door = this.listen(channelName(this.scope, "door"));
       this.control?.send({ op: "lead", term });
       leader.attach(this.runner);
       this.started(runtime.runner.local.configured);
@@ -632,6 +657,7 @@ export class Coordinator {
         this.state.kind === "promoting" ||
         (this.state.kind === "leader" && this.state.leader === leader)
       ) {
+        this.unlead();
         this.state = { kind: "seeking" };
       }
       throw error;
@@ -650,6 +676,7 @@ export class Coordinator {
     if (this.closing || this.reopening !== undefined) return;
     if (this.state.kind !== "leader" || this.state.leader !== leader) return;
     this.reopening = (async () => {
+      this.unlead();
       this.state = { kind: "promoting" };
       this.promotion = undefined;
       // An ended store answers its own close with its end, which is the reopen this is.
@@ -708,6 +735,7 @@ export class Coordinator {
       (error: unknown) => ({ error }),
     );
     this.rejectAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
+    this.unlead();
     this.control?.close();
     this.inbox?.close();
     this.lease.resolve();
@@ -719,6 +747,10 @@ export class Coordinator {
       );
     }
     this.global.close?.();
+  }
+
+  private pair(workerId: string): string {
+    return channelName(this.scope, `worker:${workerId}`);
   }
 
   private peer(name: string): Peer {

@@ -515,6 +515,32 @@ read by `connection.get` and observed by `connection.subscribe`. Diagnostics are
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener
 observes a committed transition and cannot change it by throwing.
 
+### Tabs
+
+The tabs of one origin share one store: one dedicated worker leads it under a term (its fence and
+id) and every other tab's worker follows. A `BroadcastChannel` frame reaches every open channel of
+its name in every worker, listening or not, so the workers talk only over names that hold no more
+than the frame needs (`Channel` in `src/browser/coordinator/protocol.ts`, part of the `browser`
+contract): `control`, which every worker hears, carries only a term's `lead` and `resetting`;
+`door`, which the leader alone hears, takes a worker's `seek` and `attach` on a handle closed in the
+task that opened it; and each follower's pair (`worker:<id>`), one handle on each side, carries
+everything else. A `MessagePort` cannot cross a `BroadcastChannel`, and a `SharedWorker` hub would
+need a fallback where it is missing, so the pairs are named channels.
+
+| Law      | Guarantee                                                                                                                                                                                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Failover | A failover is delivered linearly in the tabs and their watches, however long the successor takes to promote: one `lead` to each worker, then each follower's attach and replay over the door and its pair. No worker beacons; a follower waits for the next `lead`. |
+| Request  | A follower's request and its answer each reach exactly one worker; no other worker of the scope is handed either.                                                                                                                                                   |
+| Watch    | A watch answer reaches each subscriber once and no worker without one.                                                                                                                                                                                              |
+| Handoff  | Every request a page made settles once: under the term that answered it, replayed to the next when its replay is safe, else indeterminate. A leader opens one pair per follower and term, so no request is handed to it twice or dropped by a reopened pair.        |
+| Term     | Every frame carries its term: a stale one is dropped, one fence under two leaders fails the scope, a leader that hears a higher term fails, and a reset's next fence rises above the deleted store's.                                                               |
+| Build    | A frame of another coordination contract fails the scope closed. A worker that has heard no term an attach interval after it seeks asks once on `control`, where a leader of another build hears it.                                                                |
+
+The tabs model (`tests/testkit/browser/tabs.ts`) counts every frame sent, delivered and handled:
+`tests/unit/failover.ts` gates a failover at 1x and 10x tabs and watches with a fast and a slow
+promotion, `tests/unit/channels.ts` a follower's request at 1x and 10x tabs, a watch answer's
+subscribers, and a handoff under drawn schedules.
+
 ### Pages
 
 A paginated query reads as Convex's does, online and offline. A page watch's first complete answer
@@ -670,7 +696,7 @@ declaration cannot fail to. There is no hand-kept version number to forget.
 | `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the endpoints' validator digests) and its checkpoint and replay bounds; the sha256 of the frames the Rust encoder writes for the fixed drawn set (`crates/merge/examples/drawn.rs`, run at derivation time); rustdoc JSON of the `merge` crate's wire and frame items; the declarations `tsc` emits for the TypeScript frame and wire codec |
 | `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), and the declarations `tsc` emits for the binding's import closure                                                                                                                                                                                                                                               |
 | `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                                                              |
-| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's import closure                                                                                                                                                                                                                                                                                                                    |
+| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's import closure: its frames and its `Channel` layout                                                                                                                                                                                                                                                                               |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path; `cfg(test)` and `testkit` items are absent because rustdoc builds
