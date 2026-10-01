@@ -16,6 +16,8 @@ catalog:
   # lane fails at config load without it.
   "@vitest/browser-playwright": ^5.0.1
   playwright: ^1.63.0
+  # A subject of the Linear bench alone (tests/bench); shipped code never imports it.
+  "@tursodatabase/database-wasm": ^0.8.1
   ws: ^8.22.0
   "@types/ws": ^8.18.2
   convex: ^1.46.0
@@ -62,6 +64,11 @@ overrides:
   prosemirror-model: "catalog:"
   vite: "catalog:"
   vitest: "catalog:"
+  # Turso's browser build (a bench subject) is linked against emnapi 1.8.1, which its common
+  # package pins, but its wasm-runtime asks for ^1.5 and would resolve a newer emnapi whose async
+  # worker pool its module cannot start.
+  "@napi-rs/wasm-runtime@1.0.7>@emnapi/core": 1.8.1
+  "@napi-rs/wasm-runtime@1.0.7>@emnapi/runtime": 1.8.1
   # The core/test skew that forced a 0.1.24 pin is gone: vite-plus 0.3.0 dropped
   # @voidzero-dev/vite-plus-test for upstream vitest, which it pins exactly, so there is no
   # second package left to fall out of step. Overriding core here again would re-pin the whole

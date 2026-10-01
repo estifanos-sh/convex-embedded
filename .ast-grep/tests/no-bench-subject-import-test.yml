@@ -1,0 +1,8 @@
+id: no-bench-subject-import
+valid:
+  - import { connect } from "@estifanos-sh/convex-embedded";
+  - const name = "@tursodatabase/database-wasm";
+invalid:
+  - import { connect } from "@tursodatabase/database-wasm";
+  - export { connect } from "@tursodatabase/database-wasm/vite";
+  - const turso = await import("@tursodatabase/database-wasm");

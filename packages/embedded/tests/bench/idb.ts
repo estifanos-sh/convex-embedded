@@ -7,6 +7,7 @@ import { FloorSubject } from "./linear/floor";
 import { IdbSubject } from "./linear/idb";
 import type { IoCount } from "./linear/probe";
 import { StoreSubject } from "./linear/store";
+import { TursoSubject } from "./linear/turso";
 import type { Subject } from "./linear/subject";
 
 declare module "vitest/browser" {
@@ -53,7 +54,7 @@ const rows: Row[] = [];
 const run = crypto.randomUUID().slice(0, 8);
 
 test(
-  "Linear-shaped workloads on the embedded store, IndexedDB, and the raw OPFS floor",
+  "Linear-shaped workloads on the embedded store, IndexedDB, Turso, and the raw OPFS floor",
   async () => {
     for (const scale of config.scales) {
       const dataset = Linear.dataset(scale, SEED);
@@ -89,6 +90,8 @@ function subjectNamed(name: string, scale: number): Subject {
       return new FloorSubject(id);
     case "lsm-engine":
       return new EngineSubject(id);
+    case "turso":
+      return new TursoSubject(id);
     default:
       throw new Error(`unknown bench subject ${name}`);
   }

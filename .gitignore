@@ -11,6 +11,7 @@ node_modules
 .pnpm-store
 .vite-hooks
 .vitest-attachments
+.vitest/
 **/__screenshots__
 dist
 dist-ssr

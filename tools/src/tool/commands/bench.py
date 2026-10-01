@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from enum import StrEnum
 from json import dumps, loads
 from pathlib import Path
@@ -25,6 +26,7 @@ class Subject(StrEnum):
     INDEXEDDB = "indexeddb"
     OPFS_FLOOR = "opfs-floor"
     LSM_ENGINE = "lsm-engine"
+    TURSO = "turso"
 
 
 class Browser(StrEnum):
@@ -71,8 +73,8 @@ class Bench(Command):
             typer.Option(
                 metavar="SUBJECT...",
                 help=(
-                    "The stores to race: embedded is its production build, embedded-dev the one "
-                    "the dev server serves."
+                    "The stores to race: embedded is its production build, embedded-dev the dev "
+                    "server's, and turso is Turso's published browser build."
                 ),
                 show_default="all",
             ),
@@ -110,7 +112,7 @@ class Bench(Command):
         names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
         record = prefix.with_name(f"{prefix.name}.quiet.json")
         record.unlink(missing_ok=True)
-        self.measure(flags, names, traced=trace is not None, record=record)
+        self.measure(flags, names, traced=trace is not None, record=None if smoke else record)
         quiet = Quiet.decode(record.read_text()) if record.exists() else None
         for browser in names:
             path = prefix.with_name(f"{prefix.name}.{browser}.json")
@@ -122,7 +124,10 @@ class Bench(Command):
                     )
                 self.output.table(report.table())
                 self.output.result()
-        self.hush(quiet)
+        if smoke:
+            self.output.result("a smoke race: it held one slot, so its timings measure nothing")
+        else:
+            self.hush(quiet)
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
@@ -163,9 +168,10 @@ class Bench(Command):
     ) -> None:
         """Run the Linear-shaped storage bench in each browser over the packed WASM artifact.
 
-        A traced run builds the artifact with function names, so its profile can name them. The
-        measurement holds the whole machine budget, so other lanes' work waits instead of skewing
-        its wall-clock rows.
+        A traced run builds the artifact with function names, so its profile can name them. A
+        measurement (`record` given) holds the whole machine budget, so other lanes' work waits
+        instead of skewing its wall-clock rows; a smoke race only shows the race runs, so it holds
+        the one slot each browser's lane takes.
         """
         workspace = self.workspace
         with Dist.open(workspace).write(self.shell, "vp pack") as writing:
@@ -184,15 +190,18 @@ class Bench(Command):
         if Subject.LSM_ENGINE in subjects:
             build.lsm()
         outcome = Outcome()
-        with (
-            Dist.open(workspace).read(self.shell, "the Linear bench") as reading,
-            Budget.open(reading.env).exclusive(reading, "the Linear bench", record=record) as quiet,
-        ):
-            vitest = Vitest(workspace, quiet)
-            for browser in browsers:
-                lane = f"linear-{browser}"
-                outcome += Vitest.evidenced(
-                    lane,
-                    vitest.run(lane, "--disableConsoleIntercept", env=flags),
-                )
+        with Dist.open(workspace).read(self.shell, "the Linear bench") as reading:
+            held = (
+                Budget.open(reading.env).exclusive(reading, "the Linear bench", record=record)
+                if record is not None
+                else nullcontext(reading)
+            )
+            with held as quiet:
+                vitest = Vitest(workspace, quiet)
+                for browser in browsers:
+                    lane = f"linear-{browser}"
+                    outcome += Vitest.evidenced(
+                        lane,
+                        vitest.run(lane, "--disableConsoleIntercept", env=flags),
+                    )
         outcome.raise_problems()

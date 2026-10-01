@@ -215,6 +215,7 @@
     "@convex-dev/migrations": "catalog:",
     "@hegeldev/hegel": "catalog:",
     "@napi-rs/cli": "catalog:",
+    "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "@vitest/browser-playwright": "catalog:",

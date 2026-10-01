@@ -104,7 +104,7 @@ export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
           batch: Number(process.env.EMBEDDED_LINEAR_BATCH ?? 500),
           subjects: (
             process.env.EMBEDDED_LINEAR_SUBJECTS ??
-            "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine"
+            "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine,turso"
           ).split(","),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
@@ -113,7 +113,9 @@ export const linearProjects = (["chromium", "webkit", "firefox"] as const).map(
       },
       plugins: [convexEmbedded({ convexDir, local: localDir, schema }), shipped()],
       resolve: { alias: aliases },
-      optimizeDeps: { include: ["convex/browser"] },
+      // Turso's module fetches its WASM beside itself and starts its own worker, so the optimizer must
+      // leave it where it is.
+      optimizeDeps: { include: ["convex/browser"], exclude: ["@tursodatabase/database-wasm"] },
       test: {
         browser: {
           commands: linearCommands,
