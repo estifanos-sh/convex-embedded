@@ -144,8 +144,7 @@ impl EmbeddedStore {
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         StoreSchema::decode(schema)?;
         let current_signature = schema.hash.clone();
-        let schema_manifest = serde_json::to_string(schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let schema_manifest = schema.encode();
         let txn = self.lock();
         let layout = txn.store().layout()?;
         if layout == Layout::Bootstrapped {
@@ -293,7 +292,7 @@ impl Txn<'_> {
             .map(|manifest| {
                 #[cfg(feature = "testkit")]
                 crate::types::MANIFEST_PARSES.with(|parses| parses.set(parses.get() + 1));
-                serde_json::from_slice(&manifest).map_err(|error| {
+                StoreSchema::read(&manifest).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "the stored schema manifest is corrupt: {error}; the existing store was preserved"
                     ))
@@ -306,7 +305,7 @@ impl Txn<'_> {
         &self,
         schema: &StoreSchema,
         schema_signature: &str,
-        schema_manifest: &str,
+        schema_manifest: &[u8],
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
@@ -319,7 +318,7 @@ impl Txn<'_> {
             self.write_bootstrap(crate::keyspace::bootstrap::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature.as_bytes())?;
-            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest.as_bytes())?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
             self.write_bootstrap(
                 crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY,
@@ -551,10 +550,8 @@ impl Txn<'_> {
             );
             keys.documents_drop_except(generation, &kept)
         })?;
-        let manifest = serde_json::to_string(schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
-        self.write_meta(SCHEMA_MANIFEST_KEY, manifest.as_bytes())?;
+        self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
             b"pending",

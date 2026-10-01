@@ -1,7 +1,6 @@
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::record::{Record, Values};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// Permanent numeric identities for originated semantic records.
@@ -237,7 +236,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     }
 }
 
-fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
+fn origin_writer_manifest() -> Vec<String> {
     [
         OriginKind::Identity,
         OriginKind::LocalField,
@@ -254,15 +253,19 @@ fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
         OriginKind::RemoteResult,
     ]
     .into_iter()
-    .map(|kind| (kind as i64, origin_structural_encoding(kind)))
+    .map(|kind| format!("{}={}", kind as i64, origin_structural_encoding(kind)))
     .collect()
 }
 
-fn manifest_hash<T: Serialize>(value: &T) -> String {
+/// The digest of a layout manifest's entries, written in the record codec.
+fn manifest_hash(entries: &[String]) -> String {
     #[cfg(feature = "testkit")]
     LAYOUT_DIGESTS.with(|digests| digests.set(digests.get() + 1));
-    let bytes = serde_json::to_vec(value).expect("static manifest is serializable");
-    merge::bytes::hex(&Sha256::digest(bytes))
+    let mut record = Record::default().int(i64::try_from(entries.len()).unwrap_or(i64::MAX));
+    for entry in entries {
+        record = record.text(entry);
+    }
+    merge::bytes::hex(&Sha256::digest(record.into_bytes()))
 }
 
 #[cfg(feature = "testkit")]
@@ -285,12 +288,15 @@ mod tests {
             .filter(|kind| super::OriginKind::decode(*kind).is_ok())
             .collect::<Vec<_>>();
         assert_eq!(
-            manifest.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            manifest
+                .iter()
+                .map(|entry| entry.split_once('=').unwrap().0.parse::<i64>().unwrap())
+                .collect::<Vec<_>>(),
             decodable
         );
         let encodings = manifest
             .iter()
-            .map(|(_, encoding)| *encoding)
+            .map(|entry| entry.split_once('=').unwrap().1)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(encodings.len(), manifest.len());
         assert!(
@@ -306,7 +312,7 @@ mod tests {
         let manifest = origin_writer_manifest();
         let current = manifest_hash(&manifest);
         let mut changed = manifest;
-        changed[0].1 = "identity-other";
+        changed[0] = "1=identity-other".to_owned();
         assert_ne!(current, manifest_hash(&changed));
     }
 }

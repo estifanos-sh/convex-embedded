@@ -8,6 +8,7 @@ pub(crate) mod origin;
 mod remote;
 mod rev;
 mod schedule;
+mod schema;
 mod upload;
 
 pub use doc::*;

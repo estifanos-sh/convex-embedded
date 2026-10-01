@@ -50,8 +50,7 @@ impl Txn<'_> {
         let mut base_schema = schema.clone();
         base_schema.setup_hash.clear();
         let signature = base_schema.hash.clone();
-        let manifest = serde_json::to_string(&base_schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let manifest = base_schema.encode();
         self.replace_store(&base_schema, &signature, &manifest)?;
         self.activate_schema(&base_schema)?;
         Ok(base_schema)
@@ -190,14 +189,13 @@ impl Txn<'_> {
                     .to_owned(),
             ));
         }
-        let schema_manifest = serde_json::to_string(schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let schema_manifest = schema.encode();
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
             self.driver.generation_write(candidate_generation);
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
-            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest.as_bytes())?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
             self.write_bootstrap(
                 CANDIDATE_GENERATION_KEY,
                 candidate_generation.to_string().as_bytes(),

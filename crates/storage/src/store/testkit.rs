@@ -53,6 +53,17 @@ pub(crate) fn actor() -> Option<[u8; 16]> {
     Some(actor)
 }
 
+/// The bytes a generation's meta keeps `schema` as.
+#[must_use]
+pub fn schema_encode(schema: &StoreSchema) -> Vec<u8> {
+    schema.encode()
+}
+
+/// The schema a generation's meta keeps in `bytes`.
+pub fn schema_decode(bytes: &[u8]) -> Result<StoreSchema, StorageError> {
+    StoreSchema::read(bytes)
+}
+
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
 #[must_use]
 pub fn dominating_clock() -> Option<f64> {

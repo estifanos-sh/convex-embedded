@@ -33,6 +33,8 @@ mod reset;
 mod result;
 #[path = "store/schedule.rs"]
 mod schedule;
+#[path = "store/schema.rs"]
+mod schema;
 #[path = "store/scratch.rs"]
 mod scratch;
 #[path = "store/search.rs"]
