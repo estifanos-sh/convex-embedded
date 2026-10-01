@@ -45,6 +45,8 @@ mod pull;
 mod reads;
 #[path = "cost/references.rs"]
 mod references;
+#[path = "cost/reset.rs"]
+mod reset;
 #[path = "cost/scan.rs"]
 mod scan;
 #[path = "cost/schedule.rs"]
