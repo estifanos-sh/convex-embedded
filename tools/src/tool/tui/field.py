@@ -32,6 +32,8 @@ class Field:
     low: int | None = None
     # Whether a path it names must already exist.
     exists: bool = False
+    # Whether a path it names must be a file, not a directory.
+    file: bool = False
     # What an untouched field stands for, shown as its placeholder: the default the command
     # applies when the option is left out.
     hint: str = ""

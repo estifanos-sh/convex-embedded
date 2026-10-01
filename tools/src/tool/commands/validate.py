@@ -67,6 +67,7 @@ class Step(StrEnum):
     PAGED_CHROMIUM = "paged-chromium"
     PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
+    DEMO = "demo"
     AFFECTED = "affected"
     MUTANTS = "mutants"
 
@@ -97,7 +98,7 @@ class Validate(Command):
         "smoke",
     )
     # The steps that deploy to, or test against, the shared dev and fixture deployments.
-    DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", *BROWSER})
+    DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", "demo", *BROWSER})
     # The development loop: one host build and what it proves, cached like the full run. The WASM,
     # size, deploy, hosted and browser steps prove the other targets and run before main moves.
     TARGETS: ClassVar[frozenset[str]] = frozenset(
@@ -122,6 +123,7 @@ class Validate(Command):
         "surface": ("native", "wasm"),
         **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
+        "demo": ("wasm", "deploy"),
     }
     # The tracked files a step's verdict depends on. Rust-only steps key on the Rust sources and the
     # tool; every other cached step keys on the whole tree. install, generate and deploy always run.
@@ -164,6 +166,24 @@ class Validate(Command):
     # tests, and a pass small enough to score in place rewrites the sources every other step reads,
     # where a pass in tree copies copies about 1.2 GB and builds cold each time.
     CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
+    # The gates a landing's touched paths select beside the vitest lanes, first match wins; any
+    # other path (docs, configuration) is formatting `vp check` owns.
+    GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
+        (re.compile(r"tools/"), ("py", "shape")),
+        (re.compile(r"crates/fuzz/"), ("fmt",)),
+        (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape", "affected")),
+        (
+            re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),
+            ("contract", "fmt", "clippy", "shape", "affected", "size"),
+        ),
+        (re.compile(r"\.ast-grep/|sgconfig\.yml$"), ("shape",)),
+        (re.compile(r"packages/embedded/src/"), ("contract", "check", "shape", "dead")),
+        (
+            re.compile(r"packages/|demos/|package\.json$|pnpm-|tsconfig|vite\.config"),
+            ("check", "shape", "dead"),
+        ),
+        (re.compile(r""), ("check",)),
+    )
     summary = "Run every step as a graph; skip steps whose inputs passed."
     panel = "Check and test"
     greedy = ("--only", "--skip")
@@ -226,7 +246,7 @@ class Validate(Command):
     ) -> Outcome:
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
-        bodies = self.changed(Vitest.affected(self.touched())) if changed else self.full()
+        bodies = self.changed(self.unhosted()) if changed else self.full()
         unknown = {*dropped, *picked} - bodies.keys()
         if unknown:
             expected = f"among {', '.join(bodies)}"
@@ -237,8 +257,30 @@ class Validate(Command):
             *(step for step in self.STEPS if dev and step not in self.DEV),
         }
         chosen = {step: bodies[step] for step in picked or bodies if step not in skipped}
-        name = name or time.strftime("%Y%m%d-%H%M%S")
+        needs = (
+            {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})} if changed else self.NEEDS
+        )
         scope = "validate --changed" if changed else "validate"
+        report = self.execute(chosen, needs, scope, name, out, refresh=no_cache, dev=dev)
+        return Outcome(
+            problems=()
+            if report.ok
+            else (f"validation failed; see {report.directory / 'summary.txt'}",),
+        )
+
+    def execute(  # noqa: PLR0913 -- a run's graph, its name and where it reports
+        self,
+        chosen: dict[str, Body],
+        needs: dict[str, tuple[str, ...]],
+        scope: str,
+        name: str | None = None,
+        out: Path | None = None,
+        *,
+        refresh: bool = False,
+        dev: bool = False,
+    ) -> Report:
+        """Run `chosen` as a graph over `needs`, cached, show it, and return its report."""
+        name = name or time.strftime("%Y%m%d-%H%M%S")
         directory = out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
 
@@ -262,20 +304,10 @@ class Validate(Command):
             if chosen.keys() & self.DEPLOYED:
                 lease = Deployments.open(shell.env).hold(shell, scope)
                 shell = held.enter_context(lease)
-            report.run(
-                chosen,
-                shell,
-                {**self.NEEDS, "mutants": tuple(chosen.keys() - {"mutants"})}
-                if changed
-                else self.NEEDS,
-                cache,
-                refresh=no_cache,
-            )
+            report.run(chosen, shell, needs, cache, refresh=refresh)
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
-        return Outcome(
-            problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",),
-        )
+        return report
 
     @staticmethod
     def reading(tree: Tree, step: str, body: Body) -> Body:
@@ -356,6 +388,37 @@ class Validate(Command):
         ]
         steps = (*self.CHANGED[:-1], *sorted(builds), *lanes, self.CHANGED[-1])
         return {step: bodies[step] for step in steps}
+
+    def landing(self, paths: list[str]) -> dict[str, Body]:
+        """Return the steps a landing whose combined diff touches `paths` runs.
+
+        The gates the paths select, the Rust tests of the crates they reach, every vitest lane
+        they can break (hosted and browser lanes included), and only the builds and deploy those
+        need; never mutants, which ran in the lanes. The landing already installed and generated.
+        """
+        gates = {step for path in paths for step in next(g for p, g in self.GATES if p.match(path))}
+        lanes = set(Vitest.affected(paths))
+        if lanes & set(Vitest.NODE):
+            lanes.add("smoke")
+        wanted = gates | lanes
+        frontier = list(wanted)
+        while frontier:
+            for need in self.NEEDS.get(frontier.pop(), ()):
+                if need not in wanted and need not in {"install", "generate"}:
+                    wanted.add(need)
+                    frontier.append(need)
+        bodies = {
+            **self.full(),
+            "demo": self.lane("demo"),
+            "affected": lambda shell: Validate(self.workspace, shell, self.output).affected(paths),
+        }
+        order = (*self.STEPS, "demo", "affected")
+        return {step: bodies[step] for step in order if step in wanted}
+
+    def unhosted(self) -> tuple[str, ...]:
+        """Return the lanes this lane's change can break that run on the host alone."""
+        lanes = Vitest.affected(self.touched())
+        return tuple(lane for lane in lanes if lane not in Vitest.HOSTED)
 
     def touched(self) -> list[str]:
         """Return the paths this checkout's change touches, as `affected` and mutants see it."""
@@ -442,10 +505,10 @@ class Validate(Command):
         shell = self.shell.with_env({"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"})
         Build(self.workspace, shell, self.output).native("testkit")
 
-    def affected(self) -> Outcome | None:
-        selected = Rust(self.workspace, self.shell).affected()
+    def affected(self, paths: list[str] | None = None) -> Outcome | None:
+        selected = Rust(self.workspace, self.shell).affected(paths)
         if selected is None:
-            self.shell.say("No Rust crate changed in the working-copy change.")
+            self.shell.say("No Rust crate changed in the change.")
             return None
         return self.nextest("-E", selected)
 

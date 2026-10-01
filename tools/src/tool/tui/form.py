@@ -81,6 +81,7 @@ class Form:
             integer=isinstance(param.type, IntParamType),
             low=getattr(param.type, "min", None),
             exists=bool(getattr(param.type, "exists", False)),
+            file=getattr(param.type, "dir_okay", True) is False,
             hint=shown if isinstance(shown, str) else Form.hint(default),
             metavar=(param.metavar or name).lower(),
         )
@@ -144,6 +145,10 @@ class Form:
                 for item in items
                 if item and not Path(item).exists()
             )
+        if field.file:
+            found.extend(
+                f"{field.title}: {item} is a directory" for item in items if Path(item).is_dir()
+            )
         return found
 
     @staticmethod
@@ -164,14 +169,21 @@ class Form:
         options: list[str] = []
         arguments: list[str] = []
         extra: list[str] = []
-        for field in self.fields:
-            words = self.words(field, values.get(field.name, field.default))
+        # A positional at its default is left out only when none after it is spelled, or the
+        # later one would take its place.
+        later = False
+        for field in reversed(self.fields):
+            value = values.get(field.name, field.default)
+            words = self.words(field, value)
             if field.name == self.EXTRA:
                 extra = words
             elif field.positional:
-                arguments.extend(words)
+                if not words and later and field.default not in {None, ""}:
+                    words = [str(field.default)]
+                later = later or bool(words)
+                arguments[:0] = words
             else:
-                options.extend(words)
+                options[:0] = words
         return [*self.path, *arguments, *options, *(["--", *extra] if extra else [])]
 
     def line(self, values: Mapping[str, Value]) -> str:

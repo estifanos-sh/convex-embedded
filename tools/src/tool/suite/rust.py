@@ -8,6 +8,8 @@ from tool.core.error import FailureError
 from tool.core.meter import Meter
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from tool.core.shell import Shell
     from tool.core.tally import Tally
     from tool.core.workspace import Workspace
@@ -82,14 +84,19 @@ class Rust:
         expression = " & ".join(f"({term})" for term in terms) if len(terms) > 1 else terms[0]
         return ["-E", expression, *rest]
 
-    def affected(self) -> str | None:
-        """Return a nextest filter over the changed crates and every crate depending on them."""
+    def affected(self, paths: Iterable[str] | None = None) -> str | None:
+        """Return a nextest filter over the changed crates and every crate depending on them.
+
+        The change is `paths`, else this checkout's working-copy change.
+        """
         root = self.workspace.root
         crates: set[str] = set()
-        patch = Mutants(self.workspace, self.shell, self.shell.output).change().read_text()
+        if paths is None:
+            patch = Mutants(self.workspace, self.shell, self.shell.output).change().read_text()
+            paths = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE)
         # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
         members = set(re.findall(r'"crates/([^"]+)"', (root / "Cargo.toml").read_text()))
-        for path in re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE):
+        for path in paths:
             if (match := re.match(r"^crates/([^/]+)/", path)) and match.group(1) in members:
                 manifest = (root / "crates" / match.group(1) / "Cargo.toml").read_text()
                 if name := re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.MULTILINE):

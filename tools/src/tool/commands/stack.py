@@ -89,6 +89,11 @@ class Stack(Command):
         ] = None,
     ) -> None:
         self.shell = self.shell.at(workspace or self.workspace.root)
+        self.stack(revisions, onto)
+        self.output.result(f"stack clean: {len(self.fates)} commits onto {onto}")
+
+    def stack(self, revisions: list[str], onto: str) -> str:
+        """Stack `revisions` onto `onto`, resolved; return the change id of the stack's top."""
         try:
             self.shell.run("jj", "workspace", "update-stale", check=False)
             destination = self.change(onto)
@@ -99,7 +104,7 @@ class Stack(Command):
         finally:
             if self.fates:
                 self.output.table(self.table())
-        self.output.result(f"stack clean: {len(self.fates)} commits onto {onto}")
+        return destination
 
     def table(self) -> Table:
         """Each commit the stack touched, bottom-up, and what became of it."""
