@@ -1,9 +1,14 @@
 /**
  * The browser demo searches its collaborative titles with `withSearchIndex` through a replicated
  * query, on the device and on the deployment alike. Titles are drawn from a vocabulary tagged with
- * the run, so only this run's documents match; each drawn query typed into the search box shows,
- * in order, the titles the deployment's own search index finds. Offline, a drawn retitle is found
+ * the run, so only this run's documents match; each drawn query typed into the search box shows
+ * exactly the titles the deployment's own search index finds. Offline, a drawn retitle is found
  * by its new words and no longer by its old ones; once it reconnects the two agree again.
+ *
+ * Only the match set is compared with the deployment. BM25 ranks over every row each side holds,
+ * and here the deployment's table also holds every other demo test's documents, written in
+ * parallel, which the device never pulls, so their order may legitimately part. Exact order
+ * parity over a corpus both sides hold whole is certified by `tests/remote/search.ts`.
  */
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
@@ -53,7 +58,7 @@ async function shown(page: Page): Promise<string[]> {
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("title") ?? ""));
 }
 
-/** Types `query` into the search box and waits for the list to show `expected`. */
+/** Types `query` into the search box and waits for the list to show `expected`, in order. */
 async function searchFor(page: Page, query: string, expected: string[]): Promise<string[]> {
   await page.locator('input[aria-label="Search documents"]').fill(query);
   return await pollFor(
@@ -61,6 +66,18 @@ async function searchFor(page: Page, query: string, expected: string[]): Promise
     (titles) => JSON.stringify(titles) === JSON.stringify(expected),
     30_000,
   );
+}
+
+/** Types `query` into the search box and waits for the list to show `expected` in any order. */
+async function matchesFor(page: Page, query: string, expected: string[]): Promise<string[]> {
+  await page.locator('input[aria-label="Search documents"]').fill(query);
+  const sorted = JSON.stringify(expected.toSorted());
+  const titles = await pollFor(
+    async () => await shown(page),
+    (titles) => JSON.stringify(titles.toSorted()) === sorted,
+    30_000,
+  );
+  return titles.toSorted();
 }
 
 function drawTitle(tc: hegel.TestCase, tag: string): string {
@@ -77,7 +94,7 @@ function drawQuery(tc: hegel.TestCase, tag: string): string {
 }
 
 describe("browser demo search", () => {
-  test("finds collaborative titles offline and online as the deployment does", async () => {
+  test("finds the collaborative titles the deployment finds, offline and online", async () => {
     let run = 0;
     await hegel.testAsync(async (tc) => {
       run += 1;
@@ -95,8 +112,8 @@ describe("browser demo search", () => {
       await waitForDemoSynced(page);
       for (let at = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })); at > 0; at -= 1) {
         const query = drawQuery(tc, tag);
-        const expected = await deployment.searchTitles(query);
-        expect(await searchFor(page, query, expected), query).toEqual(expected);
+        const expected = (await deployment.searchTitles(query)).toSorted();
+        expect(await matchesFor(page, query, expected), query).toEqual(expected);
       }
 
       // Offline, a retitle is searchable by its new words at once and no longer by its old.
@@ -114,11 +131,11 @@ describe("browser demo search", () => {
       await waitForDemoSynced(page);
       for (const query of [`${tag}m${target}`, drawQuery(tc, tag)]) {
         const expected = await pollFor(
-          async () => await deployment.searchTitles(query),
+          async () => (await deployment.searchTitles(query)).toSorted(),
           (titles) => !query.endsWith(`m${target}`) || titles.includes(after),
           30_000,
         );
-        expect(await searchFor(page, query, expected), query).toEqual(expected);
+        expect(await matchesFor(page, query, expected), query).toEqual(expected);
       }
       await context.close();
     }, settings(3));
