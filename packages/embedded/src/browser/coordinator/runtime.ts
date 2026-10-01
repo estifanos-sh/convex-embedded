@@ -365,8 +365,12 @@ export class Coordinator {
     if (this.closing) return;
     switch (message.op) {
       case "seek":
+        // Answered on the seeker's own channel: a broadcast answer to each of a scope's seekers
+        // would have every worker handle one frame per seeker.
         if (message.workerId !== this.workerId && this.state.kind === "leader") {
-          this.control?.send({ op: "lead", term: this.state.leader.term });
+          const seeker = this.peer(workerName(this.scope, message.workerId));
+          seeker.send({ op: "lead", term: this.state.leader.term });
+          seeker.close();
         }
         return;
       case "lead":
@@ -455,7 +459,7 @@ export class Coordinator {
       if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
       if (!sameTerm(this.state.term, term)) return;
       this.leave();
-      this.seek();
+      this.seek(true);
     });
     leader.send(attach);
   }
@@ -521,10 +525,15 @@ export class Coordinator {
     return known.leaderId === term.leaderId ? "same" : "conflict";
   }
 
-  private seek(): void {
+  /**
+   * Asks the scope's control channel for its leader until one answers. A worker whose leader died
+   * waits a beacon first (`after`): the successor announces its term to every worker as it
+   * promotes, and a seek from each follower meanwhile is one frame every worker handles.
+   */
+  private seek(after = false): void {
     if (this.closing || this.state.kind !== "seeking" || this.beacon !== undefined) return;
     const send = () => this.control?.send({ op: "seek", workerId: this.workerId });
-    send();
+    if (!after) send();
     this.beacon = setInterval(send, HELLO_INTERVAL_MS);
   }
 
