@@ -97,14 +97,15 @@ impl RemoteEvents {
     /// waits: a full queue would park the actor thread and stall its sockets. The queue is
     /// unbounded like Node's non-blocking callback queue, and the device drains it in batches.
     fn push(&self, call: Vec<u8>, answer: Option<oneshot::Sender<Vec<u8>>>) -> bool {
-        let id = self.inner.next_call.fetch_add(1, Ordering::Relaxed);
         let mut state = lock(&self.inner.state);
         if state.closed {
             return false;
         }
-        if let Some(answer) = answer {
+        let id = answer.map(|answer| {
+            let id = self.inner.next_call.fetch_add(1, Ordering::Relaxed);
             state.pending.insert(id, answer);
-        }
+            id
+        });
         state.calls.push_back(HostRequest { id, call });
         self.inner.changed.notify_one();
         true
@@ -127,9 +128,10 @@ impl RemoteEvents {
             .pending
             .remove(&id)
             .ok_or_else(|| Failure(format!("no host call {id} awaits an answer")))?;
-        sender
-            .send(reply)
-            .map_err(|_| Failure("the host call was cancelled".to_owned()))
+        // A caller that stopped waiting (a dropped future) has no use for the reply; the host
+        // answered as asked, so that is not a failure of the bridge.
+        sender.send(reply).ok();
+        Ok(())
     }
 
     fn cancel(&self) {
@@ -490,7 +492,10 @@ mod tests {
                 reply.option(Some(&"token".to_owned()), &mut |out, token| out.str(token));
 
                 events
-                    .answer(queued[0].id, reply.finish())
+                    .answer(
+                        queued[0].id.expect("an auth call awaits an answer"),
+                        reply.finish(),
+                    )
                     .expect("auth response should resolve");
 
                 let token = task
@@ -535,6 +540,49 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("pushing events nobody drains must not block the actor");
         assert_eq!(events.next().len(), 1_000);
+    }
+
+    #[test]
+    fn a_posted_tick_names_no_answer_and_leaves_call_ids_dense() {
+        let events = super::RemoteEvents::new();
+        let RemoteAuth::Fetcher(fetcher) = events.auth() else {
+            panic!("mobile auth must use the event fetcher");
+        };
+        events.notify(remote::RemoteTick::default());
+        let fetch = Arc::clone(&fetcher);
+        let task = std::thread::spawn(move || block_on((fetch.as_ref())(false)));
+
+        let mut queued = events.next();
+        while queued.len() < 2 {
+            queued.extend(events.next());
+        }
+        assert_eq!(queued[0].id, None);
+        assert_eq!(queued[1].id, Some(1));
+        let id = 1;
+        let mut reply = Reply::ok();
+        reply.option(None::<&String>, &mut |out, token| out.str(token));
+        events
+            .answer(id, reply.finish())
+            .expect("the call's answer settles it");
+        assert!(events.answer(id, Reply::ok().finish()).is_err());
+        task.join()
+            .expect("auth task should not panic")
+            .expect("auth should resolve");
+    }
+
+    #[test]
+    fn an_answer_to_a_call_its_caller_abandoned_is_accepted() {
+        use binding::HostPort as _;
+
+        let events = super::RemoteEvents::new();
+        drop(events.call(Vec::new()));
+        let queued = events.next();
+        let id = queued[0].id.expect("a call awaits an answer");
+
+        events
+            .answer(id, Reply::ok().finish())
+            .expect("an abandoned call's answer is not a bridge failure");
+        assert!(events.answer(id, Reply::ok().finish()).is_err());
     }
 
     #[test]

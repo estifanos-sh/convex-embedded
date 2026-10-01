@@ -171,9 +171,12 @@ class ExpoRemote implements NativeRemote {
         if (requests.length === 0) return;
         for (const request of requests) {
           if (!live()) return;
+          const id = request.id;
           void this.calls
             .answer(request.call)
-            .then((reply) => (live() ? this.inner.answer(request.id, reply) : undefined))
+            .then((reply) =>
+              id !== undefined && live() ? this.inner.answer(id, reply) : undefined,
+            )
             .catch((error: unknown) => {
               if (this.active) this.pollError = error;
             });

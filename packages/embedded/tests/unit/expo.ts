@@ -318,6 +318,53 @@ describe("Expo native bridge", () => {
     ]);
   });
 
+  test("a posted host call is dispatched and never answered", async () => {
+    let next = 0;
+    let finishNext: ((value: Uint8Array) => void) | undefined;
+    let secondNext: (() => void) | undefined;
+    const polled = new Promise<void>((resolve) => {
+      secondNext = resolve;
+    });
+    const wake = Codec.host("armWake", [5]);
+    const { native, calls } = bridge({
+      "remote.next": () => {
+        if (next++ === 0)
+          return Uint8Array.of(0, 1, ...Codec.encode("HostRequest", { call: wake }));
+        secondNext?.();
+        return new Promise<Uint8Array>((resolve) => {
+          finishNext = resolve;
+        });
+      },
+      "remote.close": () => {
+        finishNext?.(Uint8Array.of(0, 0));
+        return DONE;
+      },
+    });
+    const host = new Host();
+    const armed: number[] = [];
+    host.armWake = (delayMs: number) => {
+      armed.push(delayMs);
+    };
+    const remote = new ExpoBinding(native, host).remote();
+
+    await remote.start({
+      moduleGraphHash: "module",
+      contractId: "sha256:test-contract",
+      schemaHash: "schema",
+      url: "https://example.convex.cloud",
+    });
+    await polled;
+    await remote.close();
+
+    expect(armed).toEqual([5]);
+    expect(calls.map((call) => Codec.path(call))).toEqual([
+      "remote.start",
+      "remote.next",
+      "remote.next",
+      "remote.close",
+    ]);
+  });
+
   test("remote close does not wait for an unresolved auth call", async () => {
     let next = 0;
     let finishNext: ((value: Uint8Array) => void) | undefined;
@@ -325,7 +372,7 @@ describe("Expo native bridge", () => {
     const { native, calls } = bridge({
       "remote.next": () =>
         next++ === 0
-          ? Uint8Array.of(0, 1, 7, auth.length, ...auth)
+          ? Uint8Array.of(0, 1, ...Codec.encode("HostRequest", { id: 7, call: auth }))
           : new Promise<Uint8Array>((resolve) => {
               finishNext = resolve;
             }),

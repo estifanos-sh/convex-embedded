@@ -3617,19 +3617,21 @@ impl Tick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostRequest {
-    pub id: u32,
+    pub id: Option<u32>,
     pub call: Vec<u8>,
 }
 
 impl HostRequest {
     pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.id);
+        out.option(self.id.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
         out.bytes(&self.call);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            id: input.u32()?,
+            id: input.option(&mut |input| input.u32())?,
             call: input.bytes()?,
         })
     }
@@ -3637,7 +3639,9 @@ impl HostRequest {
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
-            id: tc.draw(gs::integers::<u32>()),
+            id: tc
+                .draw(gs::booleans())
+                .then(|| tc.draw(gs::integers::<u32>())),
             call: tc.draw(gs::binary().max_size(12)),
         }
     }

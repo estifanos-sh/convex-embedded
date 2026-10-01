@@ -449,7 +449,8 @@ export const BINDING_DECLARATION = {
         pending: "Pending?",
       },
     },
-    HostRequest: { fields: { id: "u32", call: "bytes" } },
+    // A call's `id` is what `remote.answer` names; a post has none and awaits no answer.
+    HostRequest: { fields: { id: "u32?", call: "bytes" } },
     Upload: {
       fields: {
         bytes: "bytes",

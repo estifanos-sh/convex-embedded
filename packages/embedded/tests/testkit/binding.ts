@@ -1148,9 +1148,10 @@ export function drawTick(tc: TestCase): Tick {
   return result;
 }
 export function drawHostRequest(tc: TestCase): HostRequest {
-  const $id = tc.draw(U32);
+  const $id = tc.draw(gs.booleans()) ? tc.draw(U32) : undefined;
   const $call = Uint8Array.from(tc.draw(BYTES));
-  const result: HostRequest = { id: $id, call: $call };
+  const result: HostRequest = { call: $call };
+  if ($id !== undefined) result.id = $id;
   return result;
 }
 export function drawUpload(tc: TestCase): Upload {

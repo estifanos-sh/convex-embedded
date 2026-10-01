@@ -467,7 +467,7 @@ export interface Tick {
   pending?: Pending;
 }
 export interface HostRequest {
-  id: number;
+  id?: number;
   call: Uint8Array;
 }
 export interface Upload {
@@ -2610,13 +2610,18 @@ function readTick(input: Reader): Tick {
   return result;
 }
 function writeHostRequest(out: Writer, value: HostRequest): void {
-  out.u32(value.id);
+  if (value.id === undefined || value.id === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.u32(value.id);
+  }
   out.bytes(value.call);
 }
 function readHostRequest(input: Reader): HostRequest {
-  const $id = input.u32();
+  const $id = input.bool() ? input.u32() : undefined;
   const $call = input.bytes();
-  const result: HostRequest = { id: $id, call: $call };
+  const result: HostRequest = { call: $call };
+  if ($id !== undefined) result.id = $id;
   return result;
 }
 function writeUpload(out: Writer, value: Upload): void {
