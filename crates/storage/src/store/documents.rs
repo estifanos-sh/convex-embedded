@@ -2,6 +2,7 @@ use crate::keyspace::merge::Place;
 use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
+use super::references::References;
 use super::{
     hex, millis, origin_key, resolve_pending_commit_ts, wall_ms, wall_ns, Arc, ColValue,
     CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
@@ -16,6 +17,7 @@ pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
+    pub(super) references: Option<References>,
 }
 
 impl TableRuntime {
@@ -27,10 +29,12 @@ impl TableRuntime {
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
         let layout = Layout::new(&def);
+        let references = def.document.as_ref().and_then(References::compile);
         Self {
             column_positions,
             def: Arc::new(def),
             layout,
+            references,
         }
     }
 

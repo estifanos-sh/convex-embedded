@@ -10,5 +10,7 @@ mod ledger;
 mod membership;
 #[path = "replication/mutation.rs"]
 mod mutation;
+#[path = "replication/references.rs"]
+mod references;
 #[path = "replication/retired.rs"]
 mod retired;

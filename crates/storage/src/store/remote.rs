@@ -1357,6 +1357,8 @@ impl Txn<'_> {
             )?;
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
+            let localized = self.localize(record)?;
+            let record = localized.as_ref().unwrap_or(record);
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(record, stale_id, &mut reroots)?;
             }
@@ -1862,6 +1864,8 @@ impl Txn<'_> {
         record: &AuthoritativeRow,
         local_id: &str,
     ) -> Result<(), StorageError> {
+        let localized = self.localize(record)?;
+        let record = localized.as_ref().unwrap_or(record);
         let existing = self.remote_doc_read(&record.table, local_id)?;
         let logical_clock = record.clock(existing.as_ref());
         let head = RowHead {
@@ -2113,7 +2117,7 @@ impl Txn<'_> {
             (Some(mapped), Some(proposed)) if mapped == generated_local_id => proposed.to_owned(),
             (Some(mapped), _) => mapped.to_owned(),
             (None, Some(proposed)) => proposed.to_owned(),
-            (None, None) => generated_local_id,
+            (None, None) => generated_local_id.clone(),
         };
         let mut stale_document_ids = FxHashSet::default();
         if server_document_id != local_id {
@@ -2149,6 +2153,21 @@ impl Txn<'_> {
             table: table.to_owned(),
             updated_time: now_ms,
         })?;
+        // A row adopted under its generated id, or a reference localized to it as an alias, may
+        // still name it: a push binds it to the same hosted id after the row takes another.
+        if mapped_local_id.as_deref() == Some(generated_local_id.as_str())
+            && local_id != generated_local_id
+        {
+            self.id_write(&IdMapping {
+                created_time: now_ms,
+                local_id: generated_local_id,
+                mapping: IdMappingContent::Deleted {
+                    convex_id: Some(server_document_id.to_owned()),
+                },
+                table: table.to_owned(),
+                updated_time: now_ms,
+            })?;
+        }
         Ok(ProjectionRemoteIdMapping {
             local_id,
             stale_document_ids,

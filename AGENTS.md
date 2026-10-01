@@ -284,6 +284,15 @@ rejects.
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.
+- References: a device has one id system. Every id a device's query or mutation sees or stores
+  is the device's id for that row or file. A hosted row lands with each id its table's validator
+  types `v.id` (nested in objects, arrays, records and unions, `_storage` ids alike) rewritten to
+  the local id of the row or file it names, so an index, search filter or page over a reference
+  matches by local id. An id whose row or file the device does not hold yet lands as a stable
+  alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
+  hosted ids: a replay's arguments are bound at dispatch, and its witnesses hash, bound and list
+  what the device read as the deployment holds it, each local id mapped to its hosted id.
+  Localizing a row costs the references it holds, never the size of a table.
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
   array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.

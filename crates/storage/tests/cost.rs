@@ -35,6 +35,8 @@ mod paged;
 mod pull;
 #[path = "cost/reads.rs"]
 mod reads;
+#[path = "cost/references.rs"]
+mod references;
 #[path = "cost/scan.rs"]
 mod scan;
 #[path = "cost/schedule.rs"]

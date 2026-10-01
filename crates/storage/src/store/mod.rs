@@ -45,6 +45,7 @@ mod ledger;
 mod mutation;
 mod origin;
 pub(crate) mod projection;
+mod references;
 mod reject;
 mod remote;
 mod repository;

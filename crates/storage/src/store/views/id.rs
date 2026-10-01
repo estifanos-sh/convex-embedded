@@ -70,6 +70,15 @@ impl Local<'_> {
 }
 
 impl Hosted<'_> {
+    /// Binds the ids `table`'s validator types in `value` to the hosted ids they map to; whether
+    /// any changed.
+    pub fn bind(&self, table: &str, value: &mut serde_json::Value) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.hosted_bind(table, value)
+        })
+    }
+
     pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
