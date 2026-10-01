@@ -339,7 +339,7 @@ export async function unfolded(host: Host, at: Address): Promise<number> {
 }
 
 /** Every execution stays flat in index ranges; the host refuses any past Convex's other limits. */
-function flat(executions: readonly Cost[]): void {
+export function flat(executions: readonly Cost[]): void {
   for (const cost of executions) {
     expect(cost.queries).toBeLessThanOrEqual(FLAT_RANGES);
     expect(cost.bytesRead).toBeLessThanOrEqual(FLAT_BYTES);
