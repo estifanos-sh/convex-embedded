@@ -21,6 +21,8 @@ mod marks;
 mod pages;
 #[path = "field/plan.rs"]
 mod plan;
+#[path = "field/receivers.rs"]
+mod receivers;
 #[path = "field/reference.rs"]
 mod reference;
 #[path = "field/rejection.rs"]
