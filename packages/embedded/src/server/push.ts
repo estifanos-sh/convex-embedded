@@ -14,7 +14,7 @@ import { currentRuntime } from "../contract/wire";
 import { bytesHash, hashDocument } from "../lib/hash";
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
 import {
@@ -67,7 +67,7 @@ export class Push {
     Promise<Settlement | null>
   >;
 
-  constructor(private readonly installation: Embedded) {
+  constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
       returns: v.union(settlementValidator, v.null()),
@@ -318,7 +318,7 @@ async function retainedCandidates(
   offeredImages: RevisionCandidate[],
   offeredEffects: ReplayRequest["merge"],
   current: Change[],
-  mergeFields: Embedded["mergeFields"],
+  mergeFields: Installation["mergeFields"],
 ): Promise<RetainedCandidate[]> {
   const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
   const wrote = new Set(written.map(({ table, rowId }) => key(table, rowId)));

@@ -583,10 +583,10 @@ export class Parity {
 
   static async open(name: string): Promise<Parity> {
     const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
-    await store.setup(embeddedSchema.store);
+    await store.setup(embeddedSchema.analysis.storeSchema);
     return new Parity(
       convexTest(schema, modules),
-      new LocalRunner({ parity: embeddedModule }, store, embeddedSchema.store),
+      new LocalRunner({ parity: embeddedModule }, store, embeddedSchema.analysis.storeSchema),
     );
   }
 

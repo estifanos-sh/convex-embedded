@@ -31,7 +31,7 @@ import { Capture, memberKey } from "./capture";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
@@ -159,7 +159,7 @@ export const pageRowsValidator = v.object({
 /** Registers one replicated query: the hosted function that also captures what it read. */
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
-  installation: Embedded,
+  installation: Installation,
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
   const { component, mergeFields } = installation;
@@ -466,7 +466,7 @@ export function assertReplicated(
  * app query the manifest places as replicated, run through `call`.
  */
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
-  { placements, tableNames, manifest }: Embedded,
+  { placements, tableNames, manifest }: Installation,
   call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
   nested: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown> = call,
 ): GenericQueryCtx<DataModel>["runQuery"] {

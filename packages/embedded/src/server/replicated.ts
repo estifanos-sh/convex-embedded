@@ -20,7 +20,7 @@ import type {
   FieldRead,
   MergeIntentWriter,
 } from "../schema/field";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
 
@@ -98,5 +98,5 @@ export class Replicated<DataModel extends GenericDataModel> {
     definition,
   ) => replicatedMutation(internalMutationGeneric, this.installation, definition);
 
-  constructor(private readonly installation: Embedded) {}
+  constructor(private readonly installation: Installation) {}
 }

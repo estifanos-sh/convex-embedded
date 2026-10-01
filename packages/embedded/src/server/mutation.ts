@@ -20,7 +20,7 @@ import { validatorJson } from "../schema/meta";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import { Edits } from "./edits";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { assertReplicated, replicatedRunQuery, type QueryMergeDisclosure } from "./query";
 import {
   REPLAY_FIELD,
@@ -56,7 +56,7 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 /** Registers one replicated mutation: the hosted function that replays a client's local run. */
 export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   base: MutationBuilder<GenericDataModel, Visibility>,
-  installation: Embedded,
+  installation: Installation,
   definition: MutationDefinition<Ctx>,
 ): RegisteredMutation<Visibility, never, unknown> {
   const { component, mergeFields, placements, manifest } = installation;
@@ -301,7 +301,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
 /** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */
 async function fan(
   ctx: GenericMutationCtx<GenericDataModel>,
-  installation: Embedded,
+  installation: Installation,
   capture: Capture,
 ): Promise<void> {
   const rows = await capture.changed();
@@ -311,7 +311,7 @@ async function fan(
 function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   capture: Capture,
-  installation: Embedded,
+  installation: Installation,
   edits: Edits,
 ): MutationCtx {
   return {

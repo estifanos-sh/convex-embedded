@@ -295,7 +295,7 @@ describe("streaming query engine", () => {
 });
 
 async function runner(name: string): Promise<Runner> {
-  const layout = embedded(appSchema).store;
+  const layout = embedded(appSchema).analysis.storeSchema;
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(layout);
   return new LocalRunner({ items, ranged }, store, layout);

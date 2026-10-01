@@ -249,7 +249,7 @@ const docs = {
 /** A device runtime over a native store, with every commit's authored effects kept. */
 async function device(name: string) {
   const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
-  const layout = schema.store;
+  const layout = schema.analysis.storeSchema;
   await store.setup(layout);
   const commits: CommitResult[] = [];
   const committing = store.commit.bind(store);

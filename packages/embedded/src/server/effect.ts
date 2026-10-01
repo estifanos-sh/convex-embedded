@@ -10,7 +10,8 @@ import { MemberSchema } from "../merge/member";
 import { Refusal } from "../merge/refusal";
 import type { Capture } from "./capture";
 import { replayFailure } from "./replay";
-import type { Embedded, MergeFields } from "./define";
+import type { MergeFields } from "./define";
+import type { Installation } from "./installation";
 import type { MergeField } from "../schema/define";
 import { Frame } from "../merge/frame";
 import { HostedField } from "./edits";
@@ -41,7 +42,7 @@ export class EffectCursor {
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
     private readonly capture: Capture,
     private readonly effects: MergeEffect[],
   ) {

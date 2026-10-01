@@ -26,7 +26,7 @@ const appSchema = defineSchema({
   counters: defineTable({ key: v.string(), n: v.number() }).index("by_key", ["key"]),
 });
 type Model = DataModelFromSchemaDefinition<typeof appSchema>;
-const layout = embedded(appSchema).store;
+const layout = embedded(appSchema).analysis.storeSchema;
 const { mutation, query } = defineFunctions<Model>().replicated;
 
 const handled = { count: 0 };

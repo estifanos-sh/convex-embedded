@@ -40,7 +40,8 @@ export const schema = defineEmbeddedSchema({
 
 const hosted = defineSchema(schema.tables);
 const references = componentsGeneric();
-const embedded = defineEmbedded({ component: component(references["embedded"]), schema });
+const embeddedComponent = component(references["embedded"]);
+const embedded = defineEmbedded({ component: embeddedComponent, schema });
 const { replicated } = embedded;
 
 export const issues = replicated.query({
@@ -296,7 +297,7 @@ export class App {
     },
     transactionLimits: true,
   });
-  readonly installation = referencePath(embedded.component.protocol.pull) ?? "";
+  readonly installation = referencePath(embeddedComponent.protocol.pull) ?? "";
 
   constructor() {
     this.convex.registerComponent("embedded", componentSchema, {

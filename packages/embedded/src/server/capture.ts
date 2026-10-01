@@ -22,7 +22,7 @@ import { fits } from "../merge/limits";
 import { inadmissible } from "../merge/inadmissible";
 import { IndexKey } from "./key";
 import { Reads } from "./reads";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryMergeDisclosure, QueryRow, Start } from "./query";
 import type { RevisionExpectation } from "./revision";
 
@@ -81,7 +81,7 @@ export class Capture implements HostedWriter {
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
     private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly writes?: HostedWriter,
     recording = false,
@@ -91,7 +91,7 @@ export class Capture implements HostedWriter {
     this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
-  get placements(): Embedded["placements"] {
+  get placements(): Installation["placements"] {
     return this.installation.placements;
   }
 
@@ -559,7 +559,7 @@ export class Capture implements HostedWriter {
  * or none once it is deleted.
  */
 export function changedRow(
-  { indexes }: Embedded,
+  { indexes }: Installation,
   table: string,
   id: string,
   current: GenericDocument | null,
@@ -582,7 +582,7 @@ export function changedRow(
 
 /** One row's replicated state as the wire carries it: its projected fields, or its absence. */
 export async function wireChange(
-  { placements, mergeFields }: Embedded,
+  { placements, mergeFields }: Installation,
   table: string,
   rowId: string,
   row: GenericDocument | null,

@@ -14,7 +14,7 @@ import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
 import { memberKey } from "./capture";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import {
   assertReplicated,
   completeQueryRows,
@@ -216,7 +216,7 @@ interface Run {
 export class Page {
   readonly mutation: RegisteredMutation<"public", { request: PageRequest }, Promise<Answered>>;
 
-  constructor(private readonly installation: Embedded) {
+  constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pageRequestValidator },
       returns: v.union(

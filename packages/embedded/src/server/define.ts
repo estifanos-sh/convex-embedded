@@ -9,12 +9,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 
 import type { ComponentApi } from "../component/_generated/component";
 import { currentRuntime } from "../contract/wire";
-import type {
-  EmbeddedSchema,
-  EmbeddedSchemaPlacements,
-  MergeField,
-  ReplicatedDataModel,
-} from "../schema/define";
+import type { EmbeddedSchema, MergeField, ReplicatedDataModel } from "../schema/define";
 import { Editor } from "../merge/editor";
 import { Recovery } from "../merge/recovery";
 import { Page } from "./page";
@@ -22,6 +17,7 @@ import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
 import { runtimeRequestValidator } from "./replay";
+import { Installation } from "./installation";
 import { Replicated } from "./replicated";
 import { revisionPageValidator, revisionValidator } from "../contract/revision";
 
@@ -57,16 +53,7 @@ const uploadRequestValidator = v.object({
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
 export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
-  readonly component: EmbeddedComponent;
-  readonly manifest: FunctionManifest | undefined;
-  readonly tableNames: string[];
-  /** The collaborative fields of each replicated table, by name. */
-  readonly mergeFields: MergeFields;
-  readonly placements: EmbeddedSchemaPlacements;
-  /** Each replicated table's indexes, by name, with the fields each orders by. */
-  readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
-  /** The collaborative texts of each table that a search index searches, mirrored in the row. */
-  readonly mirrored: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly #installation: Installation;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
   readonly pull: Pull["query"];
   readonly push: Push["mutation"];
@@ -105,39 +92,13 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     },
   });
 
-  constructor({ component, manifest, schema }: DefineEmbeddedOptions<Schema>) {
-    this.component = component;
-    this.manifest = manifest;
-    this.placements = schema.placements;
-    this.tableNames = schema.placements.replicatedTables;
-    this.indexes = new Map(
-      schema.store.tables.map((table) => [
-        table.name,
-        new Map(table.indexes.map((index) => [index.name, index.fields])),
-      ]),
-    );
-    this.mergeFields = new Map(
-      Object.entries(schema.mergeFields).map(([table, fields]) => [
-        table,
-        new Map(fields.map((field) => [field.field, field])),
-      ]),
-    );
-    this.mirrored = new Map(
-      schema.store.tables.map((table) => [
-        table.name,
-        new Set(
-          (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
-            field !== undefined && this.mergeFields.get(table.name)?.get(field)?.kind === "text"
-              ? [field]
-              : [],
-          ),
-        ),
-      ]),
-    );
-    this.replicated = new Replicated(this);
-    this.pull = new Pull(this).query;
-    this.push = new Push(this).mutation;
-    this.page = new Page(this).mutation;
+  constructor(options: DefineEmbeddedOptions<Schema>) {
+    const installation = new Installation(options);
+    this.#installation = installation;
+    this.replicated = new Replicated(installation);
+    this.pull = new Pull(installation).query;
+    this.push = new Push(installation).mutation;
+    this.page = new Page(installation).mutation;
     // The transport endpoints run on the deployment but are no application function: the bundler
     // leaves them out of the manifest, so the module exporting them stays importable by device
     // code beside the replicated builders.
@@ -160,12 +121,12 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
    */
   revisions<Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>>(table: Table) {
     const { query, mutation } = this.replicated;
-    const { rev } = this.component;
+    const { rev } = this.#installation.component;
     // A revision names its row by the table's id, so a device's result and the deployment's
     // replay of it name one row.
     const revision = v.object({ ...revisionValidator.fields, rowId: v.id(table) });
     const page = v.object({ ...revisionPageValidator.fields, page: v.array(revision) });
-    const merged = this.mergeFields.get(table);
+    const merged = this.#installation.mergeFields.get(table);
     return {
       create: mutation({
         args: { id: v.id(table) },

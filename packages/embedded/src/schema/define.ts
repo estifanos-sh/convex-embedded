@@ -220,8 +220,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     replicatedTables: [],
     validators: {},
   };
-  /** The collaborative fields of each device table. */
-  readonly mergeFields: Record<string, MergeField[]> = {};
   /** The device store layout of the application's tables. */
   readonly store: StoreSchema;
 
@@ -243,7 +241,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       const placement = marked ?? unmarked;
       this.placements[`${placement}Tables`].push(name);
       const merge = mergeFieldsForValidator(table.validator);
-      if (merge.length > 0) this.mergeFields[name] = merge;
       const validators: Record<string, ValidatorJSON> = {};
       for (const [field, validator] of Object.entries(
         placement === "remote" ? {} : (tryObjectFields(table) ?? {}),

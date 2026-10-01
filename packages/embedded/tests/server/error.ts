@@ -36,7 +36,7 @@ describe("deployment errors carry their code", () => {
 
   test("a component answer that breaks the wrapper's assumption is EMBEDDED_INVARIANT", () => {
     expect(() =>
-      projectComponentQueryResult(schema.placements, ["notes"], "embedded/rev/list", {
+      projectComponentQueryResult(schema.analysis.placements, ["notes"], "embedded/rev/list", {
         page: "none",
       }),
     ).toThrow(

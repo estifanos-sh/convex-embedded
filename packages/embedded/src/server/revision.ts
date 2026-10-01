@@ -6,7 +6,7 @@ import { record } from "../lib/record";
 import { projectWireDoc } from "../schema/define";
 import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
 import { Revisions } from "../component/revision";
 import type { ReplayRequest } from "./replay";
@@ -46,7 +46,7 @@ export class RevisionCapture {
   constructor(
     private readonly capture: Capture,
     private readonly ctx: Ctx,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
     private readonly replay: ReplayRequest | null,
   ) {
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {

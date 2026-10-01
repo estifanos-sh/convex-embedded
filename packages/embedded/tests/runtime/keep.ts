@@ -272,7 +272,7 @@ describe("a merge field a live table did not declare before", () => {
       const kept = await opened(path, optionalAddedSchema, optionalAddedModules, rows);
       expect(kept.find((row) => row._id === id)?.body).toBe("history!");
 
-      const documents = optionalAddedSchema.store.tables.find(
+      const documents = optionalAddedSchema.analysis.storeSchema.tables.find(
         (table) => table.name === "documents",
       );
       expect(documents?.mergeFields?.map((field) => field.field)).toContain("note");

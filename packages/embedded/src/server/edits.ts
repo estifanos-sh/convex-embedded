@@ -7,7 +7,7 @@ import type { ContainerKind } from "../merge/operation";
 import { Token } from "../merge/token";
 import type * as wire from "../merge/wire";
 import type { Capture } from "./capture";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { memberCheck } from "./effect";
 
 type At = { table: string; rowId: string; field: string; kind: "count" | "doc" | "set" | "text" };
@@ -19,14 +19,14 @@ type At = { table: string; rowId: string; field: string; kind: "count" | "doc" |
 export class HostedField {
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
     private readonly at: At,
   ) {}
 
   /** What a query reads of one field: an editor that answers reads and edits nothing. */
   static reader(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    installation: Embedded,
+    installation: Installation,
     table: string,
     rowId: string,
     field: string,
@@ -99,7 +99,7 @@ export class Edits {
   constructor(
     private readonly ctx: GenericMutationCtx<GenericDataModel>,
     private readonly capture: Capture,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
   ) {}
 
   editor(table: string, id: string, field: string): Editor {

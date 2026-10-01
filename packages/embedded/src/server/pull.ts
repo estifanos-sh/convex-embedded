@@ -15,7 +15,7 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { hashValue } from "../lib/hash";
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 import { assertReplicated, invokeQueryCapture, replicatedMergeRow } from "./query";
 import {
   Page,
@@ -109,7 +109,7 @@ export class Pull {
 
   readonly #page: Page;
 
-  constructor(private readonly installation: Embedded) {
+  constructor(private readonly installation: Installation) {
     this.#page = new Page(installation);
     this.query = queryGeneric({
       args: { request: pullRequestValidator },

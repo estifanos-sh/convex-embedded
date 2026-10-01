@@ -1,6 +1,6 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
-import type { Embedded } from "./define";
+import type { Installation } from "./installation";
 
 /** A field an edit or insert reached, with the text it starts as when an insert seeds it. */
 type Edited = { table: string; rowId: string; field: string; value?: unknown };
@@ -13,7 +13,7 @@ type Edited = { table: string; rowId: string; field: string; value?: unknown };
 export class Mirror {
   constructor(
     private readonly ctx: GenericMutationCtx<GenericDataModel>,
-    private readonly installation: Embedded,
+    private readonly installation: Installation,
   ) {}
 
   /** Rewrites the copy of every edited text a search index of its table searches. */

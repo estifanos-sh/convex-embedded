@@ -1100,7 +1100,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).analysis.storeSchema);
     const id = text(await runner.mutation("docs:seed", {}));
     const push = async (name: "body" | "title" | "mixed", ordinal: number) => {
       const mutationId = `mutation:merge-contract:${ordinal}`;
@@ -1179,7 +1179,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).analysis.storeSchema);
     const id = text(await runner.mutation("docs:seed", {}));
     store.setMergeCursor("docs", id, "body", "body:1");
     store.setMergeCursor("docs", id, "title", "title:1");
@@ -1254,7 +1254,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).analysis.storeSchema);
     const id = text(await runner.mutation("docs:seed", {}));
     Value.freeze(await store.doc.read("docs", id));
     store.setMergeCursor("docs", id, "body", "body:1");
@@ -1326,7 +1326,7 @@ describe("runtime", () => {
         }),
       };
       const store = new FakeStorage();
-      const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+      const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).analysis.storeSchema);
       const id = text(await runner.mutation("docs:seed", {}));
       Value.freeze(await store.doc.read("docs", id));
       const delivered = new Promise<unknown>((resolve, reject) => {
@@ -1380,7 +1380,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ notes }, store, embedded(entropySchema).store);
+    const runner = new LocalRunner({ notes }, store, embedded(entropySchema).analysis.storeSchema);
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "shared-entropy-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1424,7 +1424,7 @@ describe("runtime", () => {
       now: query({ args: {}, handler: () => readTime() }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+    const runner = new LocalRunner({ notes }, store, embedded(schema).analysis.storeSchema);
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "gate-clock-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1465,7 +1465,7 @@ describe("runtime", () => {
         noise: query({ args: {}, handler: () => `${Math.random()}:${crypto.randomUUID()}` }),
       };
       const store = new FakeStorage();
-      const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+      const runner = new LocalRunner({ notes }, store, embedded(schema).analysis.storeSchema);
       const id = text(await runner.mutation("notes:seed", {}));
       const seed = "gate-stream-seed";
       await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1513,7 +1513,7 @@ describe("runtime", () => {
       count: query({ args: {}, handler: (ctx) => ctx.db.query("notes").collect() }),
     };
     const store = new FakeStorage();
-    const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+    const runner = new LocalRunner({ notes }, store, embedded(schema).analysis.storeSchema);
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "gate-liveness-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1637,7 +1637,7 @@ describe("runtime", () => {
       const { r } = await nativeFixture(
         "rt_merge_fields.db",
         { docs },
-        embedded(mergeSchema).store,
+        embedded(mergeSchema).analysis.storeSchema,
       );
 
       const id = text(await r.mutation("docs:seed", {}));
@@ -1706,7 +1706,7 @@ describe("runtime", () => {
       const { r } = await nativeFixture(
         "rt_merge_bounds.db",
         { docs },
-        embedded(boundSchema).store,
+        embedded(boundSchema).analysis.storeSchema,
       );
       const limitExceeded = (error: unknown) =>
         error instanceof ConvexError &&
@@ -1750,7 +1750,11 @@ describe("runtime", () => {
         }),
         get: rowQuery({ args: { id: v.id("notes") }, handler: (ctx, args) => ctx.db.get(args.id) }),
       };
-      const { r } = await nativeFixture("rt_row_bound.db", { notes }, embedded(rowSchema).store);
+      const { r } = await nativeFixture(
+        "rt_row_bound.db",
+        { notes },
+        embedded(rowSchema).analysis.storeSchema,
+      );
       const limitExceeded = (error: unknown) =>
         error instanceof ConvexError &&
         error.data.code === "EMBEDDED_INADMISSIBLE" &&
@@ -1805,7 +1809,7 @@ describe("runtime", () => {
           handler: (ctx, args) => ctx.db.get(args.id),
         }),
       };
-      const layout = embedded(mergeSchema).store;
+      const layout = embedded(mergeSchema).analysis.storeSchema;
       const store = await openNativeStore(nativeModule().Store, tmp("rt_text_change.db"));
       await store.setup(layout);
       const r = new LocalRunner({ docs }, store, layout);
@@ -1849,7 +1853,7 @@ describe("runtime", () => {
       const { store, r } = await nativeFixture(
         "rt_merge_count.db",
         { docs },
-        embedded(mergeSchema).store,
+        embedded(mergeSchema).analysis.storeSchema,
       );
 
       const id = text(await r.mutation("docs:seed", { votes: 0 }));
@@ -1913,7 +1917,7 @@ describe("runtime", () => {
       const { store, r } = await nativeFixture(
         "rt_merge_splice.db",
         { docs },
-        embedded(mergeSchema).store,
+        embedded(mergeSchema).analysis.storeSchema,
       );
 
       const astral = text(await r.mutation("docs:seed", { body: "a🙂b" }));
@@ -1968,7 +1972,7 @@ describe("runtime", () => {
     const { r } = await nativeFixture(
       "rt_merge_blind_write.db",
       { docs },
-      embedded(mergeSchema).store,
+      embedded(mergeSchema).analysis.storeSchema,
     );
 
     const id = text(await r.mutation("docs:seed", { body: "ab" }));
@@ -1998,7 +2002,7 @@ describe("runtime", () => {
     };
     const path = tmp("rt_merge_undisclosed_patch.db");
     const store = await openNativeStore(nativeModule().Store, path);
-    const schema = embedded(mergeSchema).store;
+    const schema = embedded(mergeSchema).analysis.storeSchema;
     await store.setup(schema);
     const r = new LocalRunner({ docs }, store, schema);
     const id = text(await r.mutation("docs:seed", { body: "history" }));
@@ -2082,7 +2086,7 @@ describe("runtime", () => {
     const { store, r } = await nativeFixture(
       "rt_merge_multisplice.db",
       { docs },
-      embedded(mergeSchema).store,
+      embedded(mergeSchema).analysis.storeSchema,
     );
 
     const id = text(await r.mutation("docs:seed", { body: "ab" }));
@@ -2129,7 +2133,7 @@ describe("runtime", () => {
     const { store, r } = await nativeFixture(
       "rt_merge_required.db",
       { docs },
-      embedded(mergeSchema).store,
+      embedded(mergeSchema).analysis.storeSchema,
     );
 
     // A pull page, not an insert: a staged write is validated against the table's own document
@@ -2194,7 +2198,7 @@ describe("runtime", () => {
         handler: (ctx, args) => ctx.db.get(args.id),
       }),
     };
-    const layout = embedded(conversionSchema).store;
+    const layout = embedded(conversionSchema).analysis.storeSchema;
     expect(layout.tables[0]?.mergeFields).toMatchObject([{ field: "body", kind: "text" }]);
     const store = await openNativeStore(nativeModule().Store, tmp("rt_merge_conversion.db"));
     await store.setup(layout);
@@ -2261,7 +2265,7 @@ describe("runtime", () => {
     const { r } = await nativeFixture(
       "rt_merge_optional.db",
       { docs },
-      embedded(optionalSchema).store,
+      embedded(optionalSchema).analysis.storeSchema,
     );
     const id = text(await r.mutation("docs:seed", {}));
     await r.mutation("docs:rename", { id, title: "second" });

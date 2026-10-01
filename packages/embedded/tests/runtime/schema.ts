@@ -38,7 +38,7 @@ describe("Convex schema storage conversion", () => {
       users: defineTable({ email: v.string() }).index("by_id", ["email"]),
     });
 
-    expect(() => embedded(schema).store).toThrow(
+    expect(() => embedded(schema).analysis.storeSchema).toThrow(
       expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
     );
   });
@@ -51,7 +51,7 @@ describe("Convex schema storage conversion", () => {
       ),
     });
 
-    expect(() => embedded(schema).store).toThrow(
+    expect(() => embedded(schema).analysis.storeSchema).toThrow(
       "embedded storage physical identifier must be valid and at most 64 bytes",
     );
   });
@@ -65,10 +65,10 @@ describe("Convex schema storage conversion", () => {
   test("hashes validators and package-owned physical tables into the runtime contract", () => {
     const strings = defineSchema({ documents: defineTable({ value: v.string() }) });
     const numbers = defineSchema({ documents: defineTable({ value: v.number() }) });
-    const app = embedded(strings).store;
+    const app = embedded(strings).analysis.storeSchema;
     const runtime = embedded(strings).runtime;
 
-    expect(embedded(numbers).store.hash).not.toBe(app.hash);
+    expect(embedded(numbers).analysis.storeSchema.hash).not.toBe(app.hash);
     expect(runtime.hash).not.toBe(app.hash);
     expect(runtime.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(embedded(strings).runtime.hash).toBe(runtime.hash);
@@ -114,7 +114,9 @@ describe("Convex schema storage conversion", () => {
       ),
     });
 
-    expect(() => embedded(schema).store).toThrow("index an explicit derived field instead");
+    expect(() => embedded(schema).analysis.storeSchema).toThrow(
+      "index an explicit derived field instead",
+    );
   });
 
   test("analyzes the store schema from one schema pass", () => {
