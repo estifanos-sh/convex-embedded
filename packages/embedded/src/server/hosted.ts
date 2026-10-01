@@ -1,6 +1,8 @@
 import type {
   GenericDocument,
   GenericTableInfo,
+  IndexRange,
+  IndexRangeBuilder,
   OrderedQuery,
   PaginationOptions,
   PaginationResult,
@@ -22,8 +24,6 @@ import { Range } from "./range";
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
-/** Rows a seek reads before it refuses: a boundary past them is not resolved in one run. */
-export const SEEK_BOUND = 4_096;
 const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
 
 /**
@@ -50,6 +50,26 @@ interface Source {
   filtered: boolean;
 }
 
+type RangeBuilder = IndexRangeBuilder<GenericDocument, string[]>;
+type RangeCallback = (q: RangeBuilder) => IndexRange;
+/** An index range builder over any index's fields, as the read's own range names them. */
+interface Bounds extends IndexRange {
+  eq(field: string, value: unknown): Bounds;
+  gt(field: string, value: unknown): Bounds;
+  gte(field: string, value: unknown): Bounds;
+  lt(field: string, value: unknown): Bounds;
+  lte(field: string, value: unknown): Bounds;
+}
+/** Builds the query afresh over its index with `range` in place of the one it was given. */
+type Rebuild = (range: RangeCallback) => HostedQuery;
+
+/** Where a page run starts past a device's boundary: the query it reads and the rows it skips. */
+interface Started {
+  query: HostedQuery;
+  skip: number;
+  near: Uint8Array | undefined;
+}
+
 /**
  * The hosted query with every row it yields projected through the capture, and the range it
  * read recorded as a topic of the query's reads.
@@ -67,23 +87,31 @@ export class ProjectedQuery implements HostedQuery {
       order: "asc",
       filtered: false,
     },
+    /** `null` for a search, whose order no index range bounds. */
+    private rebuild: Rebuild | null = (range) =>
+      make().withIndex("by_creation_time", range) as HostedQuery,
   ) {}
 
   fullTableScan(): Query<GenericTableInfo> {
-    return this.next((query) => query.fullTableScan());
+    return this.next((query) => query.fullTableScan(), {}, this.rebuild);
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
-    return this.next((query) => query.withIndex(...args), { index: args[0], range });
+    const make = this.make;
+    return this.next(
+      (query) => query.withIndex(...args),
+      { index: args[0], range },
+      (bound) => make().withIndex(args[0], bound) as HostedQuery,
+    );
   }
 
   withSearchIndex(
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    return this.next((query) => query.withSearchIndex(...args));
+    return this.next((query) => query.withSearchIndex(...args), {}, null);
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
@@ -95,17 +123,25 @@ export class ProjectedQuery implements HostedQuery {
     const make = this.make;
     // Hosted queries narrow through one object; `filter` keeps the query's own type.
     this.make = () => make().filter(predicate) as HostedQuery;
+    const rebuild = this.rebuild;
+    this.rebuild =
+      rebuild === null ? null : (range) => rebuild(range).filter(predicate) as HostedQuery;
     this.source.filtered = true;
     return this;
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
-    const boundary = options.cursor === null ? this.capture.seek : undefined;
-    if (boundary !== undefined) {
-      this.capture.seek = undefined;
-      return await this.seek(boundary);
-    }
-    const page = await this.inner.paginate(options);
+    const boundary = this.capture.seek;
+    this.capture.seek = undefined;
+    const { query, skip, near } =
+      boundary === undefined
+        ? { query: this.inner, skip: 0, near: undefined }
+        : await this.start(boundary, options.cursor === null);
+    if (near !== undefined) this.capture.start = { cursor: null, near: near.slice().buffer };
+    const read = await query.paginate(
+      skip === 0 ? options : { ...options, numItems: options.numItems + skip },
+    );
+    const page = skip === 0 ? read : { ...read, page: read.page.slice(skip) };
     const measure = this.capture.measure;
     if (measure !== undefined) {
       this.capture.measure = undefined;
@@ -169,33 +205,113 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   /**
-   * Resolves `boundary` to the hosted cursor just past it in this query's order, answering an
-   * empty page that ends there: a Convex cursor names a position only in the query that minted
-   * it, and a function paginates once, so the run that seeks reads no page of its own. The rows
-   * before the boundary are counted once, in order; a boundary past `SEEK_BOUND` of them is
-   * refused.
+   * The query a page run past `boundary` reads, and the rows its first run skips: every run of a
+   * page that starts at a device's boundary reads this one query, its index range narrowed to the
+   * boundary's value on the first field past the equality prefix, so the cursors its runs mint
+   * name positions in one query (Convex refuses a cursor another query minted). Its first run
+   * skips the rows before the boundary that share that value, counted on that value alone, and
+   * never reads the rows before them. A search has no index range to narrow: Convex caps the rows
+   * it ranks, and its first run skips those before the boundary.
    *
    * A boundary row that still holds the values the cursor read stands at its exact key. One the
    * deployment no longer has there (deleted, or moved by a write) stands before every row holding
    * the values it named, since the key's creation time is the device's: its page may repeat a
    * row the page before it returned, and never skips one.
    */
-  private async seek(boundary: Boundary): Promise<PaginationResult<GenericDocument>> {
-    const { fields, near } = await this.position(boundary);
-    let before = 0;
-    for await (const row of this.make()) {
-      if (this.past(row, fields, near)) break;
-      before += 1;
-      if (before > SEEK_BOUND) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `An embedded page's boundary lies past the ${SEEK_BOUND} rows one open reads to find it.`,
-        );
-      }
+  private async start(boundary: Boundary, first: boolean): Promise<Started> {
+    const { fields, near, value } = await this.position(boundary);
+    const rebuild = this.rebuild;
+    if (rebuild === null) {
+      if (!first) return { query: this.inner, skip: 0, near: undefined };
+      return { query: this.inner, skip: await this.before(this.make(), fields, near), near };
     }
-    const cut = before === 0 ? null : await this.inner.paginate({ cursor: null, numItems: before });
-    this.capture.start = { cursor: cut?.continueCursor ?? null, near: near.slice().buffer };
-    return { page: [], isDone: cut?.isDone ?? false, continueCursor: cut?.continueCursor ?? "" };
+    const [field] = fields;
+    const range = field === undefined || field === "_id" ? undefined : this.narrowed(field, value);
+    if (range === undefined) return { query: this.inner, skip: 0, near: first ? near : undefined };
+    const query = rebuild(range.bounded);
+    if (!first) return { query, skip: 0, near: undefined };
+    const skip =
+      range.ties === undefined ? 0 : await this.before(rebuild(range.ties), fields, near);
+    return { query, skip, near };
+  }
+
+  /** The rows `query` yields before the one past `near`. */
+  private async before(
+    query: HostedQuery,
+    fields: readonly string[],
+    near: Uint8Array,
+  ): Promise<number> {
+    let rows = 0;
+    for await (const row of query) {
+      if (this.past(row, fields, near)) break;
+      rows += 1;
+    }
+    return rows;
+  }
+
+  /**
+   * The read's index range narrowed to `value` on `field` from the side its order starts, and the
+   * range of the rows equal to it there; `undefined` when `value` is unknown or lies before the
+   * range, which then starts where it did.
+   */
+  private narrowed(
+    field: string,
+    value: { known: boolean; value: unknown },
+  ): { bounded: RangeCallback; ties: RangeCallback | undefined } | undefined {
+    if (!value.known) return undefined;
+    const fields = this.capture.reads?.fields(
+      this.table,
+      this.source.index,
+      Range.record(undefined),
+    );
+    if (fields === undefined) return undefined;
+    const { equal, lower, upper } = this.source.range;
+    const names = fields.slice(0, equal.length);
+    const compare = (left: unknown, right: unknown) =>
+      IndexKey.compare(IndexKey.encode([left]), IndexKey.encode([right]));
+    const asc = this.source.order === "asc";
+    const near = asc ? lower : upper;
+    const far = asc ? upper : lower;
+    // Before the range: the range starts where it did.
+    if (
+      near !== undefined &&
+      (asc ? compare(value.value, near.value) < 0 : compare(value.value, near.value) > 0)
+    )
+      return undefined;
+    const at = { value: value.value, inclusive: true };
+    // Past the range: nothing is past the boundary.
+    const beyond =
+      far !== undefined &&
+      (asc ? compare(value.value, far.value) > 0 : compare(value.value, far.value) < 0);
+    const start = beyond ? { value: far.value, inclusive: false } : at;
+    const prefix = (q: RangeBuilder) => {
+      // Convex types a builder by the index it was declared with; this one builds over any index.
+      let built = q as unknown as Bounds;
+      for (const [index, name] of names.entries()) built = built.eq(name, equal[index]);
+      return built;
+    };
+    const lowered = asc ? start : lower;
+    const uppered = asc ? upper : start;
+    const bounded: RangeCallback = (q) => {
+      const built = prefix(q);
+      if (beyond) {
+        // An empty range: from the far bound, up to it exclusive.
+        const edge = (far ?? at).value;
+        return built.gte(field, edge).lt(field, edge);
+      }
+      const from =
+        lowered === undefined
+          ? built
+          : lowered.inclusive
+            ? built.gte(field, lowered.value)
+            : built.gt(field, lowered.value);
+      if (uppered === undefined) return from;
+      return uppered.inclusive ? from.lte(field, uppered.value) : from.lt(field, uppered.value);
+    };
+    const ties: RangeCallback | undefined = beyond
+      ? undefined
+      : (q) => prefix(q).eq(field, at.value);
+    return { bounded, ties };
   }
 
   /**
@@ -215,14 +331,18 @@ export class ProjectedQuery implements HostedQuery {
    * The index fields this read walks, and the key a boundary stands at in its order: a row sorts
    * after the boundary when `past` holds for it.
    */
-  private async position(boundary: Boundary): Promise<{ fields: string[]; near: Uint8Array }> {
+  private async position(boundary: Boundary): Promise<{
+    fields: string[];
+    near: Uint8Array;
+    value: { known: boolean; value: unknown };
+  }> {
     const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
     if (fields === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary positions only a page's read.");
-    const { key, exact } = await this.bound(fields, boundary);
+    const { key, exact, value } = await this.bound(fields, boundary);
     const near =
       this.source.order === "asc" ? key : exact ? IndexKey.below(key) : IndexKey.above(key);
-    return { fields: [...fields], near };
+    return { fields: [...fields], near, value };
   }
 
   private past(row: GenericDocument, fields: readonly string[], near: Uint8Array): boolean {
@@ -237,7 +357,7 @@ export class ProjectedQuery implements HostedQuery {
   private async bound(
     fields: readonly string[],
     boundary: Boundary,
-  ): Promise<{ key: Uint8Array; exact: boolean }> {
+  ): Promise<{ key: Uint8Array; exact: boolean; value: { known: boolean; value: unknown } }> {
     const named = new Map<string, unknown>(
       boundary.values.map((entry) => [
         entry.field,
@@ -252,25 +372,48 @@ export class ProjectedQuery implements HostedQuery {
         ({ field }) => canonicalJson(fieldValue(row, field)) === canonicalJson(named.get(field)),
       )
     ) {
-      return { key: IndexKey.encode(fields.map((field) => fieldValue(row, field))), exact: true };
+      const [first] = fields;
+      return {
+        key: IndexKey.encode(fields.map((field) => fieldValue(row, field))),
+        exact: true,
+        value: {
+          known: first !== undefined,
+          value: first === undefined ? undefined : fieldValue(row, first),
+        },
+      };
     }
     const known = fields.findIndex((field) => !named.has(field));
     const prefix = known === -1 ? fields : fields.slice(0, known);
-    return { key: IndexKey.encode(prefix.map((field) => named.get(field))), exact: false };
+    const [first] = fields;
+    return {
+      key: IndexKey.encode(prefix.map((field) => named.get(field))),
+      exact: false,
+      value: {
+        known: first !== undefined && named.has(first),
+        value: first === undefined ? undefined : named.get(first),
+      },
+    };
   }
 
   // Hosted queries narrow through one object; the projected one keeps its projection.
   private next(
     step: (query: HostedQuery) => Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>,
     source: Partial<Source> = {},
+    rebuild?: Rebuild | null,
   ): ProjectedQuery {
     const make = this.make;
+    const before = this.rebuild;
     return new ProjectedQuery(
       this.capture,
       this.table,
       step(this.inner) as HostedQuery,
       () => step(make()) as HostedQuery,
       { ...this.source, ...source },
+      rebuild !== undefined
+        ? rebuild
+        : before === null
+          ? null
+          : (range) => step(before(range)) as HostedQuery,
     );
   }
 }

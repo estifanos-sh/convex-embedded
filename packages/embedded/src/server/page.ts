@@ -15,7 +15,6 @@ import { hashDocument } from "../lib/hash";
 import { record } from "../lib/record";
 import { memberKey } from "./capture";
 import type { Embedded } from "./define";
-import { SEEK_BOUND } from "./hosted";
 import {
   assertReplicated,
   completeQueryRows,
@@ -27,6 +26,7 @@ import {
   type Start,
 } from "./query";
 import type { Read } from "./reads";
+import { StartCursor } from "./start";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
@@ -42,12 +42,6 @@ export const PAGE_LIMITS = {
   bytesRead: 2 * 1_024 * 1_024,
   databaseQueries: 512,
   documentsRead: 2_048,
-};
-/** What the run that seeks a device's boundary may read: the rows before it, then one page. */
-const SEEK_LIMITS = {
-  bytesRead: 8 * 1_024 * 1_024,
-  databaseQueries: 512,
-  documentsRead: SEEK_BOUND + 2 * PAGE_ROWS,
 };
 
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
@@ -318,6 +312,7 @@ export class Page {
         order = before.order;
       }
     }
+    const boundary = cursor === null ? request.boundary : StartCursor.decode(cursor).boundary;
     const span: Span = {
       query: request.functionName,
       args,
@@ -325,7 +320,7 @@ export class Page {
       order,
       near,
       end: undefined,
-      ...(cursor === null && request.boundary !== undefined ? { boundary: request.boundary } : {}),
+      ...(boundary === undefined ? {} : { boundary }),
     };
     const ended =
       request.end === undefined || typeof numItems !== "number"
@@ -504,11 +499,7 @@ export class Page {
     const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
     for (;;) {
       const numItems = left === undefined ? size : Math.min(left, size);
-      let run = await this.run(ctx, at, numItems, { bare: true });
-      if (run.start !== undefined) {
-        at = Page.resolved(at, run.start);
-        run = await this.run(ctx, at, numItems, { bare: true });
-      }
+      const run = await this.run(ctx, at, numItems, { bare: true });
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -589,8 +580,8 @@ export class Page {
    * ending past `end`'s row. The rows up to it are counted in runs of the page's own `numItems`
    * from the span's start, each continuing where the last ended, and the run that reaches the row
    * is read again to exactly it: no run asks the query for more rows than the device did.
-   * `undefined` when nothing can pin it there (the handler refuses, or the row lies past
-   * `SEEK_BOUND` rows), and the page opens by its count.
+   * `undefined` when nothing can pin it there (the handler refuses), and the page opens by its
+   * count.
    */
   private async ended(
     ctx: Reader,
@@ -598,16 +589,10 @@ export class Page {
     end: Boundary | null,
     numItems: number,
   ): Promise<Span | undefined> {
+    if (end === null) return span;
     let at = span;
-    if (at.cursor === null && at.boundary !== undefined) {
-      const { start } = await this.run(ctx, at, 1, { bare: true });
-      if (start === undefined) return undefined;
-      at = Page.resolved(at, start);
-    }
-    if (end === null) return at;
-    const origin = at;
     let before: Run | undefined;
-    for (let read = 0; read <= SEEK_BOUND;) {
+    for (;;) {
       const run = await this.run(ctx, at, numItems, { measure: end, bare: true });
       const { measured, paged, continueCursor } = run;
       if (measured === undefined || run.refused !== undefined) return undefined;
@@ -621,14 +606,13 @@ export class Page {
       }
       if (paged === undefined || continueCursor === null) return undefined;
       before = run;
-      read += run.count;
       at = { ...at, cursor: continueCursor, order: paged.order, near: paged.edge ?? undefined };
     }
     if (before?.paged === undefined || before.continueCursor === null) return undefined;
     if (before.refused !== undefined) return undefined;
     const { paged } = before;
     const far = paged.order === "asc" ? paged.hi : paged.lo;
-    return { ...origin, end: { endCursor: before.continueCursor, far, edge: paged.edge } };
+    return { ...span, end: { endCursor: before.continueCursor, far, edge: paged.edge } };
   }
 
   /** Whether a run from inside a pinned span read to its end, or past it. */
@@ -755,29 +739,36 @@ export class Page {
             ...span.args,
             paginationOpts: {
               ...options,
-              cursor: span.cursor,
+              cursor: span.cursor === null ? null : StartCursor.decode(span.cursor).cursor,
               numItems: numItems ?? options.numItems,
-              ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
+              ...(span.end === undefined
+                ? {}
+                : { endCursor: StartCursor.decode(span.end.endCursor).cursor }),
             },
           };
-    const seeking = span.cursor === null ? span.boundary : undefined;
-    const { result, rows, reads, refused, start, measured, skipped } = await invokeQueryCapture(
+    const { rows, reads, refused, start, measured, skipped, ...ran } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
       args,
-      seeking === undefined && measure === undefined ? PAGE_LIMITS : SEEK_LIMITS,
+      PAGE_LIMITS,
       true,
-      seeking,
+      span.boundary,
       measure,
       bare,
     );
     // A handler may throw on a field it reads that a bare run left empty; only a run with its
     // fields materialized is taken at its word.
     if (bare && refused !== undefined) return await this.run(ctx, span, numItems, { measure });
-    const answered = record(result);
+    const answered = record(ran.result);
     const continueCursor =
-      typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
+      typeof answered?.continueCursor === "string"
+        ? StartCursor.encode(answered.continueCursor, span.boundary)
+        : null;
+    const result =
+      answered === undefined || continueCursor === null
+        ? ran.result
+        : { ...answered, continueCursor };
     const isDone = answered?.isDone !== false;
     let paged: Run["paged"];
     let count = 0;
@@ -786,7 +777,7 @@ export class Page {
       const { order } = read.page;
       count = read.page.rows;
       const asc = order === "asc";
-      const near = span.cursor === null ? undefined : span.near;
+      const near = span.cursor === null ? (start?.near ?? undefined) : span.near;
       const lo = (asc ? near : span.end?.far) ?? read.lo;
       const hi = (asc ? span.end?.far : near) ?? read.hi;
       const edge = span.end === undefined ? read.page.edge : span.end.edge;
@@ -814,12 +805,6 @@ export class Page {
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
     };
-  }
-
-  /** `span` starting where its boundary resolved: past the boundary, and read on by cursor. */
-  private static resolved(span: Span, start: Start): Span {
-    const { boundary: _resolved, ...rest } = span;
-    return { ...rest, cursor: start.cursor, near: start.cursor === null ? undefined : start.near };
   }
 
   private async piece(span: Span, run: Run, endCursor: string | null): Promise<PageInput> {

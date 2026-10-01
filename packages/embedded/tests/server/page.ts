@@ -2,7 +2,6 @@ import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
 import { FOLD_EVERY_HEIGHT } from "../../src/component/merge/field";
-import { SEEK_BOUND } from "../../src/server/hosted";
 import { PAGE_BATCH, PAGE_ROWS } from "../../src/server/page";
 import { App, REPLICA, type PageResult } from "../testkit/app";
 import type { Cost } from "../testkit/hosted";
@@ -190,7 +189,7 @@ describe("embedded:page", () => {
     const held = await app.inspect<Held[]>("pages", { replicaId: REPLICA });
     const one = held.find((each) => each._id === first.pageId);
     const two = held.find((each) => each._id === page.pageId);
-    expect(two?.cursor).not.toBeNull();
+    expect(two?.cursor).toBeNull();
     expect(hex(two?.lo ?? new ArrayBuffer(1))).toBe(hex(one?.hi ?? new ArrayBuffer(2)));
     await app.write("u", { op: "add", count: 2 });
     await app.fan();
@@ -210,12 +209,35 @@ describe("embedded:page", () => {
     );
   });
 
-  test("a local boundary past what one open reads to find it answers the page refused", async () => {
+  /** Law (No cap): a boundary at any depth opens exactly the rows past it. */
+  test("a local boundary past 4,096 rows opens exactly the rows past it", async () => {
     const app = new App();
-    await seed(app, ["a"], SEEK_BOUND + 10);
+    await seed(app, ["a"], 4_200);
     const rows = await ordered(app, "a");
-    const { page } = await boundary(app, "a", rows[SEEK_BOUND + 5] ?? "", 1);
-    expect(page.refused).toMatch(/boundary lies past/);
+    const { page } = await boundary(app, "a", rows[4_150] ?? "", PAGE_ROWS);
+    expect(page.refused).toBeUndefined();
+    expect(page.members.filter((member) => member.table === "issues").map((m) => m.rowId)).toEqual(
+      rows.slice(4_151, 4_151 + PAGE_ROWS),
+    );
+  }, 120_000);
+
+  /**
+   * Law (Cost): resolving a local boundary reads the rows that share its index value and the page
+   * it opens, never the rows before it: the same at 1x and 10x of them.
+   */
+  test("opening a local boundary reads the same at 1x and 10x the rows before it", async () => {
+    const reads: number[] = [];
+    for (const depth of [200, 2_000]) {
+      const app = new App();
+      await seed(app, ["a"], depth + 2 * PAGE_ROWS);
+      const rows = await ordered(app, "a");
+      const { page, cost } = await boundary(app, "a", rows[depth - 1] ?? "", 8);
+      expect(
+        page.members.filter((member) => member.table === "issues").map((m) => m.rowId),
+      ).toEqual(rows.slice(depth, depth + 8));
+      reads.push(cost.documentsRead);
+    }
+    expect(reads[1]).toBe(reads[0]);
   }, 120_000);
 
   test("a local boundary tiles exactly the rows past it: 200 and 2,000 rows read and write the same per row", async () => {
