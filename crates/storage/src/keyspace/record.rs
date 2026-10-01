@@ -108,6 +108,10 @@ impl<'a> Values<'a> {
         let mut value = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.take(1)?[0];
+            // Only the shortest spelling of a value is accepted, so a record has one encoding.
+            if (shift > 0 && byte == 0) || (shift == 63 && byte > 1) {
+                return Err(corrupt());
+            }
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Ok(value);
@@ -161,6 +165,20 @@ impl<'a> Values<'a> {
             self.bytes().map(Some)
         } else {
             Ok(None)
+        }
+    }
+
+    /// The bytes left to read.
+    pub(crate) const fn remaining(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Refuses bytes left after the last column.
+    pub(crate) fn end(&self) -> Result<(), StorageError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(corrupt())
         }
     }
 

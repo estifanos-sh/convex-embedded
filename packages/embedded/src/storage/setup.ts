@@ -226,7 +226,8 @@ export class Setup<R> {
         (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
       )
         continue;
-      const envelope = record(JSON.parse(decodeBase64Text(entry.payload))) ?? {};
+      const [text] = originTexts(entry.payload, 1, "push envelope");
+      const envelope = record(JSON.parse(text ?? "")) ?? {};
       const commitSeq = envelope.commitSeq;
       if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
         throw new EmbeddedError(
@@ -341,6 +342,38 @@ function originPage(json: string): OriginPageJson {
   };
 }
 
+/**
+ * The texts an origin record's payload holds, in the store's record codec: each a LEB128 length
+ * and its UTF-8 bytes, exactly `count` of them and nothing after.
+ */
+function originTexts(payload: string, count: number, what: string): string[] {
+  const bytes = decodeBase64(payload);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const malformed = () =>
+    new EmbeddedError("EMBEDDED_STORAGE", `storage ${what} origin is not a record`);
+  const texts: string[] = [];
+  let at = 0;
+  while (texts.length < count) {
+    let length = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at];
+      if (byte === undefined || shift > 42) throw malformed();
+      at += 1;
+      length += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) break;
+    }
+    if (at + length > bytes.length) throw malformed();
+    try {
+      texts.push(decoder.decode(bytes.subarray(at, at + length)));
+    } catch {
+      throw malformed();
+    }
+    at += length;
+  }
+  if (at !== bytes.length) throw malformed();
+  return texts;
+}
+
 /** A queued local field write as its origin record carries it. */
 function localFieldOrigin(payload: string): {
   table: string;
@@ -348,15 +381,8 @@ function localFieldOrigin(payload: string): {
   field: string;
   value: unknown;
 } {
-  const origin = record(JSON.parse(decodeBase64Text(payload)));
-  if (origin === undefined)
-    throw new EmbeddedError("EMBEDDED_STORAGE", "storage local field origin is not an object");
-  return {
-    table: string(origin.table, "table"),
-    id: string(origin.id, "id"),
-    field: string(origin.field, "field"),
-    value: origin.value,
-  };
+  const [table = "", id = "", field = "", value = ""] = originTexts(payload, 4, "local field");
+  return { table, id, field, value: JSON.parse(value) };
 }
 
 function compatible(
@@ -417,10 +443,6 @@ function arrayObjects(value: unknown): Array<Record<string, unknown>> {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return [{}];
   return value.map((entry) => record(entry) ?? {});
-}
-
-function decodeBase64Text(value: string): string {
-  return new TextDecoder().decode(decodeBase64(value));
 }
 
 function decodeBase64(value: string): Uint8Array {

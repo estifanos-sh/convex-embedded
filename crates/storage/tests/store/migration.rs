@@ -1,4 +1,5 @@
 use crate::support;
+use storage::testkit::Origin;
 use storage::{EmbeddedStore, ResultEntry, StoreSchema, TableDef, TablePlacement};
 use support::read_doc;
 
@@ -679,8 +680,12 @@ fn candidate_local_fields(store: &EmbeddedStore, generation: i64) -> Vec<String>
             .read(generation, cursor.as_ref(), 512)
             .unwrap();
         for record in page.records.iter().filter(|record| record.kind == 3) {
-            let value: serde_json::Value = serde_json::from_slice(&record.payload).unwrap();
-            fields.push(format!("{}={}", value["id"], value["value"]));
+            let Origin::LocalField { id, value, .. } =
+                Origin::decode(record.kind, &record.payload).unwrap()
+            else {
+                panic!("a local field record holds another kind");
+            };
+            fields.push(format!("{id:?}={value}"));
         }
         match page.cursor {
             Some(next) => cursor = Some(next),

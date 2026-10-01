@@ -19,6 +19,8 @@ mod json;
 mod key;
 #[path = "store/migration.rs"]
 mod migration;
+#[path = "store/origin.rs"]
+mod origin;
 #[path = "store/projection.rs"]
 mod projection;
 #[path = "store/read.rs"]

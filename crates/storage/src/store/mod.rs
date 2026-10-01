@@ -16,17 +16,17 @@ pub(crate) const READ_CAP: usize = 32_768;
 
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
-    origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
-    ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn,
-    DeleteResult, DirtyHeadDebug, Disposition, DocWrite, FileMetadata, FileStore, IdMapping,
-    IdMappingContent, MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall,
-    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
-    PendingUpload, ReadSpec, RemoteHeldPage, RemoteMember, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob,
-    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
-    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
+    CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug,
+    Disposition, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent, MergeOp,
+    MergeOperation, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
+    MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingUpload,
+    ReadSpec, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
+    WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;
@@ -368,11 +368,11 @@ mod migration;
 
 use codec::{
     decode_base64_field, json_array_values, json_array_values_mut, json_bytes, json_decode,
-    json_f64, json_i64, json_map_str, json_optional_i64, json_optional_str, json_str, json_value,
-    merge_effect_id_for_intent, merge_effect_reference_encode, merge_hydrated_field_key,
-    merge_hydration_effects, merge_repository_intent_json, merge_wire_op, origin_cursor_json,
-    origin_disposition_decode, origin_hash, origin_key, origin_payload_references,
-    origin_record_reencode, resolve_pending_commit_ts, revision_checkpoint_blob_keys,
+    json_i64, json_map_str, json_optional_i64, json_str, json_value, merge_effect_id_for_intent,
+    merge_effect_reference_encode, merge_hydrated_field_key, merge_hydration_effects,
+    merge_repository_intent_json, merge_wire_op, origin_cursor_json, origin_disposition_decode,
+    origin_hash, origin_key, origin_payload_references, origin_record_check,
+    resolve_pending_commit_ts, revision_checkpoint_blob_keys,
 };
 use writer_state::MergeWriterState;
 

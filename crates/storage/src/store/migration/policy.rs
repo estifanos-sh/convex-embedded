@@ -1,14 +1,61 @@
+use crate::keyspace::record::{Record, Values};
 use crate::store::{
-    decode_base64_field, json_array_values, json_decode, json_i64, json_str, origin_cursor_json,
-    origin_hash, origin_key, OriginCursor, OriginKind, OriginRecord, StorageError, Txn,
-    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    json_array_values, json_decode, json_i64, origin_hash, origin_key, OriginCursor, OriginKind,
+    OriginRecord, StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
-use base64::Engine as _;
+use crate::types::{Origin, OriginDisposition};
 
-#[derive(Default)]
-pub(crate) struct QueuePolicyCursor {
-    pub(crate) origin: OriginCursor,
-    pub(crate) association_offset: Option<usize>,
+/// Where a candidate queue policy pass resumes: the originated record it reached, and how many of
+/// that record's associations it already marked.
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(
+        unreachable_pub,
+        reason = "reached from tests/ through the testkit feature"
+    )
+)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueuePolicyCursor {
+    pub origin: OriginCursor,
+    pub association_offset: Option<usize>,
+}
+
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(
+        unreachable_pub,
+        reason = "reached from tests/ through the testkit feature"
+    )
+)]
+impl QueuePolicyCursor {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = self.origin.encode();
+        bytes.extend(
+            Record::default()
+                .opt_int(
+                    self.association_offset
+                        .map(|offset| i64::try_from(offset).unwrap_or(i64::MAX)),
+                )
+                .into_bytes(),
+        );
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let origin = OriginCursor::read(&mut values)?;
+        let association_offset = values
+            .opt_int()?
+            .map(|offset| usize::try_from(offset).map_err(|_| json_decode("associationOffset")))
+            .transpose()?;
+        values.end()?;
+        Ok(Self {
+            origin,
+            association_offset,
+        })
+    }
 }
 
 pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
@@ -52,17 +99,13 @@ impl Txn<'_> {
             ORIGIN_FLAG_QUARANTINED
         };
         OriginKind::decode(kind)?;
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "migrationId": migration_id,
-            "reason": reason,
-            "priorPayload": if discard {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&record.payload))
-            },
-            "priorPayloadHash": base64::engine::general_purpose::STANDARD.encode(&record.payload_hash),
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let payload = OriginDisposition {
+            migration_id: migration_id.to_owned(),
+            reason: reason.to_owned(),
+            prior_payload: (!discard).then_some(record.payload),
+            prior_payload_hash: record.payload_hash,
+        }
+        .encode();
         let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
         self.origin_record_write(
             generation,
@@ -91,21 +134,15 @@ impl Txn<'_> {
                 OriginKind::CandidatePolicy as i64,
                 &key,
             )?
-            .map(|record| -> Result<i64, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                    .map_err(|error| json_decode(&error.to_string()))?;
-                json_i64(&value, "commitSeq")
-            })
+            .map(|record| threshold_decode(&record))
             .transpose()?;
         let commit_seq = previous.map_or(commit_seq, |previous| previous.min(commit_seq));
-        let payload = serde_json::to_vec(&serde_json::json!({ "commitSeq": commit_seq }))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.origin_write_for_generation_identity(
             generation,
             identity,
             OriginKind::CandidatePolicy,
             &key,
-            &payload,
+            &Origin::Threshold(commit_seq).encode(),
         )
     }
 
@@ -120,11 +157,7 @@ impl Txn<'_> {
             OriginKind::CandidatePolicy as i64,
             &origin_key(&[b"threshold"]),
         )?
-        .map(|record| {
-            let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                .map_err(|error| json_decode(&error.to_string()))?;
-            json_i64(&value, "commitSeq")
-        })
+        .map(|record| threshold_decode(&record))
         .transpose()
     }
 
@@ -139,7 +172,7 @@ impl Txn<'_> {
             identity,
             OriginKind::CandidatePolicy,
             &origin_key(parts),
-            b"{}",
+            &Origin::Marker.encode(),
         )
     }
 
@@ -161,27 +194,7 @@ impl Txn<'_> {
 
     pub(crate) fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
         self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
-            .map(|bytes| {
-                let value: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|error| json_decode(&error.to_string()))?;
-                let association_offset = value
-                    .get("associationOffset")
-                    .map(|offset| {
-                        offset
-                            .as_u64()
-                            .and_then(|offset| usize::try_from(offset).ok())
-                            .ok_or_else(|| json_decode("associationOffset"))
-                    })
-                    .transpose()?;
-                Ok(QueuePolicyCursor {
-                    origin: OriginCursor {
-                        identity_key: json_str(&value, "identityKey")?.to_owned(),
-                        kind: json_i64(&value, "kind")?,
-                        record_key: decode_base64_field(&value, "recordKey")?,
-                    },
-                    association_offset,
-                })
-            })
+            .map(|bytes| QueuePolicyCursor::decode(&bytes))
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -191,15 +204,13 @@ impl Txn<'_> {
         cursor: &OriginCursor,
         association_offset: Option<usize>,
     ) -> Result<(), StorageError> {
-        let mut value = origin_cursor_json(cursor);
-        if let Some(offset) = association_offset {
-            value.insert("associationOffset".to_owned(), serde_json::json!(offset));
-        }
-        let encoded = serde_json::to_vec(&value)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-            &encoded,
+            &QueuePolicyCursor {
+                origin: cursor.clone(),
+                association_offset,
+            }
+            .encode(),
         )
     }
 
@@ -250,9 +261,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                .map_err(|error| json_decode(&error.to_string()))?;
-            if json_i64(&value, "commitSeq")? >= threshold {
+            if json_i64(&envelope_decode(record)?, "commitSeq")? >= threshold {
                 return self.queue_policy_association_record_write(generation, record, 0);
             }
         }
@@ -266,8 +275,7 @@ impl Txn<'_> {
         record: &OriginRecord,
         offset: usize,
     ) -> Result<bool, StorageError> {
-        let value: serde_json::Value = serde_json::from_slice(&record.payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
+        let value = envelope_decode(record)?;
         let origin = OriginCursor {
             identity_key: record.identity_key.clone(),
             kind: record.kind,
@@ -339,48 +347,25 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
-                let kind = OriginKind::decode(record.kind)?;
-                let value = || -> Result<serde_json::Value, StorageError> {
-                    serde_json::from_slice(&record.payload)
-                        .map_err(|error| json_decode(&error.to_string()))
+                let local = |id: &str| {
+                    self.queue_policy_marker_has(
+                        generation,
+                        &record.identity_key,
+                        &[b"local", id.as_bytes()],
+                    )
                 };
-                let selected = match kind {
-                    OriginKind::PushEnvelope | OriginKind::MergeEffect => {
-                        json_i64(&value()?, "commitSeq")? >= threshold
+                let selected = match Origin::decode(record.kind, &record.payload)? {
+                    Origin::PushEnvelope(envelope) => {
+                        json_i64(&envelope_json(&envelope)?, "commitSeq")? >= threshold
                     }
-                    OriginKind::Schedule => {
-                        let value = value()?;
-                        self.queue_policy_marker_has(
-                            generation,
-                            &record.identity_key,
-                            &[b"schedule", json_str(&value, "jobId")?.as_bytes()],
-                        )?
-                    }
-                    OriginKind::IdMapping | OriginKind::LocalField => {
-                        let value = value()?;
-                        let field = if kind == OriginKind::IdMapping {
-                            "localId"
-                        } else {
-                            "id"
-                        };
-                        self.queue_policy_marker_has(
-                            generation,
-                            &record.identity_key,
-                            &[b"local", json_str(&value, field)?.as_bytes()],
-                        )?
-                    }
-                    OriginKind::Revision => {
-                        let value = value()?;
-                        self.queue_policy_marker_has(
-                            generation,
-                            &record.identity_key,
-                            &[
-                                b"row",
-                                json_str(&value, "table")?.as_bytes(),
-                                json_str(&value, "id")?.as_bytes(),
-                            ],
-                        )?
-                    }
+                    Origin::MergeEffect { commit_seq } => commit_seq >= threshold,
+                    Origin::Schedule(job) => self.queue_policy_marker_has(
+                        generation,
+                        &record.identity_key,
+                        &[b"schedule", job.job_id.as_bytes()],
+                    )?,
+                    Origin::IdMapping(mapping) => local(&mapping.local_id)?,
+                    Origin::LocalField { id, .. } => local(&id)?,
                     _ => false,
                 };
                 if selected {
@@ -454,5 +439,24 @@ impl Txn<'_> {
     ) -> Result<Option<OriginRecord>, StorageError> {
         self.driver
             .keys(&mut |keys| keys.origin_read(generation, identity_key, kind, record_key))
+    }
+}
+
+fn threshold_decode(record: &OriginRecord) -> Result<i64, StorageError> {
+    match Origin::decode(record.kind, &record.payload)? {
+        Origin::Threshold(commit_seq) => Ok(commit_seq),
+        _ => Err(json_decode("candidate queue policy threshold")),
+    }
+}
+
+fn envelope_json(envelope: &str) -> Result<serde_json::Value, StorageError> {
+    serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))
+}
+
+/// The queued push a record holds, as the sync message it is.
+fn envelope_decode(record: &OriginRecord) -> Result<serde_json::Value, StorageError> {
+    match Origin::decode(record.kind, &record.payload)? {
+        Origin::PushEnvelope(envelope) => envelope_json(&envelope),
+        _ => Err(json_decode("push envelope")),
     }
 }

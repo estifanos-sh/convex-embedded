@@ -1,6 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
+use crate::types::IdentityState;
 
 scoped! { Identity }
 
@@ -11,7 +12,7 @@ impl Identity<'_> {
             let state = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .map(|state| {
-                    serde_json::from_str::<(String, Option<String>)>(&state).map_err(|error| {
+                    IdentityState::decode(&state).map_err(|error| {
                         StorageError::IncompatibleStore(format!(
                             "the cached identity state is corrupt: {error}"
                         ))
@@ -19,7 +20,7 @@ impl Identity<'_> {
                 })
                 .transpose()?;
             let identity_json = match state {
-                Some((stored_key, identity)) if stored_key == identity_key => identity,
+                Some(state) if state.identity_key == identity_key => state.identity_json,
                 Some(_) => {
                     return Err(StorageError::IncompatibleStore(
                         "the cached identity key does not match the active partition".to_owned(),
@@ -37,8 +38,11 @@ impl Identity<'_> {
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            let state = serde_json::to_string(&(identity_key, identity_json))
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            let state = IdentityState {
+                identity_key: identity_key.to_owned(),
+                identity_json: identity_json.map(str::to_owned),
+            }
+            .encode();
             let has_origin = txn.store().layout()? == Layout::Bootstrapped;
             let replica_id = txn.atomic(|| {
                 txn.write_meta_for_identity(
@@ -51,7 +55,7 @@ impl Identity<'_> {
                         identity_key,
                         OriginKind::Identity,
                         txn.store().selector_key.as_bytes(),
-                        state.as_bytes(),
+                        &state,
                     )?;
                     return txn.ensure_replica_for_identity(identity_key).map(Some);
                 }

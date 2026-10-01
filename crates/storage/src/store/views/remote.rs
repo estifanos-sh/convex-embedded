@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, Ident, OriginKind, RemoteHeldPage, RemoteMember, RemotePageAttempt,
+    AuthoritativeApplyResult, Ident, RemoteHeldPage, RemoteMember, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
@@ -280,10 +280,9 @@ impl Replay<'_> {
         })?;
         txn.atomic(|| {
             txn.watermark_write(&watermark, commit_seq, Some(&encoded), now_ms)?;
-            txn.origin_write(
-                OriginKind::PushEnvelope,
+            txn.origin_record_put(
                 mutation_id.as_bytes(),
-                encoded.as_bytes(),
+                &crate::types::Origin::PushEnvelope(encoded.clone()),
             )
         })
         })

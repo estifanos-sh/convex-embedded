@@ -1,10 +1,9 @@
 use crate::keyspace::record::{Record, Values};
 use crate::store::{
-    decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json,
-    origin_record_reencode, replica_id_decode, MigrationStep, OriginCursor, OriginKind,
+    origin_key, origin_record_check, replica_id_decode, MigrationStep, OriginCursor, OriginKind,
     StorageError, StoreSchema, Txn,
 };
-use crate::store::{origin_encode, origin_key};
+use crate::types::Origin;
 
 #[derive(Debug, Default)]
 struct CandidateMergeCursor {
@@ -178,7 +177,7 @@ impl Txn<'_> {
             });
         }
         let cursor = self.candidate_origin_copy_cursor_read()?;
-        let mut page = self.origin_page_read(source_generation, &cursor, 512)?;
+        let page = self.origin_page_read(source_generation, &cursor, 512)?;
         if page.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(
@@ -192,8 +191,8 @@ impl Txn<'_> {
                 records: 0,
             });
         }
-        for record in &mut page {
-            *record = origin_record_reencode(record)?;
+        for record in &page {
+            origin_record_check(record)?;
         }
         let Some(last) = page.last() else {
             return Ok(MigrationStep {
@@ -206,8 +205,7 @@ impl Txn<'_> {
             kind: last.kind,
             record_key: last.record_key.clone(),
         };
-        let encoded = serde_json::to_vec(&origin_cursor_json(&next))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let encoded = next.encode();
         let records = page.len();
         self.atomic(|| {
             for record in &page {
@@ -525,8 +523,6 @@ impl Txn<'_> {
         let records = page.len();
         self.atomic(|| {
             for field in &page {
-                let value: serde_json::Value = serde_json::from_str(&field.value)
-                    .map_err(|error| json_decode(&error.to_string()))?;
                 self.origin_write_for_generation_identity(
                     candidate_generation,
                     &field.identity_key,
@@ -536,12 +532,13 @@ impl Txn<'_> {
                         field.id.as_bytes(),
                         field.field.as_bytes(),
                     ]),
-                    &origin_encode(&serde_json::json!({
-                        "table": field.table,
-                        "id": field.id,
-                        "field": field.field,
-                        "value": value,
-                    }))?,
+                    &Origin::LocalField {
+                        table: field.table.clone(),
+                        id: field.id.clone(),
+                        field: field.field.clone(),
+                        value: field.value.clone(),
+                    }
+                    .encode(),
                 )?;
             }
             self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
@@ -585,16 +582,11 @@ impl Txn<'_> {
     fn candidate_origin_copy_cursor_read(&self) -> Result<OriginCursor, StorageError> {
         Ok(self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| -> Result<OriginCursor, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+            .map(|bytes| {
+                OriginCursor::decode(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "candidate copy cursor is corrupt: {error}"
                     ))
-                })?;
-                Ok(OriginCursor {
-                    identity_key: json_str(&value, "identityKey")?.to_owned(),
-                    kind: json_i64(&value, "kind")?,
-                    record_key: decode_base64_field(&value, "recordKey")?,
                 })
             })
             .transpose()?

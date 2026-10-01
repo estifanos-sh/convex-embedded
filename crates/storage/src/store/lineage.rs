@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::{hex, origin_key, EmbeddedStore, FieldAt, Txn, IDENTITY_STATE_META};
 use crate::keyspace::record::{Record, Values};
+use crate::types::IdentityState;
 use crate::{CommitOptions, StorageError, WriteBatch};
 
 const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
@@ -201,12 +202,16 @@ impl Txn<'_> {
             .or_else(|| options.push().map(|push| push.mutation_id.as_str()));
         let state = self
             .read_meta_for_identity(&self.store().selector_key, IDENTITY_STATE_META)?
-            .map(|state| serde_json::from_str::<(String, Option<String>)>(&state))
+            .map(|state| IdentityState::decode(&state))
             .transpose()
             .map_err(|error| {
                 StorageError::IncompatibleStore(format!("invalid identity provenance: {error}"))
             })?;
-        let identity_key = if let Some((namespace, Some(json))) = state {
+        let identity_key = if let Some(IdentityState {
+            identity_key: namespace,
+            identity_json: Some(json),
+        }) = state
+        {
             if namespace != self.identity_key.read() {
                 return Err(StorageError::IncompatibleStore(
                     "identity provenance partition mismatch".into(),

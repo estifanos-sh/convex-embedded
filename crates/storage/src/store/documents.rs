@@ -813,7 +813,7 @@ impl Txn<'_> {
                 Ok(())
             })?;
             if setup {
-                self.origin_local_field_write(&write.table, &write.id, &write.field, &write.value)?;
+                self.origin_local_field_write(&write.table, &write.id, &write.field, &value_json)?;
             }
         }
         for delete in &batch.local_field_deletes {
@@ -844,8 +844,7 @@ impl Txn<'_> {
     #[inline(never)]
     fn origin_merge_effects_write(&self, result: &CommitResult) -> Result<(), StorageError> {
         for op in &result.merge_ops {
-            self.origin_json_write(
-                OriginKind::MergeEffect,
+            self.origin_record_put(
                 &origin_key(&[
                     result.commit_seq.to_be_bytes().as_slice(),
                     op.table.as_bytes(),
@@ -853,18 +852,9 @@ impl Txn<'_> {
                     op.field.as_bytes(),
                     op.effect_id.as_bytes(),
                 ]),
-                &serde_json::json!({
-                    "commitSeq": result.commit_seq,
-                    "effectId": op.effect_id,
-                    "table": op.table,
-                    "rowId": op.row_id,
-                    "field": op.field,
-                    "kind": op.kind.as_wire(),
-                    "paged": op.paged,
-                    "actorId": op.actor_id,
-                    "hash": op.hash,
-                    "intent": op.intent,
-                }),
+                &crate::types::Origin::MergeEffect {
+                    commit_seq: result.commit_seq,
+                },
             )?;
         }
         Ok(())

@@ -196,8 +196,8 @@ impl Txn<'_> {
         self.transaction_begin()?;
         let written = (|| -> Result<(), StorageError> {
             self.driver.generation_write(candidate_generation);
-            self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
-            self.write_meta(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
+            self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest.as_bytes())?;
             self.write_bootstrap(
                 CANDIDATE_GENERATION_KEY,
                 candidate_generation.to_string().as_bytes(),

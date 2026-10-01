@@ -10,6 +10,7 @@ use super::{
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
+use crate::types::IdentityState;
 
 fn path_lock(path: &str) -> Arc<Guarded<()>> {
     let key = lock_key(path);
@@ -107,15 +108,14 @@ impl EmbeddedStore {
             if let Some(state) =
                 store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {
-                let (identity_key, identity_json): (String, Option<String>) =
-                    serde_json::from_str(&state).map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "the cached identity state is corrupt: {error}"
-                        ))
-                    })?;
+                let state = IdentityState::decode(&state).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "the cached identity state is corrupt: {error}"
+                    ))
+                })?;
                 store
                     .identity()
-                    .write(&identity_key, identity_json.as_deref())?;
+                    .write(&state.identity_key, state.identity_json.as_deref())?;
             }
         }
         Ok(store)
@@ -293,7 +293,7 @@ impl Txn<'_> {
             .map(|manifest| {
                 #[cfg(feature = "testkit")]
                 crate::types::MANIFEST_PARSES.with(|parses| parses.set(parses.get() + 1));
-                serde_json::from_str(&manifest).map_err(|error| {
+                serde_json::from_slice(&manifest).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "the stored schema manifest is corrupt: {error}; the existing store was preserved"
                     ))
@@ -318,8 +318,8 @@ impl Txn<'_> {
             })?;
             self.write_bootstrap(crate::keyspace::bootstrap::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
-            self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature)?;
-            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
+            self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature.as_bytes())?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest.as_bytes())?;
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
             self.write_bootstrap(
                 crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY,
@@ -553,8 +553,8 @@ impl Txn<'_> {
         })?;
         let manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
-        self.write_meta(SCHEMA_MANIFEST_KEY, &manifest)?;
+        self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
+        self.write_meta(SCHEMA_MANIFEST_KEY, manifest.as_bytes())?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
             b"pending",
@@ -586,7 +586,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn read_meta(&self, key: &str) -> Result<Option<String>, StorageError> {
+    pub(super) fn read_meta(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.read_meta_for_identity(STORE_META_IDENTITY, key)
     }
 
@@ -594,12 +594,12 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
         key: &str,
-    ) -> Result<Option<String>, StorageError> {
+    ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver
             .keys(&mut |keys| keys.meta_read(identity_key, key))
     }
 
-    pub(super) fn write_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
+    pub(super) fn write_meta(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
         self.write_meta_for_identity(STORE_META_IDENTITY, key, value)
     }
 
@@ -607,7 +607,7 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
         key: &str,
-        value: &str,
+        value: &[u8],
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
             keys.meta_write(identity_key, key, value);

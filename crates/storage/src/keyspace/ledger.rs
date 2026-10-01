@@ -117,21 +117,13 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         key: &str,
-    ) -> Result<Option<String>, StorageError> {
-        self.read(&self.meta_key(identity, key))?
-            .map(|bytes| {
-                String::from_utf8(bytes).map_err(|_| StorageError::Decode {
-                    expected: "meta text",
-                    index: 0,
-                    got: key.to_owned(),
-                })
-            })
-            .transpose()
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read(&self.meta_key(identity, key))
     }
 
-    pub(crate) fn meta_write(&mut self, identity: &str, key: &str, value: &str) {
+    pub(crate) fn meta_write(&mut self, identity: &str, key: &str, value: &[u8]) {
         let key = self.meta_key(identity, key);
-        self.write(key, value.as_bytes().to_vec());
+        self.write(key, value.to_vec());
     }
 
     /// Records a commit; a mutation id another commit already holds is refused.

@@ -1,10 +1,9 @@
 use super::{
-    origin_encode, origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileMetadata,
-    IdMapping, MutationCall, MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry,
-    RowHead, ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
+    origin_hash, origin_key, CommitOptions, CommitResult, Digest, FileMetadata, IdMapping,
+    MutationCall, MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead,
+    ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
-use crate::types::OriginRecord;
-use base64::Engine as _;
+use crate::types::{Origin, OriginRecord};
 
 impl Txn<'_> {
     pub(super) fn origin_write(
@@ -79,36 +78,21 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn origin_json_write(
+    pub(super) fn origin_record_put(
         &self,
-        kind: OriginKind,
         record_key: &[u8],
-        value: &serde_json::Value,
+        origin: &Origin,
     ) -> Result<(), StorageError> {
-        let payload = origin_encode(value)?;
-        self.origin_write(kind, record_key, &payload)
+        self.origin_write(origin.kind(), record_key, &origin.encode())
     }
 
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
     ) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::RemoteProjection,
+        self.origin_record_put(
             &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-            &serde_json::json!({
-                "table": head.table,
-                "localDocumentId": head.local_document_id,
-                "currentRevId": head.current_rev_id,
-                "serverDocumentId": head.server_document_id,
-                "projectionHash": head.projection_hash,
-                "currentRootId": head.current_root_id,
-                "currentNodeId": head.current_node_id,
-                "serverBase": head.server_base,
-                "serverRow": head.server_row,
-                "logicalClock": head.logical_clock,
-                "updatedTime": head.updated_time,
-            }),
+            &Origin::RemoteProjection(head.clone()),
         )
     }
 
@@ -127,15 +111,11 @@ impl Txn<'_> {
                 member.table.as_bytes(),
                 member.server_document_id.as_bytes(),
             ]);
-            let value = serde_json::json!({
-                "subscription": subscription,
-                "table": member.table,
-                "serverDocumentId": member.server_document_id,
-                "rangeLower": null,
-                "rangeUpper": null,
-                "rangeOrder": null,
-            });
-            let payload = origin_encode(&value)?;
+            let payload = Origin::RemoteMembership {
+                subscription: subscription.to_owned(),
+                member: member.clone(),
+            }
+            .encode();
             let payload_hash = origin_hash(
                 &identity_key,
                 kind as i64,
@@ -164,21 +144,7 @@ impl Txn<'_> {
         &self,
         entry: &ResultEntry,
     ) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::RemoteResult,
-            entry.key.as_bytes(),
-            &serde_json::json!({
-                "key": entry.key,
-                "function": entry.function,
-                "args": entry.args,
-                "schemaHash": entry.schema_hash,
-                "moduleHash": entry.module_hash,
-                "skeleton": base64::engine::general_purpose::STANDARD.encode(&entry.skeleton),
-                "paths": base64::engine::general_purpose::STANDARD.encode(&entry.paths),
-                "skeletonHash": entry.skeleton_hash,
-                "clock": entry.clock,
-            }),
-        )
+        self.origin_record_put(entry.key.as_bytes(), &Origin::RemoteResult(entry.clone()))
     }
 
     pub(super) fn origin_local_field_write(
@@ -186,68 +152,34 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         field: &str,
-        value: &serde_json::Value,
+        value: &str,
     ) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::LocalField,
+        self.origin_record_put(
             &origin_key(&[table.as_bytes(), id.as_bytes(), field.as_bytes()]),
-            &serde_json::json!({
-                "table": table,
-                "id": id,
-                "field": field,
-                "value": value,
-            }),
+            &Origin::LocalField {
+                table: table.to_owned(),
+                id: id.to_owned(),
+                field: field.to_owned(),
+                value: value.to_owned(),
+            },
         )
     }
 
     pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::IdMapping,
+        self.origin_record_put(
             &origin_key(&[mapping.table.as_bytes(), mapping.local_id.as_bytes()]),
-            &serde_json::json!({
-                "table": mapping.table,
-                "localId": mapping.local_id,
-                "state": mapping.mapping.as_str(),
-                "convexId": mapping.convex_id(),
-                "createdTime": mapping.created_time,
-                "updatedTime": mapping.updated_time,
-            }),
+            &Origin::IdMapping(mapping.clone()),
         )
     }
 
     pub(super) fn origin_schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::Schedule,
-            job.job_id.as_bytes(),
-            &serde_json::json!({
-                "jobId": job.job_id,
-                "kind": job.kind.as_str(),
-                "name": job.name,
-                "args": job.args,
-                "dueTime": job.due_time,
-                "state": job.state.as_str(),
-                "leaseUntil": job.state.lease_until(),
-                "createdTime": job.created_time,
-                "updatedTime": job.updated_time,
-            }),
-        )
+        self.origin_record_put(job.job_id.as_bytes(), &Origin::Schedule(job.clone()))
     }
 
     pub(super) fn origin_upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::Upload,
+        self.origin_record_put(
             upload.local_storage_id.as_bytes(),
-            &serde_json::json!({
-                "localStorageId": upload.local_storage_id,
-                "sha256": upload.sha256,
-                "size": upload.size,
-                "contentType": upload.content_type,
-                "lease": upload.lease.as_str(),
-                "owner": upload.lease.owner(),
-                "leaseUntil": upload.lease.lease_until(),
-                "createdTime": upload.created_time,
-                "updatedTime": upload.updated_time,
-            }),
+            &Origin::Upload(upload.clone()),
         )
     }
 
@@ -257,19 +189,13 @@ impl Txn<'_> {
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         let bytes_hash = self.origin_payload_write(bytes)?;
-        self.origin_json_write(
-            OriginKind::Blob,
+        self.origin_record_put(
             metadata.storage_id.as_bytes(),
-            &serde_json::json!({
-                "storageId": metadata.storage_id,
-                "sha256": metadata.sha256,
-                "size": metadata.size,
-                "contentType": metadata.content_type,
-                "source": metadata.source,
-                "createdTime": metadata.created_time,
-                "updatedTime": metadata.updated_time,
-                "bytesHash": base64::engine::general_purpose::STANDARD.encode(bytes_hash),
-            }),
+            &Origin::Blob {
+                metadata: metadata.clone(),
+                bytes_hash,
+                deleted: false,
+            },
         )
     }
 
@@ -288,11 +214,11 @@ impl Txn<'_> {
         let Some(record) = record else {
             return Ok(());
         };
-        let (_, mut value) = crate::types::origin_decode(record.kind, &record.payload)?;
-        if let Some(fields) = value.as_object_mut() {
-            fields.insert("deleted".to_owned(), serde_json::Value::Bool(true));
+        let mut origin = Origin::decode(record.kind, &record.payload)?;
+        if let Origin::Blob { deleted, .. } = &mut origin {
+            *deleted = true;
         }
-        self.origin_json_write(OriginKind::Blob, storage_id.as_bytes(), &value)
+        self.origin_record_put(storage_id.as_bytes(), &origin)
     }
 
     pub(super) fn origin_mutation_write(
@@ -303,18 +229,15 @@ impl Txn<'_> {
         error: Option<&str>,
         commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {
-        self.origin_json_write(
-            OriginKind::Mutation,
+        self.origin_record_put(
             call.mutation_id.as_bytes(),
-            &serde_json::json!({
-                "mutationId": call.mutation_id,
-                "name": call.name,
-                "args": call.args,
-                "status": status.as_str(),
-                "result": result,
-                "error": error,
-                "commitSeq": commit_seq,
-            }),
+            &Origin::Mutation {
+                call: call.clone(),
+                status,
+                result: result.map(str::to_owned),
+                error: error.map(str::to_owned),
+                commit_seq,
+            },
         )
     }
 

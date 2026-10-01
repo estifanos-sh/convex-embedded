@@ -15,7 +15,6 @@ pub(crate) enum OriginKind {
     Schedule = 7,
     Upload = 8,
     Blob = 9,
-    Revision = 10,
     MergeEffect = 11,
     IdMapping = 12,
     /// Temporary, candidate-only queue-policy indexes. These are deleted before materialization
@@ -40,7 +39,6 @@ impl OriginKind {
             7 => Ok(Self::Schedule),
             8 => Ok(Self::Upload),
             9 => Ok(Self::Blob),
-            10 => Ok(Self::Revision),
             11 => Ok(Self::MergeEffect),
             12 => Ok(Self::IdMapping),
             13 => Ok(Self::CandidatePolicy),
@@ -72,6 +70,32 @@ pub struct OriginCursor {
     pub identity_key: String,
     pub kind: i64,
     pub record_key: Vec<u8>,
+}
+
+impl OriginCursor {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        Record::default()
+            .text(&self.identity_key)
+            .int(self.kind)
+            .bytes(&self.record_key)
+            .into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let cursor = Self::read(&mut values)?;
+        values.end()?;
+        Ok(cursor)
+    }
+
+    pub(crate) fn read(values: &mut Values<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            identity_key: values.text()?,
+            kind: values.int()?,
+            record_key: values.bytes()?.to_vec(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,38 +219,21 @@ pub struct MigrationStep {
     pub records: usize,
 }
 
-pub(crate) fn origin_decode(
-    kind: i64,
-    payload: &[u8],
-) -> Result<(OriginKind, serde_json::Value), StorageError> {
-    let value = serde_json::from_slice(payload).map_err(|error| StorageError::Decode {
-        expected: "originated record JSON",
-        index: 0,
-        got: error.to_string(),
-    })?;
-    Ok((OriginKind::decode(kind)?, value))
-}
-
-pub(crate) fn origin_encode(value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
-    serde_json::to_vec(value).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-}
-
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
-        OriginKind::Identity => "identity-json",
-        OriginKind::LocalField => "local-field-json",
-        OriginKind::Mutation => "mutation-json",
-        OriginKind::PushEnvelope => "push-envelope-json",
-        OriginKind::Schedule => "schedule-json",
-        OriginKind::Upload => "upload-json",
-        OriginKind::Blob => "blob-json+payload-sha256",
-        OriginKind::Revision => "revision-json+payload-sha256",
-        OriginKind::MergeEffect => "merge-effect-json",
-        OriginKind::IdMapping => "id-mapping-json",
-        OriginKind::CandidatePolicy => "candidate-policy-json",
-        OriginKind::RemoteProjection => "remote-projection-json",
-        OriginKind::RemoteMembership => "remote-membership-json",
-        OriginKind::RemoteResult => "remote-result-json",
+        OriginKind::Identity => "identity-record",
+        OriginKind::LocalField => "local-field-record",
+        OriginKind::Mutation => "mutation-record",
+        OriginKind::PushEnvelope => "push-envelope-record",
+        OriginKind::Schedule => "schedule-record",
+        OriginKind::Upload => "upload-record",
+        OriginKind::Blob => "blob-record+payload-sha256",
+        OriginKind::MergeEffect => "merge-effect-record",
+        OriginKind::IdMapping => "id-mapping-record",
+        OriginKind::CandidatePolicy => "candidate-policy-record",
+        OriginKind::RemoteProjection => "remote-projection-record",
+        OriginKind::RemoteMembership => "remote-membership-record",
+        OriginKind::RemoteResult => "remote-result-record",
     }
 }
 
@@ -239,7 +246,6 @@ fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
         OriginKind::Schedule,
         OriginKind::Upload,
         OriginKind::Blob,
-        OriginKind::Revision,
         OriginKind::MergeEffect,
         OriginKind::IdMapping,
         OriginKind::CandidatePolicy,
@@ -287,9 +293,12 @@ mod tests {
             .map(|(_, encoding)| *encoding)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(encodings.len(), manifest.len());
-        assert!(encodings
-            .iter()
-            .all(|encoding| encoding.ends_with("-json") || encoding.ends_with("+payload-sha256")));
+        assert!(
+            encodings
+                .iter()
+                .all(|encoding| encoding.ends_with("-record")
+                    || encoding.ends_with("+payload-sha256"))
+        );
     }
 
     #[test]

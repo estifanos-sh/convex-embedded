@@ -4,6 +4,7 @@
 mod doc;
 mod migration;
 mod mutation;
+pub(crate) mod origin;
 mod remote;
 mod rev;
 mod schedule;
@@ -12,6 +13,7 @@ mod upload;
 pub use doc::*;
 pub use migration::*;
 pub use mutation::*;
+pub(crate) use origin::*;
 pub use remote::*;
 pub(crate) use rev::*;
 pub use schedule::*;

@@ -3,17 +3,13 @@ use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::memberships::Range;
 use crate::keyspace::merge::Place;
 use crate::store::{
-    decode_base64_field, json_decode, json_f64, json_i64, json_optional_i64, json_optional_str,
-    json_str, json_value, millis, origin_cursor_json, origin_decode, origin_disposition_decode,
-    origin_hash, Arc, Digest, DocWrite, FieldAt, FileMetadata, FxHashSet, IdMapping,
-    IdMappingContent, MigrationStep, OriginCursor, OriginKind, OriginRecord, PendingUpload,
-    ResultEntry, RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
-    Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn, UploadLease,
-    IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, json_i64, json_optional_i64, json_str, json_value, millis,
+    origin_disposition_decode, origin_hash, Arc, Digest, DocWrite, FieldAt, FileMetadata,
+    FxHashSet, MigrationStep, MutationCall, OriginCursor, OriginRecord, RowChangeOp, RowHead,
+    RowKey, Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn, IDENTITY_STATE_META,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::MutationStatus;
-use crate::types::RemoteMember;
+use crate::types::{MutationStatus, Origin, RemoteMember};
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
 /// the generation wrote them under.
@@ -39,16 +35,11 @@ impl Txn<'_> {
         }
         let cursor = self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| -> Result<OriginCursor, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+            .map(|bytes| {
+                OriginCursor::decode(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "candidate materialization cursor is corrupt: {error}"
                     ))
-                })?;
-                Ok(OriginCursor {
-                    identity_key: json_str(&value, "identityKey")?.to_owned(),
-                    kind: json_i64(&value, "kind")?,
-                    record_key: decode_base64_field(&value, "recordKey")?,
                 })
             })
             .transpose()?
@@ -78,8 +69,7 @@ impl Txn<'_> {
             kind: last.kind,
             record_key: last.record_key.clone(),
         };
-        let encoded = serde_json::to_vec(&origin_cursor_json(&next))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let encoded = next.encode();
         *self.store().candidate_seed_source.lock() = self.candidate_source_schema(generation)?;
         let written = self.atomic(|| {
             for record in &page {
@@ -188,35 +178,58 @@ impl Txn<'_> {
             origin_disposition_decode(record)?;
             return Ok(());
         }
-        let (kind, value) = origin_decode(record.kind, &record.payload)?;
+        let origin = Origin::decode(record.kind, &record.payload)?;
         let previous_identity = self.identity_key.read();
         self.identity_key.write(record.identity_key.clone());
-        let materialized = self.materialize_origin_record(kind, record, &value);
+        let materialized = self.materialize_origin_record(record, origin);
         self.identity_key.write(previous_identity);
         materialized
     }
 
     fn materialize_origin_record(
         &self,
-        kind: OriginKind,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        origin: Origin,
     ) -> Result<(), StorageError> {
-        match kind {
-            OriginKind::Identity => self.materialize_identity(record),
-            OriginKind::LocalField => self.materialize_local_field(record, value),
-            OriginKind::Mutation => self.materialize_mutation(record, value),
-            OriginKind::PushEnvelope => self.materialize_push_envelope(record, value),
-            OriginKind::Schedule => self.materialize_schedule(value),
-            OriginKind::Upload => self.materialize_upload(value),
-            OriginKind::Blob => self.materialize_blob(record, value),
-            OriginKind::Revision => self.materialize_revision(record, value),
-            OriginKind::MergeEffect => Ok(()),
-            OriginKind::IdMapping => self.materialize_id_mapping(value),
-            OriginKind::RemoteProjection => self.materialize_remote_projection(value),
-            OriginKind::RemoteMembership => self.materialize_remote_membership(record, value),
-            OriginKind::RemoteResult => self.materialize_remote_result(value),
-            OriginKind::CandidatePolicy => Err(StorageError::IncompatibleStore(
+        match origin {
+            Origin::Identity(_) => self.materialize_identity(record),
+            Origin::LocalField {
+                table,
+                id,
+                field,
+                value,
+            } => self.materialize_local_field(record, &table, &id, &field, &value),
+            Origin::Mutation {
+                call,
+                status,
+                result,
+                error,
+                commit_seq,
+            } => self.materialize_mutation(
+                record,
+                &call,
+                status,
+                result.as_deref(),
+                error.as_deref(),
+                commit_seq,
+            ),
+            Origin::PushEnvelope(envelope) => self.materialize_push_envelope(record, &envelope),
+            Origin::Schedule(job) => self.schedule_write(&job),
+            Origin::Upload(upload) => self.upload_write(&upload),
+            Origin::Blob {
+                metadata,
+                bytes_hash,
+                deleted,
+            } => self.materialize_blob(record, &metadata, &bytes_hash, deleted),
+            Origin::MergeEffect { .. } => Ok(()),
+            Origin::IdMapping(mapping) => self.id_write(&mapping),
+            Origin::RemoteProjection(head) => self.materialize_remote_projection(&head),
+            Origin::RemoteMembership {
+                subscription,
+                member,
+            } => self.materialize_remote_membership(record, &subscription, &member),
+            Origin::RemoteResult(entry) => self.result_write(&entry).map(|_| ()),
+            Origin::Threshold(_) | Origin::Marker => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
         }
@@ -229,15 +242,7 @@ impl Txn<'_> {
                 index: 0,
                 got: error.to_string(),
             })?;
-        self.write_meta_for_identity(
-            selector,
-            IDENTITY_STATE_META,
-            std::str::from_utf8(&record.payload).map_err(|error| StorageError::Decode {
-                expected: "identity state JSON",
-                index: 0,
-                got: error.to_string(),
-            })?,
-        )
+        self.write_meta_for_identity(selector, IDENTITY_STATE_META, &record.payload)
     }
 
     /// Copies one page of the source generation's device documents into the candidate, table by
@@ -400,10 +405,11 @@ impl Txn<'_> {
     fn materialize_local_field(
         &self,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        table_name: &str,
+        id: &str,
+        field: &str,
+        value: &str,
     ) -> Result<(), StorageError> {
-        let table_name = json_str(value, "table")?;
-        let field = json_str(value, "field")?;
         let table = self.store().tables.lock().get(table_name).cloned();
         let Some(table) = table else {
             return Ok(());
@@ -417,9 +423,6 @@ impl Txn<'_> {
         {
             return Ok(());
         }
-        let value_json = serde_json::to_string(json_value(value, "value")?)
-            .map_err(|error| json_decode(&error.to_string()))?;
-        let id = json_str(value, "id")?;
         self.driver.keys(&mut |keys| {
             keys.local_field_write(
                 Place {
@@ -428,7 +431,7 @@ impl Txn<'_> {
                     row: id,
                     field,
                 },
-                &value_json,
+                value,
                 0.0,
             );
             Ok(())
@@ -438,8 +441,11 @@ impl Txn<'_> {
     fn materialize_push_envelope(
         &self,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        envelope: &str,
     ) -> Result<(), StorageError> {
+        let value: serde_json::Value =
+            serde_json::from_str(envelope).map_err(|error| json_decode(&error.to_string()))?;
+        let value = &value;
         let commit_seq = json_i64(value, "commitSeq")?;
         self.commit_seq_note(commit_seq);
         let mutation_id = json_str(value, "mutationId")?;
@@ -516,136 +522,54 @@ impl Txn<'_> {
             &record.identity_key,
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
             commit_seq,
-            Some(
-                std::str::from_utf8(&record.payload)
-                    .map_err(|error| json_decode(&error.to_string()))?,
-            ),
+            Some(envelope),
             json_optional_i64(value, "nowMs")?.unwrap_or(0),
         )
     }
 
-    fn materialize_schedule(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        let job = ScheduledJob {
-            job_id: json_str(value, "jobId")?.to_owned(),
-            kind: crate::types::ScheduledFunctionKind::decode(json_str(value, "kind")?)
-                .ok_or_else(|| json_decode("scheduled function kind"))?,
-            name: json_str(value, "name")?.to_owned(),
-            args: json_str(value, "args")?.to_owned(),
-            due_time: json_i64(value, "dueTime")?,
-            state: ScheduledState::decode(
-                json_str(value, "state")?,
-                json_optional_i64(value, "leaseUntil")?,
-            )
-            .ok_or_else(|| json_decode("scheduled state"))?,
-            created_time: json_i64(value, "createdTime")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        };
-        self.schedule_write(&job)
-    }
-
-    fn materialize_upload(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        let lease = UploadLease::decode(
-            json_str(value, "lease")?,
-            json_optional_str(value, "owner")?.map(str::to_owned),
-            json_optional_i64(value, "leaseUntil")?,
-        )
-        .ok_or_else(|| json_decode("upload lease"))?;
-        self.upload_write(&PendingUpload {
-            local_storage_id: json_str(value, "localStorageId")?.to_owned(),
-            sha256: json_str(value, "sha256")?.to_owned(),
-            size: json_i64(value, "size")?,
-            content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
-            lease,
-            created_time: json_i64(value, "createdTime")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        })
-    }
-
-    fn materialize_id_mapping(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
-        let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)
-            .ok_or_else(|| json_decode("id mapping state"))?;
-        self.id_write(&IdMapping {
-            table: json_str(value, "table")?.to_owned(),
-            local_id: json_str(value, "localId")?.to_owned(),
-            mapping,
-            created_time: json_i64(value, "createdTime")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        })
-    }
-
-    fn materialize_remote_projection(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        let table_name = json_str(value, "table")?;
-        let local_id = json_str(value, "localDocumentId")?;
-        let server_id = json_str(value, "serverDocumentId")?;
-        let definition = self.store().replicated_def(table_name)?;
-        let table = self.store().runtime(table_name)?;
-        let head = RowHead {
-            table: table_name.to_owned(),
-            local_document_id: local_id.to_owned(),
-            current_rev_id: json_str(value, "currentRevId")?.to_owned(),
-            server_document_id: server_id.to_owned(),
-            projection_hash: json_str(value, "projectionHash")?.to_owned(),
-            current_root_id: json_optional_str(value, "currentRootId")?.map(str::to_owned),
-            current_node_id: json_optional_str(value, "currentNodeId")?.map(str::to_owned),
-            server_base: json_optional_str(value, "serverBase")?.map(str::to_owned),
-            server_row: json_optional_str(value, "serverRow")?.map(str::to_owned),
-            logical_clock: json_f64(value, "logicalClock")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        };
-        if self.read_dirty_head(table_name, local_id)?.is_none() {
+    fn materialize_remote_projection(&self, head: &RowHead) -> Result<(), StorageError> {
+        let definition = self.store().replicated_def(&head.table)?;
+        let table = self.store().runtime(&head.table)?;
+        if self
+            .read_dirty_head(&head.table, &head.local_document_id)?
+            .is_none()
+        {
             if let Some(row) = head.server_row.as_deref() {
-                let write = DocWrite::decode(&definition, local_id, row, head.updated_time)?;
+                let write =
+                    DocWrite::decode(&definition, &head.local_document_id, row, head.updated_time)?;
                 self.doc_write(&write, &table, false)?;
             }
         }
-        self.remote_doc_write(&head)
+        self.remote_doc_write(head)
     }
 
     fn materialize_remote_membership(
         &self,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        subscription: &str,
+        member: &RemoteMember,
     ) -> Result<(), StorageError> {
-        let table_name = json_str(value, "table")?;
-        let server_id = json_str(value, "serverDocumentId")?;
-        self.store().replicated_def(table_name)?;
-        if self.remote_doc_id_read(table_name, server_id)?.is_none() {
+        self.store().replicated_def(&member.table)?;
+        if self
+            .remote_doc_id_read(&member.table, &member.server_document_id)?
+            .is_none()
+        {
             return Err(StorageError::IncompatibleStore(format!(
-                "remote membership {table_name}:{server_id} has no carried projection"
+                "remote membership {}:{} has no carried projection",
+                member.table, member.server_document_id
             )));
         }
-        let member = RemoteMember {
-            table: table_name.to_owned(),
-            server_document_id: server_id.to_owned(),
-        };
         let range = Range {
-            lower: json_optional_str(value, "rangeLower")?,
-            upper: json_optional_str(value, "rangeUpper")?,
-            order: json_optional_str(value, "rangeOrder")?,
+            lower: None,
+            upper: None,
+            order: None,
         };
-        let subscription = json_str(value, "subscription")?;
         self.driver.keys(&mut |keys| {
-            keys.membership_write(&record.identity_key, subscription, &member, range);
+            keys.membership_write(&record.identity_key, subscription, member, range);
             Ok(())
         })?;
         self.membership_cache_clear();
         Ok(())
-    }
-
-    fn materialize_remote_result(&self, value: &serde_json::Value) -> Result<(), StorageError> {
-        self.result_write(&ResultEntry {
-            key: json_str(value, "key")?.to_owned(),
-            function: json_str(value, "function")?.to_owned(),
-            args: json_str(value, "args")?.to_owned(),
-            schema_hash: json_str(value, "schemaHash")?.to_owned(),
-            module_hash: json_str(value, "moduleHash")?.to_owned(),
-            skeleton: decode_base64_field(value, "skeleton")?,
-            paths: decode_base64_field(value, "paths")?,
-            skeleton_hash: json_str(value, "skeletonHash")?.to_owned(),
-            clock: json_f64(value, "clock")?,
-        })
-        .map(|_| ())
     }
 
     pub(in crate::store) fn origin_payload_read(
@@ -669,102 +593,61 @@ impl Txn<'_> {
     fn materialize_mutation(
         &self,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        call: &MutationCall,
+        status: MutationStatus,
+        result: Option<&str>,
+        error: Option<&str>,
+        commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {
-        let mutation_id = json_str(value, "mutationId")?;
-        let name = json_str(value, "name")?;
-        let args = json_str(value, "args")?;
-        let status = json_str(value, "status")?;
         let mut row = MutationRow {
-            name,
-            args,
+            name: &call.name,
+            args: &call.args,
             status: MutationStatus::Accepted,
             result: None,
             error: None,
             commit_seq: None,
         };
         match status {
-            "accepted" => {}
-            "committed" => {
-                let commit_seq = json_i64(value, "commitSeq")?;
+            MutationStatus::Accepted => {}
+            MutationStatus::Committed => {
+                let commit_seq = commit_seq.ok_or_else(|| json_decode("commitSeq"))?;
                 self.commit_seq_note(commit_seq);
                 row.status = MutationStatus::Committed;
-                row.result = json_optional_str(value, "result")?;
+                row.result = result;
                 row.commit_seq = Some(commit_seq);
             }
-            "failed" => {
+            MutationStatus::Failed => {
                 row.status = MutationStatus::Failed;
-                row.error = json_optional_str(value, "error")?;
+                row.error = error;
             }
-            _ => return Err(json_decode("mutation status")),
+            MutationStatus::Rejected => return Err(json_decode("mutation status")),
         }
         self.driver
-            .keys(&mut |keys| keys.mutation_insert(&record.identity_key, mutation_id, &row))
+            .keys(&mut |keys| keys.mutation_insert(&record.identity_key, &call.mutation_id, &row))
     }
 
     fn materialize_blob(
         &self,
         record: &OriginRecord,
-        value: &serde_json::Value,
+        metadata: &FileMetadata,
+        bytes_hash: &[u8],
+        deleted: bool,
     ) -> Result<(), StorageError> {
-        let storage_id = json_str(value, "storageId")?;
-        let bytes_hash = decode_base64_field(value, "bytesHash")?;
         let mut bytes = self
-            .origin_payload_read(&bytes_hash)?
+            .origin_payload_read(bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
         self.driver.keys(&mut |keys| {
-            keys.blob_write(&record.identity_key, storage_id, std::mem::take(&mut bytes));
+            keys.blob_write(
+                &record.identity_key,
+                &metadata.storage_id,
+                std::mem::take(&mut bytes),
+            );
             Ok(())
         })?;
-        if value.get("deleted") == Some(&serde_json::Value::Bool(true)) {
+        if deleted {
             return Ok(());
         }
-        self.file_meta_write(&FileMetadata {
-            storage_id: storage_id.to_owned(),
-            sha256: json_str(value, "sha256")?.to_owned(),
-            size: json_i64(value, "size")?,
-            content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
-            source: json_optional_str(value, "source")?.map(str::to_owned),
-            created_time: json_i64(value, "createdTime")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        })
-    }
-
-    fn materialize_revision(
-        &self,
-        _record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let snapshot_hash = decode_base64_field(value, "snapshotHash")?;
-        let snapshot = self
-            .origin_payload_read(&snapshot_hash)?
-            .ok_or_else(|| json_decode("revision snapshot payload"))?;
-        let lifecycle = crate::types::RevLifecycle::decode(
-            json_str(value, "lifecycle")?,
-            json_optional_str(value, "parent")?.map(str::to_owned),
-            json_optional_str(value, "serverRevId")?.map(str::to_owned),
-            json_optional_str(value, "serverRootId")?.map(str::to_owned),
-            json_optional_str(value, "serverNodeId")?.map(str::to_owned),
-            json_optional_str(value, "baseRootId")?.map(str::to_owned),
-            json_optional_str(value, "baseNodeId")?.map(str::to_owned),
-        )
-        .ok_or_else(|| json_decode("revision lifecycle"))?;
-        self.rev_checkpoint_write(
-            &RevState {
-                key: RevKey {
-                    row: RowKey {
-                        table: json_str(value, "table")?.to_owned(),
-                        document_id: json_str(value, "id")?.to_owned(),
-                    },
-                    rev_id: json_str(value, "revId")?.to_owned(),
-                },
-                frontier: decode_base64_field(value, "frontier")?,
-                snapshot,
-                lifecycle,
-                updated_time: json_i64(value, "updatedTime")?,
-            },
-            json_i64(value, "updatedTime")?,
-        )
+        self.file_meta_write(metadata)
     }
 }
 

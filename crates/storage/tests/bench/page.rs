@@ -151,9 +151,9 @@ mod rows {
     use sha2::{Digest, Sha256};
     use storage::{EmbeddedStore, ReadSpec, StoreSchema};
 
-    /// JSON payloads are compared by content, and the origin journal's payload hash is left out:
-    /// `serde_json` keeps object key order only when some crate in the build turns that feature
-    /// on, so the bytes differ between `-p storage` and `--workspace --all-features` builds.
+    /// JSON documents are compared by content: `serde_json` keeps object key order only when some
+    /// crate in the build turns that feature on, so the bytes differ between `-p storage` and
+    /// `--workspace --all-features` builds.
     fn canonical(value: &serde_json::Value, out: &mut String) {
         match value {
             serde_json::Value::Object(map) => {
@@ -184,21 +184,10 @@ mod rows {
         }
     }
 
-    fn payload(bytes: &[u8]) -> String {
-        match serde_json::from_slice::<serde_json::Value>(bytes) {
-            Ok(json) if json.is_object() => {
-                let mut out = String::new();
-                canonical(&json, &mut out);
-                out
-            }
-            _ => format!("{bytes:?}"),
-        }
-    }
-
     /// Every entry the store holds, as one digest: the physical outcome of a sequence of page
     /// writes, independent of the calls that produced it. The replica identity is drawn at
     /// random on open and the active contract names the layout; neither is an outcome. The
-    /// origin log is digested record by record, its payloads as canonical JSON.
+    /// origin log is digested record by record.
     pub(crate) fn digest(path: &std::path::Path, schema: &StoreSchema) -> String {
         let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
         store.setup(schema).expect("setup");
@@ -223,7 +212,7 @@ mod rows {
                 hash.update(record.kind.to_le_bytes());
                 hash.update(&record.record_key);
                 hash.update(record.flags.to_le_bytes());
-                hash.update(payload(&record.payload).as_bytes());
+                hash.update(&record.payload);
             }
             if page.records.len() < 512 {
                 break;

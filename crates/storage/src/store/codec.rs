@@ -1,11 +1,10 @@
 use super::{
-    hex, origin_decode, origin_encode, ColValue, CommitMutation, CommitOptions, Digest, FieldAt,
-    MergeOperation, OriginCursor, OriginKind, OriginRecord, Sha256, StorageError, WriteBatch,
-    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    hex, ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginCursor,
+    OriginKind, OriginRecord, Sha256, StorageError, WriteBatch, ORIGIN_FLAGS_NONE,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
+use crate::types::{Origin, OriginDisposition};
 use base64::Engine as _;
-
-type OriginDisposition = (serde_json::Value, Option<Vec<u8>>);
 
 pub(super) fn resolve_pending_commit_ts(
     batch: &mut WriteBatch,
@@ -162,36 +161,31 @@ pub(super) fn origin_disposition_decode(
             "originated disposition has unsupported flags".to_owned(),
         ));
     }
-    let value: serde_json::Value =
-        serde_json::from_slice(&record.payload).map_err(|error| json_decode(&error.to_string()))?;
-    let prior = if record.flags == ORIGIN_FLAG_QUARANTINED {
-        let payload = decode_base64_field(&value, "priorPayload")?;
-        let stored_hash = decode_base64_field(&value, "priorPayloadHash")?;
+    let disposition = OriginDisposition::decode(&record.payload)?;
+    if record.flags == ORIGIN_FLAG_QUARANTINED {
+        let payload = disposition.prior_payload.as_deref().ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "quarantine disposition has no retained payload".to_owned(),
+            )
+        })?;
         let actual_hash = origin_hash(
             &record.identity_key,
             record.kind,
             &record.record_key,
             ORIGIN_FLAGS_NONE,
-            &payload,
+            payload,
         );
-        if stored_hash != actual_hash {
+        if disposition.prior_payload_hash != actual_hash {
             return Err(StorageError::IncompatibleStore(
                 "quarantined originated record prior-payload checksum mismatch".to_owned(),
             ));
         }
-        Some(payload)
-    } else {
-        if value
-            .get("priorPayload")
-            .is_some_and(|payload| !payload.is_null())
-        {
-            return Err(StorageError::IncompatibleStore(
-                "discarded originated record unexpectedly retained its payload".to_owned(),
-            ));
-        }
-        None
-    };
-    Ok((value, prior))
+    } else if disposition.prior_payload.is_some() {
+        return Err(StorageError::IncompatibleStore(
+            "discarded originated record unexpectedly retained its payload".to_owned(),
+        ));
+    }
+    Ok(disposition)
 }
 
 pub(super) fn origin_payload_references(
@@ -199,54 +193,38 @@ pub(super) fn origin_payload_references(
     flags: i64,
     payload: &[u8],
 ) -> Result<Vec<Vec<u8>>, StorageError> {
-    if flags == ORIGIN_FLAG_DISCARDED {
+    let disposition;
+    let payload = match flags {
+        ORIGIN_FLAG_DISCARDED => return Ok(Vec::new()),
+        ORIGIN_FLAG_QUARANTINED => {
+            disposition = OriginDisposition::decode(payload)?;
+            disposition.prior_payload.as_deref().ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "quarantine disposition has no retained payload; payload cleanup was skipped"
+                        .to_owned(),
+                )
+            })?
+        }
+        ORIGIN_FLAGS_NONE => payload,
+        flags => {
+            return Err(StorageError::IncompatibleStore(format!(
+                "unknown originated record flags {flags}; payload cleanup was skipped"
+            )));
+        }
+    };
+    let Some(reference) = Origin::decode(kind, payload)?
+        .references()
+        .map(<[u8]>::to_vec)
+    else {
         return Ok(Vec::new());
-    }
-    let payload = if flags == ORIGIN_FLAG_QUARANTINED {
-        let record = OriginRecord {
-            identity_key: String::new(),
-            kind,
-            record_key: Vec::new(),
-            flags,
-            payload: payload.to_vec(),
-            payload_hash: Vec::new(),
-        };
-        let disposition: serde_json::Value = serde_json::from_slice(&record.payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
-        decode_base64_field(&disposition, "priorPayload")?
-    } else if flags == ORIGIN_FLAGS_NONE {
-        payload.to_vec()
-    } else {
-        return Err(StorageError::IncompatibleStore(format!(
-            "unknown originated record flags {flags}; payload cleanup was skipped"
-        )));
     };
-    let (kind, value) = origin_decode(kind, &payload)?;
-    let mut references = match kind {
-        OriginKind::Blob => vec![decode_base64_field(&value, "bytesHash")?],
-        OriginKind::Revision => vec![decode_base64_field(&value, "snapshotHash")?],
-        OriginKind::MergeEffect
-        | OriginKind::Identity
-        | OriginKind::LocalField
-        | OriginKind::Mutation
-        | OriginKind::PushEnvelope
-        | OriginKind::Schedule
-        | OriginKind::Upload
-        | OriginKind::IdMapping
-        | OriginKind::RemoteProjection
-        | OriginKind::RemoteMembership
-        | OriginKind::RemoteResult
-        | OriginKind::CandidatePolicy => Vec::new(),
-    };
-    if references.iter().any(|hash| hash.len() != 32) {
+    if reference.len() != 32 {
         return Err(StorageError::IncompatibleStore(
             "originated payload reference is not a SHA-256 digest; payload cleanup was skipped"
                 .to_owned(),
         ));
     }
-    references.sort();
-    references.dedup();
-    Ok(references)
+    Ok(vec![reference])
 }
 
 pub(super) fn origin_hash(
@@ -270,7 +248,9 @@ pub(super) fn origin_hash(
     hash.finalize().to_vec()
 }
 
-pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginRecord, StorageError> {
+/// The record as a candidate copies it: its checksum and every payload it holds are checked, so
+/// a copy never carries bytes the target could not read.
+pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {
     let expected = origin_hash(
         &record.identity_key,
         record.kind,
@@ -283,76 +263,19 @@ pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginReco
             "originated record checksum mismatch; candidate copy stopped".to_owned(),
         ));
     }
-    OriginKind::decode(record.kind)?;
-    let payload = match record.flags {
-        ORIGIN_FLAGS_NONE => origin_encode(&origin_decode(record.kind, &record.payload)?.1)?,
-        ORIGIN_FLAG_QUARANTINED => {
-            let (mut disposition, prior) = origin_disposition_decode(record)?;
-            let prior_payload = prior.ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "quarantine disposition has no retained payload; candidate copy stopped"
-                        .to_owned(),
-                )
-            })?;
-            let prior_payload = origin_encode(&origin_decode(record.kind, &prior_payload)?.1)?;
-            let prior_hash = origin_hash(
-                &record.identity_key,
-                record.kind,
-                &record.record_key,
-                ORIGIN_FLAGS_NONE,
-                &prior_payload,
-            );
-            let object = disposition.as_object_mut().ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "originated disposition is not an object; candidate copy stopped".to_owned(),
-                )
-            })?;
-            object.insert(
-                "priorPayload".to_owned(),
-                base64::engine::general_purpose::STANDARD
-                    .encode(&prior_payload)
-                    .into(),
-            );
-            object.insert(
-                "priorPayloadHash".to_owned(),
-                base64::engine::general_purpose::STANDARD
-                    .encode(prior_hash)
-                    .into(),
-            );
-            serde_json::to_vec(&disposition)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
+    match record.flags {
+        ORIGIN_FLAGS_NONE => Origin::decode(record.kind, &record.payload).map(|_| ()),
+        ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED => {
+            let disposition = origin_disposition_decode(record)?;
+            OriginKind::decode(record.kind)?;
+            disposition.prior_payload.map_or(Ok(()), |prior| {
+                Origin::decode(record.kind, &prior).map(|_| ())
+            })
         }
-        ORIGIN_FLAG_DISCARDED => {
-            let (disposition, prior) = origin_disposition_decode(record)?;
-            if prior.is_some() {
-                return Err(StorageError::IncompatibleStore(
-                    "discard disposition retained a payload; candidate copy stopped".to_owned(),
-                ));
-            }
-            serde_json::to_vec(&disposition)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
-        }
-        flags => {
-            return Err(StorageError::IncompatibleStore(format!(
-                "unknown originated record flags {flags}; candidate copy stopped"
-            )));
-        }
-    };
-    let payload_hash = origin_hash(
-        &record.identity_key,
-        record.kind,
-        &record.record_key,
-        record.flags,
-        &payload,
-    );
-    Ok(OriginRecord {
-        identity_key: record.identity_key.clone(),
-        kind: record.kind,
-        record_key: record.record_key.clone(),
-        flags: record.flags,
-        payload,
-        payload_hash,
-    })
+        flags => Err(StorageError::IncompatibleStore(format!(
+            "unknown originated record flags {flags}; candidate copy stopped"
+        ))),
+    }
 }
 
 pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
@@ -581,16 +504,6 @@ pub(super) fn json_str<'a>(
         .ok_or_else(|| json_decode(field))
 }
 
-pub(super) fn json_optional_str<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<Option<&'a str>, StorageError> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => value.as_str().map(Some).ok_or_else(|| json_decode(field)),
-    }
-}
-
 pub(super) fn json_i64(value: &serde_json::Value, field: &str) -> Result<i64, StorageError> {
     json_value(value, field)?
         .as_i64()
@@ -605,12 +518,6 @@ pub(super) fn json_optional_i64(
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(value) => value.as_i64().map(Some).ok_or_else(|| json_decode(field)),
     }
-}
-
-pub(super) fn json_f64(value: &serde_json::Value, field: &str) -> Result<f64, StorageError> {
-    json_value(value, field)?
-        .as_f64()
-        .ok_or_else(|| json_decode(field))
 }
 
 pub(super) fn json_bytes(
@@ -692,36 +599,4 @@ pub(super) fn origin_cursor_json(
             serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&cursor.record_key)),
         ),
     ])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{origin_payload_references, OriginKind, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED};
-    use base64::Engine as _;
-
-    /// A payload cleanup marks exactly the digests a record's payload references: a blob's bytes
-    /// once, a record that names no payload nothing, and a discarded record nothing.
-    #[test]
-    fn a_record_references_exactly_the_payloads_it_names() {
-        let hash = [7_u8; 32];
-        let blob = serde_json::to_vec(&serde_json::json!({
-            "bytesHash": base64::engine::general_purpose::STANDARD.encode(hash),
-        }))
-        .unwrap();
-        let blob_kind = OriginKind::Blob as i64;
-        assert_eq!(
-            origin_payload_references(blob_kind, ORIGIN_FLAGS_NONE, &blob).unwrap(),
-            vec![hash.to_vec()]
-        );
-        assert_eq!(
-            origin_payload_references(blob_kind, ORIGIN_FLAG_DISCARDED, &blob).unwrap(),
-            Vec::<Vec<u8>>::new()
-        );
-        let field = serde_json::to_vec(&serde_json::json!({})).unwrap();
-        assert_eq!(
-            origin_payload_references(OriginKind::LocalField as i64, ORIGIN_FLAGS_NONE, &field)
-                .unwrap(),
-            Vec::<Vec<u8>>::new()
-        );
-    }
 }

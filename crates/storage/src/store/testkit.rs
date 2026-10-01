@@ -8,12 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+pub use super::migration::policy::QueuePolicyCursor;
 pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
 pub use crate::field::testkit as field;
 pub use crate::keyspace::search::TEXT_INDEX_WORK;
-pub use crate::types::{LAYOUT_DIGESTS, MANIFEST_PARSES};
+pub use crate::types::origin::{IdentityState, Origin, OriginDisposition};
+pub use crate::types::{OriginCursor, LAYOUT_DIGESTS, MANIFEST_PARSES};
 
-use super::{merge_hydrated_field_key, OriginKind, REMOTE_PUSH_ENVELOPE_PREFIX};
+use super::{merge_hydrated_field_key, REMOTE_PUSH_ENVELOPE_PREFIX};
 use crate::{
     ColumnDef, EmbeddedStore, IndexDef, MergeEffectRecord, MergeFieldManifest,
     MergeRepositoryIntent, MergeRepositoryIntentKind, Page, StorageError, StoreSchema, TableDef,
@@ -193,10 +195,9 @@ pub fn envelope_write(
                 Some(envelope_json),
                 now_ms,
             )?;
-            txn.origin_write(
-                OriginKind::PushEnvelope,
+            txn.origin_record_put(
                 op_id.as_bytes(),
-                envelope_json.as_bytes(),
+                &crate::types::Origin::PushEnvelope(envelope_json.to_owned()),
             )
         })
     })

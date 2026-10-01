@@ -734,10 +734,9 @@ impl Txn<'_> {
             Some(&envelope_json),
             now_ms,
         )?;
-        self.origin_write(
-            OriginKind::PushEnvelope,
+        self.origin_record_put(
             mutation_id.as_bytes(),
-            envelope_json.as_bytes(),
+            &crate::types::Origin::PushEnvelope(envelope_json),
         )
     }
 
