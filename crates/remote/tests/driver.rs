@@ -59,6 +59,8 @@ use task::Notify;
 mod actor;
 #[path = "driver/count.rs"]
 mod count;
+#[path = "driver/drain.rs"]
+mod drain;
 #[path = "driver/exit.rs"]
 mod exit;
 #[path = "driver/history.rs"]
