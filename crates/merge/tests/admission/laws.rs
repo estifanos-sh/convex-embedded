@@ -339,3 +339,75 @@ fn a_tree_anchor_sits_under_the_parent_its_placement_names() {
         );
     }
 }
+
+/// Precedence within one update: a frame whose context names a group the update carries later is
+/// `dependencyCycle`, else one naming itself `selfDependency`, over drawn updates in a drawn order.
+#[test]
+fn a_leaf_naming_a_later_frame_of_the_update_is_a_cycle_before_a_self_leaf() {
+    use hegel::{generators as gs, Hegel, TestCase};
+    use merge::engine::Later;
+    use std::collections::HashMap;
+    Hegel::new(|tc: TestCase| {
+        let count = tc.draw(gs::integers::<u8>().min_value(2).max_value(6));
+        let actors: Vec<[u8; 16]> = (1..=count).map(|at| [at; 16]).collect();
+        let names: Vec<Vec<usize>> = (0..actors.len())
+            .map(|_| {
+                tc.draw(gs::vecs(gs::integers::<usize>().max_value(actors.len() - 1)).max_size(3))
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..actors.len()).collect();
+        for at in (1..order.len()).rev() {
+            order.swap(at, tc.draw(gs::integers::<usize>().max_value(at)));
+        }
+        let groups: Vec<Group> = order
+            .iter()
+            .map(|&author| {
+                let seen: Vec<ActorClockLeaf> = names[author]
+                    .iter()
+                    .map(|&named| leaf(actors[named], 0, 1))
+                    .collect();
+                let operations = [AuthoredOperation::MapAssign {
+                    container: None,
+                    key: format!("k{author}"),
+                    value: CanonicalValue::Null,
+                }];
+                group(actors[author], 0, &seen, &operations)
+            })
+            .collect();
+        let positions: HashMap<String, usize> = groups
+            .iter()
+            .enumerate()
+            .map(|(at, group)| (group.id.clone(), at))
+            .collect();
+        let position = |author: usize| order.iter().position(|&at| at == author).expect("placed");
+        let mut engine = engine(ContainerKind::Map);
+        for (at, group) in groups.iter().enumerate() {
+            engine.deliver_in(group, false, Later::new(&positions, at));
+            let author = order[at];
+            let refusal = engine.refusal(&group.id);
+            if names[author].iter().any(|&named| position(named) > at) {
+                assert_eq!(
+                    refusal,
+                    Some(Refusal::DependencyCycle),
+                    "{names:?} in {order:?}"
+                );
+            } else if names[author].contains(&author) {
+                assert_eq!(
+                    refusal,
+                    Some(Refusal::SelfDependency),
+                    "{names:?} in {order:?}"
+                );
+            } else {
+                assert!(
+                    !matches!(
+                        refusal,
+                        Some(Refusal::DependencyCycle | Refusal::SelfDependency)
+                    ),
+                    "{names:?} in {order:?}: {refusal:?}"
+                );
+            }
+        }
+    })
+    .settings(crate::history::settings(200))
+    .run();
+}

@@ -35,6 +35,8 @@ mod contributions;
 pub use context::empty_context_root;
 mod fold;
 mod group;
+mod later;
+pub use later::Later;
 mod materialized;
 pub use materialized::{
     Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
@@ -636,24 +638,24 @@ impl Engine {
     }
 
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.deliver_as(group, false, &HashSet::new());
+        self.deliver_as(group, false, Later::default());
         Ok(())
     }
 
     /// Deliver a group whose context root this replica verified when it first held it, so the
     /// root is not derived again: what rebuilding an engine from the frames a field keeps costs.
     pub fn deliver_trusted(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.deliver_as(group, true, &HashSet::new());
+        self.deliver_as(group, true, Later::default());
         Ok(())
     }
 
     /// Deliver one group of an update, knowing the groups the update carries after it: a group
     /// naming one of those names work that cannot precede it.
-    pub fn deliver_in(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
+    pub fn deliver_in(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
         self.deliver_as(group, trusted, later);
     }
 
-    fn deliver_as(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
+    fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
         if self.reachable.contains_key(&group.id) || self.withheld.contains_key(&group.id) {
             return;
         }

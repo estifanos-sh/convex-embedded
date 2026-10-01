@@ -181,7 +181,7 @@ impl Engine {
     pub(super) fn judge_delivery(
         &self,
         group: &Group,
-        later: &HashSet<String>,
+        later: super::Later<'_>,
     ) -> Result<(), Refusal> {
         #[cfg(any(test, feature = "testkit"))]
         self.examined.set(self.examined.get() + 1);

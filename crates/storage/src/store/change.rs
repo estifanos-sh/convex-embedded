@@ -1049,6 +1049,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
         let frames = crate::field::update_frames(update)?;
+        let positions = crate::field::update_positions(&frames);
         for (at, frame) in frames.iter().copied().enumerate() {
             // A group this replica already holds — its own, echoed back at its server cursor —
             // changes nothing it materializes, so it moves no version and wakes no reader.
@@ -1056,7 +1057,11 @@ impl Txn<'_> {
                 continue;
             }
             let before = materialized.change_baseline(target.kind, frame)?;
-            materialized.admit_among(target.kind, frame, &frames[at + 1..])?;
+            materialized.admit_among(
+                target.kind,
+                frame,
+                merge::engine::Later::new(&positions, at),
+            )?;
             manifest.advance()?;
             let change = MergeChangeVersion::derive_delivery(
                 &before,

@@ -414,6 +414,16 @@ pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
         .frames())
 }
 
+/// Each group id an update's `frames` carry, at the position of its last frame; a frame that does
+/// not decode names none.
+pub(crate) fn update_positions(frames: &[&[u8]]) -> std::collections::HashMap<String, usize> {
+    frames
+        .iter()
+        .enumerate()
+        .filter_map(|(at, frame)| Some((merge::decode_group(frame).ok()?.id, at)))
+        .collect()
+}
+
 pub(crate) fn merge_doc_value(
     field: &MergeField,
     kind: MergeFieldKind,

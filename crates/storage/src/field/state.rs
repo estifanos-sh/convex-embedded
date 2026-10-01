@@ -9,7 +9,7 @@
 //! that could disagree with them.
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -159,15 +159,10 @@ impl MergeField {
         &mut self,
         kind: MergeFieldKind,
         frame: &[u8],
-        later: &[&[u8]],
+        later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
         let group = decode_group(frame).map_err(|error| codec(&error))?;
-        let later = later
-            .iter()
-            .filter_map(|frame| decode_group(frame).ok())
-            .map(|group| group.id)
-            .collect();
-        self.admit_frame(kind, &group, frame, false, &later)
+        self.admit_frame(kind, &group, frame, false, later)
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
@@ -234,7 +229,13 @@ impl MergeField {
             return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
         }
         if let [group] = groups.as_slice() {
-            return self.admit_frame(kind, group, frames[0], trusted, &HashSet::new());
+            return self.admit_frame(
+                kind,
+                group,
+                frames[0],
+                trusted,
+                merge::engine::Later::default(),
+            );
         }
         let held = self.groups.len();
         if held > 0 {
@@ -245,12 +246,14 @@ impl MergeField {
             .borrow()
             .as_ref()
             .map(|(_, engine)| engine.clone());
+        let positions: HashMap<String, usize> = groups
+            .iter()
+            .enumerate()
+            .map(|(at, group)| (group.id.clone(), at))
+            .collect();
         for (at, group) in groups.iter().enumerate() {
-            let later: HashSet<String> = groups[at + 1..]
-                .iter()
-                .map(|later| later.id.clone())
-                .collect();
-            if let Err(error) = self.admit_frame(kind, group, frames[at], trusted, &later) {
+            let later = merge::engine::Later::new(&positions, at);
+            if let Err(error) = self.admit_frame(kind, group, frames[at], trusted, later) {
                 self.truncate(held);
                 if let Some(engine) = engine {
                     *self.engine.borrow_mut() = Some((kind, engine));
@@ -284,7 +287,7 @@ impl MergeField {
         group: &Group,
         frame: &[u8],
         trusted: bool,
-        later: &HashSet<String>,
+        later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
         self.validate_epoch(group)?;
         if group.lineage != self.lineage {

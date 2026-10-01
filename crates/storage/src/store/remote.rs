@@ -1947,6 +1947,9 @@ impl Txn<'_> {
         self.origin_remote_projection_write(&head)
     }
 
+    // A page write's merge phase, kept out of line so the write stays under the size gate's
+    // function bound.
+    #[inline(never)]
     pub(super) fn remote_pull_merge(
         &self,
         changes: &[crate::types::RemoteMergeChange],
