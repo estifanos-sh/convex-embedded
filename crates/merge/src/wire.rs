@@ -389,40 +389,22 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
 /// that, but rejecting here would refuse frames this decoder has always accepted; the container
 /// simply stays inactive, which is what it already did.
 fn derive_container_owners(operations: &mut [Operation]) {
-    let creates: Vec<String> = operations
+    if !operations
         .iter()
-        .filter_map(|operation| match operation {
-            Operation::ContainerCreate { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    for create in creates {
-        let mut found: Option<(String, Vec<ValuePathSegment>)> = None;
-        let mut publications = 0usize;
-        for operation in operations.iter() {
-            let Some(value) = operation_value(operation) else {
-                continue;
-            };
-            let id = operation.id();
-            let mut path = Vec::new();
-            let occurrences = publications_in(value, &create, &mut path);
-            if occurrences > 0 {
-                publications += occurrences;
-                found = Some((id.to_owned(), path));
-            }
+        .any(|operation| matches!(operation, Operation::ContainerCreate { .. }))
+    {
+        return;
+    }
+    let mut published: HashMap<String, (usize, ContainerOwner)> = HashMap::new();
+    for operation in operations.iter() {
+        if let Some(value) = operation_value(operation) {
+            publications_in(value, operation.id(), None, &mut published);
         }
-        if publications != 1 {
-            continue;
-        }
-        let Some((operation_id, path)) = found else {
-            continue;
-        };
-        for operation in operations.iter_mut() {
-            if let Operation::ContainerCreate { id, owner, .. } = operation {
-                if *id == create {
-                    *owner = ContainerOwner { operation_id, path };
-                    break;
-                }
+    }
+    for operation in operations.iter_mut() {
+        if let Operation::ContainerCreate { id, owner, .. } = operation {
+            if let Some((1, found)) = published.remove(id.as_str()) {
+                *owner = found;
             }
         }
     }
@@ -493,45 +475,58 @@ fn operation_value_mut(operation: &mut Operation) -> Option<&mut CanonicalValue>
     }
 }
 
-/// How many times `value` names `container`, recording the path to the first occurrence.
-///
-/// Counted rather than short-circuited: two references inside one array would otherwise look like
-/// one publication and take an owner the law refuses.
+/// Records every container `value` names into `published`, in one walk of the group's values:
+/// how many times each is named, and where it was first. Each reference counts, so two inside one
+/// array are two publications and take no owner. An owner's path is the step from the published
+/// value to the item or entry holding the reference, one segment deep, as `frame.ts` records it.
 fn publications_in(
     value: &CanonicalValue,
-    container: &str,
-    path: &mut Vec<ValuePathSegment>,
-) -> usize {
+    operation: &str,
+    step: Option<&ValuePathSegment>,
+    published: &mut HashMap<String, (usize, ContainerOwner)>,
+) {
     match value {
-        CanonicalValue::Container { container_id, .. } => usize::from(container_id == container),
-        CanonicalValue::Array { items } => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let mut here = vec![ValuePathSegment::Index(ValuePathIndex {
-                    index: index.to_string(),
-                })];
-                let found = publications_in(item, container, &mut here);
-                if found > 0 && path.is_empty() {
-                    path.extend(here);
+        CanonicalValue::Container { container_id, .. } => {
+            if let Some((count, _)) = published.get_mut(container_id.as_str()) {
+                *count += 1;
+            } else {
+                published.insert(
+                    container_id.clone(),
+                    (
+                        1,
+                        ContainerOwner {
+                            operation_id: operation.to_owned(),
+                            path: step.into_iter().cloned().collect(),
+                        },
+                    ),
+                );
+            }
+        }
+        CanonicalValue::Array { items } => {
+            for (index, item) in items.iter().enumerate() {
+                if let Some(step) = step {
+                    publications_in(item, operation, Some(step), published);
+                } else {
+                    let here = ValuePathSegment::Index(ValuePathIndex {
+                        index: index.to_string(),
+                    });
+                    publications_in(item, operation, Some(&here), published);
                 }
-                found
-            })
-            .sum(),
-        CanonicalValue::Object { entries } => entries
-            .iter()
-            .map(|entry| {
-                let mut here = vec![ValuePathSegment::Key(ValuePathKey {
-                    key: entry.key.clone(),
-                })];
-                let found = publications_in(&entry.value, container, &mut here);
-                if found > 0 && path.is_empty() {
-                    path.extend(here);
+            }
+        }
+        CanonicalValue::Object { entries } => {
+            for entry in entries {
+                if let Some(step) = step {
+                    publications_in(&entry.value, operation, Some(step), published);
+                } else {
+                    let here = ValuePathSegment::Key(ValuePathKey {
+                        key: entry.key.clone(),
+                    });
+                    publications_in(&entry.value, operation, Some(&here), published);
                 }
-                found
-            })
-            .sum(),
-        _ => 0,
+            }
+        }
+        _ => {}
     }
 }
 

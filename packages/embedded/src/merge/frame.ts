@@ -272,24 +272,23 @@ const withDerivedContainers = (operations: readonly Operation[]): Operation[] =>
   const derived = operations.map((operation) =>
     "value" in operation ? { ...operation, value: withKind(operation.value, creates) } : operation,
   );
+  if (creates.size === 0) return derived;
+  const published = new Map<string, Publication>();
+  for (const candidate of derived) {
+    const value = publishedValue(candidate);
+    if (value !== undefined) publications(value, candidate.id, undefined, published);
+  }
   for (const [index, operation] of derived.entries()) {
     if (operation.type !== "containerCreate") continue;
-    let found: { operationId: string; path: OwnerPath } | undefined;
-    let publications = 0;
-    for (const candidate of derived) {
-      const value = publishedValue(candidate);
-      if (value === undefined) continue;
-      const path: OwnerPath[number][] = [];
-      const occurrences = publicationsIn(value, operation.id, path);
-      if (occurrences === 0) continue;
-      publications += occurrences;
-      found = { operationId: candidate.id, path };
-    }
-    if (publications !== 1 || found === undefined) continue;
-    derived[index] = { ...operation, owner: found };
+    const publication = published.get(operation.id);
+    if (publication === undefined || publication.count !== 1) continue;
+    derived[index] = { ...operation, owner: publication.owner };
   }
   return derived;
 };
+
+/** Where a container is published in one group, and how many times. */
+type Publication = { count: number; readonly owner: { operationId: string; path: OwnerPath } };
 
 /**
  * The value an operation publishes, for the operations that may own a container.
@@ -312,34 +311,34 @@ const publishedValue = (operation: Operation): MergeScalar | undefined => {
 };
 
 /**
- * How many times `value` names `container`, recording the path to the first occurrence.
+ * Records every container `value` names into `published`, in one walk of the group's values.
  *
- * Counted rather than short-circuited: two references inside one array would otherwise look like
- * one publication and take an owner the law refuses.
+ * Each reference counts, so two inside one array are two publications and take no owner. An
+ * owner's path is the step from the published value to the item or entry holding the reference,
+ * one segment deep, as `publications_in` in `wire.rs` records it.
  */
-const publicationsIn = (
+const publications = (
   value: MergeScalar,
-  container: string,
-  path: OwnerPath[number][],
-): number => {
-  if (value.type === "container") return value.containerId === container ? 1 : 0;
-  if (value.type === "array") {
-    return value.items.reduce((total, item, index) => {
-      const here: OwnerPath[number][] = [{ index: String(index) }];
-      const found = publicationsIn(item, container, here);
-      if (found > 0 && path.length === 0) path.push(...here);
-      return total + found;
-    }, 0);
+  operationId: string,
+  step: OwnerPath[number] | undefined,
+  published: Map<string, Publication>,
+): void => {
+  if (value.type === "container") {
+    const held = published.get(value.containerId);
+    if (held !== undefined) held.count += 1;
+    else {
+      const path = step === undefined ? [] : [step];
+      published.set(value.containerId, { count: 1, owner: { operationId, path } });
+    }
+  } else if (value.type === "array") {
+    for (const [index, item] of value.items.entries()) {
+      publications(item, operationId, step ?? { index: String(index) }, published);
+    }
+  } else if (value.type === "object") {
+    for (const entry of value.entries) {
+      publications(entry.value, operationId, step ?? { key: entry.key }, published);
+    }
   }
-  if (value.type === "object") {
-    return value.entries.reduce((total, entry) => {
-      const here: OwnerPath[number][] = [{ key: entry.key }];
-      const found = publicationsIn(entry.value, container, here);
-      if (found > 0 && path.length === 0) path.push(...here);
-      return total + found;
-    }, 0);
-  }
-  return 0;
 };
 
 /**
