@@ -27,20 +27,23 @@ catalog:
   # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
   # must resolve to the same version or napi refuses the build, so their ranges stay equal.
   binaryen: ^132.0.0
-  expo: ~54.0.34
-  expo-crypto: ^15.0.7
-  # Expo SDK 54 fixes these to the minors `expo install --check` accepts.
-  react-native: ~0.81.5
-  react: ~19.1.0
-  react-dom: ~19.1.0
-  "@types/react": ~19.1.0
-  expo-dev-client: ~6.0.20
-  expo-haptics: ~15.0.8
-  expo-router: ~6.0.23
-  expo-status-bar: ~3.0.9
-  react-native-safe-area-context: ~5.6.0
-  react-native-screens: ~4.16.0
-  react-native-web: ~0.21.0
+  expo: ~57.0.26
+  expo-crypto: ^57.0.3
+  # The Expo SDK fixes these to the versions `expo install --check` accepts.
+  react-native: 0.86.3
+  react: 19.2.3
+  react-dom: 19.2.3
+  "@types/react": ~19.2.18
+  "@expo/metro-runtime": ~57.0.16
+  expo-constants: ~57.0.20
+  expo-dev-client: ~57.0.19
+  expo-linking: ~57.0.11
+  expo-haptics: ~57.0.3
+  expo-router: ~57.0.24
+  expo-status-bar: ~57.0.1
+  react-native-safe-area-context: ~5.7.0
+  react-native-screens: ~4.26.2
+  react-native-web: ~0.21.3
   "@convex-dev/static-hosting": ^0.2.1
   tsx: ^4.23.15
   tailwindcss: ^4.3.0

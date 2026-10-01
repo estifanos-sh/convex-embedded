@@ -5,7 +5,9 @@ import shutil
 from typing import TYPE_CHECKING
 
 from tool.core.error import MissingError
+from tool.mobile.prepare import JAVA_HOMES
 from tool.mobile.sdk import Sdk
+from tool.pnpm.settings import Settings
 
 if TYPE_CHECKING:
     from tool.core.shell import Env, Shell
@@ -19,12 +21,10 @@ class Expo:
     SLUG = "embedded-native-compile"
     BUNDLE = "dev.convex.embeddedcompile"
     APP = Path(__file__).with_name("expo-app") / "App.js"
-    JAVA_HOMES = (
-        "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
-        "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
-    )
     PROVIDER = ("import ConvexEmbeddedNative", "ConvexEmbeddedNativeModule.self")
     SYMBOLS = frozenset({"cem_bridge_contract_id", "cem_wire_contract_id"})
+    # Installed at the demo's own ranges, so the app compiles against the Expo SDK it ships with.
+    SDK = ("expo", "expo-crypto", "react", "react-native")
 
     def __init__(self, workspace: Workspace, shell: Shell) -> None:
         self.workspace = workspace
@@ -51,6 +51,7 @@ class Expo:
                 self.android(work / "android")
 
     def scaffold(self, work: Path) -> None:
+        catalog = Settings.open(self.workspace.root).catalog
         manifest = {
             "name": self.SLUG,
             "private": True,
@@ -58,10 +59,7 @@ class Expo:
             "packageManager": "pnpm@11.5.2",
             "dependencies": {
                 "@estifanos-sh/convex-embedded": f"link:{self.workspace.package}",
-                "expo": "~54.0.34",
-                "expo-crypto": "~15.0.9",
-                "react": "19.1.0",
-                "react-native": "0.81.5",
+                **{name: catalog[name] for name in self.SDK},
             },
         }
         app = {
@@ -120,7 +118,7 @@ class Expo:
 
     def android(self, android: Path) -> None:
         jdk = os.environ.get("JAVA_HOME") or next(
-            (path for path in self.JAVA_HOMES if Path(path).exists()),
+            (path for path in JAVA_HOMES if Path(path).exists()),
             None,
         )
         sdk = Sdk(self.workspace)

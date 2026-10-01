@@ -522,11 +522,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background.primary,
   },
   editorLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: colors.background.secondary,
   },
   listLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: colors.background.primary,
   },
   listLayerHidden: {

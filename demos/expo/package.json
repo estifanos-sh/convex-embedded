@@ -9,11 +9,14 @@
   },
   "dependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",
+    "@expo/metro-runtime": "catalog:",
     "convex": "catalog:",
     "expo": "catalog:",
+    "expo-constants": "catalog:",
     "expo-crypto": "catalog:",
     "expo-dev-client": "catalog:",
     "expo-haptics": "catalog:",
+    "expo-linking": "catalog:",
     "expo-router": "catalog:",
     "expo-status-bar": "catalog:",
     "react": "catalog:",
@@ -28,5 +31,12 @@
     "@types/react": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:"
+  },
+  "expo": {
+    "install": {
+      "exclude": [
+        "typescript"
+      ]
+    }
   }
 }
