@@ -814,3 +814,124 @@ fn a_position_token_from_another_field_is_refused_at_authoring() {
     .settings(settings(30))
     .run();
 }
+
+/// `row`'s field as the deployment holds it at `epoch`: the checkpoint `bytes`, no tail.
+fn installed(row: &str, epoch: i64, bytes: &[u8], cursor: &str) -> RemotePageWrite {
+    use sha2::{Digest, Sha256};
+    let mut page = pulled(row, &[], cursor);
+    let change = &mut page.merge[0];
+    change.epoch = epoch;
+    change.effects.clear();
+    change.accepted_cursor = None;
+    change.checkpoint = Some(RemoteMergeCheckpoint {
+        hash: hex(&Sha256::digest(bytes)),
+        bytes: bytes.to_vec(),
+        through_cursor: None,
+    });
+    page
+}
+
+/// One write of `kind`'s own verb into the container `target` names.
+fn edit(kind: &str, target: &Value) -> Value {
+    let value = json!({"type": "string", "value": "after"});
+    match kind {
+        "cell" => json!({"type": "cellAssign", "slot": 0, "target": target, "value": value}),
+        "count" => json!({"type": "countAdd", "slot": 0, "target": target, "delta": "1"}),
+        "set" => json!({"type": "setAdd", "slot": 0, "target": target, "value": value}),
+        "map" => json!({"type": "mapAssign", "slot": 0, "target": target, "key": "k",
+                        "value": value}),
+        "sequence" => json!({"type": "sequenceInsert", "slot": 0, "target": target,
+                             "anchor": {"type": "start"}, "value": value}),
+        "text" => json!({"type": "textInsert", "slot": 0, "target": target,
+                         "anchor": {"type": "start"}, "text": "after"}),
+        _ => json!({"type": "treeInsert", "slot": 0, "target": target,
+                    "anchor": {"type": "start"}, "value": value}),
+    }
+}
+
+/// The token this device reads for the container published at the root's `child` key.
+fn child(store: &EmbeddedStore, row: &str) -> Value {
+    let result = store
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("lists", row, "body"),
+            MergeMaterializedReadRequest::from_json(
+                &json!({"address": {"kind": "map"}, "method": "get", "args": {"key": "child"}})
+                    .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let entry: Value = serde_json::from_str(&result.into_json()).unwrap();
+    entry["value"]["id"].clone()
+}
+
+/// A container token a device read before the deployment restored its field into a later epoch
+/// is refused `staleEpoch` once the device installs that epoch, for every container kind and any
+/// drawn number of restores, and the authoring lands nothing; the token read again at the restored
+/// epoch authors.
+#[test]
+fn a_token_held_across_a_restore_is_refused_as_stale() {
+    use hegel::{generators as gs, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let kind = tc.draw(gs::sampled_from(vec![
+            "cell", "count", "set", "map", "sequence", "text", "tree",
+        ]));
+        let restores = tc.draw(gs::integers::<i64>().min_value(1).max_value(3));
+        let origin = store(&format!("reference_restore_origin_{case}.db"));
+        let update = author(&origin, "list-1", &published(kind)).unwrap();
+        apply(&origin, "list-1", update, "origin").unwrap();
+        let saved = origin
+            .merge()
+            .materialization()
+            .read("lists", "list-1", &[])
+            .unwrap()
+            .remove(0)
+            .bytes;
+        let device = store(&format!("reference_restore_device_{case}.db"));
+        device
+            .remote()
+            .page()
+            .write(&installed("list-1", 0, &saved, "c0"))
+            .unwrap();
+        let row = row_ids(&device).remove(0);
+        let row = row.as_str();
+        let held = child(&device, row);
+        for epoch in 1..=restores {
+            let rekeyed = merge::checkpoint::Checkpoint::decode(&saved)
+                .unwrap()
+                .rekey(u64::try_from(epoch).unwrap())
+                .unwrap();
+            device
+                .remote()
+                .page()
+                .write(&installed("list-1", epoch, &rekeyed, &format!("c{epoch}")))
+                .unwrap();
+        }
+        let before = body(&device, row);
+        let refused = author(
+            &device,
+            row,
+            &json!([edit(kind, &json!({"type": "external", "token": held}))]),
+        );
+        assert!(
+            matches!(&refused, Err(StorageError::InvalidArgument(message)) if message.ends_with(": staleEpoch")),
+            "{kind} after {restores} restores: answered {:?}",
+            refused.map(|_| ())
+        );
+        assert_eq!(body(&device, row), before);
+        let fresh = child(&device, row);
+        let update = author(
+            &device,
+            row,
+            &json!([edit(kind, &json!({"type": "external", "token": fresh}))]),
+        )
+        .unwrap();
+        apply(&device, row, update, "fresh").unwrap();
+    })
+    .settings(settings(28))
+    .run();
+}
