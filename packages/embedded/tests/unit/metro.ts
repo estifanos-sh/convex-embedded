@@ -214,7 +214,7 @@ describe("embedded Metro adapter", () => {
     });
   });
 
-  test("prints a diagnostic for a silent Convex module and adds no config key", async () => {
+  test("places a plain Convex module on the deployment and adds no config key", async () => {
     await withFixture(async ({ convexDir, root }) => {
       await writeEmbeddedEntrypoint(convexDir);
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
@@ -226,24 +226,13 @@ describe("embedded Metro adapter", () => {
 export const echo = action({ args: {}, handler: async () => null });
 `,
       );
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const config = { projectRoot: root, resolver: { sourceExts: ["ts"] } };
 
-      try {
-        const next = await withConvexEmbedded(config, { schema: fixtureSchema });
+      const next = await withConvexEmbedded(config, { schema: fixtureSchema });
 
-        expect(warn.mock.calls).toEqual([
-          [
-            `convex-embedded: hosted (${path.join(convexDir, "hosted.ts")}) exports echo but ` +
-              "registers no embedded function; the device manifest has no entry for it.",
-          ],
-        ]);
-        expect(Object.keys(next).sort()).toEqual(["projectRoot", "resolver"]);
-        expect(next.projectRoot).toBe(root);
-        expect(next.resolver.sourceExts).toEqual(["ts"]);
-      } finally {
-        warn.mockRestore();
-      }
+      expect(Object.keys(next).sort()).toEqual(["projectRoot", "resolver"]);
+      expect(next.projectRoot).toBe(root);
+      expect(next.resolver.sourceExts).toEqual(["ts"]);
     });
   });
 });

@@ -21,7 +21,7 @@ import {
   writeFixtureFile as file,
 } from "../testkit/files";
 import { call, hooks, resolved } from "../testkit/bundler";
-import { at, first, rows, text } from "../testkit/value";
+import { at, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
 import { Scratch } from "../testkit/scratch";
 import { settings } from "../testkit/merge/history";
@@ -920,7 +920,6 @@ export const second = replicated.query({});
       });
       expect(bundle.modules).toEqual({ messages: path.join(convexDir, "messages.ts") });
       expect(bundle.graph.files).not.toContain(path.join(root, "src/hosted.ts"));
-      expect(bundle.diagnostics).toEqual([]);
     });
   });
 
@@ -939,8 +938,8 @@ export const second = replicated.query({});
   });
 });
 
-describe("embedded module diagnostics", () => {
-  test("names every Convex module that registers nothing", async () => {
+describe("embedded module placement", () => {
+  test("places every plain Convex function on the deployment, component builders included", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(convexDir, "hosted.ts", bareAction());
@@ -949,12 +948,11 @@ describe("embedded module diagnostics", () => {
 
       const bundle = await createFixtureBundle(root);
 
-      expect(bundle.diagnostics.map((diagnostic) => diagnostic.moduleId)).toEqual([
-        "hosted",
-        "migrations",
-        "staticHosting",
-      ]);
+      expect(bundle.manifest.hosted?.echo?.placement).toBe("remote");
+      expect(bundle.manifest.staticHosting?.getCurrentDeployment?.placement).toBe("remote");
+      expect(bundle.manifest.migrations?.run?.placement).toBe("remote");
       expect(bundle.manifest.messages?.list?.kind).toBe("query");
+      expect(Object.keys(bundle.modules)).toEqual(["messages"]);
     });
   });
 
@@ -977,7 +975,6 @@ export const { create, get, list, restore, remove } = revisions("documents");
 
       const bundle = await createFixtureBundle(root);
 
-      expect(bundle.diagnostics).toEqual([]);
       expect(bundle.manifest.documents).toEqual({
         read: {
           kind: "query",
@@ -996,30 +993,6 @@ export const { create, get, list, restore, remove } = revisions("documents");
     });
   });
 
-  test("reports the module id, the file, and the unknown export names", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "staticHosting.ts", destructuredRegistrations());
-      await file(convexDir, "hosted.ts", bareAction());
-
-      const bundle = await createFixtureBundle(root);
-
-      expect(bundle.diagnostics).toEqual([
-        {
-          code: "no-registrations",
-          exports: ["echo"],
-          file: path.join(convexDir, "hosted.ts"),
-          moduleId: "hosted",
-        },
-        {
-          code: "no-registrations",
-          exports: ["getCurrentDeployment"],
-          file: path.join(convexDir, "staticHosting.ts"),
-          moduleId: "staticHosting",
-        },
-      ]);
-    });
-  });
-
   test("stays quiet about a helper a retained device module reaches", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "time.ts", "export function read() {\n  return Date.now();\n}\n");
@@ -1032,20 +1005,6 @@ export const { create, get, list, restore, remove } = revisions("documents");
       const bundle = await createFixtureBundle(root);
 
       expect(bundle.graph.files).toContain(path.join(convexDir, "time.ts"));
-      expect(bundle.diagnostics).toEqual([]);
-    });
-  });
-
-  test("keeps diagnostics out of the checked-in generated contract", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "hosted.ts", bareAction());
-
-      const bundle = await generate({ root });
-      const source = bundle.generated.render();
-
-      expect(bundle.diagnostics).toHaveLength(1);
-      expect(source).not.toContain("no-registrations");
-      expect(source).not.toContain("diagnostics");
     });
   });
 });
@@ -1283,33 +1242,6 @@ describe("embedded unplugin adapter", () => {
       expect(source).not.toContain("import.meta.glob");
       expect(source).not.toContain("/@fs/");
       expect(source).not.toContain("file://");
-    });
-  });
-
-  test("warns once for a silent Convex module across the app and worker graphs", async () => {
-    await withEmbeddedFixture(async ({ convexDir }) => {
-      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
-      await file(convexDir, "hosted.ts", bareAction());
-
-      const [configPlugin, appPlugin] = convexEmbedded({ convexDir, schema: fixtureSchema });
-      const page = hooks(appPlugin);
-      const worker = hooks(
-        first(rows(call(at(call(configPlugin, "config"), "worker"), "plugins"))),
-      );
-      const warnings: string[] = [];
-      const context = {
-        warn(message: string) {
-          warnings.push(message);
-        },
-      };
-
-      await page.load.call(context, `\0${VIRTUAL_MODULE_ID}`);
-      await worker.load.call(context, `\0${VIRTUAL_MODULE_ID}`);
-
-      expect(warnings).toEqual([
-        `convex-embedded: hosted (${path.join(convexDir, "hosted.ts")}) exports echo but ` +
-          "registers no embedded function; the device manifest has no entry for it.",
-      ]);
     });
   });
 
@@ -1720,7 +1652,6 @@ async function checked(input: Omit<ProjectInput, "analysis">): Promise<Bundle> {
 function serialized(bundle: Bundle): string {
   return JSON.stringify([
     bundle.artifact,
-    bundle.diagnostics,
     [...bundle.graph.files],
     bundle.localModules,
     bundle.manifest,

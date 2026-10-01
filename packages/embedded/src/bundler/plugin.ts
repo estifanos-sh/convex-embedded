@@ -8,7 +8,6 @@ import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtua
 /** What a host bundler hands a load hook: where to register watched files and report. */
 export interface Host {
   addWatchFile?(id: string): void;
-  warn?(message: string): void;
 }
 
 /** What a host bundler asks of the embedded graph; each framework adapter maps its hooks onto it. */
@@ -23,7 +22,7 @@ export type Layout = Omit<ProjectInput, "analysis" | "root">;
 type State =
   | { kind: "idle" }
   | { kind: "pending"; bundle: Promise<Bundle> }
-  | { kind: "ready"; bundle: Bundle; reported: boolean };
+  | { kind: "ready"; bundle: Bundle };
 
 const RESOLVED_REGISTRY = `\0${VIRTUAL_MODULE_ID}`;
 const RESOLVED_IDENTITY = `\0${VIRTUAL_IDENTITY_MODULE_ID}`;
@@ -58,7 +57,7 @@ export class Plugin implements Bundler {
     if (this.state.kind === "pending") return this.state.bundle;
     const bundle = Bundle.open(this.project).then(async (opened) => {
       await opened.generated.write();
-      this.state = { bundle: opened, kind: "ready", reported: false };
+      this.state = { bundle: opened, kind: "ready" };
       return opened;
     });
     this.state = { bundle, kind: "pending" };
@@ -116,16 +115,7 @@ export class Plugin implements Bundler {
       host.addWatchFile?.(this.project.convexDir);
       for (const dir of this.project.localDirs) host.addWatchFile?.(dir);
       for (const file of bundle.files) host.addWatchFile?.(file);
-      if (id === RESOLVED_REGISTRY) {
-        if (this.state.kind === "ready" && !this.state.reported) {
-          this.state.reported = true;
-          for (const message of bundle.warnings()) {
-            if (host.warn === undefined) console.warn(message);
-            else host.warn(message);
-          }
-        }
-        return bundle.virtual.registry();
-      }
+      if (id === RESOLVED_REGISTRY) return bundle.virtual.registry();
       if (id === RESOLVED_IDENTITY) return bundle.virtual.identity();
       const file = Virtual.facade.decode(id.slice(1));
       return file === undefined ? null : (bundle.virtual.facade(file) ?? null);

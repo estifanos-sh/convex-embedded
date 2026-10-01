@@ -22,23 +22,6 @@ import { Project } from "./project";
 import { Resolver } from "./resolver";
 import { Virtual } from "./virtual";
 
-/**
- * A Convex module the scan could name but found no embedded registration in.
- *
- * @public
- */
-export interface EmbeddedModuleDiagnostic {
-  code: "no-registrations";
-
-  /** The module's own exported names, sorted. */
-  exports: string[];
-
-  /** Absolute path to the module source. */
-  file: string;
-
-  moduleId: string;
-}
-
 /** Convex function category recorded in an embedded manifest. */
 export type EmbeddedFunctionKind = "query" | "mutation" | "action";
 /** Convex visibility recorded in an embedded manifest. */
@@ -95,8 +78,6 @@ export interface AppArtifact {
 
 /** What scanning a project's sources found, before hashing. */
 interface Scan {
-  /** Convex modules that contributed nothing to the manifest, sorted by module id. */
-  diagnostics: EmbeddedModuleDiagnostic[];
   /** Namespaced device-only module IDs mapped to their source files. */
   localModules: Record<string, { file: string }>;
   manifest: EmbeddedFunctionManifest;
@@ -131,8 +112,6 @@ export class Bundle {
   readonly localModules: Record<string, { file: string }>;
   /** Canonical function registrations included in the device artifact. */
   readonly manifest: EmbeddedFunctionManifest;
-  /** Convex modules that contributed nothing to the manifest, sorted by module id. */
-  readonly diagnostics: EmbeddedModuleDiagnostic[];
   /** Named exports that the generated immutable facade replaces for each local module. */
   readonly localExports: Record<string, string[]>;
   /** Hash of the current schema source bytes. */
@@ -161,7 +140,6 @@ export class Bundle {
     this.modules = scan.modules;
     this.localModules = scan.localModules;
     this.manifest = scan.manifest;
-    this.diagnostics = scan.diagnostics;
     this.schemaSourceHash = hashBytes(graph.source(project.schemaPath).source);
     this.manifestHash = hashJson(this.manifest);
     this.files = new Set([project.schemaPath, ...graph.files]);
@@ -289,17 +267,13 @@ export class Bundle {
     }
     const modules: Record<string, string> = {};
     const manifest: EmbeddedFunctionManifest = {};
-    const silent: Array<{ file: string; moduleId: string }> = [];
     for (const file of scanned) {
       const moduleId = Project.moduleId(project.convexDir, file);
       const module = evaluated.modules.get(file);
       if (module === undefined)
         throw new EmbeddedInvariantError(`Convex module ${file} was never evaluated`);
       const registrations = module.registrations;
-      if (Object.keys(registrations).length === 0) {
-        silent.push({ file, moduleId });
-        continue;
-      }
+      if (Object.keys(registrations).length === 0) continue;
       if (moduleId === "local" || moduleId.startsWith("local/")) {
         throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} uses the reserved local/ function namespace; move it outside convex/local`,
@@ -335,18 +309,7 @@ export class Bundle {
     ];
     for (const file of entrypoints) await graph.visit(file);
 
-    const diagnostics: EmbeddedModuleDiagnostic[] = silent
-      .filter((module) => !graph.files.has(module.file))
-      .map((module): EmbeddedModuleDiagnostic => ({
-        code: "no-registrations",
-        exports: [...(evaluated.modules.get(module.file)?.exports ?? [])].sort(),
-        file: module.file,
-        moduleId: module.moduleId,
-      }))
-      .sort((left, right) =>
-        left.moduleId < right.moduleId ? -1 : left.moduleId > right.moduleId ? 1 : 0,
-      );
-    return new Bundle(project, graph, { diagnostics, localModules, manifest, modules });
+    return new Bundle(project, graph, { localModules, manifest, modules });
   }
 
   /** The id of the discovered device-only module at `file`, or `undefined` for any other file. */
@@ -356,16 +319,6 @@ export class Bundle {
     return moduleId !== undefined && this.localModules[moduleId]?.file === checked
       ? moduleId
       : undefined;
-  }
-
-  /** The warning each diagnostic reads as. */
-  warnings(): string[] {
-    return this.diagnostics.map(
-      (diagnostic) =>
-        `convex-embedded: ${diagnostic.moduleId} (${diagnostic.file}) exports ${diagnostic.exports.join(
-          ", ",
-        )} but registers no embedded function; the device manifest has no entry for it.`,
-    );
   }
 
   /**

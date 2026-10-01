@@ -166,7 +166,6 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     new Project({ ...options, analysis: options.schema.analysis, root }),
   );
   await bundle.generated.write();
-  for (const warning of bundle.warnings()) console.warn(warning);
   const metro = await Metro.open(
     bundle,
     path.join(root, "node_modules", ".cache", "convex-embedded"),

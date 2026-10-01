@@ -6,7 +6,6 @@ export {
   type EmbeddedFunctionManifest,
   type EmbeddedFunctionManifestEntry,
   type EmbeddedFunctionVisibility,
-  type EmbeddedModuleDiagnostic,
   type LocalExportDescriptor,
   type LocalSetupDescriptor,
 } from "./bundler/bundle";
