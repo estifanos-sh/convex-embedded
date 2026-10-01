@@ -1,7 +1,10 @@
+import contextlib
 import os
 from typing import TYPE_CHECKING
 
 from contender import Contender
+from hypothesis import given
+from hypothesis import strategies as st
 import pytest
 
 from tool.core.budget import LEASE, Budget
@@ -54,6 +57,23 @@ def test_a_run_against_a_private_local_backend_takes_no_lease(tmp_path: Path) ->
 
     with deployments.hold(shell, "test remote"):
         assert deployments.holder(shell) is None
+
+
+@given(hosted=st.sampled_from([None, "local", "off"]), inside=st.booleans())
+def test_a_wipe_outside_the_lease_is_refused_whatever_the_run_targets(
+    tmp_path_factory: pytest.TempPathFactory,
+    hosted: str | None,
+    inside: bool,  # noqa: FBT001
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("wipe")
+    shell = _shell(tmp_path, **({"CONVEX_EMBEDDED_HOSTED": hosted} if hosted else {}))
+    deployments = Deployments.open(shell.env)
+    hold = deployments.hold(shell, "test demo") if inside else contextlib.nullcontext(shell)
+    with hold as held:
+        if deployments.held(held):
+            return
+        with pytest.raises(RefusalError, match="lease"):
+            deployments.wipe(held, Workspace(tmp_path))
 
 
 def _budget(tmp_path: Path) -> dict[str, str]:

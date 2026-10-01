@@ -271,12 +271,14 @@ class Test(Command):
         """Bundle the demo over a `dist` no build swaps under it, wipe dev, and run the lane.
 
         Documents earlier runs left on the dev deployment skew the demo's durability counts, so
-        each run starts from an empty deployment; the caller holds the dev lease.
+        each run starts from an empty deployment; the caller holds the dev lease. A run against a
+        private local backend holds no lease and wipes nothing: the backend is its own.
         """
         Demo(self.workspace, self.shell, self.output).package()
         with Dist.open(self.workspace).read(self.shell, "demo") as reading:
             Demo(self.workspace, reading, self.output).bundle()
-            Deployments.open(reading.env).wipe(reading, self.workspace, fixture=False)
+            if not Deployments.local(reading):
+                Deployments.open(reading.env).wipe(reading, self.workspace, fixture=False)
             tally = Vitest(self.workspace, reading).run(Lane.DEMO, *filters)
         self.shell.output.tally(Lane.DEMO, tally)
         return Vitest.evidenced(Lane.DEMO, tally)

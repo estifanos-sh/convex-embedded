@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, ClassVar
 import zipfile
 
 from tool.core.budget import COMMAND, Budget, Holder
+from tool.core.error import RefusalError
 from tool.core.lock import Lock
 from tool.core.screen import Screen
 
@@ -77,8 +78,16 @@ class Deployments:
         """Clear every document of the dev deployment, and of the fixture unless told not to.
 
         An import of an empty snapshot with `--replace-all` empties each table the schema names
-        and drops the rest. The caller holds the lease.
+        and drops the rest. It is refused outside the lease: a run against a private local backend
+        takes none, and the import goes to the deployment `.env.local` names, which is the shared
+        one, under whatever run holds it.
         """
+        if not self.held(shell):
+            raise RefusalError(
+                action="wipe the dev deployments",
+                reason="this run does not hold the dev lease",
+                fix="wipe through `tool dev wipe`, or a hosted run that takes the lease",
+            )
         roots = [workspace.root, *([workspace.package / "tests/fixture"] if fixture else [])]
         with workspace.temporary("wipe-") as scratch:
             empty = Path(scratch) / "empty.zip"
