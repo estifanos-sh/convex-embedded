@@ -1,3 +1,6 @@
+#[global_allocator]
+static HEAP: testkit::Heap = testkit::Heap::new();
+
 #[cfg(feature = "testkit")]
 #[path = "support/history.rs"]
 mod history;

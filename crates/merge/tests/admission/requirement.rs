@@ -2,6 +2,7 @@
 //! group, over hand-shaped cases each law needs. The host is held to the device's verdicts on
 //! drawn histories that carry requirements by the parity property.
 
+use hegel::{generators as gs, Hegel, TestCase};
 use merge::protocol::{CanonicalValue, Container, ContainerKind};
 use merge::token::{PositionAffinity, PositionAnchor};
 use merge::{
@@ -584,4 +585,209 @@ fn a_node_requirement_costs_one_node_whatever_the_tree_holds() {
     let large = node_requirement_visits(640);
     assert!(small <= 2, "visits at 64 nodes: {small}");
     assert_eq!(large, small, "visits at 640 nodes: {large}, at 64: {small}");
+}
+
+const BATCH: usize = 200;
+
+/// A root container of `kind` holding `size` items, each batch of `BATCH` one group of actor 1:
+/// map keys, set members, sequence elements and text scalars, each sequence element and scalar
+/// placed after the one before it, so the item at index `i` is the `i`th written.
+fn filled(kind: ContainerKind, size: usize) -> Engine {
+    let mut engine = Engine::new(
+        "0",
+        &[Container {
+            id: String::new(),
+            kind,
+        }],
+    )
+    .expect("engine");
+    for (counter, start) in (0..size).step_by(BATCH).enumerate() {
+        let counter = u64::try_from(counter).expect("counter");
+        let items = start..(start + BATCH).min(size);
+        let operations: Vec<AuthoredOperation> = match kind {
+            ContainerKind::Map => items
+                .map(|index| AuthoredOperation::MapAssign {
+                    container: None,
+                    key: format!("k{index:08}"),
+                    value: text("v"),
+                })
+                .collect(),
+            ContainerKind::Set => items.map(|index| add(&format!("m{index:08}"))).collect(),
+            ContainerKind::Sequence => items
+                .map(|index| AuthoredOperation::SequenceInsert {
+                    container: None,
+                    after: index.checked_sub(1).map(element),
+                    value: text("e"),
+                })
+                .collect(),
+            _ => vec![AuthoredOperation::TextInsert {
+                container: None,
+                after: start.checked_sub(1).map(character),
+                text: "a".repeat(items.len()),
+            }],
+        };
+        let frame = authored(&engine, 1, counter, &operations);
+        engine
+            .deliver(&decode_group(&frame).expect("decodes"))
+            .expect("delivers");
+    }
+    engine
+}
+
+fn batch(index: usize) -> (u64, usize) {
+    (
+        u64::try_from(index / BATCH).expect("counter"),
+        index % BATCH,
+    )
+}
+
+/// The `index`th element `filled` wrote into a sequence.
+fn element(index: usize) -> [u8; 25] {
+    let (counter, at) = batch(index);
+    ordinal(1, counter, u8::try_from(at).expect("ordinal"))
+}
+
+/// The `index`th scalar `filled` wrote into a text.
+fn character(index: usize) -> [u8; 27] {
+    let (counter, at) = batch(index);
+    scalar(operation(1, counter), u16::try_from(at).expect("offset"))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Judged {
+    Key,
+    Member,
+    Element,
+    SequenceRange,
+    TextRange,
+}
+
+impl Judged {
+    fn kind(self) -> ContainerKind {
+        match self {
+            Self::Key => ContainerKind::Map,
+            Self::Member => ContainerKind::Set,
+            Self::Element | Self::SequenceRange => ContainerKind::Sequence,
+            Self::TextRange => ContainerKind::Text,
+        }
+    }
+
+    /// A requirement of this shape over items `at..at + width` that holds on `filled`, beside an
+    /// edit of the same root.
+    fn candidate(self, at: usize, width: usize) -> Vec<AuthoredOperation> {
+        let after = |gap: usize| gap.checked_sub(1);
+        let (edit, require) = match self {
+            Self::Key => (
+                touch(),
+                require(Selector::Key(format!("k{at:08}")), Some(element(at))),
+            ),
+            Self::Member => (
+                add("y"),
+                require(
+                    Selector::Member(text(&format!("m{at:08}"))),
+                    Some(element(at)),
+                ),
+            ),
+            Self::Element => (
+                AuthoredOperation::SequenceInsert {
+                    container: None,
+                    after: None,
+                    value: text("x"),
+                },
+                AuthoredOperation::Require {
+                    container: None,
+                    selector: Selector::Element(element(at)),
+                    holds: Holds::Operation(Some(element(at))),
+                },
+            ),
+            Self::SequenceRange => (
+                AuthoredOperation::SequenceInsert {
+                    container: None,
+                    after: None,
+                    value: text("x"),
+                },
+                AuthoredOperation::Require {
+                    container: None,
+                    selector: Selector::SequenceRange {
+                        from: after(at).map_or(gap(true, PositionAnchor::Start), |before| {
+                            gap(true, PositionAnchor::Position(element(before)))
+                        }),
+                        to: gap(false, PositionAnchor::Position(element(at + width))),
+                    },
+                    holds: Holds::Placements((at..at + width).map(element).collect()),
+                },
+            ),
+            Self::TextRange => (
+                AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "x".to_owned(),
+                },
+                AuthoredOperation::Require {
+                    container: None,
+                    selector: Selector::TextRange {
+                        from: after(at).map_or(gap(true, PositionAnchor::Start), |before| {
+                            gap(true, PositionAnchor::Scalar(character(before)))
+                        }),
+                        to: gap(false, PositionAnchor::Scalar(character(at + width))),
+                    },
+                    holds: Holds::Scalars((at..at + width).map(character).collect()),
+                },
+            ),
+        };
+        vec![edit, require]
+    }
+}
+
+/// Bytes and blocks judging one held requirement allocates, once the engine's derived state is
+/// warm.
+fn judged(engine: &Engine, candidate: &[AuthoredOperation]) -> testkit::Usage {
+    let frame = authored(engine, 9, 0, candidate);
+    let requirements = decode_requirements(&frame).expect("decodes");
+    assert!(
+        engine.require(&requirements).is_ok(),
+        "the requirement holds"
+    );
+    let (usage, verdict) = crate::HEAP.measure(|| engine.require(&requirements));
+    assert!(verdict.is_ok());
+    usage
+}
+
+/// Judging a key, member, element, sequence-range or text-range requirement costs the slot or the
+/// range it names: beside ten times the container it allocates no more than a logarithmic factor.
+#[test]
+fn every_requirement_costs_what_it_names_not_ten_times_the_container() {
+    const SMALL: usize = 1_000;
+    const LARGE: usize = 10_000;
+    let shapes = [
+        Judged::Key,
+        Judged::Member,
+        Judged::Element,
+        Judged::SequenceRange,
+        Judged::TextRange,
+    ];
+    let engines: Vec<(Engine, Engine)> = shapes
+        .iter()
+        .map(|shape| (filled(shape.kind(), SMALL), filled(shape.kind(), LARGE)))
+        .collect();
+    Hegel::new(|tc: TestCase| {
+        let pick = tc.draw(gs::integers::<usize>().max_value(shapes.len() - 1));
+        let width = tc.draw(gs::integers::<usize>().min_value(1).max_value(32));
+        let fraction = tc.draw(gs::integers::<u8>());
+        let shape = shapes[pick];
+        let (small, large) = &engines[pick];
+        let at = |size: usize| (size - width - 1) * usize::from(fraction) / 255;
+        let one = judged(small, &shape.candidate(at(SMALL), width));
+        let ten = judged(large, &shape.candidate(at(LARGE), width));
+        eprintln!("REQUIREMENT {shape:?} width={width} x1={one:?} x10={ten:?}");
+        // A range reads each of its members by rank, so ten times the container may cost each
+        // member one more level of the index: a logarithmic factor, never the container.
+        assert!(
+            ten.allocated <= one.allocated + one.allocated / 2 + 256
+                && ten.blocks <= one.blocks + one.blocks / 2 + 4,
+            "{shape:?} over {width} items grew with the container: {one:?}, then {ten:?}"
+        );
+    })
+    .settings(crate::history::settings(40))
+    .run();
 }
