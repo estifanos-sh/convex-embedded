@@ -326,8 +326,7 @@ impl Txn<'_> {
                 schema.setup_hash.as_bytes(),
             )?;
             self.write_bootstrap(crate::keyspace::bootstrap::LEADER_FENCE_KEY, b"0")?;
-            let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             Ok(())
         })();
@@ -420,7 +419,7 @@ impl Txn<'_> {
     ) -> Result<Option<StoreContract>, StorageError> {
         self.bootstrap_read(key)?
             .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|error| {
+                StoreContract::decode(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "bootstrap {key} contract is corrupt: {error}"
                     ))

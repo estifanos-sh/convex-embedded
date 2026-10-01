@@ -4,7 +4,6 @@ use std::sync::{Arc, LazyLock, Weak};
 
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::clock::{millis, wall_ms, wall_ns, Clock};

@@ -15,7 +15,6 @@ doctest = false
 testkit = []
 
 [dependencies]
-anyhow = { workspace = true }
 base64 = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
@@ -25,6 +24,7 @@ sha2 = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+value = { workspace = true }
 
 [dev-dependencies]
 hegeltest = { workspace = true }

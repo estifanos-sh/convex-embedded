@@ -176,7 +176,12 @@ fn a_closing_actor_never_reconnects_or_fetches_auth() {
             let counted = Arc::clone(&asked);
             let fetcher: remote::AuthTokenFetcher = Box::new(move |_force_refresh| {
                 counted.fetch_add(1, Ordering::SeqCst);
-                async { Err(anyhow::anyhow!("auth request is stale")) }.boxed()
+                async {
+                    Err(remote::RemoteError::Auth(
+                        "auth request is stale".to_owned(),
+                    ))
+                }
+                .boxed()
             });
             let mut driver = test_driver(
                 test_store(&format!("remote-closing-no-reconnect-{connected}.db")),

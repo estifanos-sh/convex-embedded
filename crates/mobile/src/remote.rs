@@ -11,7 +11,10 @@ use binding::{Failure, HostRequest, RemoteOptions, Resident, Tick};
 use futures_channel::oneshot;
 use remote::executor::block_on;
 use remote::AuthenticationToken;
-use remote::{RemoteAuth, RemoteConfig, RemoteScope, RemoteStore, RemoteTick, StoreJob, StoreJobs};
+use remote::{
+    RemoteAuth, RemoteConfig, RemoteError, RemoteScope, RemoteStore, RemoteTick, StoreJob,
+    StoreJobs,
+};
 use storage::StorageError;
 
 use crate::host::Job;
@@ -63,7 +66,7 @@ impl RemoteEvents {
                 let token = host
                     .auth(force_refresh)
                     .await
-                    .map_err(|Failure(message)| anyhow::anyhow!(message))?;
+                    .map_err(|Failure(message)| RemoteError::Auth(message))?;
                 Ok(token.map_or(AuthenticationToken::None, AuthenticationToken::User))
             })
         })))

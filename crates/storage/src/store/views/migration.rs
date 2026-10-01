@@ -518,8 +518,7 @@ impl Txn<'_> {
     fn migration_prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         StoreSchema::decode(schema)?;
         let target = StoreContract::for_schema(schema);
-        let target_json = serde_json::to_vec(&target)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let target_json = target.encode();
         let layout = self.store().layout()?;
         if layout == Layout::Empty {
             let base_schema = self.store_create(schema)?;

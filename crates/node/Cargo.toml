@@ -12,7 +12,6 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-anyhow = { workspace = true }
 binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }

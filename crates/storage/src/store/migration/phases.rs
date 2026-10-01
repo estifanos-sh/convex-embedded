@@ -7,6 +7,7 @@ use crate::keyspace::bootstrap::{
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_HASH_KEY, CANDIDATE_SETUP_STATE_KEY,
     CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
 };
+use crate::keyspace::record::{Record, Values};
 use crate::store::documents::TableRuntime;
 use crate::store::{
     contract_matches_current_layout, Arc, EmbeddedStore, MigrationCandidate, StorageError,
@@ -311,13 +312,10 @@ impl Txn<'_> {
         let (candidate_max_commit_seq, candidate_high) = highs?;
 
         self.driver.synchronous(true);
-        let cutover = serde_json::to_vec(target)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-            .and_then(|contract| {
-                self.atomic(|| {
-                    self.bootstrap_activate(active_generation, generation, &contract, target_setup)
-                })
-            });
+        let contract = target.encode();
+        let cutover = self.atomic(|| {
+            self.bootstrap_activate(active_generation, generation, &contract, target_setup)
+        });
         self.driver.synchronous(false);
         cutover?;
         self.driver.generation_write(generation);
@@ -392,11 +390,17 @@ impl Txn<'_> {
         let Some(bytes) = self.bootstrap_read(DELETED_GENERATIONS_KEY)? else {
             return Ok(Vec::new());
         };
-        let generations: Vec<i64> = serde_json::from_slice(&bytes).map_err(|error| {
+        let corrupt = |error: StorageError| {
             StorageError::IncompatibleStore(format!(
                 "deleted generation metadata is corrupt: {error}"
             ))
-        })?;
+        };
+        let mut values = Values::new(&bytes);
+        let count = usize::try_from(values.int().map_err(corrupt)?).unwrap_or(usize::MAX);
+        let mut generations = Vec::with_capacity(count.min(bytes.len()));
+        for _ in 0..count {
+            generations.push(values.int().map_err(corrupt)?);
+        }
         if generations.iter().any(|generation| *generation < 0) {
             return Err(StorageError::IncompatibleStore(
                 "deleted generation metadata contains a negative generation".to_owned(),
@@ -409,8 +413,13 @@ impl Txn<'_> {
         &self,
         generations: &[i64],
     ) -> Result<(), StorageError> {
-        let encoded = serde_json::to_vec(generations)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let count = i64::try_from(generations.len()).unwrap_or(i64::MAX);
+        let encoded = generations
+            .iter()
+            .fold(Record::default().int(count), |record, generation| {
+                record.int(*generation)
+            })
+            .into_bytes();
         self.write_bootstrap(DELETED_GENERATIONS_KEY, &encoded)
     }
 }

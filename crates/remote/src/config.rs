@@ -125,7 +125,7 @@ impl Default for RemoteTiming {
 /// Fetches the session's auth token; `true` asks for a fresh one rather than a cached one, as a
 /// reconnect does.
 pub type AuthTokenFetcher =
-    Box<dyn Fn(bool) -> BoxFuture<'static, anyhow::Result<AuthenticationToken>> + Send + Sync>;
+    Box<dyn Fn(bool) -> BoxFuture<'static, RemoteResult<AuthenticationToken>> + Send + Sync>;
 
 #[derive(Default)]
 pub enum RemoteAuth {

@@ -1,5 +1,6 @@
 use crate::support;
-use storage::MergeAuthorPlan;
+use hegel::generators as gs;
+use storage::{MergeAuthorPlan, StorageError};
 
 #[test]
 fn stateless_plan_requires_a_strict_commands_and_result_envelope() {
@@ -74,4 +75,34 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
         .unwrap()
         .expect("manifest");
     assert_eq!(manifest.kind, MergeFieldKind::Text);
+}
+
+/// A plan nesting a command `depth` containers deep, under the plan byte bound even at the
+/// deepest drawn, is refused as an invalid argument, never a stack overflow.
+#[test]
+fn a_plan_nested_past_the_parser_s_depth_is_refused() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let depth = tc.draw(gs::integers::<usize>().min_value(1).max_value(40_000));
+        let objects: Vec<bool> = (0..depth).map(|_| tc.draw(gs::booleans())).collect();
+        let mut plan = String::from(r#"{"result":{"type":"null"},"commands":["#);
+        for object in &objects {
+            plan.push_str(if *object { r#"{"k":"# } else { "[" });
+        }
+        plan.push_str("null");
+        for object in objects.iter().rev() {
+            plan.push(if *object { '}' } else { ']' });
+        }
+        plan.push_str("]}");
+        assert!(matches!(
+            MergeAuthorPlan::from_json(&plan),
+            Err(StorageError::InvalidArgument(_))
+        ));
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }

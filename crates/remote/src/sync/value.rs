@@ -99,17 +99,41 @@ impl Value {
         })
     }
 
-    fn object(map: Map<String, JsonValue>) -> RemoteResult<Self> {
+    fn object(map: Map<String, JsonValue>, depth: usize) -> RemoteResult<Self> {
         let marker = map.len() == 1 && map.keys().all(|key| MARKERS.contains(&key.as_str()));
         let mut fields = BTreeMap::new();
         for (key, value) in map {
             if marker {
                 return Self::untag(&key, value);
             }
-            let value = Self::try_from(value)?;
+            let value = Self::nested(value, depth + 1)?;
             fields.insert(key, value);
         }
         Ok(Self::Object(fields))
+    }
+
+    /// The value `value` spells as the `depth`th container down, refused past the depth the store
+    /// can read back.
+    fn nested(value: JsonValue, depth: usize) -> RemoteResult<Self> {
+        Ok(match value {
+            JsonValue::Null => Self::Null,
+            JsonValue::Bool(b) => Self::Boolean(b),
+            JsonValue::Number(n) => Self::Float64(
+                n.as_f64()
+                    .ok_or_else(|| RemoteError::protocol("a JSON number is not a double"))?,
+            ),
+            JsonValue::String(s) => Self::String(s),
+            JsonValue::Array(_) | JsonValue::Object(_) if depth >= ::value::MAX_DEPTH => {
+                return Err(RemoteError::protocol("a value nests past the depth limit"));
+            }
+            JsonValue::Array(values) => Self::Array(
+                values
+                    .into_iter()
+                    .map(|value| Self::nested(value, depth + 1))
+                    .collect::<RemoteResult<_>>()?,
+            ),
+            JsonValue::Object(map) => Self::object(map, depth)?,
+        })
     }
 }
 
@@ -140,22 +164,7 @@ impl TryFrom<JsonValue> for Value {
     type Error = RemoteError;
 
     fn try_from(value: JsonValue) -> RemoteResult<Self> {
-        Ok(match value {
-            JsonValue::Null => Self::Null,
-            JsonValue::Bool(b) => Self::Boolean(b),
-            JsonValue::Number(n) => Self::Float64(
-                n.as_f64()
-                    .ok_or_else(|| RemoteError::protocol("a JSON number is not a double"))?,
-            ),
-            JsonValue::String(s) => Self::String(s),
-            JsonValue::Array(values) => Self::Array(
-                values
-                    .into_iter()
-                    .map(Self::try_from)
-                    .collect::<RemoteResult<_>>()?,
-            ),
-            JsonValue::Object(map) => Self::object(map)?,
-        })
+        Self::nested(value, 0)
     }
 }
 

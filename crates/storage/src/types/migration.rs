@@ -1,6 +1,7 @@
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use serde::{Deserialize, Serialize};
+use crate::keyspace::record::{Record, Values};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// Permanent numeric identities for originated semantic records.
@@ -79,17 +80,37 @@ pub struct OriginPage {
     pub cursor: Option<OriginCursor>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreContract {
     pub app_schema_hash: String,
     pub bootstrap_layout_hash: String,
     pub generation_layout_hash: String,
     pub origin_writer_hash: String,
     /// Setup identity is stored independently in the bootstrap setup-plan record.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_hash: Option<String>,
+}
+
+impl StoreContract {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        Record::default()
+            .text(&self.app_schema_hash)
+            .text(&self.bootstrap_layout_hash)
+            .text(&self.generation_layout_hash)
+            .text(&self.origin_writer_hash)
+            .opt_text(self.setup_hash.as_deref())
+            .into_bytes()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        Ok(Self {
+            app_schema_hash: values.text()?,
+            bootstrap_layout_hash: values.text()?,
+            generation_layout_hash: values.text()?,
+            origin_writer_hash: values.text()?,
+            setup_hash: values.opt_text()?,
+        })
+    }
 }
 
 /// The physical layout this build writes: a digest of each of its static manifests. Nothing a

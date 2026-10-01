@@ -1,20 +1,42 @@
 use merge::checkpoint::{CausalScope, FieldLineage};
 
 use rustc_hash::FxHashSet;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{hex, origin_key, EmbeddedStore, FieldAt, Txn, IDENTITY_STATE_META};
+use crate::keyspace::record::{Record, Values};
 use crate::{CommitOptions, StorageError, WriteBatch};
 
 const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct InsertProvenance {
     pub(super) identity_key: [u8; 32],
     pub(super) mutation_id: String,
     pub(super) insert_ordinal: u32,
+}
+
+impl InsertProvenance {
+    fn encode(&self) -> Vec<u8> {
+        Record::default()
+            .bytes(&self.identity_key)
+            .text(&self.mutation_id)
+            .int(i64::from(self.insert_ordinal))
+            .into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let identity_key = <[u8; 32]>::try_from(values.bytes()?)
+            .map_err(|_| StorageError::Unsatisfiable("identity key is not 32 bytes".into()))?;
+        let mutation_id = values.text()?;
+        let insert_ordinal = u32::try_from(values.int()?)
+            .map_err(|_| StorageError::Unsatisfiable("insert ordinal is out of range".into()))?;
+        Ok(Self {
+            identity_key,
+            mutation_id,
+            insert_ordinal,
+        })
+    }
 }
 
 struct LineageRecord {
@@ -368,8 +390,7 @@ impl Txn<'_> {
         let invalid = |error: &dyn std::fmt::Display| {
             StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
         };
-        let provenance: InsertProvenance =
-            serde_json::from_slice(bytes).map_err(|error| invalid(&error))?;
+        let provenance = InsertProvenance::decode(bytes).map_err(|error| invalid(&error))?;
         FieldLineage::from_insert_provenance(
             &provenance.identity_key,
             &provenance.mutation_id,
@@ -463,9 +484,7 @@ impl Txn<'_> {
         provenance: &InsertProvenance,
     ) -> Result<(), StorageError> {
         let key = self.store().lineage_key(prefix, at);
-        let bytes = serde_json::to_vec(provenance).map_err(|error| {
-            StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
-        })?;
+        let bytes = provenance.encode();
         if let Some(existing) = self.bootstrap_read(&key)? {
             if existing != bytes {
                 return Err(StorageError::Unsatisfiable(

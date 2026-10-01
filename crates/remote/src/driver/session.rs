@@ -355,10 +355,7 @@ impl Session {
         match &self.config.auth {
             RemoteAuth::None => {}
             RemoteAuth::Fetcher(fetcher) => {
-                let token = match (fetcher.as_ref())(false).await {
-                    Ok(token) => token,
-                    Err(e) => return Err(RemoteError::Auth(e.to_string())),
-                };
+                let token = (fetcher.as_ref())(false).await?;
                 self.base.authenticate(token);
             }
         }

@@ -416,3 +416,51 @@ fn a_server_frame_decodes_to_the_message_it_spells() {
     .settings(settings())
     .run();
 }
+
+/// A frame whose result nests `depth` containers, each an array or a one-key object as drawn;
+/// built without recursion, so the test itself holds any depth.
+fn deep_frame(tc: &hegel::TestCase, depth: usize) -> String {
+    let objects: Vec<bool> = (0..depth).map(|_| tc.draw(gs::booleans())).collect();
+    let mut text =
+        String::from(r#"{"type":"MutationResponse","requestId":1,"success":true,"result":"#);
+    for object in &objects {
+        text.push_str(if *object { r#"{"k":"# } else { "[" });
+    }
+    text.push_str("null");
+    for object in objects.iter().rev() {
+        text.push(if *object { '}' } else { ']' });
+    }
+    text.push_str(r#","ts":"AAAAAAAAAAA=","logLines":[]}"#);
+    text
+}
+
+/// A server frame nesting a value past the depth the store reads back is a protocol error, near
+/// the bound and far past it alike, never a stack overflow; one within it decodes.
+#[test]
+fn a_server_value_nested_past_the_depth_bound_is_a_protocol_error() {
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let depth = if tc.draw(gs::booleans()) {
+            tc.draw(gs::integers::<usize>().max_value(2 * value::MAX_DEPTH + 2))
+        } else {
+            tc.draw(
+                gs::integers::<usize>()
+                    .min_value(2 * value::MAX_DEPTH)
+                    .max_value(200_000),
+            )
+        };
+        let decoded = ServerMessage::decode(&deep_frame(&tc, depth));
+        if depth <= value::MAX_DEPTH {
+            assert!(matches!(
+                decoded,
+                Ok(ServerMessage::MutationResponse {
+                    result: FunctionResult::Value(_),
+                    ..
+                })
+            ));
+        } else {
+            assert!(matches!(decoded, Err(remote::RemoteError::Protocol(_))));
+        }
+    })
+    .settings(settings())
+    .run();
+}

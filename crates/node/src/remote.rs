@@ -82,7 +82,9 @@ fn auth(host: Host) -> RemoteAuth {
             let token = calls
                 .auth(force_refresh)
                 .await
-                .map_err(|Failure(message)| anyhow::anyhow!("auth.fetchToken failed: {message}"))?;
+                .map_err(|Failure(message)| {
+                    RemoteError::Auth(format!("auth.fetchToken failed: {message}"))
+                })?;
             Ok(token.map_or(AuthenticationToken::None, AuthenticationToken::User))
         })
     })))

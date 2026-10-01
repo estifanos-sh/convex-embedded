@@ -71,7 +71,7 @@ fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
                 if ok {
                     Ok(AuthenticationToken::User("jwt".to_owned()))
                 } else {
-                    Err(anyhow::anyhow!("token fetch failed"))
+                    Err(remote::RemoteError::Auth("token fetch failed".to_owned()))
                 }
             }
             .boxed()

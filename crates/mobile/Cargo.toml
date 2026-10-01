@@ -17,7 +17,6 @@ doctest = false
 testkit = []
 
 [dependencies]
-anyhow = { workspace = true }
 binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }

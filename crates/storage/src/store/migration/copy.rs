@@ -1,14 +1,13 @@
+use crate::keyspace::record::{Record, Values};
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json,
-    origin_record_reencode, replica_id_decode, Deserialize, MigrationStep, OriginCursor,
-    OriginKind, Serialize, StorageError, StoreSchema, Txn,
+    origin_record_reencode, replica_id_decode, MigrationStep, OriginCursor, OriginKind,
+    StorageError, StoreSchema, Txn,
 };
 use crate::store::{origin_encode, origin_key};
 
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default)]
 struct CandidateMergeCursor {
-    #[serde(default)]
     identity_key: String,
     table: String,
     row_id: String,
@@ -22,15 +21,60 @@ const LOCAL_FIELD_PAGE: usize = 512;
 
 /// One device field as the source generation holds it; the last one copied is where the copy
 /// resumes.
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default)]
 struct LocalFieldCursor {
     identity_key: String,
     table: String,
     id: String,
     field: String,
-    #[serde(skip)]
     value: String,
+}
+
+impl CandidateMergeCursor {
+    fn encode(&self) -> Vec<u8> {
+        Record::default()
+            .text(&self.identity_key)
+            .text(&self.table)
+            .text(&self.row_id)
+            .text(&self.field)
+            .int(self.epoch)
+            .text(&self.effect_id)
+            .into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        Ok(Self {
+            identity_key: values.text()?,
+            table: values.text()?,
+            row_id: values.text()?,
+            field: values.text()?,
+            epoch: values.int()?,
+            effect_id: values.text()?,
+        })
+    }
+}
+
+impl LocalFieldCursor {
+    fn encode(&self) -> Vec<u8> {
+        Record::default()
+            .text(&self.identity_key)
+            .text(&self.table)
+            .text(&self.id)
+            .text(&self.field)
+            .into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        Ok(Self {
+            identity_key: values.text()?,
+            table: values.text()?,
+            id: values.text()?,
+            field: values.text()?,
+            value: String::new(),
+        })
+    }
 }
 
 struct CandidateReplica {
@@ -337,7 +381,7 @@ impl Txn<'_> {
     fn candidate_merge_copy_cursor_read(&self) -> Result<CandidateMergeCursor, StorageError> {
         self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|error| {
+                CandidateMergeCursor::decode(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "candidate merge copy cursor is invalid: {error}"
                     ))
@@ -352,8 +396,7 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
         phase: &str,
     ) -> Result<(), StorageError> {
-        let bytes = serde_json::to_vec(cursor)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let bytes = cursor.encode();
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
             phase.as_bytes(),
@@ -452,7 +495,7 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         let cursor = self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| serde_json::from_slice::<LocalFieldCursor>(&bytes))
+            .map(|bytes| LocalFieldCursor::decode(&bytes))
             .transpose()
             .map_err(|error| {
                 StorageError::IncompatibleStore(format!(
@@ -478,8 +521,7 @@ impl Txn<'_> {
                 records: 0,
             });
         };
-        let next = serde_json::to_vec(last)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let next = last.encode();
         let records = page.len();
         self.atomic(|| {
             for field in &page {

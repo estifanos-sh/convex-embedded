@@ -286,10 +286,10 @@ pub fn active_contract_rotate(store: &EmbeddedStore) -> Result<(), StorageError>
         txn.atomic(|| {
             let mut contract = txn.active_contract()?;
             contract.bootstrap_layout_hash = "0".repeat(64);
-            let bytes = serde_json::to_vec(&contract).map_err(|error| {
-                StorageError::Unsatisfiable(format!("store contract does not encode: {error}"))
-            })?;
-            txn.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
+            txn.write_bootstrap(
+                crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY,
+                &contract.encode(),
+            )
         })
     })
 }

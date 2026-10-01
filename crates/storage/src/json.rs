@@ -49,22 +49,31 @@ pub fn decode(json: Json) -> Result<Value, StorageError> {
 }
 
 fn convert(json: Json, pending: bool) -> Result<Value, StorageError> {
+    nested(json, pending, 0)
+}
+
+/// The value `json` spells as the `depth`th container down: past [`value::MAX_DEPTH`] the store
+/// could write it but never read it back, so it is refused here.
+fn nested(json: Json, pending: bool, depth: usize) -> Result<Value, StorageError> {
     Ok(match json {
         Json::Null => Value::Null,
         Json::Bool(value) => Value::Boolean(value),
         Json::Number(number) => Value::Float64(number.as_f64().ok_or_else(|| invalid("a number"))?),
         Json::String(text) => Value::String(text),
+        Json::Array(_) | Json::Object(_) if depth >= value::MAX_DEPTH => {
+            return Err(invalid("a value nests past the depth limit"));
+        }
         Json::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| convert(item, pending))
+                .map(|item| nested(item, pending, depth + 1))
                 .collect::<Result<_, _>>()?,
         ),
-        Json::Object(fields) => object(fields, pending)?,
+        Json::Object(fields) => object(fields, pending, depth)?,
     })
 }
 
-fn object(fields: Map<String, Json>, pending: bool) -> Result<Value, StorageError> {
+fn object(fields: Map<String, Json>, pending: bool, depth: usize) -> Result<Value, StorageError> {
     if fields.len() == 1 {
         if let Some((key, tagged)) = fields.iter().next() {
             match (key.as_str(), tagged) {
@@ -91,7 +100,7 @@ fn object(fields: Map<String, Json>, pending: bool) -> Result<Value, StorageErro
     Ok(Value::Object(
         fields
             .into_iter()
-            .map(|(key, field)| Ok((key, convert(field, pending)?)))
+            .map(|(key, field)| Ok((key, nested(field, pending, depth + 1)?)))
             .collect::<Result<_, StorageError>>()?,
     ))
 }
