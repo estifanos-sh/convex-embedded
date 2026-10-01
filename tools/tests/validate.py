@@ -111,6 +111,22 @@ def test_a_rust_only_change_runs_no_typescript_lane(
     assert not planned.keys() & {*Validate.LANES, "native", "wasm"}
 
 
+def test_an_expo_demo_change_bundles_the_expo_demo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    planned = _planned(tmp_path, monkeypatch, "demos/expo/metro.config.ts")
+
+    assert planned["expo-export"] == ("generate",)
+
+
+def test_a_rust_only_change_bundles_no_expo_demo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert "expo-export" not in _planned(tmp_path, monkeypatch, "crates/merge/src/a.rs")
+
+
 def test_a_test_file_change_runs_its_own_lane(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

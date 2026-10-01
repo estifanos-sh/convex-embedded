@@ -137,6 +137,14 @@ def test_the_demo_step_closure_builds_the_wasm_it_bundles_first(tmp_path: Path) 
     assert steps.index("wasm") < steps.index("demo")
 
 
+def test_an_expo_landing_bundles_the_expo_demo_and_a_browser_demo_landing_does_not(
+    tmp_path: Path,
+) -> None:
+    assert "expo-export" in _landing(tmp_path, "demos/expo/app/index.tsx")
+    assert "expo-export" in _landing(tmp_path, "packages/embedded/src/metro.ts")
+    assert "expo-export" not in _landing(tmp_path, "demos/browser/vite/src/app.tsx")
+
+
 def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
     tmp_path: Path,
 ) -> None:

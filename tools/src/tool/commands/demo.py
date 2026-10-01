@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING, Annotated, ClassVar
 import typer
 
 from tool.commands.build import Build
+from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.dist import Dist
 from tool.core.error import MissingError
 
 if TYPE_CHECKING:
@@ -119,9 +121,7 @@ class Demo(Command):
                 )
                 self.expo(f"run:{action}", "--no-bundler")
             case Action.EXPORT:
-                self.package()
-                for platform in self.PLATFORMS:
-                    self.expo("export", "--platform", platform, "--output-dir", f"dist/{platform}")
+                self.export()
             case _:
                 raise MissingError(what=f"a {action} action for the expo demo")
 
@@ -137,6 +137,26 @@ class Demo(Command):
     def bundle(self) -> None:
         """Bundle the browser demo against the package's `dist` as it is."""
         self.shell.run(self.workspace.vp, "build", cwd=self.browser)
+
+    def export(self) -> None:
+        """Bundle the Expo demo for iOS and Android into `demos/expo/dist/<platform>`.
+
+        Metro reads the package's `dist`, so a rebuild waits for it, and its workers take a slot.
+        """
+        self.package()
+        with (
+            Dist.open(self.workspace).read(self.shell, "expo export") as held,
+            Budget.open(held.env).acquire(held, "expo export") as reading,
+        ):
+            for platform in self.PLATFORMS:
+                output = f"dist/{platform}"
+                Demo(self.workspace, reading, self.output).expo(
+                    "export",
+                    "--platform",
+                    platform,
+                    "--output-dir",
+                    output,
+                )
 
     def expo(self, *args: str, tty: bool = False) -> None:
         self.shell.run(

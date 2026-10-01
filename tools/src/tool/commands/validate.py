@@ -13,6 +13,7 @@ import typer
 
 from tool.commands.build import Build
 from tool.commands.check import Check
+from tool.commands.demo import Demo
 from tool.commands.generate import Generate
 from tool.commands.mutants import Mutants
 from tool.commands.test import Test
@@ -65,6 +66,7 @@ class Step(StrEnum):
     PAGED_CHROMIUM = "paged-chromium"
     PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
+    EXPO_EXPORT = "expo-export"
     DIST = "dist"
     DEMO = "demo"
     AFFECTED = "affected"
@@ -94,13 +96,14 @@ class Validate(Command):
         *LANES,
         *BROWSER,
         "smoke",
+        "expo-export",
     )
     # The steps that deploy to, or test against, the shared dev and fixture deployments.
     DEPLOYED: ClassVar[frozenset[str]] = frozenset({"deploy", "remote", "demo", *BROWSER})
     # The development loop: one host build and what it proves, cached like the full run. The WASM,
     # deploy, hosted and browser steps prove the other targets and run before main moves.
     TARGETS: ClassVar[frozenset[str]] = frozenset(
-        {"wasm", "wasm-testkit", "deploy", "remote", *BROWSER},
+        {"wasm", "wasm-testkit", "deploy", "remote", *BROWSER, "expo-export"},
     )
     DEV: ClassVar[tuple[str, ...]] = tuple(filterfalse(TARGETS.__contains__, STEPS))
     # Steps whose certifications run smaller in the development loop, so a dev pass never stands in
@@ -120,6 +123,8 @@ class Validate(Command):
         "surface": ("native", "wasm"),
         **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
+        # Metro bundles the package's `dist`, which the generation step builds.
+        "expo-export": ("generate",),
         # The demo bundles against the package's `dist`, which the generation step builds.
         "dist": ("generate",),
         "demo": ("dist", "wasm", "deploy"),
@@ -141,7 +146,7 @@ class Validate(Command):
             (*RUST, "packages/embedded/package.json", "pnpm-lock.yaml"),
         ),
         **dict.fromkeys(
-            ("contract", "check", "shape", "py", "dead", *LANES, *BROWSER, "smoke"),
+            ("contract", "check", "shape", "py", "dead", *LANES, *BROWSER, "smoke", "expo-export"),
             (),
         ),
     }
@@ -165,6 +170,10 @@ class Validate(Command):
     # tests, and a pass small enough to score in place rewrites the sources every other step reads,
     # where a pass in tree copies copies about 1.2 GB and builds cold each time.
     CHANGED = ("contract", "fmt", "check", "clippy", "affected", "mutants")
+    # What Metro bundles into the Expo demo, or how: a change to one runs the Expo export.
+    EXPORTED: ClassVar[re.Pattern[str]] = re.compile(
+        r"demos/(expo|app)/|packages/embedded/(src/|package\.json$)|pnpm-",
+    )
     # The gates a landing's touched paths select beside the vitest lanes, first match wins; any
     # other path (docs, configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
@@ -265,7 +274,8 @@ class Validate(Command):
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
         if changed:
-            bodies = self.changed(self.unhosted())
+            paths = self.touched()
+            bodies = self.changed(self.unhosted(paths), paths)
         elif landing is not None:
             bodies = self.landing(
                 self.shell.read("jj", "diff", "--name-only", "--from", landing).split(),
@@ -405,11 +415,19 @@ class Validate(Command):
             **{lane: self.lane(lane) for lane in self.LANES},
             **{name: self.project(name) for name in self.BROWSER},
             "smoke": lambda shell: Test(workspace, shell, self.output).smoke(),
+            "expo-export": lambda shell: Demo(workspace, shell, self.output).export(),
         }
         return {step: bodies[step] for step in self.STEPS}
 
-    def changed(self, lanes: tuple[str, ...] = ()) -> dict[str, Body]:
-        """Return the definition of done's steps, with `lanes` and the builds they need."""
+    def changed(
+        self,
+        lanes: tuple[str, ...] = (),
+        paths: list[str] | None = None,
+    ) -> dict[str, Body]:
+        """Return the definition of done's steps, with `lanes` and the builds they need.
+
+        A change to any of `paths` that Metro bundles adds the Expo export.
+        """
         workspace = self.workspace
         bodies: dict[str, Body] = {
             **self.full(),
@@ -419,7 +437,8 @@ class Validate(Command):
         builds = [
             step for step in self.ARTIFACTS if any(step in self.NEEDS[lane] for lane in lanes)
         ]
-        steps = (*self.CHANGED[:-1], *sorted(builds), *lanes, self.CHANGED[-1])
+        exported = ("expo-export",) if any(map(self.EXPORTED.match, paths or ())) else ()
+        steps = (*self.CHANGED[:-1], *sorted(builds), *lanes, *exported, self.CHANGED[-1])
         return {step: bodies[step] for step in steps}
 
     def landing(self, paths: list[str]) -> dict[str, Body]:
@@ -430,6 +449,8 @@ class Validate(Command):
         need; never mutants, which ran in the lanes. The landing already installed and generated.
         """
         gates = {step for path in paths for step in next(g for p, g in self.GATES if p.match(path))}
+        if any(map(self.EXPORTED.match, paths)):
+            gates.add("expo-export")
         lanes = set(Vitest.affected(paths))
         if lanes & set(Vitest.NODE):
             lanes.add("smoke")
@@ -456,9 +477,9 @@ class Validate(Command):
         order = (*self.STEPS, "dist", "demo", "affected")
         return {step: bodies[step] for step in order if step in wanted}
 
-    def unhosted(self) -> tuple[str, ...]:
-        """Return the lanes this lane's change can break that run on the host alone."""
-        lanes = Vitest.affected(self.touched())
+    def unhosted(self, paths: list[str]) -> tuple[str, ...]:
+        """Return the lanes a change to `paths` can break that run on the host alone."""
+        lanes = Vitest.affected(paths)
         return tuple(lane for lane in lanes if lane not in Vitest.HOSTED)
 
     def touched(self) -> list[str]:
