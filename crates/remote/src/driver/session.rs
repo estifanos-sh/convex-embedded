@@ -274,6 +274,20 @@ impl Session {
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> super::rows::Step<'a, (FunctionResult, RemoteTick)> {
+        Box::pin(async move {
+            let (result, tick, _) = self.mutation_once(pushes, path, args).await?;
+            Ok((result, tick))
+        })
+    }
+
+    /// One mutation round trip with the commit timestamp its response named, in milliseconds:
+    /// the snapshot a mutation that reads answered from.
+    pub fn mutation_at<'a>(
+        &'a mut self,
+        pushes: &'a mut PushLane,
+        path: RemoteFunction,
+        args: ConvexArgs,
+    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick, Option<f64>)> {
         Box::pin(self.mutation_once(pushes, path, args))
     }
 
@@ -282,7 +296,7 @@ impl Session {
         pushes: &mut PushLane,
         path: RemoteFunction,
         args: ConvexArgs,
-    ) -> RemoteResult<(FunctionResult, RemoteTick)> {
+    ) -> RemoteResult<(FunctionResult, RemoteTick, Option<f64>)> {
         let store_jobs_before = self.store.jobs().count;
         let connected = self.ensure_connected().await?;
         let (request_id, mut result) = self
@@ -297,9 +311,9 @@ impl Session {
         loop {
             match result.try_recv() {
                 Ok(Some(result)) => {
-                    self.mutation_ts.remove(&request_id);
+                    let committed = self.mutation_ts.remove(&request_id);
                     self.record_store_jobs(&mut tick, store_jobs_before);
-                    return Ok((result, tick));
+                    return Ok((result, tick, committed));
                 }
                 Ok(None) => {}
                 Err(oneshot::Canceled) if pushes.replay.is_discarding() => {

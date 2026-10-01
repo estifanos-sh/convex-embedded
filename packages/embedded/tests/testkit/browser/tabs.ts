@@ -11,6 +11,9 @@ import {
 import type { EmbeddedWorker, WorkerRequest, WorkerResponse } from "../../../src/browser/protocol";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../../src/browser/proxy";
 import type { Worker } from "../../../src/browser/runtime";
+import { Change, type Commit } from "../../../src/runtime/change";
+import type { RemoteStartOptions } from "../../../src/storage/types";
+import { emptyRemoteTick } from "../fake/remote";
 import { withRemote } from "../runtime";
 
 /**
@@ -42,7 +45,12 @@ export interface Schedule {
   death(agent: Agent): number;
   /** How long a promoted worker takes to open the store. */
   open?(worker: Agent): number;
+  /** How long one step of a leader's hosted replication takes to answer. */
+  remote?(worker: Agent, step: RemoteStep): number;
 }
+
+/** The hosted replication steps a leader awaits: its start, and each pull turn after it. */
+export type RemoteStep = "start" | "identity" | "scope" | "pull";
 
 class Immediate implements Schedule {
   frame(): number {
@@ -84,6 +92,10 @@ export class Drawn implements Schedule {
   }
 
   open(): number {
+    return this.draw(this.spread * 4);
+  }
+
+  remote(): number {
     return this.draw(this.spread * 4);
   }
 
@@ -295,6 +307,10 @@ class Endpoint implements BroadcastChannelLike {
 export class Disk {
   fence = 0;
   readonly rows: string[] = [];
+  /** The writes committed with a push owed, oldest first: the store's durable replay queue. */
+  readonly queued: string[] = [];
+  /** Every write the deployment received, in arrival order; a body twice is a second push. */
+  readonly pushed: string[] = [];
   /** Opens and fence writes currently running, which a test may hold. */
   gate: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
@@ -302,12 +318,27 @@ export class Disk {
 
   constructor(private readonly fault: (line: string) => void = () => undefined) {}
 
-  /** The store as `agent` opens it: a call from a stopped worker never returns. */
-  runtime(agent: Agent): Worker {
+  /**
+   * The store as `agent` opens it: a call from a stopped worker never returns. Its hosted
+   * replication answers each step after `remote` ms; a pull turn pushes the whole queue.
+   */
+  runtime(agent: Agent, remote: (step: RemoteStep) => number = () => 0): Worker {
     let term: number | undefined;
     const running = () => (agent.stopped ? new Promise<never>(() => undefined) : undefined);
+    const answered = async (step: RemoteStep) => {
+      await new Promise((resolve) => setTimeout(resolve, remote(step)));
+      await running();
+    };
+    const commits = new Set<(commit: Commit) => void>();
     return withRemote({
       runner: {
+        changes: {
+          subscribe: (listener) => {
+            commits.add(listener);
+            return () => commits.delete(listener);
+          },
+        },
+        remote: { scope: { write: async () => await answered("scope") } },
         local: { configured: false },
         query: async () => {
           await running();
@@ -330,7 +361,12 @@ export class Disk {
             this.fault(`"${body}" was applied under fence ${term} while fence ${this.fence} leads`);
           }
           this.rows.push(body);
+          this.queued.push(body);
           for (const listener of this.listeners) listener();
+          const commit: Commit = { change: Change.wholesale(["documents"]), source: "local" };
+          setTimeout(() => {
+            for (const listener of commits) listener(commit);
+          }, 0);
           return body;
         },
         watch: (_name, _args, callback) => {
@@ -350,6 +386,35 @@ export class Disk {
         },
       },
       store: {
+        binding: {
+          remoteIngress: { closed: () => undefined, frame: () => true, wake: () => undefined },
+          remoteRun: () => new Promise<void>(() => undefined),
+        },
+        remote: {
+          close: async () => undefined,
+          start: async (_options: RemoteStartOptions) => await answered("start"),
+          identity: async () => {
+            await answered("identity");
+            return { identity: null, contractId: "contract" };
+          },
+          scope: { write: async () => undefined },
+          pull: async () => {
+            await answered("pull");
+            this.pushed.push(...this.queued.splice(0));
+            return {
+              ...emptyRemoteTick(),
+              connected: true,
+              pending: {
+                inflight: 0,
+                mutations: 0,
+                refused: 0,
+                scope: 0,
+                settlements: 0,
+                uploads: 0,
+              },
+            };
+          },
+        },
         close: async () => undefined,
         leader: {
           fence: {
@@ -380,7 +445,8 @@ export class Origin {
   readonly tabs: Tab[] = [];
   schedule: Schedule = new Immediate();
 
-  constructor() {
+  /** `hosted`: every tab configures replication, so each leader pushes what the store queues. */
+  constructor(readonly hosted = false) {
     this.channels = new Channels(
       () => this.schedule,
       (line) => this.trace(line),
@@ -485,7 +551,8 @@ export class Tab {
       navigator: { locks, onLine: true },
       removeEventListener: (type, callback) => this.events.get(type)?.delete(callback),
     };
-    this.runner = new WorkerRunner({ bundle: origin.bundle }, undefined, global, () => {
+    const remote = origin.hosted ? { url: "https://hosted.example" } : undefined;
+    this.runner = new WorkerRunner({ bundle: origin.bundle, remote }, undefined, global, () => {
       const worker = new Hosted(this, `${name}/w${++this.generation}`);
       this.workers.push(worker);
       return worker;
@@ -626,7 +693,10 @@ export class Hosted implements EmbeddedWorker {
     const open: OpenRuntime = async () => {
       await new Promise((resolve) => setTimeout(resolve, origin.schedule.open?.(this.agent) ?? 0));
       await origin.disk.gate;
-      return origin.disk.runtime(this.agent);
+      return origin.disk.runtime(
+        this.agent,
+        (step) => origin.schedule.remote?.(this.agent, step) ?? 0,
+      );
     };
     this.coordinator = new Coordinator(
       request,

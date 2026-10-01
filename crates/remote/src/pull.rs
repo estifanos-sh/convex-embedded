@@ -290,6 +290,9 @@ pub struct PullPage {
     pub changes: Vec<PullChange>,
     pub merge: Vec<PullMerge>,
     pub result: Option<PullResult>,
+    /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
+    /// or mutation response that carried them, never one the turn reached afterwards.
+    pub read_at: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -314,6 +317,7 @@ impl From<PullPageWire> for PullPage {
                 skeleton,
                 rows: wire.result_rows.unwrap_or_default(),
             }),
+            read_at: None,
         }
     }
 }

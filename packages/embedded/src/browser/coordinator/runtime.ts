@@ -218,6 +218,9 @@ export class Coordinator {
     }
     if (this.closing) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset") return this.reset(request);
+    // A follower's page asks the leader it follows; the runner this worker leads with must
+    // remember the answer, since a promotion attaches it to a leader that never heard it.
+    if (request.op === "observe") this.runner.observed = request.spans;
     if (this.state.kind === "leader") {
       // A reopen replaces this leader with one that knows none of the page's watches.
       if (request.op === "watch.open") this.desired.set(request.watchId, request);

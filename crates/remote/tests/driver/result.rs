@@ -610,8 +610,8 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         .unwrap();
         assert_eq!(settled[0].logical_clock, Some(2.5));
 
-        driver.session.results_ts = Some(1.5);
-        let page = pull::PullPage::decode(
+        driver.session.results_ts = Some(3.5);
+        let mut page = pull::PullPage::decode(
         Value::try_from(serde_json::json!({
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
             "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",
@@ -621,6 +621,7 @@ fn projections_carry_the_server_timestamp_that_produced_them() {
         .unwrap(),
     )
     .unwrap();
+        page.read_at = Some(1.5);
         let pending = prepare(&driver, page, Vec::new(), "issues:read:{}");
         let RemoteWrite::Held(held) = &pending.write else {
             panic!("a page is prepared");

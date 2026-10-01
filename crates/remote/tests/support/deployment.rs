@@ -145,6 +145,14 @@ pub(crate) struct Model {
     pub(crate) sent: Vec<ClientMessage>,
     /// Events the replica took off the socket.
     pub(crate) taken: usize,
+    /// The newest snapshot, in milliseconds, at which each row and title an answer carried was
+    /// still what the deployment answered: an open's read and a page mutation's at their own
+    /// commit, and a watch's at every transition through which it stayed delivered.
+    pub(crate) read_at: BTreeMap<(String, String), f64>,
+    /// A write that commits while the next history read is answered, before its answer.
+    pub(crate) concurrent: Option<(String, Row)>,
+    /// Answers the next transition delivers, whose rows it stamps with its timestamp.
+    unstamped: Vec<JsonValue>,
 }
 
 impl Default for Model {
@@ -186,6 +194,9 @@ impl Model {
             settlements: VecDeque::new(),
             sent: Vec::new(),
             taken: 0,
+            read_at: BTreeMap::new(),
+            concurrent: None,
+            unstamped: Vec::new(),
         }
     }
 
@@ -351,9 +362,11 @@ impl Model {
 
     /// A read's answer, as the transition for its one-shot query carries it.
     fn answered(&mut self, query_id: QueryId, request: &JsonValue) -> StateModification {
+        let read = self.read(request);
+        self.unstamped.push(read.clone());
         StateModification::QueryUpdated {
             query_id,
-            value: Value::try_from(self.read(request)).unwrap(),
+            value: Value::try_from(read).unwrap(),
             log_lines: LogLinesMessage(Vec::new()),
             journal: None,
         }
@@ -364,6 +377,7 @@ impl Model {
         self.counters.watches += 1;
         let page = request["pageId"].as_str().unwrap().to_owned();
         let answer = self.watch(&page);
+        self.unstamped.push(answer.clone());
         self.watching.insert(query_id, (page, Some(answer.clone())));
         StateModification::QueryUpdated {
             query_id,
@@ -391,6 +405,7 @@ impl Model {
             }
             *delivered = Some(answer.clone());
             self.counters.watch_results += 1;
+            self.unstamped.push(answer.clone());
             modifications.push(StateModification::QueryUpdated {
                 query_id,
                 value: Value::try_from(answer).unwrap(),
@@ -449,6 +464,14 @@ impl Model {
             ..start
         };
         self.version = Some(end);
+        let delivered = self
+            .watching
+            .values()
+            .filter_map(|(_, answer)| answer.clone())
+            .collect::<Vec<_>>();
+        for answer in std::mem::take(&mut self.unstamped).iter().chain(&delivered) {
+            self.stamp(answer, end.ts);
+        }
         self.events
             .push_back(TransportEvent::ServerMessage(ServerMessage::Transition {
                 start_version: start,
@@ -458,6 +481,24 @@ impl Model {
                 server_ts: None,
             }));
         end
+    }
+
+    /// Records `answer`'s rows as read at `ts`.
+    fn stamp(&mut self, answer: &JsonValue, ts: remote::sync::Timestamp) {
+        let at = remote::Number::encode(i64::try_from(u64::from(ts)).unwrap()) / 1_000_000.0;
+        let pages = answer["pages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![answer.clone()]);
+        for page in pages {
+            for change in page["changes"].as_array().into_iter().flatten() {
+                if let (Some(row), Some(title)) =
+                    (change["rowId"].as_str(), change["fields"]["title"].as_str())
+                {
+                    self.read_at.insert((row.to_owned(), title.to_owned()), at);
+                }
+            }
+        }
     }
 
     /// The next commit timestamp.
@@ -708,6 +749,9 @@ impl Model {
     /// while no answer is queued.
     fn history(&mut self, query_id: QueryId) -> Option<StateModification> {
         self.counters.history_reads += 1;
+        if let Some((id, row)) = self.concurrent.take() {
+            self.write(&id, Some(row));
+        }
         if self.stalls > 0 {
             self.stalls -= 1;
             self.stalled = true;
@@ -794,8 +838,10 @@ impl Model {
                 udf_path,
                 args,
             } => {
+                let mut served = None;
                 let result = if udf_path.get() == storage::WIRE_ENDPOINT_PAGE {
                     let answer = self.serve(&Self::request(args.get()));
+                    served = Some(answer.clone());
                     FunctionResult::Value(Value::try_from(answer).unwrap())
                 } else {
                     self.counters.pushes += 1;
@@ -804,6 +850,9 @@ impl Model {
                         .unwrap_or(FunctionResult::Value(Value::Null))
                 };
                 let ts = self.tick();
+                if let Some(answer) = served {
+                    self.stamp(&answer, ts);
+                }
                 self.events.push_back(TransportEvent::ServerMessage(
                     ServerMessage::MutationResponse {
                         request_id: *request_id,

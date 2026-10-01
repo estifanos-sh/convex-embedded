@@ -170,6 +170,7 @@ export const browserCommands = {
         remoteId,
         authoritativeTitle,
         "the second client's authoritative edit to reach Convex",
+        observerPage,
       );
 
       // The offline window emits `starting` of its own while the loop retries under the pause, so
@@ -345,9 +346,6 @@ export const browserCommands = {
           }),
       );
 
-      const followerHandoffStart = await follower.evaluate(
-        () => globalThis.__embeddedHostedState.events.length,
-      );
       await owner.evaluate(() => globalThis.dispatchEvent(new Event("pagehide")));
       await poll(
         async () =>
@@ -369,6 +367,11 @@ export const browserCommands = {
         }),
         "the follower to read its row after the owner stopped",
       );
+      // The promoted leader reports idle before it holds any write of its own, so the settle
+      // it is judged by is counted from the write.
+      const followerHandoffStart = await follower.evaluate(
+        () => globalThis.__embeddedHostedState.events.length,
+      );
       await within(
         writeHostedDraft(follower, followerLocalId, handoffTitle),
         "the promoted follower's draft mutation",
@@ -379,6 +382,7 @@ export const browserCommands = {
         remoteId,
         handoffTitle,
         "promoted follower mutation to reach Convex",
+        follower,
       );
       await waitForRemoteStatus(follower, followerHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
 
@@ -401,16 +405,25 @@ export const browserCommands = {
           }, handoffTitle),
         "late follower to converge after ownership handoff",
       );
-      const lateHandoffStart = await lateFollower.evaluate(
-        () => globalThis.__embeddedHostedState.events.length,
+      const ledRow = await lateFollower.evaluate(
+        async () => await globalThis.__embeddedHostedState.one(),
       );
       await follower.close();
-      const lateFollowerLocalId = await within(
+      const lateFollowerRow = await within(
         lateFollower.evaluate(async () => {
           const state = globalThis.__embeddedHostedState;
-          return (await state.one())._id;
+          return await state.one();
         }),
         "the late follower to read its row after the follower closed",
+      );
+      if (lateFollowerRow.title !== handoffTitle) {
+        throw new Error(
+          `The late follower read ${lateFollowerRow.title} once it led, after reading ${handoffTitle} through the closed leader.`,
+        );
+      }
+      const lateFollowerLocalId = lateFollowerRow._id;
+      const lateHandoffStart = await lateFollower.evaluate(
+        () => globalThis.__embeddedHostedState.events.length,
       );
       await within(
         writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle),
@@ -420,7 +433,8 @@ export const browserCommands = {
         hosted,
         remoteId,
         terminatedTitle,
-        "second promoted follower mutation to reach Convex",
+        `second promoted follower mutation to reach Convex after reading ${JSON.stringify(ledRow)} through the closed leader and ${JSON.stringify(lateFollowerRow)} once leading`,
+        lateFollower,
       );
       await waitForRemoteStatus(lateFollower, lateHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const finalTitle = await within(
@@ -648,11 +662,28 @@ async function waitForHostedTitle(
   id: string | undefined,
   title: string,
   label: string,
+  page: import("playwright").Page,
 ): Promise<string> {
-  return await poll(async () => {
-    const rows = await hosted.query(listRootDocuments, { id });
-    return rows.find((row) => row.title === title)?.title;
-  }, label);
+  return await poll(
+    async () => {
+      const rows = await hosted.query(listRootDocuments, { id });
+      return rows.find((row) => row.title === title)?.title;
+    },
+    label,
+    async () => ({
+      hosted: await hosted.query(listRootDocuments, { id }),
+      page: await page.evaluate(async () => {
+        const state = globalThis.__embeddedHostedState;
+        return {
+          connection: state.connectionState(),
+          errors: state.errors,
+          events: state.events.slice(-200),
+          remoteTickTotals: state.remoteTickTotals,
+          rows: await state.rows(),
+        };
+      }),
+    }),
+  );
 }
 
 async function readRemoteStatuses(page: import("playwright").Page, start: number) {

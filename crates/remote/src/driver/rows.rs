@@ -1087,7 +1087,9 @@ impl RowsLane {
                         ));
                     }
                     if let Some(held) = self.pages.get(page_id) {
-                        owned.push((answer, held.clone()));
+                        // A watch answers as of the newest transition, which nothing has moved
+                        // since: the merge history read before staging may move it.
+                        owned.push((answer.at(session.results_ts), held.clone()));
                         results.push((at, latest));
                         continue;
                     }
@@ -1512,10 +1514,13 @@ impl RowsLane {
             let args =
                 request.request(&session.config.runtime, replica.as_str(), self.epoch, watch)?;
             let mut tick = RemoteTick::default();
+            let mut snapshot = None;
             let (read, args) = if watch && request.reads() {
                 let (result, read_tick) = session
                     .query(pushes, protocol::pull_function()?, args)
                     .await?;
+                // A query answers as of the newest transition, which nothing has moved since.
+                snapshot = session.results_ts;
                 tick.merge(read_tick);
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
@@ -1534,10 +1539,13 @@ impl RowsLane {
             } else {
                 (None, args)
             };
-            let (result, held_tick) = session
-                .mutation(pushes, protocol::page_function()?, args)
+            let (result, held_tick, committed) = session
+                .mutation_at(pushes, protocol::page_function()?, args)
                 .await?;
             tick.merge(held_tick);
+            if read.is_none() {
+                snapshot = committed;
+            }
             if let InboxState::Open {
                 observed, fence, ..
             } = &mut self.inbox
@@ -1553,7 +1561,13 @@ impl RowsLane {
                 None => PageAnswer::decode(value)?,
             };
             match answered {
-                Answered::Pages(answers) => Ok((answers, tick)),
+                Answered::Pages(answers) => Ok((
+                    answers
+                        .into_iter()
+                        .map(|answer| answer.at(snapshot))
+                        .collect(),
+                    tick,
+                )),
                 Answered::Rebase(epoch) => {
                     self.rebase(session, epoch);
                     Ok((Vec::new(), tick))
@@ -1774,6 +1788,7 @@ impl RowsLane {
             changes: Vec::new(),
             merge: Vec::new(),
             result: None,
+            read_at: None,
         }
     }
 

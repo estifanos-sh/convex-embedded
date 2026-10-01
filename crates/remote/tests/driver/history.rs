@@ -791,3 +791,83 @@ fn a_merge_only_write_reaches_a_watching_device() {
     )
     .run();
 }
+
+/// Law (Snapshot): a row is replaced only by a version read at a later snapshot, so a page's
+/// rows carry the snapshot they were read at. A turn that prepares a page's merge history reads
+/// the socket meanwhile, and a transition it takes there can move the page past what was read: a
+/// stamp taken then would let an older page displace a settlement that committed in between.
+/// Over a watching device and one that takes its pages up from its inbox, a rename the page
+/// carries beside a merge write, a rename that commits while its history is read, and history
+/// reads the socket loses, the row the device holds carries no clock later than the newest
+/// snapshot at which the deployment still answered it as held.
+#[test]
+fn a_page_s_rows_carry_the_snapshot_they_were_read_at() {
+    let payload = minted_initial("remote-snapshot-mint.db");
+    hegel::Hegel::new(move |tc: hegel::TestCase| {
+        let watch = tc.draw(gs::booleans());
+        let stalls = tc.draw(gs::integers::<usize>().max_value(2));
+        let rename = tc.draw(gs::booleans());
+        let concurrent = tc.draw(gs::booleans());
+        let mut empty = causal_manifest("srv1", "cursor-1");
+        empty.as_object_mut().unwrap().remove("latestCursor");
+        let mut model = documents_model(&["srv1"]);
+        model
+            .merge
+            .insert("srv1".to_owned(), VecDeque::from([empty]));
+        let name = format!("remote-snapshot-{}.db", tc.draw(gs::integers::<u32>()));
+        let mut device = if watch {
+            Device::watching_with(&name, documents_merge_schema(), model)
+        } else {
+            Device::with_schema(&name, documents_merge_schema(), model)
+        };
+        device.watch(prefetch_descriptor());
+        {
+            let mut model = device.model();
+            model.merge.insert(
+                "srv1".to_owned(),
+                VecDeque::from([causal_manifest("srv1", "cursor-1")]),
+            );
+            model.history =
+                VecDeque::from([effects_page(&[("remote:initial", "cursor-1", &payload)])]);
+            model.stalls = stalls;
+            if concurrent {
+                model.concurrent = Some(("srv1".to_owned(), deployment::Row::new(0, "raced")));
+            }
+            if rename {
+                model.write("srv1", Some(deployment::Row::new(0, "renamed")));
+            } else {
+                model.publish();
+            }
+        }
+        device.settle();
+        let head = device
+            .driver()
+            .db()
+            .remote()
+            .projection()
+            .read("documents", "srv1")
+            .unwrap()
+            .expect("the device holds the row");
+        let row: serde_json::Value =
+            serde_json::from_str(head.server_row.as_deref().expect("the row was adopted")).unwrap();
+        let title = row["title"].as_str().unwrap().to_owned();
+        let read_at = device
+            .model()
+            .read_at
+            .get(&("srv1".to_owned(), title.clone()))
+            .copied()
+            .expect("the deployment answered the row the device holds");
+        assert!(
+            head.logical_clock <= read_at,
+            "{title} carries {} but was last answered at {read_at}",
+            head.logical_clock,
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(24)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}

@@ -132,9 +132,9 @@ impl PullLane {
             })
             .collect::<Vec<_>>();
         let pulled_at = session.clock.now_ms()?;
-        // Every row in this result is authoritative as of the transition that last moved the
-        // results; a settlement that committed later carries a later clock and wins in the store.
-        let authoritative_at = session.results_ts;
+        // Every row in this result is authoritative as of the snapshot it was read at; a
+        // settlement that committed later carries a later clock and wins in the store.
+        let authoritative_at = page.read_at;
         // A delivered row the store already holds is skipped. Acceptance is never derived from
         // memory: a driver whose acceptance outlived the data it described (a store emptied by a
         // devtools reset, storage clearing, OPFS eviction) would never be woken to refill it.

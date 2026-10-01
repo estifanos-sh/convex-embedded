@@ -48,6 +48,25 @@ describe("browser tabs coordinate one store", () => {
     expect(read.state).toBe("resolved");
   });
 
+  test("a follower that asked for spans keeps receiving them once it leads", async () => {
+    const origin = new Origin(true);
+    const [a, b] = [origin.tab("a"), origin.tab("b")];
+    const opened = [a.open(), b.open()];
+    expect(await origin.until(() => opened.every((open) => open.settled), 2_000)).toBe(true);
+    const spans: string[] = [];
+    b.runner.trace.subscribe((span) => spans.push(span.name));
+    expect(await origin.until(() => b.worker?.coordinator !== undefined, 1_000)).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    a.close();
+    expect(await origin.until(() => b.worker?.coordinator?.state.kind === "leader", 2_000)).toBe(
+      true,
+    );
+    spans.length = 0;
+    const write = b.write("led");
+    expect(await origin.until(() => write.settled, 2_000)).toBe(true);
+    expect(await origin.until(() => spans.includes("remote.tick"), 2_000)).toBe(true);
+  });
+
   test("a follower attaches to a leader whose answers take longer than a retry", async () => {
     const origin = new Origin();
     const a = origin.tab("a");
@@ -374,5 +393,80 @@ describe("browser tabs coordinate one store under every drawn program and schedu
         program.end();
       }
     }, settings(2_000));
+  }, 600_000);
+});
+
+/**
+ * A hosted origin hands its store from leader to leader while the pages write: each write is
+ * issued at a drawn moment around the handoff, and every hop and every step of the new leader's
+ * hosted start (`start`, `identity`, `scope`) and pull takes a drawn while. Whatever a leader
+ * committed, before, during or after its remote started, reaches the deployment exactly once.
+ */
+describe("a hosted store pushes every write across leader handoffs", () => {
+  const SPREADS = [20, 250, 900];
+
+  test("every acknowledged write is pushed exactly once, whenever it committed", async () => {
+    await hegel.testAsync(async (tc) => {
+      vi.clearAllTimers();
+      const spread = tc.draw(gs.sampledFrom(SPREADS));
+      const origin = new Origin(true);
+      let ended = false;
+      origin.schedule = new Drawn(
+        (most) => (ended ? 0 : tc.draw(gs.integers({ minValue: 0, maxValue: most }))),
+        spread,
+        () => Date.now(),
+      );
+      const writes: Probe<unknown>[] = [];
+      const transcript: string[] = [];
+      try {
+        let leader = origin.tab("t0");
+        const first = leader.open();
+        expect(await origin.until(() => first.settled, 20_000)).toBe(true);
+        const handoffs = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+        for (let handoff = 0; handoff < handoffs; handoff += 1) {
+          const next = origin.tab(`t${handoff + 1}`);
+          const opened = next.open();
+          expect(await origin.until(() => opened.settled, 20_000)).toBe(true);
+          const before = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
+          for (let index = 0; index < before; index += 1) {
+            const body = `w${writes.length}`;
+            transcript.push(`${leader.name} writes ${body}`);
+            writes.push(leader.write(body));
+          }
+          transcript.push(`${leader.name} closes`);
+          leader.close();
+          const after = tc.draw(gs.integers({ minValue: 1, maxValue: 2 }));
+          for (let index = 0; index < after; index += 1) {
+            await vi.advanceTimersByTimeAsync(
+              tc.draw(gs.integers({ minValue: 0, maxValue: spread * 4 })),
+            );
+            const body = `w${writes.length}`;
+            transcript.push(`${next.name} writes ${body}`);
+            writes.push(next.write(body));
+          }
+          const settled = await origin.until(
+            () => writes.every((write) => write.settled),
+            Math.max(20_000, spread * 40),
+          );
+          if (!settled) throw new Error(`writes never settled:\n${transcript.join("\n")}`);
+          leader = next;
+        }
+        const acknowledged = writes
+          .filter((write) => write.state === "resolved")
+          .map((write) => String(write.value));
+        const pushed = await origin.until(
+          () => acknowledged.every((body) => origin.disk.pushed.includes(body)),
+          Math.max(20_000, spread * 40),
+        );
+        const message = `${transcript.join("\n")}\npushed ${origin.disk.pushed.join(", ")}`;
+        if (!pushed) throw new Error(`a committed write was never pushed:\n${message}`);
+        if (new Set(origin.disk.pushed).size !== origin.disk.pushed.length)
+          throw new Error(`a write was pushed twice:\n${message}`);
+        expect(origin.faults).toEqual([]);
+      } finally {
+        ended = true;
+        vi.clearAllTimers();
+      }
+    }, settings(300));
   }, 600_000);
 });

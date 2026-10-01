@@ -467,7 +467,10 @@ point read witnesses the top-level fields the handler touched, a patch the field
 replace, a delete, or an enumeration of the row the whole row. A replay the application's handler
 refuses there is `EMBEDDED_REJECTED`; otherwise one whose witnessed fields moved is
 `EMBEDDED_CONFLICT`, and the first committed value stands. Collaborative fields merge and never
-conflict. Mutations resolve locally; nothing waits on a verdict.
+conflict. Mutations resolve locally; nothing waits on a verdict. A write committed at any point
+before or during a remote's start, on any leader the store passes to, is pushed exactly once after
+that start completes (`tests/unit/tabs.ts`, "a hosted store pushes every write across leader
+handoffs").
 
 A refused write is never lost, and it is recovered through revisions alone:
 
@@ -523,7 +526,11 @@ before its rows land never pins its first page to the whole table. Every cursor 
 sees is a device cursor; the deployment's own cursors never leave row sync. The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
 reopens the page in place without a row leaving the store. No run of a page's query asks for more
-rows than the device asked for.
+rows than the device asked for. A row in the store is replaced only by a version read at
+a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation
+response that answered them), never one the turn reached afterwards, so an older page staged after
+a settlement never overwrites the settled row (`crates/remote/tests/driver/history.rs`,
+`a_page_s_rows_carry_the_snapshot_they_were_read_at`).
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
 a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,

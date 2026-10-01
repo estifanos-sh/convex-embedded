@@ -389,6 +389,15 @@ pub enum PageAnswer {
 }
 
 impl PageAnswer {
+    /// The answer with its rows read at `snapshot`.
+    #[must_use]
+    pub fn at(mut self, snapshot: Option<f64>) -> Self {
+        if let Self::Rows { page, .. } = &mut self {
+            page.read_at = snapshot;
+        }
+        self
+    }
+
     #[must_use]
     pub fn page_id(&self) -> &str {
         match self {
