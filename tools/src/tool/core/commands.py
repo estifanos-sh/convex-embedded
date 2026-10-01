@@ -60,6 +60,7 @@ class Commands:
             "stack": "tool.commands.stack:Stack",
             "land": "tool.commands.land:Land",
             "dev": "tool.commands.dev:Dev",
+            "bisect": "tool.commands.bisect:Bisect",
             "demo": "tool.commands.demo:Demo",
             "release": "tool.commands.release:Release",
         },

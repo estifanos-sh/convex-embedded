@@ -400,7 +400,14 @@ class Validate(Command):
         lanes = set(Vitest.affected(paths))
         if lanes & set(Vitest.NODE):
             lanes.add("smoke")
-        wanted = gates | lanes
+        return self.closure(gates | lanes, paths)
+
+    def closure(self, steps: set[str], paths: list[str] | None = None) -> dict[str, Body]:
+        """Return `steps` and every step they need, but the install and generation already done.
+
+        `affected` runs the Rust tests of the crates `paths` reach.
+        """
+        wanted = set(steps)
         frontier = list(wanted)
         while frontier:
             for need in self.NEEDS.get(frontier.pop(), ()):

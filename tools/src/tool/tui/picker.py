@@ -56,7 +56,8 @@ class Picker(Widget, can_focus=True):
             self.options = (default, *field.choices)
         picked = set(value) if isinstance(value, tuple) else set()
         self.chosen = {index for index, option in enumerate(self.options) if option in picked}
-        self.index = self.options.index(value) if value in self.options else 0
+        shown = value if value in self.options else default
+        self.index = self.options.index(shown) if shown in self.options else 0
         self.cursor = self.index
         self.opened = False
         # The first option an open column shows.
