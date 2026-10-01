@@ -395,7 +395,8 @@ fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str
         .commit_seq
 }
 
-/// One container of every kind published under the root, and text written into the text one.
+/// One container of every kind published under the root, each written by its own kind's
+/// operation.
 fn every_kind() -> serde_json::Value {
     let mut commands = Vec::new();
     for (slot, kind) in (0u32..).step_by(2).zip(KINDS) {
@@ -406,12 +407,34 @@ fn every_kind() -> serde_json::Value {
                       "ref": {"type": "slot", "slot": slot, "output": "container"}},
         }));
     }
-    commands.push(json!({
-        "type": "textInsert", "slot": 14,
-        "target": {"type": "slot", "slot": 10},
-        "anchor": {"type": "start"}, "text": "kept",
-    }));
+    let target = |slot: u32| json!({"type": "slot", "slot": slot});
+    let kept = |kind: &str| json!({"type": "string", "value": format!("{kind}-kept")});
+    commands.extend([
+        json!({"type": "cellAssign", "slot": 14, "target": target(0), "value": kept("cell")}),
+        json!({"type": "countAdd", "slot": 15, "target": target(2), "delta": "7"}),
+        json!({"type": "setAdd", "slot": 16, "target": target(4), "value": kept("set")}),
+        json!({"type": "mapAssign", "slot": 17, "target": target(6), "key": "k",
+               "value": kept("map")}),
+        json!({"type": "sequenceInsert", "slot": 18, "target": target(8),
+               "anchor": {"type": "start"}, "value": kept("sequence")}),
+        json!({"type": "textInsert", "slot": 19, "target": target(10),
+               "anchor": {"type": "start"}, "text": "text-kept"}),
+        json!({"type": "treeInsert", "slot": 20, "target": target(12),
+               "anchor": {"type": "start"}, "value": kept("tree")}),
+    ]);
     json!(commands)
+}
+
+/// What each kind's own operation in [`every_kind`] renders as, in the field's projection.
+fn rendered(projected: &serde_json::Value, kind: &str) -> bool {
+    let value = &projected[kind];
+    let kept = json!(format!("{kind}-kept"));
+    match kind {
+        "count" => value.as_f64() == Some(7.0),
+        "map" => value["k"] == kept,
+        "text" | "cell" => *value == kept,
+        _ => value.to_string().contains(&format!("{kind}-kept")),
+    }
 }
 
 fn effects(store: &EmbeddedStore) -> Vec<MergeEffectRecord> {
@@ -530,13 +553,13 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
                 "a rejected group no longer renders"
             );
         } else {
+            let projected: serde_json::Value = serde_json::from_str(&projected).unwrap();
             for kind in KINDS {
                 assert!(
-                    projected.contains(&format!("\"{kind}\"")),
-                    "{edge:?}: {kind}"
+                    rendered(&projected, kind),
+                    "{edge:?}: {kind}'s own operation renders after the kill: {projected}"
                 );
             }
-            assert!(projected.contains("kept"), "{edge:?}: the text survives");
         }
         assert_eq!(
             store.remote().envelope().list(8).unwrap().concat(),
