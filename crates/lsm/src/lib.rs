@@ -23,6 +23,7 @@ mod io;
 mod log;
 mod manifest;
 mod memory;
+mod pages;
 mod pool;
 mod range;
 mod segment;

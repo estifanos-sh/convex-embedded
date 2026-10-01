@@ -18,9 +18,11 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::cache::Cache;
+use crate::checksum::Checksum;
 use crate::codec::Codec;
 use crate::filter::{self, Filter};
 use crate::frame::{length, take, varint, Entry, Item, Source};
+use crate::pages::Pages;
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 
@@ -47,7 +49,7 @@ pub(crate) struct Segment {
 
 /// A segment's table: its block index, range deletions and filter.
 struct Table {
-    index: Vec<Place>,
+    index: Pages<Place>,
     /// Keys deleted in this segment and anything older; its own entries are newer than them.
     ranges: Ranges,
     /// Which keys the segment may hold, so a read of one it cannot skips its blocks.
@@ -61,12 +63,12 @@ pub(crate) struct Builder {
     file: Arc<dyn File>,
     at: u64,
     out: Vec<u8>,
-    index: Vec<Place>,
+    index: Pages<Place>,
     block: Vec<u8>,
     first: Option<Vec<u8>>,
     /// The key pushed last into the open block, which the next one shares its prefix with.
     last: Vec<u8>,
-    hashes: Vec<u64>,
+    hashes: Pages<u64>,
     work: u64,
     codec: Codec,
     /// The open block as it is written: compressed, or whole when compression would not pay.
@@ -81,10 +83,33 @@ pub(crate) struct Builder {
 }
 
 struct Tail {
-    bytes: Vec<u8>,
-    written: usize,
+    stage: Stage,
     ranges: Ranges,
     filter: Filter,
+    checksum: Checksum,
+    /// Table bytes written so far.
+    written: u64,
+    /// Table bytes encoded and not yet written.
+    chunk: Vec<u8>,
+}
+
+/// What a seal writes next. Each stage advances by a bounded share of the budget, so a step
+/// spends on a segment's table what it spends on its entries, however large the segment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Growing the filter to its lines.
+    Lines,
+    /// Setting the bits of the keys from this one on.
+    Hashes(usize),
+    /// Encoding the block index from this block on.
+    Index(usize),
+    /// The range deletions and the filter's length.
+    Ranges,
+    /// The filter from this line on.
+    Filter(usize),
+    /// The work and the footer, then the sync.
+    Footer,
+    Whole,
 }
 
 /// Entry bytes a builder writes between syncs, so the sync that finishes a large segment covers
@@ -100,11 +125,11 @@ impl Builder {
             file,
             at: 0,
             out: Vec::with_capacity(BLOCK * 4),
-            index: Vec::new(),
+            index: Pages::default(),
             block: Vec::with_capacity(BLOCK + 1024),
             first: None,
             last: Vec::new(),
-            hashes: Vec::new(),
+            hashes: Pages::default(),
             work: 0,
             codec: Codec::default(),
             packed: Vec::new(),
@@ -199,70 +224,146 @@ impl Builder {
         Ok(())
     }
 
-    /// Writes up to `budget` bytes of the index table, range deletions, filter and footer that
-    /// follow the last entry, syncing the file once all are written; answers the bytes written
-    /// and whether the segment is whole. A large segment's table goes out across many calls.
+    /// Writes up to about `budget` bytes of the index table, range deletions, filter and footer
+    /// that follow the last entry, syncing the file once all are written; answers the work done
+    /// and whether the segment is whole. A large segment's table is built and written across
+    /// many calls, each allocating about what it writes.
     pub(crate) fn seal(&mut self, ranges: &Ranges, budget: usize) -> Result<(usize, bool), Error> {
         if self.tail.is_none() {
             self.close_block()?;
             self.flush()?;
-            let filter = Filter::new(&self.hashes);
-            self.hashes = Vec::new();
-            let mut table = Vec::new();
-            table.extend_from_slice(&length(self.index.len()).to_le_bytes());
-            let mut previous: &[u8] = &[];
-            for place in &self.index {
-                varint(&mut table, place.size as usize);
-                write_key(&mut table, previous, &place.first);
-                write_key(&mut table, &place.first, &place.last);
-                previous = &place.last;
-            }
-            table.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
-            for (lower, upper) in ranges.iter() {
-                for bound in [lower, upper] {
-                    table.extend_from_slice(&length(bound.len()).to_le_bytes());
-                    table.extend_from_slice(bound);
-                }
-            }
-            table.extend_from_slice(&length(filter.as_bytes().len()).to_le_bytes());
-            table.extend_from_slice(filter.as_bytes());
-            table.extend_from_slice(&self.work.to_le_bytes());
-            let mut bytes = Vec::with_capacity(table.len() + FOOTER);
-            bytes.extend_from_slice(&table);
-            bytes.extend_from_slice(&self.at.to_le_bytes());
-            bytes.extend_from_slice(&length(table.len()).to_le_bytes());
-            bytes.extend_from_slice(&crate::checksum::of(&table).to_le_bytes());
-            bytes.extend_from_slice(&MAGIC.to_le_bytes());
             self.tail = Some(Tail {
-                bytes,
-                written: 0,
+                stage: Stage::Lines,
                 ranges: ranges.clone(),
-                filter,
+                filter: Filter::default(),
+                checksum: Checksum::new(),
+                written: 0,
+                chunk: Vec::new(),
             });
         }
-        let Some(tail) = self.tail.as_mut() else {
+        let Some(mut tail) = self.tail.take() else {
             return Ok((0, false));
         };
-        let end = tail
-            .bytes
-            .len()
-            .min(tail.written.saturating_add(budget.max(1)));
-        let chunk = &tail.bytes[tail.written..end];
-        self.file.write(self.at + tail.written as u64, chunk)?;
-        let written = chunk.len();
-        tail.written = end;
-        if tail.written < tail.bytes.len() {
-            return Ok((written, false));
+        let done = self.sealed(&mut tail, budget.max(1));
+        self.tail = Some(tail);
+        done
+    }
+
+    fn sealed(&mut self, tail: &mut Tail, budget: usize) -> Result<(usize, bool), Error> {
+        let mut spent = 0;
+        while spent < budget && tail.stage != Stage::Whole {
+            let left = budget - spent;
+            spent += match tail.stage {
+                Stage::Lines => {
+                    let lines = Filter::lines(self.hashes.len());
+                    let grown = (lines - tail.filter.len()).min(left.div_ceil(filter::LINE));
+                    for _ in 0..grown {
+                        tail.filter.grow();
+                    }
+                    if tail.filter.len() == lines {
+                        tail.stage = Stage::Hashes(0);
+                    }
+                    grown * filter::LINE
+                }
+                Stage::Hashes(from) => {
+                    let end = self.hashes.len().min(from + left.div_ceil(8));
+                    for at in from..end {
+                        tail.filter.insert(self.hashes[at]);
+                    }
+                    if end == self.hashes.len() {
+                        self.hashes = Pages::default();
+                        let count = length(self.index.len()).to_le_bytes();
+                        tail.chunk.extend_from_slice(&count);
+                        tail.stage = Stage::Index(0);
+                    } else {
+                        tail.stage = Stage::Hashes(end);
+                    }
+                    (end - from) * 8
+                }
+                Stage::Index(from) => {
+                    let start = tail.chunk.len();
+                    let mut at = from;
+                    while at < self.index.len() && tail.chunk.len() - start < left {
+                        let place = &self.index[at];
+                        let previous = at
+                            .checked_sub(1)
+                            .map_or(&[][..], |before| self.index[before].last.as_slice());
+                        varint(&mut tail.chunk, place.size as usize);
+                        write_key(&mut tail.chunk, previous, &place.first);
+                        write_key(&mut tail.chunk, &place.first, &place.last);
+                        at += 1;
+                    }
+                    tail.stage = if at == self.index.len() {
+                        Stage::Ranges
+                    } else {
+                        Stage::Index(at)
+                    };
+                    (tail.chunk.len() - start).max(1)
+                }
+                Stage::Ranges => {
+                    let start = tail.chunk.len();
+                    let chunk = &mut tail.chunk;
+                    chunk.extend_from_slice(&length(tail.ranges.iter().count()).to_le_bytes());
+                    for (lower, upper) in tail.ranges.iter() {
+                        for bound in [lower, upper] {
+                            chunk.extend_from_slice(&length(bound.len()).to_le_bytes());
+                            chunk.extend_from_slice(bound);
+                        }
+                    }
+                    chunk.extend_from_slice(&length(tail.filter.bytes()).to_le_bytes());
+                    tail.stage = Stage::Filter(0);
+                    chunk.len() - start
+                }
+                Stage::Filter(from) => {
+                    let end = tail.filter.len().min(from + left.div_ceil(filter::LINE));
+                    for at in from..end {
+                        tail.filter.write_line(at, &mut tail.chunk);
+                    }
+                    tail.stage = if end == tail.filter.len() {
+                        Stage::Footer
+                    } else {
+                        Stage::Filter(end)
+                    };
+                    (end - from) * filter::LINE
+                }
+                Stage::Footer => {
+                    tail.chunk.extend_from_slice(&self.work.to_le_bytes());
+                    self.table(tail)?;
+                    let mut footer = [0u8; FOOTER];
+                    footer[..8].copy_from_slice(&self.at.to_le_bytes());
+                    let size = length(usize::try_from(tail.written).unwrap_or(usize::MAX));
+                    footer[8..12].copy_from_slice(&size.to_le_bytes());
+                    footer[12..16].copy_from_slice(&tail.checksum.finish().to_le_bytes());
+                    footer[16..].copy_from_slice(&MAGIC.to_le_bytes());
+                    self.file.write(self.at + tail.written, &footer)?;
+                    self.file.sync().map_err(|_| Error::Indeterminate)?;
+                    tail.stage = Stage::Whole;
+                    FOOTER
+                }
+                Stage::Whole => 0,
+            };
         }
-        self.file.sync().map_err(|_| Error::Indeterminate)?;
-        Ok((written, true))
+        self.table(tail)?;
+        Ok((spent, tail.stage == Stage::Whole))
+    }
+
+    /// Writes the table bytes encoded so far after those already written.
+    fn table(&self, tail: &mut Tail) -> Result<(), Error> {
+        if tail.chunk.is_empty() {
+            return Ok(());
+        }
+        self.file.write(self.at + tail.written, &tail.chunk)?;
+        tail.checksum.update(&tail.chunk);
+        tail.written += tail.chunk.len() as u64;
+        tail.chunk.clear();
+        Ok(())
     }
 
     /// The segment a sealed builder wrote.
     pub(crate) fn finish(self, cache: &Arc<Cache>) -> Result<Segment, Error> {
         let tail = self
             .tail
-            .filter(|tail| tail.written == tail.bytes.len())
+            .filter(|tail| tail.stage == Stage::Whole)
             .ok_or_else(|| Error::corrupt("segment", "finished before it was sealed"))?;
         Ok(Segment {
             id: self.id,
@@ -449,7 +550,7 @@ impl Table {
     fn preceding(&self, key: &[u8]) -> Option<usize> {
         let after = self
             .index
-            .partition_point(|place| place.first.as_slice() <= key);
+            .partition_point(&|place| place.first.as_slice() <= key);
         after.checked_sub(1)
     }
 
@@ -463,13 +564,13 @@ impl Table {
     fn overlapping(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Option<(usize, usize)> {
         let index = &self.index;
         let first = match lower {
-            Bound::Included(key) => index.partition_point(|place| place.last.as_slice() < key),
-            Bound::Excluded(key) => index.partition_point(|place| place.last.as_slice() <= key),
+            Bound::Included(key) => index.partition_point(&|place| place.last.as_slice() < key),
+            Bound::Excluded(key) => index.partition_point(&|place| place.last.as_slice() <= key),
             Bound::Unbounded => 0,
         };
         let end = match upper {
-            Bound::Included(key) => index.partition_point(|place| place.first.as_slice() <= key),
-            Bound::Excluded(key) => index.partition_point(|place| place.first.as_slice() < key),
+            Bound::Included(key) => index.partition_point(&|place| place.first.as_slice() <= key),
+            Bound::Excluded(key) => index.partition_point(&|place| place.first.as_slice() < key),
             Bound::Unbounded => index.len(),
         };
         (first < end).then(|| (first, end - 1))
@@ -576,7 +677,7 @@ impl Segment {
                 .unwrap_or_default(),
         );
         let mut rest = &table[4..];
-        let mut index: Vec<Place> = Vec::with_capacity(count as usize);
+        let mut index: Pages<Place> = Pages::default();
         let mut previous: &[u8] = &[];
         let mut at = 0;
         for _ in 0..count {
@@ -637,10 +738,10 @@ impl Segment {
         let table = &self.table;
         let size = self.file.size()?;
         into.segments += size;
-        into.filter += table.filter.as_bytes().len() as u64;
+        into.filter += table.filter.bytes() as u64;
         into.footer += FOOTER as u64;
         let mut blocks = 0u64;
-        for place in &table.index {
+        for place in table.index.iter() {
             let mut bytes = vec![0; place.size as usize];
             self.file.read(place.at, &mut bytes)?;
             blocks += u64::from(place.size);
@@ -762,7 +863,8 @@ impl Segment {
             ];
         self.file.read(start, &mut buffer)?;
         let mut first = None;
-        for (at, place) in (number..).zip(&table.index[number..=last]) {
+        for at in number..=last {
+            let place = &table.index[at];
             let from = usize::try_from(place.at - start).unwrap_or(0);
             let bytes = buffer
                 .get(from..from + place.size as usize)
@@ -846,7 +948,7 @@ impl Segment {
 /// caches what it reads cold.
 struct Blocks<'a> {
     segment: &'a Segment,
-    index: &'a [Place],
+    index: &'a Pages<Place>,
     /// The blocks still to yield, `low..=high`.
     low: usize,
     high: usize,

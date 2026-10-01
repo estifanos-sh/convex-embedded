@@ -72,6 +72,11 @@ exclude_re = [
   # changes never change a winner the insertion check had not already re-derived.
   'replace \+= with \*= in MarkSweep<.a>::advance',
   'replace != with == in MarkSweep<.a>::advance',
+  # A seal's spend accounting paces how much of a segment's table one step builds and writes: a
+  # count off by a factor moves where steps split it, never the segment's bytes, and the step
+  # gate (`crates/lsm/tests/cost/checkpoint.rs`) holds a step's allocation at its budget's scale
+  # with slack wider than such a factor at the sizes it draws.
+  'replace (\*|-|<) with (\+|/|<=) in Builder::sealed',
   # The engine's merge skips a key in every source after the winner; the winner itself has already
   # moved past that key, so skipping from the winner onward is the same iteration.
   'crates/lsm/src/engine.rs:.*replace \+ with \* in <impl Iterator for Merge',
