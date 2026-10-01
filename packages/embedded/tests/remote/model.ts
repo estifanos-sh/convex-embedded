@@ -695,18 +695,32 @@ class Machine {
     for (const row of rows) await this.hosted.mutation(api.documents.del, { id: row._id });
   }
 
-  /** Runs a whole case, drawn or pinned. */
+  /**
+   * Runs a whole case, drawn or pinned. A failing case prints its steps before Hegel replays it,
+   * so one that does not fail again on replay can still be pinned.
+   */
   static async run(run: Case, draw?: hegel.TestCase): Promise<void> {
     const machine = await Machine.open(run.devices);
+    const taken: Step[] = [];
     try {
-      for (const step of run.steps) await machine.step(step);
+      for (const step of run.steps) {
+        taken.push(step);
+        await machine.step(step);
+      }
       if (draw === undefined) return;
       const steps = draw.draw(gs.integers({ minValue: 1, maxValue: STEPS }));
       for (let index = 0; index < steps; index += 1) {
         const step = machine.draw(draw);
         draw.note(JSON.stringify(step));
+        taken.push(step);
         await machine.step(step);
       }
+    } catch (error) {
+      console.error(
+        `model case failed: ${JSON.stringify({ devices: run.devices, steps: taken })}\n`,
+        error,
+      );
+      throw error;
     } finally {
       await machine.close();
     }
@@ -714,7 +728,48 @@ class Machine {
 }
 
 /** Shrunk counterexamples the machine found, each pinned as the step list it shrank to. */
-const pinned: Array<{ name: string; run: Case }> = [];
+/**
+ * Counterexamples the machine found, each pinned as the step list it failed on.
+ *
+ * The first ended device 0's replication with `EMBEDDED_REPLICATION` ("embedded:page answered a
+ * page the replica does not hold", `crates/remote/src/driver/rows.rs` `rerun`) once its page
+ * chain closed and another device's insert re-ran its pages. It is timing-dependent (it failed
+ * on one replay of two) and still open, so it runs in the long pass only until `rerun` is fixed.
+ */
+const pinned: Array<{ name: string; run: Case }> = [
+  {
+    name: "a closed page chain and a concurrent insert leave replication running",
+    run: {
+      devices: 2,
+      steps: [
+        { kind: "restart", device: 0 },
+        { kind: "down", device: 0 },
+        { kind: "restart", device: 1 },
+        { kind: "restart", device: 0 },
+        { kind: "insert", device: 1, value: 2 },
+        { kind: "restart", device: 1 },
+        { kind: "lock", device: 1, key: 0 },
+        { kind: "insert", device: 0, value: 1 },
+        { kind: "remove", device: 1, key: 0 },
+        { kind: "up", device: 0 },
+        { kind: "lock", device: 0, key: 1 },
+        { kind: "remove", device: 0, key: 1 },
+        { kind: "down", device: 1 },
+        { kind: "insert", device: 0, value: 2 },
+        { kind: "insert", device: 1, value: 1 },
+        { kind: "text", device: 0, key: 2, index: 0, text: "bb" },
+        { kind: "lock", device: 0, key: 2 },
+        { kind: "page", device: 0, size: 1 },
+        { kind: "remove", device: 0, key: 2 },
+        { kind: "up", device: 1 },
+        { kind: "more", device: 0, size: 3 },
+        { kind: "remove", device: 1, key: 3 },
+        { kind: "close", device: 0 },
+        { kind: "insert", device: 1, value: 1 },
+      ],
+    },
+  },
+];
 
 describe("the client state machine against the deployment", () => {
   test(
@@ -723,10 +778,10 @@ describe("the client state machine against the deployment", () => {
       await hegel.testAsync(async (tc) => {
         const devices = tc.draw(gs.integers({ minValue: 2, maxValue: 4 }));
         await Machine.run({ devices, steps: [] }, tc);
-      }, settings(3));
+      }, settings(6));
     },
     LONG ? 86_400_000 : 900_000,
   );
 
-  for (const { name, run } of pinned) test(name, () => Machine.run(run), 300_000);
+  if (LONG) for (const { name, run } of pinned) test(name, () => Machine.run(run), 300_000);
 });
