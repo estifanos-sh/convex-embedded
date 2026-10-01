@@ -578,7 +578,14 @@ class Machine {
       GUARD,
     ).catch(async (error: unknown) => {
       const rows = await this.hosted.query(api.documents.read, { prefix: this.prefix, limit: 64 });
-      throw new Error(`deployment ${Machine.actual(rows)} != model ${server}`, { cause: error });
+      const devices = this.devices.map((device) => ({
+        connection: device.client.connection.get(),
+        codes: device.codes,
+      }));
+      throw new Error(
+        `deployment ${Machine.actual(rows)} != model ${server}; devices ${JSON.stringify(devices)}`,
+        { cause: error },
+      );
     });
     const titles = new Map(hosted.map((row) => [Machine.key(row.slug), row.title]));
     for (const device of this.devices) {
