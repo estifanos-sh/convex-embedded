@@ -384,10 +384,11 @@ describe("the rows a draft moves across index bounds", () => {
 });
 
 /**
- * A transaction's commit costs what it touches, not what the store holds: a drawn patch commits
- * in the same store calls, artifact crossings and walks beside 1x and 10x rows.
+ * A transaction's commit and a store's open cost what they touch, not what the store holds: a
+ * drawn patch commits in the same store calls, artifact crossings and walks beside 1x
+ * and 10x rows, and a reopen and its first page cross into the artifact the same at both sizes.
  */
-describe("the work a commit does beside the rows a store holds", () => {
+describe("the work a commit and an open do beside the rows a store holds", () => {
   test("a drawn patch commits in the same work beside 1x and 10x rows held", async () => {
     await hegel.testAsync(async (tc) => {
       const priority = tc.draw(gs.integers({ minValue: 0, maxValue: 9 }));
@@ -415,5 +416,41 @@ describe("the work a commit does beside the rows a store holds", () => {
       const ten = await measured(1_000);
       expect(ten).toEqual(one);
     }, settings(4));
+  });
+
+  test("a reopen and its first page cross into the artifact the same beside 1x and 10x rows", async () => {
+    await hegel.testAsync(async (tc) => {
+      const limit = tc.draw(gs.integers({ minValue: 1, maxValue: 20 }));
+      const measured = async (held: number) => {
+        const path = temporaryPath("reopen");
+        const seeded = await openNativeStore(nativeModule().Store, path);
+        await seeded.setup(schema.runtime);
+        const writer = new LocalRunner({}, seeded, schema.runtime, {
+          localModules: { "local/issues": () => Promise.resolve(issues) },
+        });
+        await writer.local.ready;
+        await writer.mutation(issues.insert, { rows: rows(held) }, crossing(0));
+        await seeded.close();
+        const crossings = new Calls();
+        const native = await openNativeStore(nativeModule().Store, path);
+        opened.push(native);
+        const store = new Store(crossings.wrap(native.binding));
+        await store.setup(schema.runtime);
+        const opening = Object.fromEntries(crossings.counts);
+        const reader = new LocalRunner({}, store, schema.runtime, {
+          localModules: { "local/issues": () => Promise.resolve(issues) },
+        });
+        await reader.local.ready;
+        crossings.counts.clear();
+        const top = await reader.query(issues.top, { limit });
+        expect(top).toHaveLength(limit);
+        // The scheduler's lease is the reader's own timer, written whenever it falls due.
+        const page = [...crossings.counts].filter(([path]) => !path.startsWith("schedule."));
+        return { opening, page: Object.fromEntries(page) };
+      };
+      const one = await measured(100);
+      const ten = await measured(1_000);
+      expect(ten).toEqual(one);
+    }, settings(3));
   });
 });
