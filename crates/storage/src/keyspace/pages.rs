@@ -23,12 +23,16 @@ type Rewrite<'r> = dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError> + 'r;
 pub(crate) type Root = (i64, i64, String, String);
 
 /// One device field of a row, as a migration pages them across identities.
+/// A visit of one device field: its name and its value's encoding.
+type FieldVisit<'v> = dyn FnMut(&str, &[u8]) -> Result<(), StorageError> + 'v;
+
 pub(crate) struct LocalField {
     pub(crate) identity: String,
     pub(crate) table: String,
     pub(crate) id: String,
     pub(crate) field: String,
-    pub(crate) value: String,
+    /// The field's value in the value codec.
+    pub(crate) value: Vec<u8>,
 }
 
 impl Keys<'_> {
@@ -192,9 +196,9 @@ impl Keys<'_> {
         self.clear(&by_label);
     }
 
-    pub(crate) fn local_field_write(&mut self, place: Place<'_>, value_json: &str, clock: f64) {
+    pub(crate) fn local_field_write(&mut self, place: Place<'_>, value: &[u8], clock: f64) {
         let key = self.place_key(Table::LocalFields, place).into_bytes();
-        let record = Record::default().text(value_json).real(clock);
+        let record = Record::default().bytes(value).real(clock);
         self.write(key, record.into_bytes());
     }
 
@@ -203,13 +207,13 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Each device field of a row with its value's JSON, by field.
+    /// Each device field of a row with its value's encoding, by field.
     pub(crate) fn local_fields(
         &mut self,
         identity: &str,
         table: &str,
         id: &str,
-        visit: &mut dyn FnMut(&str, &str) -> Result<(), StorageError>,
+        visit: &mut FieldVisit<'_>,
     ) -> Result<(), StorageError> {
         let prefix = self.key(Table::LocalFields, &[identity, table, id]);
         self.range(
@@ -219,7 +223,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, value| {
                 let field = fields.text()?;
-                visit(&field, Values::new(value).text_ref()?)?;
+                visit(&field, Values::new(value).bytes()?)?;
                 Ok(true)
             },
         )
@@ -288,7 +292,7 @@ impl Keys<'_> {
                     table: fields.text()?,
                     id: fields.text()?,
                     field: fields.text()?,
-                    value: Values::new(value).text()?,
+                    value: Values::new(value).bytes()?.to_vec(),
                 });
                 Ok(true)
             },

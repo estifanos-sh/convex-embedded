@@ -530,13 +530,8 @@ impl Txn<'_> {
         sorted.dedup();
         self.driver.keys(&mut |keys| {
             for local_id in &sorted {
-                keys.local_fields(&identity, table, local_id, &mut |field, json| {
-                    let value =
-                        serde_json::from_str(json).map_err(|error| StorageError::Decode {
-                            expected: "device field JSON",
-                            index: 2,
-                            got: error.to_string(),
-                        })?;
+                keys.local_fields(&identity, table, local_id, &mut |field, value| {
+                    let value = local_field_json(value)?;
                     fields
                         .entry((*local_id).to_owned())
                         .or_default()
@@ -689,12 +684,8 @@ impl Txn<'_> {
         let mut fields = serde_json::Map::new();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.local_fields(&identity, table, id, &mut |field, json| {
-                let value = serde_json::from_str(json).map_err(|error| StorageError::Decode {
-                    expected: "device field JSON",
-                    index: 1,
-                    got: error.to_string(),
-                })?;
+            keys.local_fields(&identity, table, id, &mut |field, value| {
+                let value = local_field_json(value)?;
                 fields.insert(field.to_owned(), value);
                 Ok(())
             })
@@ -792,12 +783,7 @@ impl Txn<'_> {
         let setup = self.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation());
         for write in &batch.local_field_writes {
-            let value_json =
-                serde_json::to_string(&write.value).map_err(|error| StorageError::Decode {
-                    expected: "device field JSON value",
-                    index: 0,
-                    got: error.to_string(),
-                })?;
+            let value = crate::json::decode_pending(write.value.clone())?;
             let identity = self.identity_key.read();
             self.driver.keys(&mut |keys| {
                 keys.local_field_write(
@@ -807,13 +793,18 @@ impl Txn<'_> {
                         row: &write.id,
                         field: &write.field,
                     },
-                    &value_json,
+                    &value.encode(),
                     logical_clock,
                 );
                 Ok(())
             })?;
             if setup {
-                self.origin_local_field_write(&write.table, &write.id, &write.field, &value_json)?;
+                self.origin_local_field_write(
+                    &write.table,
+                    &write.id,
+                    &write.field,
+                    &crate::json::text(&value),
+                )?;
             }
         }
         for delete in &batch.local_field_deletes {
@@ -1348,4 +1339,15 @@ fn rendered_data(data: &Data, row: &str) -> Result<Vec<u8>, StorageError> {
     fields.remove("_id");
     fields.remove("_creationTime");
     Ok(data.encode(&fields))
+}
+
+/// A device field's stored value as the Convex JSON a read answers.
+fn local_field_json(bytes: &[u8]) -> Result<serde_json::Value, StorageError> {
+    crate::Value::decode(bytes)
+        .map(|value| crate::json::encode(&value))
+        .map_err(|refusal| StorageError::Decode {
+            expected: "device field value",
+            index: refusal.at,
+            got: refusal.expected.to_owned(),
+        })
 }

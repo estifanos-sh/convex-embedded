@@ -423,6 +423,7 @@ impl Txn<'_> {
         {
             return Ok(());
         }
+        let value = crate::json::parse_pending(value)?.encode();
         self.driver.keys(&mut |keys| {
             keys.local_field_write(
                 Place {
@@ -431,7 +432,7 @@ impl Txn<'_> {
                     row: id,
                     field,
                 },
-                value,
+                &value,
                 0.0,
             );
             Ok(())

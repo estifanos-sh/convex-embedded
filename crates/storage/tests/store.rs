@@ -11,6 +11,8 @@ mod blob;
 mod clock;
 #[path = "store/doc.rs"]
 mod doc;
+#[path = "store/fields.rs"]
+mod fields;
 #[path = "store/identity.rs"]
 mod identity;
 #[path = "store/items.rs"]

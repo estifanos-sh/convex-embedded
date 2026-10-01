@@ -49,7 +49,7 @@ impl IdentityState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
     Identity(IdentityState),
-    /// A device field, its value as the device field store holds it.
+    /// A device field, its value as Convex JSON, which the setup runner validates.
     LocalField {
         table: String,
         id: String,

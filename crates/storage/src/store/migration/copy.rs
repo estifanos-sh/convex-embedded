@@ -26,7 +26,7 @@ struct LocalFieldCursor {
     table: String,
     id: String,
     field: String,
-    value: String,
+    value: Vec<u8>,
 }
 
 impl CandidateMergeCursor {
@@ -71,7 +71,7 @@ impl LocalFieldCursor {
             table: values.text()?,
             id: values.text()?,
             field: values.text()?,
-            value: String::new(),
+            value: Vec::new(),
         })
     }
 }
@@ -536,7 +536,7 @@ impl Txn<'_> {
                         table: field.table.clone(),
                         id: field.id.clone(),
                         field: field.field.clone(),
-                        value: field.value.clone(),
+                        value: crate::json::text(&local_field_value(&field.value)?),
                     }
                     .encode(),
                 )?;
@@ -592,4 +592,12 @@ impl Txn<'_> {
             .transpose()?
             .unwrap_or_default())
     }
+}
+
+fn local_field_value(bytes: &[u8]) -> Result<crate::Value, StorageError> {
+    crate::Value::decode(bytes).map_err(|refusal| StorageError::Decode {
+        expected: "device field value",
+        index: refusal.at,
+        got: refusal.expected.to_owned(),
+    })
 }

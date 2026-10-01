@@ -48,6 +48,11 @@ pub fn decode(json: Json) -> Result<Value, StorageError> {
     convert(json, false)
 }
 
+/// The value `json` holds, which may hold a pending commit timestamp.
+pub fn decode_pending(json: Json) -> Result<Value, StorageError> {
+    convert(json, true)
+}
+
 fn convert(json: Json, pending: bool) -> Result<Value, StorageError> {
     nested(json, pending, 0)
 }
