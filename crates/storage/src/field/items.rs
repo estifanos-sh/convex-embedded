@@ -309,6 +309,23 @@ impl ChangeItems {
     }
 }
 
+/// The codec of one canonical value on its own, as a text page keeps a mark's.
+pub struct Canonical;
+
+impl Canonical {
+    #[must_use]
+    pub fn encode(value: &CanonicalValue) -> Vec<u8> {
+        self::value(Record::default(), value).into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<CanonicalValue, StorageError> {
+        let mut values = Values::new(bytes);
+        let value = read_value(&mut values, 0)?;
+        values.end()?;
+        Ok(value)
+    }
+}
+
 fn len(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }

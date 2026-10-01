@@ -307,8 +307,12 @@ impl Out {
     }
 
     fn text(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+    }
+
+    fn bytes(&mut self, value: &[u8]) {
         self.count(value.len());
-        self.0.extend_from_slice(value.as_bytes());
+        self.0.extend_from_slice(value);
     }
 
     fn maybe(&mut self, value: Option<&str>) {
@@ -366,8 +370,7 @@ impl Paged for Run {
             out.text(&mark.key);
             out.text(&mark.operation);
             out.maybe(mark.production.as_deref());
-            // A mark's value keeps the canonical JSON every other reader of it speaks.
-            out.text(&serde_json::to_string(&mark.value).unwrap_or_default());
+            out.bytes(&super::items::Canonical::encode(&mark.value));
         }
     }
 
@@ -388,7 +391,7 @@ impl Paged for Run {
                 key,
                 operation,
                 production,
-                value: serde_json::from_slice(input.bytes()?).ok()?,
+                value: super::items::Canonical::decode(input.bytes()?).ok()?,
             });
         }
         Some(Self {

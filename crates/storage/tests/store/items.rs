@@ -1,5 +1,5 @@
-//! items — the laws of the record codec a retained change version's items are kept in, over drawn
-//! items of every change kind, origin and value shape:
+//! items — the laws of the record codec a retained change version's items, and a text page's mark
+//! values, are kept in, over drawn items of every change kind, origin and value shape:
 //!
 //! - Round trip: decoding what was encoded gives back the same items, every string as it was.
 //! - Truncation: every strict prefix of an encoding is refused as a decode error.
@@ -21,7 +21,7 @@ use merge::change::{
     VisibilityKindTag, VisibilityOrigin,
 };
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
-use storage::testkit::ChangeItems;
+use storage::testkit::{Canonical, ChangeItems};
 
 fn text(tc: &TestCase) -> String {
     tc.draw(gs::text().max_size(8))
@@ -232,6 +232,27 @@ fn change_items_round_trip_and_refuse_damaged_bytes() {
             &|left, right| {
                 serde_json::to_value(left).expect("items serialize")
                     == serde_json::to_value(right).expect("items serialize")
+            },
+        );
+    })
+    .run();
+}
+
+/// Law: a mark value a text page keeps round-trips, and truncated or garbled bytes are refused or
+/// read only as the value they exactly encode.
+#[test]
+fn a_mark_value_round_trips_and_refuses_damaged_bytes() {
+    Hegel::new(|tc: TestCase| {
+        let value = value(&tc, 0);
+        laws_by(
+            &tc,
+            &value,
+            &Canonical::encode(&value),
+            &Canonical::decode,
+            &Canonical::encode,
+            &|left, right| {
+                serde_json::to_value(left).expect("value serializes")
+                    == serde_json::to_value(right).expect("value serializes")
             },
         );
     })
