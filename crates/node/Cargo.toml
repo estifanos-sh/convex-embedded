@@ -16,7 +16,7 @@ binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
 remote = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 merge = { workspace = true, optional = true }
 storage = { workspace = true }
 testkit = { workspace = true, optional = true }
@@ -33,6 +33,7 @@ testkit = [
   "binding/testkit",
   "storage/testkit",
   "dep:merge",
+  "dep:serde_json",
   "merge/testkit",
   "dep:testkit",
   "remote/testkit",
