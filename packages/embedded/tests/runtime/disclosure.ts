@@ -7,7 +7,7 @@ import { e } from "../../src/schema/values";
 import type { StoredDoc } from "../../src/storage/types";
 import { branded, localIdForKey } from "../testkit/id";
 import { FakeStore } from "../testkit/fake/store";
-import { at, first } from "../testkit/value";
+import { first } from "../testkit/value";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -21,27 +21,9 @@ const id = localIdForKey("documents", "disclosure");
 const stored = { _id: id, _creationTime: 1 };
 const deviceFields = { [id]: { body: "large history", title: "Visible" } };
 
-const localSchema = defineEmbeddedSchema({
-  documents: replicatedTable({
-    body: e.text(),
-    expanded: e.local(v.boolean()),
-    title: e.text(),
-  }),
-  notes: replicatedTable({ title: v.string() }),
-});
-const localRuntimeSchema = tables(localSchema.runtime);
 const localId = localIdForKey("documents", "a1b2c3d4e5f60718");
 const localStored = { _id: localId, _creationTime: 1, title: "projected" };
-const localDeviceFields = { [localId]: { body: "large history", expanded: true } };
 
-const noMergeSchema = defineEmbeddedSchema({
-  documents: replicatedTable({ expanded: e.local(v.boolean()) }),
-  notes: replicatedTable({ title: v.string() }),
-});
-const noMergeRuntimeSchema = tables(noMergeSchema.runtime);
-const noMergeId = localIdForKey("documents", "b1c2d3e4f5061728");
-const noMergeStored = { _id: noMergeId, _creationTime: 1 };
-const noMergeDeviceFields = { [noMergeId]: { expanded: true } };
 // A cursor names the read it came from: a full scan of `documents`, ascending.
 const startCursor = btoa(
   JSON.stringify({
@@ -87,7 +69,7 @@ test("local get and collections enforce selected fields over cached hidden data"
 });
 
 function localReader(
-  runtime: typeof localRuntimeSchema,
+  runtime: typeof runtimeSchema,
   documentId: string,
   document: StoredDoc,
   device: Record<string, Record<string, unknown>>,
@@ -110,7 +92,7 @@ function localReader(
 test("a withheld merge field stays unreadable in a row the store froze", async () => {
   const frozen = Object.freeze({ ...localStored, body: "large history" });
   const db = localReader(
-    localRuntimeSchema,
+    runtimeSchema,
     localId,
     frozen,
     {},
@@ -122,49 +104,6 @@ test("a withheld merge field stays unreadable in a row the store froze", async (
   expect(taken[0]?.title).toBe("projected");
   expect(() => taken[0]?.body).toThrow("documents.body");
   expect(Object.keys(first(taken))).toEqual(["_id", "_creationTime", "title"]);
-});
-
-test("device-local fields survive collection and point reads beside a hidden merge field", async () => {
-  const db = localReader(localRuntimeSchema, localId, localStored, localDeviceFields, {
-    documents: ["title"],
-  });
-
-  const document = await db.get("documents", branded("documents", localId));
-  expect(document?.title).toBe("projected");
-  expect(at(document, "expanded")).toBe(true);
-  expect(() => document?.body).toThrow("documents.body");
-
-  const taken = await db.query("documents").take(1);
-  expect(taken).toHaveLength(1);
-  expect(taken[0]?.title).toBe("projected");
-  expect(at(taken, 0, "expanded")).toBe(true);
-  expect(() => taken[0]?.body).toThrow("documents.body");
-});
-
-test("a fully disclosed device overlay keeps its take result shareable", async () => {
-  const db = localReader(localRuntimeSchema, localId, localStored, localDeviceFields, {
-    documents: ["body", "title"],
-  });
-
-  const taken = await db.query("documents").take(1);
-  expect(at(taken, 0, "expanded")).toBe(true);
-  expect(taken[0]?.body).toBe("large history");
-  expect(Object.isFrozen(taken)).toBe(true);
-  expect(Object.isFrozen(taken[0])).toBe(true);
-});
-
-test("device-local fields survive a table that declares no merge field", async () => {
-  const db = localReader(noMergeRuntimeSchema, noMergeId, noMergeStored, noMergeDeviceFields, {
-    documents: [],
-  });
-
-  const document = await db.get("documents", branded("documents", noMergeId));
-  expect(at(document, "expanded")).toBe(true);
-
-  const collected = await db.query("documents").collect();
-  expect(at(collected, 0, "expanded")).toBe(true);
-  expect(Object.isFrozen(collected)).toBe(true);
-  expect(Object.isFrozen(collected[0])).toBe(true);
 });
 
 test("an omitted table is closed-world and omitted metadata keeps legacy hydration", async () => {

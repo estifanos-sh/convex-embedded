@@ -102,8 +102,6 @@ describe("package entrypoint contract", () => {
     expect(values.e).toEqual(
       expect.objectContaining({
         count: expect.any(Function),
-        local: expect.any(Function),
-        remote: expect.any(Function),
         set: expect.any(Function),
         text: expect.any(Function),
       }),

@@ -19,12 +19,8 @@ import { at, fields, pluck } from "../testkit/value";
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
-    expanded: e.local(v.boolean()),
-    secret: e.remote(v.string()),
     title: v.string(),
-  })
-    .index("by_title", ["title"])
-    .index("by_secret", ["secret"]),
+  }).index("by_title", ["title"]),
   preferences: localTable({ compact: v.boolean() }).index("by_compact", ["compact"]),
   receipts: defineTable({ token: v.string() }),
 });
@@ -95,7 +91,6 @@ describe("embedded schema placement", () => {
     const exported: unknown = JSON.parse(fn.exported(schema));
     expect(pluck(at(exported, "tables"), "tableName")).toEqual(["documents", "receipts"]);
     expect(Object.keys(fields(at(exported, "tables", 0, "documentType", "value")))).toEqual([
-      "secret",
       "title",
     ]);
   });
@@ -104,18 +99,11 @@ describe("embedded schema placement", () => {
     const analysis = embedded(schema).analysis;
     expect(analysis.placements).toMatchObject({
       localTables: ["preferences"],
+      merge: { documents: ["body"] },
       remoteTables: ["receipts"],
       replicatedTables: ["documents"],
-      fields: {
-        documents: {
-          merge: ["body"],
-          local: ["expanded"],
-          remote: ["secret"],
-          replicated: ["title"],
-        },
-      },
     });
-    expect(analysis.placements.validators.documents?.expanded).toEqual({ type: "boolean" });
+    expect(analysis.placements.validators.documents?.title).toEqual({ type: "string" });
     expect(analysis.storeSchema.tables.map((table) => table.name)).toEqual([
       "documents",
       "preferences",
@@ -123,76 +111,50 @@ describe("embedded schema placement", () => {
     expect(analysis.storeSchema.tables[0]).toMatchObject({
       document: { type: "object", value: { title: { fieldType: { type: "string" } } } },
       indexes: [{ name: "by_title" }, { name: "by_id" }, { name: "by_creation_time" }],
-      localFields: [{ field: "expanded", validator: { type: "boolean" } }],
       placement: "replicated",
     });
     expect(analysis.storeSchema.tables[1]).toMatchObject({ placement: "device" });
   });
 
-  test("rejects local-field indexes and nested annotations", () => {
-    expect(() =>
-      defineEmbeddedSchema({
-        docs: replicatedTable({ expanded: e.local(v.boolean()) }).index("by_expanded", [
-          "expanded",
-        ]),
-      }),
-    ).toThrow(expect.objectContaining({ code: "EMBEDDED_DEFINITION" }));
-    expect(() => replicatedTable({ nested: v.object({ secret: e.remote(v.string()) }) })).toThrow(
+  test("rejects nested annotations", () => {
+    expect(() => replicatedTable({ nested: v.object({ body: e.text() }) })).toThrow(
       expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
     );
   });
 
-  test("preserves placement metadata through asOptional at type and runtime", () => {
+  test("preserves merge metadata through asOptional at type and runtime", () => {
     const optionalSchema = defineEmbeddedSchema({
       docs: replicatedTable({
-        secret: e.remote(v.string()).asOptional(),
+        slug: v.string(),
         title: e.text().asOptional(),
       }),
     });
     type ServerDocument = ServerDataModel<typeof optionalSchema>["docs"]["document"];
 
-    expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string | undefined>();
     expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"title">();
-    expect(embedded(optionalSchema).analysis.placements.fields.docs).toEqual({
-      merge: ["title"],
-      local: [],
-      remote: ["secret"],
-      replicated: [],
-    });
+    expect(embedded(optionalSchema).analysis.placements.merge.docs).toEqual(["title"]);
   });
 
-  test("includes placement metadata in the local schema identity", () => {
+  test("includes table placement in the local schema identity", () => {
     const replicated = defineEmbeddedSchema({ docs: replicatedTable({ value: v.string() }) });
-    const remote = defineEmbeddedSchema({
-      docs: replicatedTable({ value: e.remote(v.string()) }),
-    });
-    const local = defineEmbeddedSchema({
-      docs: replicatedTable({ value: e.local(v.string()) }),
-    });
+    const local = defineEmbeddedSchema({ docs: localTable({ value: v.string() }) });
 
-    const hashes = [replicated, remote, local].map(
-      (value) => embedded(value).analysis.storeSchema.hash,
-    );
-    expect(new Set(hashes)).toHaveLength(3);
+    const hashes = [replicated, local].map((value) => embedded(value).analysis.storeSchema.hash);
+    expect(new Set(hashes)).toHaveLength(2);
   });
 
-  test("keeps hosted-only search and vector indexes out of the local contract", () => {
+  test("keeps hosted-only vector indexes out of the local contract", () => {
     const hostedIndexes = defineEmbeddedSchema({
       docs: replicatedTable({
-        embedding: e.remote(v.array(v.float64())),
-        text: e.remote(v.string()),
+        embedding: v.array(v.float64()),
         title: v.string(),
-      })
-        .searchIndex("search_text", { searchField: "text" })
-        .vectorIndex("vector_embedding", { vectorField: "embedding", dimensions: 3 }),
+      }).vectorIndex("vector_embedding", { vectorField: "embedding", dimensions: 3 }),
     });
 
     const analysis = embedded(hostedIndexes).analysis;
-    type ServerSearchIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["searchIndexes"];
     type ServerVectorIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["vectorIndexes"];
-    expectTypeOf<keyof ServerSearchIndexes>().toEqualTypeOf<"search_text">();
     expectTypeOf<keyof ServerVectorIndexes>().toEqualTypeOf<"vector_embedding">();
-    expect(analysis.placements.indexes.docs?.remote).toEqual(["search_text", "vector_embedding"]);
+    expect(analysis.placements.indexes.docs?.remote).toEqual(["vector_embedding"]);
     expect(analysis.storeSchema.tables[0]?.indexes.map((index) => index.name)).toEqual([
       "by_id",
       "by_creation_time",

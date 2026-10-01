@@ -64,8 +64,6 @@ describe("embedded values", () => {
       json(v.object({ blocks: v.array(v.any()) })),
     );
     expect(json(e.set(v.string()))).toEqual(json(v.array(v.string())));
-    expect(json(e.remote(v.string()))).toEqual(json(v.string()));
-    expect(json(e.local(v.boolean()))).toEqual(json(v.boolean()));
   });
 
   test("named validators carry private runtime metadata", () => {
@@ -76,11 +74,9 @@ describe("embedded values", () => {
 
     expect(fieldMeta.decode(body)).toEqual({
       merge: { kind: "text" },
-      placement: "replicated",
     });
     expect(fieldMeta.decode(votes)).toEqual({
       merge: { kind: "count" },
-      placement: "replicated",
     });
     expect(fieldMeta.decode(document)).toEqual({
       merge: {
@@ -92,14 +88,10 @@ describe("embedded values", () => {
           },
         },
       },
-      placement: "replicated",
     });
     expect(fieldMeta.decode(tags)).toEqual({
       merge: { kind: "set", member: { type: "string" } },
-      placement: "replicated",
     });
-    expect(fieldMeta.decode(e.remote(v.string()))).toEqual({ placement: "remote" });
-    expect(fieldMeta.decode(e.local(v.boolean()))).toEqual({ placement: "local" });
     expect(fieldMeta.decode(v.string())).toBeUndefined();
   });
 
@@ -129,7 +121,6 @@ describe("embedded values", () => {
           },
         },
       },
-      placement: "replicated",
     });
   });
 
@@ -140,10 +131,7 @@ describe("embedded values", () => {
   });
 
   test("annotations cannot be combined", () => {
-    expect(() => e.local(e.text())).toThrow(
-      expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
-    );
-    expect(() => e.remote(e.set(v.string()))).toThrow(
+    expect(() => e.doc(e.set(v.string()))).toThrow(
       expect.objectContaining({ code: "EMBEDDED_DEFINITION" }),
     );
   });

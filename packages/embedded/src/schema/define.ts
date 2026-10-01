@@ -2,8 +2,8 @@
  * Shared schema types and schema conversion helpers for embedded Convex.
  *
  * @remarks
- * Embedded schemas explicitly describe which tables and fields are replicated,
- * remote-only, or device-only.
+ * Embedded schemas explicitly describe which tables are replicated, hosted-only, or
+ * device-only.
  *
  * @packageDocumentation
  */
@@ -31,16 +31,9 @@ import type {
   ValidatorJSON,
   VId,
   VObject,
-  VOptional,
 } from "convex/values";
 import componentSchema from "../component/schema";
-import {
-  Annotated,
-  fieldMeta,
-  validatorJson,
-  type EmbeddedMergeValidator,
-  type EmbeddedValidator,
-} from "./meta";
+import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
 import { sha256Text } from "../lib/sha";
 import { omitFields, sortJson } from "../lib/hash";
 import type { StoreSchema, TableDef } from "../storage/types";
@@ -87,8 +80,6 @@ export function localTable<DocumentSchema extends EmbeddedFields>(
 }
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
-type ValidatorPlacement<Value> =
-  Value extends EmbeddedValidator<infer Placement> ? Placement : "replicated";
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
 type IsPaged<Value> = Value extends GenericValidator
   ? Exclude<Value["type"], undefined> extends DocFieldCapability
@@ -121,24 +112,8 @@ type ServerFields<Fields extends EmbeddedFields> = {
       ? IsPaged<Fields[Field]> extends true
         ? Field
         : never
-      : ValidatorPlacement<Fields[Field]> extends "local"
-        ? never
-        : Field
+      : Field
   ]: Fields[Field];
-};
-type ReplicatedFields<Fields extends EmbeddedFields> = {
-  [
-    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "replicated" ? Field : never
-  ]: Fields[Field];
-};
-type DeviceValidatorFields<Fields extends EmbeddedFields> = {
-  [
-    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "remote" ? never : Field
-  ]: ValidatorPlacement<Fields[Field]> extends "local"
-    ? Fields[Field] extends GenericValidator
-      ? VOptional<Fields[Field]>
-      : never
-    : Fields[Field];
 };
 type ProjectTable<Table, Fields extends EmbeddedFields> =
   Table extends TableDefinition<
@@ -159,16 +134,14 @@ type HostedTables<Tables extends GenericSchema> = {
 type ReplicatedTables<Tables extends GenericSchema> = {
   [
     Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated" ? Name : never
-  ]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>>;
+  ]: Tables[Name];
 };
 type DeviceTables<Tables extends GenericSchema> = {
   [
     Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" | "replicated"
       ? Name
       : never
-  ]: TablePlacementType<Tables[Name]> extends "local"
-    ? Tables[Name]
-    : ProjectTable<Tables[Name], DeviceValidatorFields<TableFields<Tables[Name]>>>;
+  ]: Tables[Name];
 };
 
 /**
@@ -195,13 +168,6 @@ export type ReplicatedDataModel<Schema extends EmbeddedSchema> = DataModelFromSc
 export type DeviceDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<DeviceTables<SourceTableTypes<Schema>>, true>
 >;
-/** Field names grouped by their embedded replication and merge behavior. */
-export interface EmbeddedFieldPlacements {
-  merge: string[];
-  replicated: string[];
-  remote: string[];
-  local: string[];
-}
 
 /** Index names grouped by whether the device runtime can evaluate them. */
 export interface EmbeddedIndexPlacements {
@@ -215,7 +181,8 @@ export interface EmbeddedSchemaPlacements {
   replicatedTables: string[];
   remoteTables: string[];
   localTables: string[];
-  fields: Record<string, EmbeddedFieldPlacements>;
+  /** The collaborative fields of each table, sorted. */
+  merge: Record<string, string[]>;
   indexes: Record<string, EmbeddedIndexPlacements>;
   validators: Record<string, Record<string, ValidatorJSON>>;
 }
@@ -246,9 +213,9 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   readonly strictTableNameTypes = true;
   readonly schemaValidation: boolean;
   readonly placements: EmbeddedSchemaPlacements = {
-    fields: {},
     indexes: {},
     localTables: [],
+    merge: {},
     remoteTables: [],
     replicatedTables: [],
     validators: {},
@@ -277,64 +244,31 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       this.placements[`${placement}Tables`].push(name);
       const merge = mergeFieldsForValidator(table.validator);
       if (merge.length > 0) this.mergeFields[name] = merge;
-      const fields: EmbeddedFieldPlacements = {
-        merge: merge.map(({ field }) => field).sort(),
-        local: [],
-        remote: [],
-        replicated: [],
-      };
       const validators: Record<string, ValidatorJSON> = {};
       for (const [field, validator] of Object.entries(
         placement === "remote" ? {} : (tryObjectFields(table) ?? {}),
       )) {
-        const meta = fieldMeta.decode(validator);
-        if (meta?.placement !== "replicated") fields[meta?.placement ?? "replicated"].push(field);
         validators[field] = validatorJson(validator);
       }
       const exported = exportDefinition<ExportedTableDefinition>(table);
       const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-      // The device store evaluates database and search indexes over replicated fields; a staged
-      // or vector index, and any index reading a remote field, is the deployment's alone.
+      // The device store evaluates database and search indexes; a staged or vector index is the
+      // deployment's alone.
       for (const index of exportedIndexes(exported)) {
-        const remote =
-          (index.kind !== "database" && index.kind !== "search") ||
-          index.paths.some((path) => fields.remote.includes(root(path)));
+        const remote = index.kind !== "database" && index.kind !== "search";
         indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
           index.name,
         );
       }
-      for (const list of [
-        fields.local,
-        fields.remote,
-        fields.replicated,
-        ...Object.values(indexes),
-      ])
-        list.sort();
-      this.placements.fields[name] = fields;
+      for (const list of Object.values(indexes)) list.sort();
+      this.placements.merge[name] = merge.map(({ field }) => field).sort();
       this.placements.validators[name] = validators;
       this.placements.indexes[name] = indexes;
       if (placement !== "local") {
         hosted[name] = marked === "replicated" ? projectTableForServer(name, table) : table;
       }
       if (placement === "remote") continue;
-      const document =
-        placement === "replicated"
-          ? projectValidator(exported.documentType, [...fields.remote, ...fields.local])
-          : exported.documentType;
-      stored.push(
-        storeTable(
-          name,
-          placement,
-          exported,
-          document,
-          indexes.remote,
-          merge,
-          fields.local.flatMap((field) => {
-            const validator = validators[field];
-            return validator === undefined ? [] : [{ field, validator }];
-          }),
-        ),
-      );
+      stored.push(storeTable(name, placement, exported, indexes.remote, merge));
     }
     for (const list of [
       this.placements.localTables,
@@ -482,10 +416,8 @@ export function projectWireDoc<T extends Record<string, unknown>>(
   table: string,
   document: T,
 ): T {
-  const fields = placements.fields[table];
-  return fields === undefined
-    ? document
-    : omitFields(document, [...fields.remote, ...fields.local, ...fields.merge]);
+  const merge = placements.merge[table];
+  return merge === undefined ? document : omitFields(document, merge);
 }
 
 type IndexShape = { indexDescriptor: string; fields: string[] };
@@ -580,8 +512,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
   const projected = Object.fromEntries(
     Object.entries(fields).flatMap(([fieldName, field]) => {
       const meta = fieldMeta.decode(field);
-      if (meta?.placement === "local") return [];
-      if (meta?.placement !== "replicated") return [[fieldName, field]];
+      if (meta === undefined) return [[fieldName, field]];
       // A searched collaborative text keeps its rendered text in the row for Convex's index.
       if (meta.merge.kind === "text" && searched.has(fieldName))
         return [[fieldName, v.optional(v.string())]];
@@ -606,18 +537,10 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
   for (const index of exportedIndexes(exportDefinition(table))) {
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);
-      if (meta?.placement === "local") {
-        throw new EmbeddedDefinitionError(
-          `index ${name}.${index.name} cannot contain local field ${field}`,
-        );
-      }
       // The row keeps a collaborative text's rendered text as a plain copy for a search index.
       const mirrored =
-        index.kind === "search" &&
-        field === index.paths[0] &&
-        meta?.placement === "replicated" &&
-        meta.merge.kind === "text";
-      if (meta?.placement === "replicated" && !mirrored) {
+        index.kind === "search" && field === index.paths[0] && meta?.merge.kind === "text";
+      if (meta !== undefined && !mirrored) {
         throw new EmbeddedDefinitionError(
           `index ${name}.${index.name} cannot contain collaborative field ${field}; index an explicit derived field instead`,
         );
@@ -656,12 +579,6 @@ function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
   return visit(validator, true);
 }
 
-// An `e.*` annotation is top-level, so a projected field is a top-level key of the table object.
-function projectValidator(validator: ValidatorJSON, omitted: readonly string[]): ValidatorJSON {
-  if (validator.type !== "object") return validator;
-  return { ...validator, value: omitFields(validator.value, omitted) };
-}
-
 /** Convex keeps `export()` off its declared surface; the definition's own method prints it. */
 function exportDefinition<Shape>(definition: object): Shape {
   const method: unknown = Reflect.get(definition, "export");
@@ -678,11 +595,10 @@ function storeTable(
   name: string,
   placement: EmbeddedTablePlacement,
   exported: ExportedTableDefinition,
-  document: ValidatorJSON,
   remoteIndexes: readonly string[],
   mergeFields: MergeField[],
-  localFields: TableDef["localFields"],
 ): TableDef {
+  const document = exported.documentType;
   const unsupported = exportedIndexes(exported).find(
     (index) =>
       index.kind !== "database" && index.kind !== "search" && !remoteIndexes.includes(index.name),
@@ -769,9 +685,7 @@ function storeTable(
       columns: index.fields.map(column),
     })),
     ...(searchIndexes.length === 0 ? {} : { searchIndexes }),
-    ...(placement === "local"
-      ? { placement: "device" }
-      : { placement: "replicated", ...(localFields?.length ? { localFields } : {}) }),
+    placement: placement === "local" ? "device" : "replicated",
   };
   stored.columns = [...columns].map(([field, named]) => ({ name: named, field }));
   assertPhysicalIdentifiers(stored);
@@ -811,7 +725,7 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
   if (validator.kind !== "object") return [];
   return Object.entries(validator.fields).flatMap(([field, child]) => {
     const meta = fieldMeta.decode(child);
-    if (meta?.placement !== "replicated") return [];
+    if (meta === undefined) return [];
     if (meta.merge.kind === "doc") assertEmptyDocument(field, meta.merge.projection);
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];

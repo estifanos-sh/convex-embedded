@@ -43,12 +43,12 @@ import {
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
     owner: v.string(),
-    secret: e.remote(v.string().optional()),
+    embedding: v.optional(v.array(v.float64())),
     title: v.string(),
     body: e.text(),
   })
     .index("by_owner", ["owner"])
-    .index("by_secret", ["secret"]),
+    .vectorIndex("by_embedding", { vectorField: "embedding", dimensions: 3 }),
   counters: replicatedTable({
     owner: v.string(),
     value: e.count(),
@@ -694,13 +694,12 @@ describe("server surface", () => {
     expect(mutationArgs).not.toContain("embeddedTransport");
   });
 
-  test("discloses every row the handler read, minus its remote fields", async () => {
+  test("discloses every row the handler read", async () => {
     const embedded = defineEmbedded({ component, schema });
     const document = {
       _id: "documents:1",
       _creationTime: 1,
       owner: "owner-1",
-      secret: "deployment-only-1",
       title: "Visible",
       body: "body",
     };
@@ -708,7 +707,6 @@ describe("server surface", () => {
       _id: "documents:2",
       _creationTime: 2,
       owner: "owner-1",
-      secret: "deployment-only-2",
       title: "Private",
       body: "secret",
     };
@@ -785,8 +783,6 @@ describe("server surface", () => {
         mergeKinds: ["text"],
       },
     ]);
-    for (const row of listed(at(result, "rows")))
-      expect(at(row, "fields")).not.toHaveProperty("secret");
   });
 
   test("captures selected merge fields with closed-world and legacy disclosure", async () => {
@@ -2585,7 +2581,7 @@ describe("server surface", () => {
       handler: async (ctx) =>
         await ctx.db
           .query("documents")
-          .withIndex(forged<"by_owner">("by_secret"), () => forged(null))
+          .withIndex(forged<"by_owner">("by_embedding"), () => forged(null))
           .first(),
     });
     const mutation = embedded.replicated.internalMutation({
@@ -2593,7 +2589,7 @@ describe("server surface", () => {
       handler: async (ctx) =>
         await ctx.db
           .query("documents")
-          .withIndex(forged<"by_owner">("by_secret"), () => forged(null))
+          .withIndex(forged<"by_owner">("by_embedding"), () => forged(null))
           .first(),
     });
     const db = {
@@ -2609,10 +2605,10 @@ describe("server surface", () => {
     });
 
     await expect(handle(query)({ db, meta: meta("public") }, {})).rejects.toThrow(
-      /remote index documents\.by_secret/,
+      /remote index documents\.by_embedding/,
     );
     await expect(handle(mutation)({ db, meta: meta("internal") }, {})).rejects.toThrow(
-      /remote index documents\.by_secret/,
+      /remote index documents\.by_embedding/,
     );
   });
 
@@ -2676,7 +2672,7 @@ describe("server surface", () => {
           table: "documents",
           rowId: "documents:one",
           deleted: false,
-          value: { owner: "owner", title: "title", body: "body", secret: "hidden" },
+          value: { owner: "owner", title: "title", body: "body" },
         }),
     });
     const handle = (value: unknown) => (ctx: unknown, args: unknown) => fn.invoke(value, ctx, args);
@@ -2688,7 +2684,6 @@ describe("server surface", () => {
           _creationTime: 1,
           owner: "owner",
           title: "title",
-          secret: "hidden",
         }),
       },
       meta: {
@@ -2719,8 +2714,8 @@ describe("server surface", () => {
       },
       {},
     );
-    expect(forwarded?.value).not.toHaveProperty("secret");
-    expect(at(result, "value")).not.toHaveProperty("secret");
+    expect(forwarded?.value).toMatchObject({ owner: "owner", title: "title" });
+    expect(at(result, "value")).toMatchObject({ owner: "owner", title: "title" });
   });
 
   const pushRuntime = {
@@ -2832,43 +2827,6 @@ describe("server surface", () => {
       invokePush(embedded, ctx, mutationPushRequest("replay:insertNull", {})),
     ).resolves.toMatchObject({ outcome: "applied" });
     expect(targetInvocations).toBe(1);
-  });
-
-  test("settles a push whose after-image includes a narrowed field", async () => {
-    const commit = protocol("commit");
-    const embedded = defineEmbedded({
-      component: componentApi({
-        protocol: { commit, installation: {}, pull: componentPullReference },
-      }),
-      schema,
-    });
-    let targetInvocations = 0;
-    const ctx = {
-      auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-      runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === commit) return at(args, "request", "settlement");
-        targetInvocations += 1;
-        throw new Error("after-image validation must precede target invocation");
-      },
-    };
-    const request = {
-      ...mutationPushRequest("documents:write", {}),
-      afterImages: [
-        {
-          content: "value",
-          rowId: "document-1",
-          table: "documents",
-          value: { owner: "owner", secret: "narrowed", title: "title" },
-        },
-      ],
-    };
-
-    await expect(invokePush(embedded, ctx, request)).resolves.toMatchObject({
-      error: { code: "EMBEDDED_REJECTED" },
-      outcome: "rejected",
-    });
-    expect(targetInvocations).toBe(0);
   });
 
   test("settles a push whose deployed target no longer exists", async () => {

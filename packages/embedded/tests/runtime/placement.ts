@@ -17,12 +17,10 @@ import {
   type ReplicatedDataModel,
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
-import { setupWorkspaceSchema } from "../../src/storage/workspace";
-import { e } from "../../src/schema/values";
 import { nativeModule, openNativeStore } from "../testkit/native";
-import { nextUpdate, temporaryPath } from "../testkit/runtime";
+import { temporaryPath } from "../testkit/runtime";
 import { branded } from "../testkit/id";
-import { at, text } from "../testkit/value";
+import { at } from "../testkit/value";
 
 const unsupported = (error: unknown): error is EmbeddedError =>
   error instanceof EmbeddedError && error.code === "EMBEDDED_UNSUPPORTED";
@@ -56,79 +54,6 @@ test("a write naming a document that does not exist is refused as an invalid arg
   await expect(writer.delete("documents", missing)).rejects.toThrow(
     expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
   );
-});
-
-test("device writer merges and stages local fields without touching the wire row", async () => {
-  const store = fakeStore();
-  const staged = new Staged();
-  const writer = new Writer(store, tables(schema), new Ids(), staged, undefined, "device");
-  const id = "documents|00000000000040008000000000000001";
-
-  await expect(writer.get("documents", branded("documents", id))).resolves.toMatchObject({
-    _id: id,
-    title: "wire",
-    expanded: true,
-  });
-  await writer.patch("documents", branded("documents", id), { expanded: false });
-
-  const batch = staged.batch();
-  expect(batch.docWrites).toEqual([]);
-  expect(batch.localFieldWrites).toEqual([
-    { table: "documents", id, field: "expanded", value: false },
-  ]);
-  expect(batch.localFieldDeletes).toEqual([]);
-  await expect(
-    writer.patch("documents", branded("documents", id), { title: "forbidden" }),
-  ).rejects.toSatisfy(
-    (error) =>
-      unsupported(error) && /cannot write replicated field documents\.title/.test(error.message),
-  );
-  await expect(
-    writer.patch("documents", branded("documents", id), { expanded: "not boolean" }),
-  ).rejects.toThrow(/documents\.expanded/);
-});
-
-test("setup patches a local field the source manifest recorded without a validator", async () => {
-  const legacy: StoreSchema = {
-    hash: "1".repeat(64),
-    tables: [
-      {
-        name: "documents",
-        placement: "replicated",
-        columns: [],
-        indexes: [],
-        localFields: [{ field: "expanded" }],
-      },
-    ],
-  };
-  const workspace = setupWorkspaceSchema(legacy, {
-    ...schema,
-    tables: schema.tables.filter((table) => table.name !== "documents"),
-  });
-  const staged = new Staged();
-  const writer = new Writer(fakeStore(), tables(workspace), new Ids(), staged, undefined, "device");
-  const id = "documents|00000000000040008000000000000001";
-
-  await writer.patch("documents", branded("documents", id), { expanded: false });
-
-  expect(staged.batch().localFieldWrites).toEqual([
-    { table: "documents", id, field: "expanded", value: false },
-  ]);
-  await expect(
-    writer.patch("documents", branded("documents", id), { title: "forbidden" }),
-  ).rejects.toThrow(/cannot write replicated field documents\.title/);
-});
-
-test("replicated writer rejects device fields before staging a base row", async () => {
-  const staged = new Staged();
-  const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged);
-
-  await expect(
-    Promise.resolve().then(() =>
-      writer.insert("documents", { expanded: true, title: "must stay local" }),
-    ),
-  ).rejects.toThrow(expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }));
-  expect(staged.batch().docWrites).toEqual([]);
 });
 
 test("routes a remote function from the trusted manifest without loading a device module", async () => {
@@ -300,7 +225,6 @@ describe("device-only function modules", () => {
 
   test("serializes identity switches behind local mutation commits", async () => {
     for (const source of ["local", "remote"] as const) {
-      const documentId = "documents|00000000000040008000000000000001";
       let mutationStarted!: () => void;
       let releaseMutation!: () => void;
       const started = new Promise<void>((resolve) => {
@@ -310,10 +234,10 @@ describe("device-only function modules", () => {
         releaseMutation = resolve;
       });
       const module = {
-        clearExpanded: device.mutation({
-          args: { documentId: v.id("documents") },
-          handler: async (ctx, args) => {
-            await ctx.db.patch("documents", args.documentId, { expanded: undefined });
+        setCompact: device.mutation({
+          args: {},
+          handler: async (ctx) => {
+            await ctx.db.insert("preferences", { compact: true });
             mutationStarted();
             await release;
           },
@@ -329,7 +253,7 @@ describe("device-only function modules", () => {
       const store: RuntimeStorageWriter = {
         ...base,
         commit: async (batch: Parameters<RuntimeStorageWriter["commit"]>[0]) => {
-          order.push(`commit:${identityKey}:${batch.localFieldDeletes?.length ?? 0}`);
+          order.push(`commit:${identityKey}:${batch.docWrites.length}`);
           return { changedTables: [], changes: [], commitSeq: 1 };
         },
         identity: {
@@ -352,7 +276,7 @@ describe("device-only function modules", () => {
       });
       await runner.local.ready;
 
-      const mutation = runner.mutation(module.clearExpanded, { documentId });
+      const mutation = runner.mutation(module.setCompact, {});
       await started;
       const switched =
         source === "local"
@@ -379,25 +303,8 @@ describe("device-only function modules", () => {
   });
 });
 
-describe("device overlay reactivity", () => {
-  test("reruns the overlay watcher when the same batch also writes a device row", async () => {
-    const module = viewModule();
-    const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = text(await runner.mutation("docs:seed", { title: "wire" }));
-    const updates: unknown[] = [];
-    const off = runner.watch(module.expanded, {}, (value) => updates.push(value));
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-
-    await runner.mutation(module.expandWithPreference, { compact: true, documentId });
-
-    expect(await nextUpdate(updates, 1)).toEqual([documentId]);
-    off();
-  });
-});
-
 const deviceSchema = defineEmbeddedSchema({
   documents: replicatedTable({
-    expanded: e.local(v.boolean()),
     title: v.string(),
   }),
   preferences: localTable({ compact: v.boolean() }),
@@ -411,32 +318,6 @@ const docs = {
     handler: async (ctx, args) => await ctx.db.insert("documents", { title: args.title }),
   }),
 };
-
-function viewModule() {
-  return {
-    expanded: device.query({
-      args: {},
-      handler: async (ctx) =>
-        (await ctx.db.query("documents").collect())
-          .filter((document) => document.expanded === true)
-          .map((document) => document._id),
-    }),
-    expandWithPreference: device.mutation({
-      args: { compact: v.boolean(), documentId: v.id("documents") },
-      handler: async (ctx, args) => {
-        await ctx.db.insert("preferences", { compact: args.compact });
-        await ctx.db.patch("documents", args.documentId, { expanded: true });
-      },
-    }),
-    toggleExpanded: device.mutation({
-      args: { documentId: v.id("documents") },
-      handler: async (ctx, args) => {
-        const document = await ctx.db.get("documents", args.documentId);
-        await ctx.db.patch("documents", args.documentId, { expanded: document?.expanded !== true });
-      },
-    }),
-  };
-}
 
 function draftsModule() {
   const clear = device.internalMutation({
@@ -497,7 +378,7 @@ function fakeStore(): RuntimeStorageWriter {
     capabilities: { hasExactBounds: true },
     clock: { read: () => 10 },
     commit: async () => ({ changedTables: [], changes: [], commitSeq: 1 }),
-    local: { fields: { read: async () => ({ expanded: true }) } },
+    local: { fields: { read: async () => ({}) } },
     doc: {
       read: async (table: string, rowId: string) =>
         table === "documents" && rowId === id

@@ -8,27 +8,16 @@ import type {
   VOptional,
 } from "convex/values";
 
-declare const EMBEDDED_FIELD_TYPE: unique symbol;
 declare const EMBEDDED_MERGE_TYPE: unique symbol;
-
-export interface EmbeddedValidator<Placement extends EmbeddedFieldPlacement> {
-  readonly [EMBEDDED_FIELD_TYPE]: Placement;
-}
 
 export interface EmbeddedMergeValidator {
   readonly [EMBEDDED_MERGE_TYPE]: true;
 }
 
-export type EmbeddedAnnotatedValidator<
-  Value extends GenericValidator,
-  Placement extends EmbeddedFieldPlacement,
-  Annotation = unknown,
-> = Value &
-  EmbeddedValidator<Placement> & {
-    asOptional(): EmbeddedAnnotatedValidator<VOptional<Value>, Placement, Annotation>;
-  } & Annotation;
-
-export type EmbeddedFieldPlacement = "replicated" | "remote" | "local";
+export type EmbeddedAnnotatedValidator<Value extends GenericValidator> = Value &
+  EmbeddedMergeValidator & {
+    asOptional(): EmbeddedAnnotatedValidator<VOptional<Value>>;
+  };
 
 export type EmbeddedMergeMeta =
   | { kind: "text" }
@@ -38,10 +27,9 @@ export type EmbeddedMergeMeta =
 
 export type EmbeddedMergeKind = EmbeddedMergeMeta["kind"];
 
-export type EmbeddedFieldMeta =
-  | { placement: "replicated"; merge: EmbeddedMergeMeta }
-  | { placement: "remote" }
-  | { placement: "local" };
+export interface EmbeddedFieldMeta {
+  merge: EmbeddedMergeMeta;
+}
 
 /**
  * One hidden mark on a value, keyed by a global symbol so every copy of this module in a process

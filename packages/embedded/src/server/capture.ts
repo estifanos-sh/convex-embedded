@@ -124,7 +124,6 @@ export class Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
-    this.assertReplicatedWrite(table, value);
     this.assertHostedMergeInsert(table, value);
     const plain = this.plainValue(table, value);
     bounded(plain);
@@ -147,7 +146,6 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     this.assertPlain(table, value);
-    this.assertReplicatedWrite(table, value);
     await this.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
@@ -163,15 +161,9 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     const restore = this.revisionRestores("replace", table, id, value);
-    if (!restore) {
-      this.assertPlain(table, value);
-      this.assertReplicatedWrite(table, value);
-    }
+    if (!restore) this.assertPlain(table, value);
     await this.track(table, id, true);
-    const replaced = restore
-      ? value
-      : this.withPreservedRemoteMerge(table, value, await this.row(table, id));
-    const next = this.withPagedCapabilities(table, id, this.plainValue(table, replaced));
+    const next = this.withPagedCapabilities(table, id, this.plainValue(table, value));
     bounded(next);
     await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
@@ -532,19 +524,6 @@ export class Capture implements HostedWriter {
     return next;
   }
 
-  private withPreservedRemoteMerge(
-    table: string,
-    value: GenericDocument,
-    current: GenericDocument | null,
-  ): GenericDocument {
-    const preserved = Object.fromEntries(
-      this.installation.placements.fields[table]?.remote.flatMap((field) =>
-        current && Object.hasOwn(current, field) ? [[field, current[field]]] : [],
-      ) ?? [],
-    );
-    return { ...value, ...preserved };
-  }
-
   private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
@@ -561,18 +540,6 @@ export class Capture implements HostedWriter {
       }
     }
     if (initial.size > 0) this.initialMerge.set(memberKey(table, id), initial);
-  }
-
-  private assertReplicatedWrite(table: string, value: PatchValue<GenericDocument>): void {
-    const fields = this.installation.placements.fields[table];
-    const forbidden = new Set([...(fields?.remote ?? []), ...(fields?.local ?? [])]);
-    const field = Object.keys(value).find((name) => forbidden.has(name));
-    if (field !== undefined) {
-      throw hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        `Replicated functions cannot write non-replicated field ${table}.${field}.`,
-      );
-    }
   }
 
   private async track(table: string, id: string, plain: boolean): Promise<void> {

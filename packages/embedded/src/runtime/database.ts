@@ -555,7 +555,10 @@ export class Writer<DM extends GenericDataModel>
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
-      return this.patchLocalFields(def, current, partial);
+      const [field] = Object.keys(partial);
+      throw new EmbeddedUnsupportedError(
+        `Local functions cannot write replicated field ${def.name}.${field}.`,
+      );
     }
     assertNoExplicitMergeWrite(def, "patch", partial);
     const mergedData = data({ ...current, ...partial });
@@ -659,14 +662,6 @@ export class Writer<DM extends GenericDataModel>
     creationTime: number,
     options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
-    if (def.placement === "replicated") {
-      const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(visible, field));
-      if (forbidden !== undefined) {
-        throw new EmbeddedInvalidArgumentError(
-          `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
-        );
-      }
-    }
     if (def.document)
       validateJson(visible, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const data = Value.clone(visible);
@@ -854,49 +849,6 @@ export class Writer<DM extends GenericDataModel>
           ]);
       this.contribute(def, seeded, field, projection, op, op.seed);
     }
-  }
-
-  /** A device function's patch of a replicated row reaches only its device-only fields. */
-  private patchLocalFields(
-    def: TableDef,
-    current: StoredDoc,
-    partial: Record<string, unknown>,
-  ): void {
-    const { writes } = this;
-    const table = def.name;
-    const id = current._id;
-    const local = new Map((def.localFields ?? []).map((field) => [field.field, field]));
-    const next = { ...current };
-    for (const [field, value] of Object.entries(partial)) {
-      const declared = local.get(field);
-      if (declared === undefined) {
-        throw new EmbeddedUnsupportedError(
-          `Local functions cannot write replicated field ${def.name}.${field}.`,
-        );
-      }
-      // Absent only for a field the target dropped; a throw here fails a store that must open.
-      if (value !== undefined && declared.validator !== undefined) {
-        validateJson(value, declared.validator, `${def.name}.${field}`);
-      }
-      const key = `${table}${SEP}${id}${SEP}${field}`;
-      if (value === undefined) {
-        writes.localField(key, undefined);
-        writes.localFieldDelete(key, { table, id, field });
-        delete next[field];
-        continue;
-      }
-      writes.localFieldDelete(key, undefined);
-      const pendingCommitTs = Value.pending(value);
-      writes.localField(key, {
-        table,
-        id,
-        field,
-        value: Value.clone(value),
-        ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
-      });
-      Value.put(next, field, value);
-    }
-    writes.view(table, id, next);
   }
 }
 
