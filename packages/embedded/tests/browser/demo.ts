@@ -33,6 +33,7 @@ import {
   writeDemoBody,
   writeDemoTitle,
   openDemoPage,
+  pollFor,
   type DemoHost,
   type DemoProbe,
   type DemoSettlement,
@@ -612,6 +613,9 @@ describe("browser demo pressure", () => {
     // the deletion costs this device's connection nothing.
     expectNoFault(reader, await readDemoProbe(reader));
     await selectDemoDocument(reader, survivor);
+    // The reader has never held the survivor's body: its editor stays read-only until the field's
+    // history arrives, and a keystroke before then reaches no editor at all.
+    await waitForDemoBody(reader, "survivor body");
     const afterwards = ` ${runId} typed after the deletion`;
     await writeDemoBody(reader, afterwards);
     await waitForDemoSynced(reader);
@@ -638,6 +642,16 @@ describe("browser demo pressure", () => {
       deployment.restoreRev(id, revId),
       writeDemoBody(typist, ` ${runId} during`),
     ]);
+    // A device learns of a restore when its pull carries the new epoch, not when the restore
+    // commits: until then it authors on the epoch it holds, and the deployment refuses that input
+    // as `foreignEpoch`. The device installs the epoch whatever it still has in flight, and only
+    // input typed after that stands on the restored history.
+    const restored = await pollFor(
+      async () => await readDemoBody(typist),
+      (body) => !body.includes("lost"),
+      60_000,
+    );
+    expect(restored).not.toContain("lost");
     await waitForDemoSynced(typist);
     const settled = ` ${runId} settled`;
     await writeDemoBody(typist, settled);
@@ -661,6 +675,7 @@ describe("browser demo pressure", () => {
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
+    expectNoFault(typist, probe);
     expect(await deployment.listRetainedRevs(id)).toEqual([]);
     await expectNoLoss(author, id);
   }, 300_000);
