@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 
-import { remote } from "./embedded";
+import { query } from "./_generated/server";
 
-export const status = remote.query({
+export const status = query({
   args: {},
   returns: v.object({
     class: v.union(v.literal("s16"), v.literal("s256"), v.literal("d1024"), v.literal("d2048")),

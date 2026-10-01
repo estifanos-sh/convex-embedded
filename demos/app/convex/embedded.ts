@@ -12,4 +12,4 @@ const embedded = defineEmbedded({
 
 export const { page, push, pull, upload } = embedded;
 
-export const { remote, replicated, revisions } = embedded;
+export const { replicated, revisions } = embedded;

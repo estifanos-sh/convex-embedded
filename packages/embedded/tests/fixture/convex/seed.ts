@@ -2,7 +2,7 @@ import type { RegisteredMutation } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "./_generated/api";
-import { remote } from "./embedded";
+import { mutation } from "./_generated/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../../src/contract/wire";
 import type { commit as protocolCommit } from "../../../src/component/protocol";
 
@@ -23,7 +23,7 @@ const revisionValidator = v.union(
   v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
 );
 
-export const commit = remote.mutation({
+export const commit = mutation({
   args: {
     identityKey: v.string(),
     replicaId: v.string(),

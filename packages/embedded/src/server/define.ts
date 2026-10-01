@@ -14,7 +14,6 @@ import type {
   EmbeddedSchemaPlacements,
   MergeField,
   ReplicatedDataModel,
-  ServerDataModel,
 } from "../schema/define";
 import { Editor } from "../merge/editor";
 import { Recovery } from "../merge/recovery";
@@ -22,7 +21,6 @@ import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
-import { Remote } from "./remote";
 import { runtimeRequestValidator } from "./replay";
 import { Replicated } from "./replicated";
 import { revisionPageValidator, revisionValidator } from "../contract/revision";
@@ -53,8 +51,7 @@ const uploadRequestValidator = v.object({
 
 /**
  * The server builders and transport functions of one embedded application: `replicated` for
- * functions that can execute on a device, `remote` for hosted-only ones, `revisions` for a
- * table's retained rows, and the `pull`, `push`, and `upload` endpoints a client replicates
+ * functions that can execute on a device, `revisions` for a table's retained rows, and the `pull`, `push`, and `upload` endpoints a client replicates
  * through.
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
@@ -71,7 +68,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** The collaborative texts of each table that a search index searches, mirrored in the row. */
   readonly mirrored: ReadonlyMap<string, ReadonlySet<string>>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
-  readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
   readonly push: Push["mutation"];
   /** The hosted endpoint a replica opens, re-runs and closes the pages it holds through. */
@@ -271,7 +267,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
 }
 
 /**
- * Creates the replicated, remote, and synchronization functions for an embedded app.
+ * Creates the replicated and synchronization functions for an embedded app. A plain Convex
+ * function is hosted.
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
@@ -279,7 +276,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
  * @example
  * ```ts
  * const embedded = defineEmbedded({ component, schema, manifest });
- * export const { pull, push, replicated, remote } = embedded;
+ * export const { pull, push, replicated } = embedded;
  * ```
  */
 export function defineEmbedded<Schema extends EmbeddedSchema>(

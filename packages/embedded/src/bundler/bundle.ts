@@ -15,7 +15,7 @@ import path from "node:path";
 
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { Evaluator, sourcePath, type EvaluatedModule, type Registration } from "./evaluate";
+import { Evaluator, sourcePath, type Registration } from "./evaluate";
 import { Generated } from "./generated";
 import { ModuleGraph, type FunctionPlacement } from "./graph";
 import { Project } from "./project";
@@ -295,7 +295,7 @@ export class Bundle {
       const module = evaluated.modules.get(file);
       if (module === undefined)
         throw new EmbeddedInvariantError(`Convex module ${file} was never evaluated`);
-      const registrations = moduleRegistrations(moduleId, file, module);
+      const registrations = module.registrations;
       if (Object.keys(registrations).length === 0) {
         silent.push({ file, moduleId });
         continue;
@@ -413,25 +413,6 @@ async function exists(file: string, message: string): Promise<void> {
     if ((await stat(file)).isFile()) return;
   } catch {}
   throw new EmbeddedDefinitionError(message);
-}
-
-/**
- * The embedded registrations a module exports. A module registers every function through the
- * embedded builders or none of them: one that also exports a Convex function registered some
- * other way has lost track of what runs where.
- */
-function moduleRegistrations(
-  moduleId: string,
-  file: string,
-  module: EvaluatedModule,
-): Record<string, EmbeddedFunctionManifestEntry> {
-  const registered = Object.keys(module.registrations);
-  if (registered.length > 0 && module.plain.length > 0) {
-    throw new EmbeddedDefinitionError(
-      `Convex module ${moduleId} in ${file} registers ${registered.join(", ")} through replicated or remote but ${module.plain.join(", ")} through neither; register every function of a module through the embedded builders`,
-    );
-  }
-  return module.registrations;
 }
 
 /** The one placement every registration shares, or `undefined` when they differ or are none. */

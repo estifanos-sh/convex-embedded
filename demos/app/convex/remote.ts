@@ -1,15 +1,15 @@
 import { v } from "convex/values";
 
-import { remote } from "./embedded";
+import { internalQuery, query } from "./_generated/server";
 import { attachmentByToken, attachmentUrl } from "./lib/attachments";
 
-export const hostedUrl = remote.query({
+export const hostedUrl = query({
   args: { token: v.string() },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 
-export const serve = remote.internalQuery({
+export const serve = internalQuery({
   args: { token: v.string() },
   returns: v.union(
     v.object({

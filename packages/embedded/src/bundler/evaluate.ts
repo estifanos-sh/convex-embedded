@@ -88,7 +88,7 @@ export function projectImport(
   return { covered, file: undefined };
 }
 
-/** One embedded function as the builder that registered it stamped it. */
+/** One Convex function: replicated when an embedded builder stamped it, hosted otherwise. */
 export interface Registration {
   kind: "query" | "mutation" | "action";
   placement: "replicated" | "remote";
@@ -101,8 +101,6 @@ export interface EvaluatedModule {
   /** Every export name, registered or not. */
   exports: string[];
   registrations: Record<string, Registration>;
-  /** Exports that are Convex functions registered by something other than an embedded builder. */
-  plain: string[];
 }
 
 interface WorkerData {
@@ -201,7 +199,7 @@ function workerMain(): void {
       };
     },
   });
-  const registration = (value: unknown): Registration | "plain" | undefined => {
+  const registration = (value: unknown): Registration | undefined => {
     if (typeof value !== "function") return undefined;
     const field = (key: string): unknown => Reflect.get(value, key);
     const kind =
@@ -213,8 +211,7 @@ function workerMain(): void {
             ? "action"
             : undefined;
     if (kind === undefined) return undefined;
-    const placement = field("__embeddedPlacement");
-    if (placement !== "replicated" && placement !== "remote") return "plain";
+    const placement = field("__embeddedPlacement") === "replicated" ? "replicated" : "remote";
     const merge = field("__embeddedMergeDisclosure");
     return {
       kind,
@@ -230,12 +227,11 @@ function workerMain(): void {
   const read = async (file: string): Promise<void> => {
     try {
       const namespace: Record<string, unknown> = await load(pathToFileURL(file).href);
-      const module: EvaluatedModule = { exports: [], plain: [], registrations: {} };
+      const module: EvaluatedModule = { exports: [], registrations: {} };
       for (const [name, value] of Object.entries(namespace)) {
         module.exports.push(name);
         const found = registration(value);
-        if (found === "plain") module.plain.push(name);
-        else if (found !== undefined) module.registrations[name] = found;
+        if (found !== undefined) module.registrations[name] = found;
       }
       results.push({ file, module });
     } catch (error) {
@@ -246,7 +242,7 @@ function workerMain(): void {
     }
   };
   // Every project file the modules reached is reported too: a device module may import a helper
-  // that registers a remote function, and the host cannot see that placement from the outside.
+  // that registers a hosted function, and the host cannot see that placement from the outside.
   const run = async (): Promise<void> => {
     for (const file of data.files) await read(file);
     for (const file of loaded) if (!data.files.includes(file)) await read(file);

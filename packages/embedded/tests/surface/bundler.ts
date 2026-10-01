@@ -97,10 +97,10 @@ export const list = replicated.query({ merge: { documents: ["body"] } });
       await file(
         convexDir,
         "merge.ts",
-        `import { remote } from "./embedded";
-export const get = remote.query({});
-export const list = remote.query({});
-export const remove = remote.mutation({});
+        `import { query, mutation } from "./_generated/server";
+export const get = query({ args: {}, handler: async () => null });
+export const list = query({ args: {}, handler: async () => null });
+export const remove = mutation({ args: {}, handler: async () => null });
 `,
       );
 
@@ -493,7 +493,7 @@ export const read = embedded.local.query({});
     });
   });
 
-  test("refuses a module that registers through the embedded builders and through Convex's own", async () => {
+  test("refuses a module that mixes replicated functions with Convex's own", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
@@ -506,7 +506,7 @@ export const echo = query({ args: {}, handler: async () => null });
       );
 
       await expect(createFixtureBundle(root)).rejects.toThrow(
-        "registers list through replicated or remote but echo through neither",
+        "mixes embedded function placements: echo is remote, list is replicated",
       );
     });
   });
@@ -1809,7 +1809,12 @@ function canonical(
   name: string,
   specifier = "./embedded",
 ): string {
-  return `import { ${placement} } from "${specifier}";
-export const ${name} = ${placement}.${builder}({});
+  if (placement === "remote") {
+    return `import { ${builder}Generic } from "convex/server";
+export const ${name} = ${builder}Generic({ args: {}, handler: async () => null });
+`;
+  }
+  return `import { replicated } from "${specifier}";
+export const ${name} = replicated.${builder}({});
 `;
 }

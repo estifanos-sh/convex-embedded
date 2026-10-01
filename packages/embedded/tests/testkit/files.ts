@@ -64,7 +64,7 @@ export const embedded = defineEmbedded({
 });
 
 export const { pull, push } = embedded;
-export const { remote, replicated, revisions } = embedded;
+export const { replicated, revisions } = embedded;
 `,
   );
 }

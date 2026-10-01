@@ -311,9 +311,7 @@ export class Runnable {
     if (!kind) return undefined;
     const declared = field("__embeddedPlacement");
     const placement =
-      declared === "replicated" || declared === "remote" || declared === "local"
-        ? declared
-        : builtInPlacement;
+      declared === "replicated" || declared === "local" ? declared : builtInPlacement;
     if (placement === undefined) {
       throw new EmbeddedDefinitionError(
         "Embedded function registration is missing explicit placement metadata.",

@@ -8,7 +8,6 @@ export type {
   TextEditor,
   TextReader,
 } from "./merge/editor";
-export type { Remote } from "./server/remote";
 export type { Pull } from "./server/pull";
 export type { Push } from "./server/push";
 export {
