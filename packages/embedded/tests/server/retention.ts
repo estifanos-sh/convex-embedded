@@ -1,10 +1,13 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { api } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import type { Id } from "../../src/component/_generated/dataModel";
 import { Fields } from "../../src/component/merge/field";
 import { Retention } from "../../src/component/retention";
-import { Host, type Address } from "../testkit/hosted";
+import { Host, type Address, type Cost } from "../testkit/hosted";
+import { settings } from "../testkit/merge/history";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -361,5 +364,68 @@ describe("scheduled collection and orphan blobs", () => {
     const large = await opened(40);
     expect(large.queries).toBe(small.queries);
     expect(large.documentsRead).toBe(small.documentsRead);
+  });
+});
+
+describe("collection passes and orphan sweeps at 1x and 10x", () => {
+  const widest = (costs: readonly Cost[], key: keyof Cost) =>
+    costs.reduce((most, cost) => Math.max(most, cost[key]), 0);
+  const total = (costs: readonly Cost[], key: keyof Cost) =>
+    costs.reduce((sum, cost) => sum + cost[key], 0);
+
+  test("each scheduled collection pass spends its limit, and a whole collection steps linear in what it collects", async () => {
+    await hegel.testAsync(async (tc) => {
+      const deltas = tc.draw(
+        gs.arrays(gs.integers({ minValue: 1, maxValue: 1_000 }), { minSize: 1, maxSize: 8 }),
+      );
+      const limit = tc.draw(gs.integers({ minValue: 8, maxValue: 64 }));
+      const passes = async (adds: number) => {
+        const host = new Host();
+        for (let run = 0; run < adds; run += 1) {
+          const delta = BigInt(deltas[run % deltas.length] ?? 1);
+          await host.edit(views, "count", (editor) => editor.add({ delta }));
+          if (run % 64 === 63) await host.folds();
+        }
+        await host.folds();
+        await rotate(host);
+        const fieldId = await host.fieldId(views);
+        // The pass's own reschedules stay queued, so each step is measured as it runs here.
+        vi.useFakeTimers();
+        await host.convex.mutation(api.protocol.schedule, { fieldId, limit });
+        const steps: Cost[] = [];
+        while (
+          (await host.convex.run(async (ctx) => await ctx.db.query("passes").first())) !== null
+        ) {
+          const step = await host.measure((ctx) =>
+            ctx.runMutation(internal.protocol.collectPass, { fieldId }),
+          );
+          steps.push(step.cost);
+        }
+        vi.useFakeTimers({ toFake: ["Date"] });
+        expect(await rows(host, "effects", 0)).toBe(0);
+        expect(await rows(host, "groups", 0)).toBe(0);
+        return steps;
+      };
+      const small = await passes(64);
+      const large = await passes(640);
+      const shape = (steps: readonly Cost[]) => ({
+        steps: steps.length,
+        documentsRead: total(steps, "documentsRead"),
+        documentsWritten: total(steps, "documentsWritten"),
+        step: {
+          queries: widest(steps, "queries"),
+          documentsRead: widest(steps, "documentsRead"),
+          documentsWritten: widest(steps, "documentsWritten"),
+        },
+      });
+      const [one, ten] = [shape(small), shape(large)];
+      console.log(JSON.stringify({ limit, one, ten }));
+      expect(ten.steps).toBeLessThanOrEqual(12 * one.steps + 2);
+      expect(ten.documentsRead).toBeLessThanOrEqual(12 * one.documentsRead);
+      expect(ten.documentsWritten).toBeLessThanOrEqual(12 * one.documentsWritten);
+      expect(ten.step.documentsWritten).toBeLessThanOrEqual(limit + 2);
+      expect(ten.step.documentsRead).toBeLessThanOrEqual(2 * one.step.documentsRead + 8);
+      expect(ten.step.queries).toBeLessThanOrEqual(2 * one.step.queries + 8);
+    }, settings(3));
   });
 });
