@@ -332,6 +332,11 @@ class Validate(Command):
         # The development loop runs the limits certifications at a tenth of their size.
         shell = self.shell.with_env({"EMBEDDED_CERTIFY": "0"}) if dev else self.shell
         with contextlib.ExitStack() as held:
+            # The tree comes before the lease (`core/tree.py`): a step waiting on the tree while
+            # this run holds the lease waits behind a mutants pass that waits for a reader who
+            # waits for the lease. A run that scores mutants holds no hosted step.
+            if "mutants" not in chosen:
+                shell = held.enter_context(tree.read(shell, scope))
             # A deploy and the hosted steps that test it hold the dev lease as one, so no other
             # lane's deploy rotates the contract between them.
             if chosen.keys() & self.DEPLOYED:

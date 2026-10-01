@@ -430,11 +430,10 @@ class Bench(Command):
         if Subject.LSM_ENGINE in subjects:
             build.lsm()
         outcome = Outcome()
-        with Budget.open(self.shell.env).exclusive(
-            self.shell,
-            "the Linear bench",
-            record=record,
-        ) as quiet:
+        with (
+            Dist.open(workspace).read(self.shell, "the Linear bench") as reading,
+            Budget.open(reading.env).exclusive(reading, "the Linear bench", record=record) as quiet,
+        ):
             vitest = Vitest(workspace, quiet)
             for browser in browsers:
                 lane = f"linear-{browser}"

@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from tool.core.budget import Budget
 from tool.core.error import RefusalError
 from tool.core.lock import Lock
 
@@ -63,6 +64,7 @@ class Hold:
 
     @contextlib.contextmanager
     def _take(self, shell: Shell, what: str, *, shared: bool) -> Iterator[Shell]:
+        Budget.open(shell.env).ordered(shell.env, f"take the {self.path.stem} lock for {what}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         gate = self._wait(self.gate, shell, what, shared=shared)
         try:

@@ -16,6 +16,7 @@ import time
 import tomllib
 from typing import TYPE_CHECKING
 
+from tool.core.error import RefusalError
 from tool.core.jobserver import Jobserver
 from tool.core.lock import Lock
 
@@ -232,6 +233,28 @@ class Budget:
         finally:
             for lock in locks.values():
                 lock.close()
+
+    def holds(self, env: Mapping[str, str]) -> str | None:
+        """Name what of the budget a process running with `env` holds, or `None`."""
+        if Lease.decode(env) is not None:
+            return "budget slots"
+        if str(self.jobserver.fifo) in env.get("MAKEFLAGS", ""):
+            return "a jobserver token"
+        return None
+
+    def ordered(self, env: Mapping[str, str], action: str) -> None:
+        """Refuse `action`, a wait on a lease or a file lock, while `env` holds part of the budget.
+
+        The budget is taken last and released first: a holder of slots or a token that waits on a
+        lock can wait on a holder of that lock who waits for those slots, and neither ever runs.
+        """
+        held = self.holds(env)
+        if held is not None:
+            raise RefusalError(
+                action=action,
+                reason=f"this process holds {held}, which are taken after every lock and lease",
+                fix="take the lock or lease before the budget",
+            )
 
     def granted(self, slots: int) -> int:
         """Return how many slots a request for `slots` holds: at least one, at most every one."""

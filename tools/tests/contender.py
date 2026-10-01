@@ -40,12 +40,24 @@ class Contender:
         assert self.process.stdout is not None
         return self.process.stdout.fileno()
 
-    def held(self) -> Contender:
-        """Wait until it holds what it contends for."""
+    def held(self, line: str = "held") -> Contender:
+        """Wait until it says `line`: by default, that it holds what it contends for."""
         assert self.process.stdout is not None
         assert select.select([self.stdout], [], [], HANG)[0], "holder never held"
-        assert self.process.stdout.readline().strip() == "held"
+        assert self.process.stdout.readline().strip() == line
         return self
+
+    def proceed(self) -> None:
+        """Let a holder that waits for a line take its next hold."""
+        assert self.process.stdin is not None
+        self.process.stdin.write("\n")
+        self.process.stdin.flush()
+
+    def refused(self) -> str:
+        """Wait for it to exit failing; return what it said on stderr."""
+        assert self.process.wait(timeout=HANG) != 0
+        assert self.process.stderr is not None
+        return self.process.stderr.read()
 
     @property
     def holding(self) -> bool:

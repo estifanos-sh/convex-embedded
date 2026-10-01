@@ -135,7 +135,7 @@ def test_a_hosted_lane_never_runs_in_a_lanes_definition_of_done(
     assert not planned.keys() & {"remote", "deploy", *Validate.BROWSER}
 
 
-def test_a_step_waits_while_a_mutants_pass_rewrites_the_tree(
+def test_validate_waits_while_a_mutants_pass_rewrites_the_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -146,15 +146,16 @@ def test_a_step_waits_while_a_mutants_pass_rewrites_the_tree(
         ran.append(shell.env[Tree.HELD])
 
     monkeypatch.setattr(Validate, "full", lambda _: {"install": probe})
-    validate = Validate(Workspace(tmp_path), Shell(tmp_path, env, output=Output()), Output())
+    log = tmp_path / "validate.txt"
+    log.write_text("")
+    validate = Validate(Workspace(tmp_path), Shell(tmp_path, env, log), Output())
     mutants = Contender(env, "mutate", tmp_path / "mutate.jsonl").held()
 
     def body() -> None:
         validate.run("t", only=[Step.INSTALL], no_deploy=True, no_cache=True, out=tmp_path / "t")
 
     thread = Contender.thread(body)
-    log = tmp_path / "t/install.txt"
-    Contender.until(lambda: log.exists() and "waits" in log.read_text(), thread)
+    Contender.until(lambda: "waits" in log.read_text(), thread)
     assert ran == []
     mutants.release()
     Contender.joined(thread)

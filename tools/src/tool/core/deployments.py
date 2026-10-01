@@ -54,6 +54,7 @@ class Deployments:
         if self.held(shell) or self.local(shell):
             yield shell
             return
+        Budget.open(shell.env).ordered(shell.env, f"take the dev lease for {what}")
         lock = Lock.open(self.path, block=False)
         if lock is None:
             with shell.waiting(f"dev: {what} waits for {self.describe(shell)}"):

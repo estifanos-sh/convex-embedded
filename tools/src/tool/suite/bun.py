@@ -5,6 +5,7 @@ import shutil
 from typing import TYPE_CHECKING
 
 from tool.commands.build import Build
+from tool.core.budget import Budget
 from tool.core.dist import Dist
 from tool.core.error import MissingError
 from tool.core.outcome import Outcome
@@ -38,7 +39,10 @@ class Bun:
                 what=f"{addon} for the Bun lane",
                 fix="run `uv run tool build native` first",
             )
-        with Dist.open(self.workspace).read(self.shell, "bun") as reading:
+        with (
+            Dist.open(self.workspace).read(self.shell, "bun") as held,
+            Budget.open(held.env).acquire(held, "bun") as reading,
+        ):
             self.shell = reading
             tally, problem = self.test()
             if problem is not None:

@@ -99,8 +99,8 @@ class Vitest:
         reports.mkdir(exist_ok=True)
         report = reports / f"{project}.{os.getpid()}.json"
         with (
-            Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
-            Dist.open(self.workspace).read(leased, what) as reading,
+            Dist.open(self.workspace).read(self.shell, what) as held,
+            Budget.open(held.env).acquire(held, what, slots=slots) as reading,
         ):
             sized = any("maxWorkers" in arg for arg in extra)
             lease = Lease.decode(reading.env)

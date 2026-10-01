@@ -165,31 +165,30 @@ class Test(Command):
                 what="a Convex deployment URL for the hosted tests",
                 fix="set VITE_CONVEX_URL (in CI, the CONVEX_DEMO_URL secret)",
             )
-        what = f"test {lane or 'default'}"
-        slots = self.SLOTS.get(str(lane), 1)
-        with (
-            Budget.open(self.shell.env).acquire(self.shell, what, slots=slots) as leased,
-            Budget.open(leased.env).jobserver.acquire(leased) as building,
-        ):
-            test = Test(self.workspace, building, self.output)
-            filters = (*(file or ()), *(("-t", name) if name else ()))
-            match lane:
-                case None:
-                    return test.default()
-                case Lane.RUST:
-                    return test.rust(changed=changed, cost=cost, extra=list(self.extra))
-                case Lane.MOBILE:
-                    if platform is None:
-                        raise MissingError(
-                            what="`tool test mobile` platform",
-                            fix="name one: `tool test mobile ios` or `tool test mobile android`",
-                        )
-                    Expo(self.workspace, building).compile(platform)
+        if lane is Lane.MOBILE and platform is None:
+            raise MissingError(
+                what="`tool test mobile` platform",
+                fix="name one: `tool test mobile ios` or `tool test mobile android`",
+            )
+        filters = (*(file or ()), *(("-t", name) if name else ()))
+        match lane:
+            case None:
+                return self.default()
+            case Lane.RUST | Lane.MOBILE:
+                with (
+                    Budget.open(self.shell.env).acquire(self.shell, f"test {lane}") as leased,
+                    Budget.open(leased.env).jobserver.acquire(leased) as building,
+                ):
+                    if lane is Lane.RUST:
+                        test = Test(self.workspace, building, self.output)
+                        return test.rust(changed=changed, cost=cost, extra=list(self.extra))
+                    if platform is not None:
+                        Expo(self.workspace, building).compile(platform)
                     return None
-                case lane if lane in self.SPECIAL:
-                    return test.special(lane, filters=filters, built=built)
-                case lane:
-                    return test.lane(lane, filters=filters)
+            case lane if lane in self.SPECIAL:
+                return self.special(lane, filters=filters, built=built)
+            case lane:
+                return self.lane(lane, filters=filters)
 
     def rust(self, *, changed: bool, cost: bool, extra: list[str]) -> Outcome | None:
         tally = Rust(self.workspace, self.shell).run(extra, changed=changed, cost=cost)
@@ -311,7 +310,10 @@ class Test(Command):
         return outcome
 
     def smoke(self) -> None:
-        with Dist.open(self.workspace).read(self.shell, "smoke") as reading:
+        with (
+            Dist.open(self.workspace).read(self.shell, "smoke") as held,
+            Budget.open(held.env).acquire(held, "smoke") as reading,
+        ):
             reading.run("node", "tests/node/smoke.ts", cwd=self.workspace.package)
 
     def expo(self) -> None:
@@ -321,11 +323,17 @@ class Test(Command):
         build.native()
         demo = self.workspace.root / Demo.EXPO
         tests = sorted(path.relative_to(demo) for path in (demo / "tests").glob("*.ts"))
-        with Dist.open(self.workspace).read(self.shell, "expo tests") as reading:
+        with (
+            Dist.open(self.workspace).read(self.shell, "expo tests") as held,
+            Budget.open(held.env).acquire(held, "expo tests") as reading,
+        ):
             reading.run(self.workspace.vp, "exec", "tsx", "--test", *tests, cwd=demo)
 
     def stress(self) -> None:
-        with Dist.open(self.workspace).read(self.shell, "stress") as reading:
+        with (
+            Dist.open(self.workspace).read(self.shell, "stress") as held,
+            Budget.open(held.env).acquire(held, "stress") as reading,
+        ):
             reading.run("node", "tests/node/stress.ts", cwd=self.workspace.package)
 
     def pack(self) -> None:

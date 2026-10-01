@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Annotated, ClassVar
 import typer
 
 from tool.commands.build import Build
-from tool.core.budget import Budget
 from tool.core.command import Command
 from tool.core.error import MissingError
 
@@ -113,15 +112,11 @@ class Demo(Command):
                 self.expo("start", "--dev-client", *minified, tty=True)
             case Action.IOS | Action.ANDROID:
                 self.package()
-                with Budget.open(self.shell.env).jobserver.acquire(
-                    self.shell,
-                    f"build mobile {action}",
-                ) as built:
-                    Build(self.workspace, built, self.output).mobile(
-                        action,
-                        prepare=True,
-                        dry_run=False,
-                    )
+                Build(self.workspace, self.shell, self.output).mobile(
+                    action,
+                    prepare=True,
+                    dry_run=False,
+                )
                 self.expo(f"run:{action}", "--no-bundler")
             case Action.EXPORT:
                 self.package()

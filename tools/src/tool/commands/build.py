@@ -128,22 +128,17 @@ class Build(Command):
             ),
         ] = False,
     ) -> None:
-        with Budget.open(self.shell.env).jobserver.acquire(
-            self.shell,
-            f"build {artifact}",
-        ) as built:
-            build = Build(self.workspace, built, self.output)
-            match artifact:
-                case Artifact.TS:
-                    build.ts()
-                case Artifact.NATIVE:
-                    self.built(build.native(features))
-                case Artifact.WASM:
-                    self.built(build.wasm(testkit=testkit, names=names))
-                case Artifact.MOBILE:
-                    build.mobile(platform, prepare=prepare, dry_run=dry_run)
-                case Artifact.ALL:
-                    build.package()
+        match artifact:
+            case Artifact.TS:
+                self.ts()
+            case Artifact.NATIVE:
+                self.built(self.native(features))
+            case Artifact.WASM:
+                self.built(self.wasm(testkit=testkit, names=names))
+            case Artifact.MOBILE:
+                self.mobile(platform, prepare=prepare, dry_run=dry_run)
+            case Artifact.ALL:
+                self.package()
 
     def built(self, artifact: Path) -> None:
         """Say where the artifact landed and how big it is."""
@@ -391,7 +386,8 @@ class Build(Command):
             if dry_run:
                 self.output.result(f"+ uv run tool build mobile {target}")
                 return
-        Artifacts(self.workspace, shell).run(target)
+        with Budget.open(shell.env).jobserver.acquire(shell, f"build mobile {target}") as built:
+            Artifacts(self.workspace, built).run(target)
 
     def package(self) -> None:
         """Build everything `npm pack` ships: checked contracts, the TS build, every artifact."""
@@ -401,6 +397,7 @@ class Build(Command):
             writing.run(self.workspace.vp, "pack", cwd=self.workspace.package)
         self.wasm()
         self.native()
-        artifacts = Artifacts(self.workspace, self.shell)
-        artifacts.ios()
-        artifacts.android()
+        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "mobile build") as built:
+            artifacts = Artifacts(self.workspace, built)
+            artifacts.ios()
+            artifacts.android()
