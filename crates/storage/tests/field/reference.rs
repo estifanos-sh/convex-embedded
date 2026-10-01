@@ -436,6 +436,87 @@ fn row_ids(store: &EmbeddedStore) -> Vec<String> {
         .collect()
 }
 
+/// A store of `rows` pulled rows, every `every`th deleted, reclaimed in slices of `limit`: the
+/// slices it took, the work they spent in all, and the most one spent.
+fn reclaimed(case: usize, rows: usize, every: usize, limit: usize) -> (usize, u64, u64) {
+    let origin = store(&format!("reference_reclaim_cost_origin_{case}_{rows}.db"));
+    let store = store(&format!("reference_reclaim_cost_{case}_{rows}.db"));
+    for index in 0..rows {
+        let id = format!("list-{index}");
+        origin
+            .id()
+            .write(&IdMapping {
+                table: "lists".to_owned(),
+                local_id: id.clone(),
+                mapping: IdMappingContent::Mapped {
+                    convex_id: format!("hosted-{id}"),
+                },
+                created_time: 1,
+                updated_time: 1,
+            })
+            .unwrap();
+        let update = author(&origin, &id, &published("text")).unwrap();
+        store
+            .remote()
+            .page()
+            .write(&pulled(&id, &update, &format!("c{index}")))
+            .unwrap();
+    }
+    let held = row_ids(&store);
+    assert_eq!(held.len(), rows);
+    for id in held.iter().step_by(every) {
+        delete(&store, id);
+    }
+    let (mut slices, mut total, mut widest, mut cleared) = (0, 0, 0, 0);
+    let mut after = None;
+    loop {
+        let before = store.work();
+        let slice = store
+            .merge()
+            .manifest()
+            .clear(after.as_ref(), limit)
+            .unwrap();
+        let spent = store.work() - before;
+        (slices, total, widest) = (slices + 1, total + spent, widest.max(spent));
+        cleared += slice.cleared;
+        if slice.is_done {
+            break;
+        }
+        after = slice.next;
+    }
+    assert_eq!(cleared, rows.div_ceil(every));
+    (slices, total, widest)
+}
+
+/// Reclaiming deleted rows' fields costs each slice its limit, and a whole sweep the manifests it
+/// visits: ten times the rows takes ten times the slices and work, and no slice spends more.
+#[test]
+fn reclaiming_deleted_rows_fields_costs_linear_work_at_1x_and_10x_rows() {
+    use hegel::{generators as gs, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let every = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+        let limit = tc.draw(gs::integers::<usize>().min_value(4).max_value(32));
+        let one = reclaimed(case, 40, every, limit);
+        let ten = reclaimed(case, 400, every, limit);
+        eprintln!("RECLAIM every={every} limit={limit} x1={one:?} x10={ten:?}");
+        assert!(ten.0 <= 12 * one.0 + 2, "slices {one:?}, then {ten:?}");
+        assert!(ten.1 <= 12 * one.1, "work {one:?}, then {ten:?}");
+        assert!(
+            ten.2 <= one.2 + one.2 / 4 + 8,
+            "a slice {one:?}, then {ten:?}"
+        );
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(4)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
 /// A deleted row's field is reclaimed a bounded slice at a time through the restore-clear path:
 /// its manifest goes, its lineage ends the epoch, a live row's field is untouched, a field still
 /// holding an unsettled local group waits, and the reclaimed field takes no new group.
