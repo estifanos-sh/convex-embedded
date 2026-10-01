@@ -27,6 +27,7 @@ import type { Queries } from "./execute";
 import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { afterImages, ReadSet, resultHash } from "./push-envelope";
+import { Hosting } from "./hosting";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
@@ -128,7 +129,8 @@ export class Mutations {
     // builds neither a push envelope nor a mutation record, whatever its caller sent.
     const device = fn.placement === "local";
     const pushCall = device ? undefined : options.pushCall;
-    const reads = !tx && pushCall ? new ReadSet() : undefined;
+    const reads =
+      !tx && pushCall ? new ReadSet(new Hosting(core.store, core.scope.schema)) : undefined;
     const root =
       tx ??
       new Transaction(core, {

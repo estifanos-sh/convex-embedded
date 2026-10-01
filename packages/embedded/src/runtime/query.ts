@@ -36,7 +36,6 @@ import {
   type TableDef,
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
-import { hashDocument, hashValue } from "../lib/hash";
 import { fieldValue } from "../schema/field";
 import {
   disclosedFields,
@@ -87,9 +86,9 @@ export type BaseVersion =
       merge: Array<{ field: string; epoch: number; cursor?: string }>;
     }
   | (ReadRange & {
-      members: string[];
-      memberHashes: string[];
-      membersHash: string;
+      members: readonly StoredDoc[];
+      /** The merge field paths the member hashes leave out. */
+      omitted: readonly string[];
       version: number;
     });
 
@@ -103,13 +102,7 @@ export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
   scan?(table: string, match: (doc: StoredDoc) => boolean, point?: ScanPoint): void;
-  range?(
-    range: ReadRange,
-    members: string[],
-    memberHashes: string[],
-    membersHash: string,
-    version: number,
-  ): void;
+  range?(range: Extract<BaseVersion, { members: readonly StoredDoc[] }>): void;
   point?(base: Extract<BaseVersion, { id: string }>): void;
   /** Marks `field` of a point-read row as read or written; `undefined` marks the whole row. */
   field?(table: string, id: string, field: string | undefined): void;
@@ -667,7 +660,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       const witnessed = pendingBound
         ? read.docs.filter((doc) => this.matchesBounds(doc))
         : read.docs;
-      if (this.recordPage(read)) await this.recordRange(read, witnessed);
+      if (this.recordPage(read)) this.recordRange(read, witnessed);
       const local =
         this.view === "device" && def.placement === "replicated" ? read.deviceFields : undefined;
       let page = read.docs;
@@ -969,27 +962,16 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     return this.tracker?.range !== undefined;
   }
 
-  private async recordRange(page: DocPage, witnessed: readonly StoredDoc[]): Promise<void> {
+  private recordRange(page: DocPage, witnessed: readonly StoredDoc[]): void {
     if (this.tracker?.range === undefined) return;
     const range = this.readRange();
     if (range === undefined) return;
-    const ids = witnessed.map((doc) => doc._id);
-    const allFields = this.mergeFields();
-    const memberHashes = await Promise.all(
-      witnessed.map((member) => hashDocument(member, allFields)),
-    );
     let version = 0;
     for (const doc of witnessed) {
       const seq = page.versions?.[doc._id];
       if (typeof seq === "number" && seq > version) version = seq;
     }
-    this.tracker.range(
-      range,
-      ids,
-      memberHashes,
-      await hashValue(ids.map((id, index) => ({ id, hash: memberHashes[index] }))),
-      version,
-    );
+    this.tracker.range({ ...range, members: witnessed, omitted: this.mergeFields(), version });
   }
 
   // An index-bounded read is tracked by its bounds so a later write invalidates the watcher only

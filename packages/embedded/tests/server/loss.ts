@@ -8,6 +8,7 @@ import { record } from "../../src/lib/record";
 import { Writer, tables } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { afterImages, ReadSet } from "../../src/runtime/push-envelope";
+import { Hosting } from "../../src/runtime/hosting";
 import { Staged } from "../../src/runtime/transaction";
 import type { StoredDoc } from "../../src/storage/types";
 import { FakeStore } from "../testkit/fake/store";
@@ -75,7 +76,6 @@ class Device {
   async write(row: number, field: Field, value: number): Promise<void> {
     const current = this.view[row];
     if (current === undefined) return;
-    const reads = new ReadSet();
     const store = new FakeStore({
       doc: {
         read: async (_table: string, id: string) => this.view.find((doc) => doc._id === id),
@@ -83,6 +83,7 @@ class Device {
       },
       id: { read: async () => undefined },
     });
+    const reads = new ReadSet(new Hosting(store, layout));
     const staged = new Staged();
     const db = new Writer(store, layout, new Ids(), staged, reads);
     try {

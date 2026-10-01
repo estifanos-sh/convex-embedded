@@ -651,8 +651,18 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
     if unresolved {
         return Ok(Prepared::Unresolved(envelope));
     }
+    bind_after_images(store, &mut envelope)?;
+    Ok(Prepared::Ready(envelope))
+}
+
+/// Each after-image as the deployment keeps it: its row and every reference its value names
+/// bound to hosted ids, dropping one whose row has no hosted twin yet.
+fn bind_after_images(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<()> {
     let mut after_images = Vec::with_capacity(envelope.after_images.len());
     for mut candidate in envelope.after_images.drain(..) {
+        if let crate::push::RevisionContent::Value(value) = &mut candidate.content {
+            store.id().hosted().bind(&candidate.table, value)?;
+        }
         if let Some(hosted) = hosted_id_of(store, &candidate.row_id)? {
             candidate.row_id = hosted;
         } else if is_unresolved_local_id(&candidate.row_id) {
@@ -661,7 +671,7 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
         after_images.push(candidate);
     }
     envelope.after_images = after_images;
-    Ok(Prepared::Ready(envelope))
+    Ok(())
 }
 
 /// Re-witness a point read's merge fields from the local manifest at dispatch.

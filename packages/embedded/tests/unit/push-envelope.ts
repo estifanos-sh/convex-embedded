@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import { canonicalResult } from "../../src/contract/result";
-import { hashValue } from "../../src/lib/hash";
+import { hashDocument, hashValue } from "../../src/lib/hash";
+import { Hosting } from "../../src/runtime/hosting";
 import { ReadSet, resultHash } from "../../src/runtime/push-envelope";
 import { FakeStore } from "../testkit/fake/store";
 import { localIdForIndex } from "../testkit/id";
@@ -10,14 +11,18 @@ describe("push envelope read set", () => {
   // The remote driver decodes a range witness with `deny_unknown_fields`; the range's local
   // `version` is the device's own ordering key and never travels.
   test("a range witness carries the range, its digest, and no local version", async () => {
-    const reads = new ReadSet();
-    reads.range(
-      { table: "documents", index: "by_slug", equality: [], order: "asc" },
-      ["documents|1"],
-      ["h1"],
-      "m",
-      7,
-    );
+    const member = { _id: "documents|1", _creationTime: 1, slug: "a" };
+    const reads = new ReadSet(new Hosting(new FakeStore({}), new Map()));
+    reads.range({
+      table: "documents",
+      index: "by_slug",
+      equality: [],
+      order: "asc",
+      members: [member],
+      omitted: [],
+      version: 7,
+    });
+    const hash = await hashDocument(member);
     expect(await reads.witnesses()).toEqual([
       {
         kind: "range",
@@ -26,8 +31,8 @@ describe("push envelope read set", () => {
         equality: [],
         order: "asc",
         members: ["documents|1"],
-        memberHashes: ["h1"],
-        membersHash: "m",
+        memberHashes: [hash],
+        membersHash: await hashValue([{ id: "documents|1", hash }]),
       },
     ]);
   });

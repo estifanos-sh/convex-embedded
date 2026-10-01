@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { ReadSet } from "../../src/runtime/push-envelope";
+import { Hosting } from "../../src/runtime/hosting";
 import { Reader, tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Staged } from "../../src/runtime/transaction";
@@ -51,7 +52,7 @@ test("a get no push envelope witnesses reads the row alone", async () => {
 
 test("a get a push envelope witnesses carries the row's version and content hash", async () => {
   const { id, calls, store } = counted("issues");
-  const envelope = new ReadSet();
+  const envelope = new ReadSet(new Hosting(store, schema));
   const db = new Reader(store, schema, envelope);
   await db.get("issues", branded("issues", id));
   expect(calls).toEqual({ read: 1, version: 1 });
@@ -62,7 +63,7 @@ test("a get a push envelope witnesses carries the row's version and content hash
 
 test("a read witnesses only the plain fields its handler reads", async () => {
   const { id, store } = counted("issues");
-  const reads = new ReadSet();
+  const reads = new ReadSet(new Hosting(store, schema));
   const db = new Reader(store, schema, reads);
   const row = await db.get("issues", branded("issues", id));
   expect(row?.title).toBe("t");
@@ -79,7 +80,7 @@ test("a read witnesses only the plain fields its handler reads", async () => {
 
 test("a read that only checks the row exists witnesses no field", async () => {
   const { id, store } = counted("issues");
-  const reads = new ReadSet();
+  const reads = new ReadSet(new Hosting(store, schema));
   const db = new Reader(store, schema, reads);
   expect(await db.get("issues", branded("issues", id))).not.toBeNull();
   const [point] = await reads.witnesses();
@@ -89,7 +90,7 @@ test("a read that only checks the row exists witnesses no field", async () => {
 
 test("enumerating a row witnesses the whole row", async () => {
   const { id, store } = counted("issues");
-  const reads = new ReadSet();
+  const reads = new ReadSet(new Hosting(store, schema));
   const db = new Reader(store, schema, reads);
   const row = await db.get("issues", branded("issues", id));
   expect({ ...row }).toMatchObject({ title: "t" });
@@ -100,7 +101,7 @@ test("enumerating a row witnesses the whole row", async () => {
 
 test("a patch witnesses the fields it writes, not the row it merges into", async () => {
   const { id, store } = counted("issues");
-  const reads = new ReadSet();
+  const reads = new ReadSet(new Hosting(store, schema));
   const db = new Writer(store, schema, new Ids(), new Staged(), reads);
   await db.patch("issues", branded("issues", id), { title: "u" });
   const [point] = await reads.witnesses();
@@ -110,7 +111,7 @@ test("a patch witnesses the fields it writes, not the row it merges into", async
 test("a replace or delete witnesses the whole row", async () => {
   for (const write of ["replace", "delete"] as const) {
     const { id, store } = counted("issues");
-    const reads = new ReadSet();
+    const reads = new ReadSet(new Hosting(store, schema));
     const db = new Writer(store, schema, new Ids(), new Staged(), reads);
     if (write === "replace") await db.replace("issues", branded("issues", id), { title: "u" });
     else await db.delete("issues", branded("issues", id));
