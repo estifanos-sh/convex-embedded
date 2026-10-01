@@ -22,21 +22,33 @@ async function added(host: Host, runs: number) {
 }
 
 describe("revisions", () => {
-  test("a restore proves its snapshot in the same queries at 1x and 10x its groups", async () => {
-    const restore = async (groups: number) => {
-      const host = new Host();
-      await added(host, groups);
-      const saved = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
-      await added(host, 3);
-      const restored = await host.measure((ctx) =>
-        ctx.runMutation(api.rev.restore, { ...row, revId: saved.revId }),
+  test("a restore proves its snapshot in the same queries, and documents and bytes linear in its groups, at 1x and 10x", async () => {
+    await hegel.testAsync(async (tc) => {
+      const deltas = tc.draw(
+        gs.arrays(gs.integers({ minValue: 1, maxValue: 1_000_000 }), { minSize: 1, maxSize: 8 }),
       );
-      expect(restored.result.status).toBe("active");
-      return restored.cost;
-    };
-    const small = await restore(40);
-    const large = await restore(400);
-    expect(large.queries).toBe(small.queries);
+      const restore = async (groups: number) => {
+        const host = new Host();
+        for (let run = 0; run < groups; run += 1) {
+          const delta = BigInt(deltas[run % deltas.length] ?? 1);
+          await host.edit(views, "count", (editor) => editor.add({ delta }));
+        }
+        await host.folds();
+        const saved = await host.convex.mutation(api.rev.create, { ...row, deleted: false });
+        await added(host, 3);
+        const restored = await host.measure((ctx) =>
+          ctx.runMutation(api.rev.restore, { ...row, revId: saved.revId }),
+        );
+        expect(restored.result.status).toBe("active");
+        return restored.cost;
+      };
+      const small = await restore(40);
+      const large = await restore(400);
+      console.log(JSON.stringify({ deltas, small, large }));
+      expect(large.queries).toBe(small.queries);
+      for (const key of ["documentsRead", "bytesRead", "documentsWritten", "bytesWritten"] as const)
+        expect(large[key], key).toBeLessThanOrEqual(12 * small[key]);
+    }, settings(3));
   });
 
   test("a page of a row's refused writes, disclosed, reads the same at 1x and 10x of other rows' revisions", async () => {
