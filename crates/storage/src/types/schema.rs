@@ -3,8 +3,7 @@
 //! never reads.
 
 use super::{
-    ColumnDef, IndexDef, LocalFieldDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef,
-    TablePlacement,
+    ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -111,10 +110,6 @@ fn table(mut record: Record, table: &TableDef) -> Record {
         .flag(field.paged);
         record = validator(record, field.member.as_ref());
     }
-    record = record.int(len(table.local_fields.len()));
-    for field in &table.local_fields {
-        record = validator(record.text(&field.field), field.validator.as_ref());
-    }
     record = validator(record, table.document.as_ref());
     indexes(indexes(record, &table.indexes), &table.search_indexes)
 }
@@ -152,20 +147,11 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
             })
         })
         .collect::<Result<_, StorageError>>()?;
-    let local_fields = (0..count(values)?)
-        .map(|_| {
-            Ok(LocalFieldDef {
-                field: values.text()?,
-                validator: read_validator(values)?,
-            })
-        })
-        .collect::<Result<_, StorageError>>()?;
     Ok(TableDef {
         name,
         placement,
         columns,
         merge_fields,
-        local_fields,
         document: read_validator(values)?,
         indexes: read_indexes(values)?,
         search_indexes: read_indexes(values)?,

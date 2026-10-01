@@ -22,7 +22,6 @@ fn schema() -> StoreSchema {
                 field: None,
             }],
             merge_fields: Vec::new(),
-            local_fields: Vec::new(),
             document: None,
             indexes: vec![IndexDef {
                 name: "by_status".to_owned(),

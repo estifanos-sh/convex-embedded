@@ -12,7 +12,6 @@ scoped! {
     Keys,
     Count,
     Search,
-    LocalFields,
 }
 
 subviews!(Doc {
@@ -21,7 +20,6 @@ subviews!(Doc {
     keys: Keys,
     count: Count,
     search: Search,
-    local_fields: LocalFields,
 });
 
 impl Doc<'_> {
@@ -132,15 +130,5 @@ impl Search<'_> {
         spec: &crate::types::SearchSpec,
     ) -> Result<crate::types::SearchPage, StorageError> {
         self.store.read(|txn| txn.search_read(spec))
-    }
-}
-
-impl LocalFields<'_> {
-    pub fn read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        self.store.read(|txn| txn.local_fields_read(table, id))
     }
 }

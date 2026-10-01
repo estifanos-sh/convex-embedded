@@ -41,7 +41,6 @@ fn setup(store: &EmbeddedStore) {
                     paged: true,
                     member: None,
                 }],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

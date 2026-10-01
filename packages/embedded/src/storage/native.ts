@@ -16,7 +16,6 @@ import {
   decodeCommit,
   decodeDoc,
   decodeDocAnswers,
-  decodeDocFields,
   decodeRow,
   decodeJson,
   decodeJsonValue,
@@ -108,7 +107,6 @@ export class NativeStore implements StoreBinding {
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
-  readonly local: StoreBinding["local"];
   readonly merge: StoreBinding["merge"];
   readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
@@ -199,9 +197,6 @@ export class NativeStore implements StoreBinding {
       },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
       commit: (commit, options) => this.commitOne(doc, commit, options),
-    };
-    this.local = {
-      fields: { read: async (table, id) => decodeDocFields(await doc.localFieldsRead(table, id)) },
     };
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },

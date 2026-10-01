@@ -25,7 +25,6 @@ fn listed_store(path: &std::path::Path) -> Arc<storage::EmbeddedStore> {
         search_indexes: Vec::new(),
         name: "__e_revisions".to_owned(),
         placement: storage::TablePlacement::Replicated,
-        local_fields: Vec::new(),
         columns: vec![storage::ColumnDef {
             name: "revId".to_owned(),
             field: None,

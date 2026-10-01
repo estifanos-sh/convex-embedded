@@ -35,14 +35,6 @@ interface StagedWrite {
   input: DocWrite;
 }
 
-export interface LocalFieldWrite {
-  table: string;
-  id: string;
-  field: string;
-  value: unknown;
-  pendingCommitTs?: true;
-}
-
 export interface RevisionRestore {
   table: string;
   rowId: string;
@@ -70,8 +62,6 @@ const LISTS = [
   "deletes",
   "freshIds",
   "idMappings",
-  "localFieldWrites",
-  "localFieldDeletes",
   "docWrites",
 ] as const;
 
@@ -83,8 +73,6 @@ export class Staged {
   readonly mergeRestores: MergeRestore[] = [];
   readonly freshIds: DeleteIn[] = [];
   readonly idMappings: IdMapping[] = [];
-  readonly localFieldWrites = new Map<string, LocalFieldWrite>();
-  readonly localFieldDeletes = new Map<string, { table: string; id: string; field: string }>();
   readonly revisionRestores = new Map<string, RevisionRestore>();
   /** Each field this mutation edits, in the order it first edited it, with its one editor. */
   readonly edits = new Map<string, FieldEdit>();
@@ -185,22 +173,6 @@ export class Staged {
     }
   }
 
-  localField(key: string, write: LocalFieldWrite | undefined): void {
-    const previous = this.localFieldWrites.get(key);
-    this.pendingCommitTs +=
-      Number(write?.pendingCommitTs === true) - Number(previous?.pendingCommitTs === true);
-    if (write === undefined) this.localFieldWrites.delete(key);
-    else this.localFieldWrites.set(key, write);
-    this.journal.record(() => this.localField(key, previous));
-  }
-
-  localFieldDelete(key: string, entry: { table: string; id: string; field: string } | undefined) {
-    const previous = this.localFieldDeletes.get(key);
-    if (entry === undefined) this.localFieldDeletes.delete(key);
-    else this.localFieldDeletes.set(key, entry);
-    this.journal.record(() => this.localFieldDelete(key, previous));
-  }
-
   /** The editor of one field in this mutation: every `ctx.db.field` of it answers the same one. */
   editor(table: string, id: string, field: string, kind: FieldKind, port: EditorPort): Editor {
     const key = `${rowKey(table, id)}\u0000${field}`;
@@ -271,8 +243,6 @@ export class Staged {
       deletes,
       freshIds: [...this.freshIds],
       idMappings: [...this.idMappings],
-      localFieldDeletes: [...this.localFieldDeletes.values()],
-      localFieldWrites: [...this.localFieldWrites.values()],
       docWrites,
       ...(this.pendingCommitTs > 0 ? { pendingCommitTs: true } : {}),
     };
@@ -283,8 +253,6 @@ export class Staged {
       this.ops.size > 0 ||
       this.mergeRestores.length > 0 ||
       this.idMappings.length > 0 ||
-      this.localFieldWrites.size > 0 ||
-      this.localFieldDeletes.size > 0 ||
       [...this.overlays.values()].some((overlay) => overlay.deleted.size > 0)
     ) {
       return undefined;
@@ -323,9 +291,6 @@ export class Transaction {
   /** The batch with every pending commit timestamp settled to the one the commit assigned. */
   static resolve(batch: WriteBatch, timestamp: bigint): void {
     for (const write of batch.docWrites) write.data = Value.resolve(write.data, timestamp);
-    for (const write of batch.localFieldWrites ?? []) {
-      write.value = Value.resolve(write.value, timestamp);
-    }
   }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {

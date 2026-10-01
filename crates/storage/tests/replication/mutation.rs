@@ -476,7 +476,6 @@ fn listed_schema() -> StoreSchema {
         search_indexes: Vec::new(),
         name: "__e_revisions".into(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![ColumnDef {
             name: "revId".into(),
             field: None,

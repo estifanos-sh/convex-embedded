@@ -26,7 +26,6 @@ fn schema(indexed: bool) -> StoreSchema {
                 Vec::new()
             },
             merge_fields: Vec::new(),
-            local_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),
         }],

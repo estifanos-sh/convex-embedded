@@ -958,25 +958,12 @@ impl Txn<'_> {
             .iter()
             .filter(|projection| projection.row.is_none())
         {
-            let mapping = self.projection_map_remote_id(
+            self.projection_map_remote_id(
                 &projection.table,
                 &projection.server_document_id,
                 projection.local_document_id.as_deref(),
                 settlement.now_ms,
             )?;
-            let confirmed_own_delete = self
-                .read_dirty_head(&projection.table, &mapping.local_id)?
-                .is_some_and(|head| {
-                    head.updated_commit_seq == settlement.expected_commit_seq
-                        && head.change.op == RowChangeOp::Delete
-                });
-            if confirmed_own_delete {
-                let identity = self.identity_key.read();
-                self.driver.keys(&mut |keys| {
-                    keys.local_fields_delete(&identity, &projection.table, &mapping.local_id);
-                    Ok(())
-                })?;
-            }
         }
         let projection = self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         self.remote_push_complete(&settlement.mutation_id, merge, commit_seq)?;
@@ -2192,7 +2179,6 @@ impl Txn<'_> {
         }
         for stale_document_id in &stale_document_ids {
             self.merge_lineage_rekey(table, stale_document_id, &local_id)?;
-            self.rekey_local_fields(table, stale_document_id, &local_id)?;
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
@@ -2230,23 +2216,6 @@ impl Txn<'_> {
         Ok(ProjectionRemoteIdMapping {
             local_id,
             stale_document_ids,
-        })
-    }
-
-    pub(super) fn rekey_local_fields(
-        &self,
-        table: &str,
-        from_id: &str,
-        to_id: &str,
-    ) -> Result<(), StorageError> {
-        if from_id == to_id {
-            return Ok(());
-        }
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.local_fields_rekey(&identity, table, from_id, to_id)?;
-            keys.local_fields_delete(&identity, table, from_id);
-            Ok(())
         })
     }
 

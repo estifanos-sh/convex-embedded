@@ -350,13 +350,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     }
     if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
     if (!stored) return null;
-    const fields =
-      view === "device" && def.placement === "replicated"
-        ? await store.local?.fields.read(def.name, localId)
-        : undefined;
-    const shownDocument = disclosed
-      ? shown(def, stored, fields, this.disclosure)
-      : { ...stored, ...fields };
+    const shownDocument = disclosed ? shown(def, stored, this.disclosure) : stored;
     const document = edited ? await this.edited(def, shownDocument) : shownDocument;
     return witness === "observed"
       ? this.observed(document, def.name, localId, available, observed, plain)

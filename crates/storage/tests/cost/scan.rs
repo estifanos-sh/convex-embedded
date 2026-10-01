@@ -22,7 +22,6 @@ fn schema() -> StoreSchema {
             placement: TablePlacement::Device,
             columns: Vec::new(),
             merge_fields: Vec::new(),
-            local_fields: Vec::new(),
             document: None,
             indexes: vec![
                 IndexDef {

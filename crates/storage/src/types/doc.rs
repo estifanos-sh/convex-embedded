@@ -230,8 +230,6 @@ pub struct TableDef {
     pub columns: Vec<ColumnDef>,
     #[serde(default)]
     pub merge_fields: Vec<MergeFieldDef>,
-    #[serde(default)]
-    pub local_fields: Vec<LocalFieldDef>,
     /// The table's document validator, as the `ValidatorJSON` the application declared. The store
     /// never reads it, but it is part of the schema the candidate reports back: a setup workspace
     /// is built from the stored source schema, and a table the target no longer declares has no
@@ -251,15 +249,6 @@ pub enum TablePlacement {
     Replicated,
     #[serde(rename = "device")]
     Device,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalFieldDef {
-    pub field: String,
-    /// The field's declared validator, carried for the same reason as [`TableDef::document`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub validator: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -343,10 +332,6 @@ pub struct Page {
     /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
     /// outside compact app-row JSON and is empty for key pages.
     pub versions: std::collections::BTreeMap<String, i64>,
-    /// Device-only field overlays keyed by local row id. They never enter `text`, hashes, or wire
-    /// witnesses; a device-facing runtime may merge this sidecar after the replicated read.
-    pub local_fields:
-        std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 #[cold]
@@ -495,8 +480,6 @@ pub struct DeleteIn {
 pub struct WriteBatch {
     pub doc_writes: Vec<DocWrite>,
     pub deletes: Vec<DeleteIn>,
-    pub local_field_writes: Vec<LocalFieldWrite>,
-    pub local_field_deletes: Vec<LocalFieldDelete>,
     pub merge_ops: Vec<MergeOp>,
     pub merge_restores: Vec<MergeRestore>,
     pub fresh_ids: Vec<RowKey>,
@@ -505,8 +488,6 @@ pub struct WriteBatch {
     pub schedules: Vec<super::ScheduledJob>,
     /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
-    /// Payload ordinals whose encoded local-field values require commit timestamp resolution.
-    pub commit_ts_local_field_writes: Vec<usize>,
 }
 
 impl<'de> Deserialize<'de> for WriteBatch {
@@ -519,10 +500,6 @@ impl<'de> Deserialize<'de> for WriteBatch {
         struct Wire {
             doc_writes: Vec<WireDocWrite>,
             deletes: Vec<DeleteIn>,
-            #[serde(default)]
-            local_field_writes: Vec<WireLocalFieldWrite>,
-            #[serde(default)]
-            local_field_deletes: Vec<LocalFieldDelete>,
             #[serde(default)]
             merge_ops: Vec<MergeOp>,
             #[serde(default)]
@@ -542,23 +519,12 @@ impl<'de> Deserialize<'de> for WriteBatch {
             commit_ts_doc_writes: commit_ts_ordinals(
                 wire.doc_writes.iter().map(|write| write.pending_commit_ts),
             ),
-            commit_ts_local_field_writes: commit_ts_ordinals(
-                wire.local_field_writes
-                    .iter()
-                    .map(|write| write.pending_commit_ts),
-            ),
             doc_writes: wire
                 .doc_writes
                 .into_iter()
                 .map(|write| write.write)
                 .collect(),
             deletes: wire.deletes,
-            local_field_writes: wire
-                .local_field_writes
-                .into_iter()
-                .map(|write| write.write)
-                .collect(),
-            local_field_deletes: wire.local_field_deletes,
             merge_ops: wire.merge_ops,
             merge_restores: wire.merge_restores,
             fresh_ids: wire.fresh_ids,
@@ -572,18 +538,10 @@ impl<'de> Deserialize<'de> for WriteBatch {
 impl WriteBatch {
     /// The tables this batch touches, each once, in first-touch order.
     pub(crate) fn tables(&self) -> Vec<String> {
-        if self.local_field_writes.is_empty()
-            && self.local_field_deletes.is_empty()
-            && self.deletes.is_empty()
-            && self.doc_writes.len() == 1
-        {
+        if self.deletes.is_empty() && self.doc_writes.len() == 1 {
             return vec![self.doc_writes[0].table.clone()];
         }
-        if self.local_field_writes.is_empty()
-            && self.local_field_deletes.is_empty()
-            && self.doc_writes.is_empty()
-            && self.deletes.len() == 1
-        {
+        if self.doc_writes.is_empty() && self.deletes.len() == 1 {
             return vec![self.deletes[0].table.clone()];
         }
         let mut seen = FxHashSet::default();
@@ -593,8 +551,6 @@ impl WriteBatch {
             .iter()
             .map(|doc_write| &doc_write.table)
             .chain(self.deletes.iter().map(|delete| &delete.table))
-            .chain(self.local_field_writes.iter().map(|write| &write.table))
-            .chain(self.local_field_deletes.iter().map(|delete| &delete.table))
         {
             if seen.insert(table.as_str()) {
                 tables.push(table.clone());
@@ -696,57 +652,6 @@ fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct LocalFieldWrite {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub value: serde_json::Value,
-}
-
-impl<'de> Deserialize<'de> for LocalFieldWrite {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            table: String,
-            id: String,
-            field: String,
-            value_json: String,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        Ok(LocalFieldWrite {
-            table: wire.table,
-            id: wire.id,
-            field: wire.field,
-            value: serde_json::from_str(&wire.value_json).map_err(|error| {
-                de::Error::custom(format!("invalid device field JSON: {error}"))
-            })?,
-        })
-    }
-}
-
-/// A device field write as the payload spells it; `pendingCommitTs` is resolved the same way
-/// [`WireDocWrite`] resolves it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireLocalFieldWrite {
-    #[serde(flatten)]
-    write: LocalFieldWrite,
-    pending_commit_ts: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct LocalFieldDelete {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-}
-
 #[derive(Debug, Clone)]
 pub struct MergeRestore {
     pub row: RowKey,
@@ -771,7 +676,7 @@ impl<'de> Deserialize<'de> for MergeRestore {
     {
         // Stricter than every sibling shape here, and kept that way rather than resolved: the
         // bridge has always refused an unrecognized member on a restore where `crates/node`
-        // ignores one, so `crates/fixtures/write.json` records the divergence instead.
+        // ignores one.
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Wire {
@@ -1256,24 +1161,9 @@ impl TableDef {
                 )));
             }
         }
-        let mut local_fields = FxHashSet::default();
-        for field in &self.local_fields {
-            if self.placement != TablePlacement::Replicated
-                || field.field.is_empty()
-                || !local_fields.insert(field.field.as_str())
-                || merge_fields.contains(field.field.as_str())
-            {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "invalid, duplicate, or conflicting device field definition {}.{}",
-                    self.name, field.field
-                )));
-            }
-        }
-        if self.placement == TablePlacement::Device
-            && (!self.merge_fields.is_empty() || !self.local_fields.is_empty())
-        {
+        if self.placement == TablePlacement::Device && !self.merge_fields.is_empty() {
             return Err(StorageError::Unsatisfiable(format!(
-                "device table {} cannot declare replicated merge or overlay fields",
+                "device table {} cannot declare replicated merge fields",
                 self.name
             )));
         }
@@ -1343,30 +1233,6 @@ impl TableDef {
                 options.source, self.placement, self.name
             )))
         }
-    }
-
-    /// Refuses replicated document data that carries one of this table's device-only fields.
-    pub(crate) fn replicated_data<'a>(&self, data: &'a str) -> Result<&'a str, StorageError> {
-        if self.placement != TablePlacement::Replicated || self.local_fields.is_empty() {
-            return Ok(data);
-        }
-        let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-            .map_err(|error| StorageError::Decode {
-                expected: "replicated document JSON object",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        if let Some(field) = self
-            .local_fields
-            .iter()
-            .find(|field| object.contains_key(&field.field))
-        {
-            return Err(StorageError::Unsatisfiable(format!(
-                "replicated document write contains device-only field {}.{}",
-                self.name, field.field
-            )));
-        }
-        Ok(data)
     }
 }
 

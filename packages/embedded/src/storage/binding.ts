@@ -11,7 +11,6 @@ import type {
   FileSurface,
   IdSurface,
   LedgerSurface,
-  LocalSurface,
   MergeSurface,
   MutationSurface,
   RemoteSurface,
@@ -39,7 +38,6 @@ export interface StoreBinding {
   readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
   readonly doc: Required<DocSurface>;
-  readonly local: LocalSurface;
   readonly merge: MergeSurface;
   readonly ledger: LedgerSurface;
   readonly wal: WalSurface;

@@ -79,10 +79,6 @@ export const BINDING_DECLARATION = {
         pendingCommitTs: "flag",
       },
     },
-    LocalFieldWrite: {
-      fields: { table: "str", id: "str", field: "str", value: "value", pendingCommitTs: "flag" },
-    },
-    LocalFieldRef: { fields: { table: "str", id: "str", field: "str" } },
     MergeFieldKind: { values: ["text", "count", "doc", "set"] },
     MergeOp: {
       fields: {
@@ -138,8 +134,6 @@ export const BINDING_DECLARATION = {
       fields: {
         docWrites: "DocWrite[]",
         deletes: "RowRef[]",
-        localFieldWrites: "LocalFieldWrite[]",
-        localFieldDeletes: "LocalFieldRef[]",
         mergeOps: "MergeOp[]",
         mergeRestores: "MergeRestore[]",
         freshIds: "RowRef[]",
@@ -214,7 +208,6 @@ export const BINDING_DECLARATION = {
         rows: "bytes",
         cursor: "str?",
         versions: "i64{}",
-        localFields: "value{}?",
       },
     },
     Row: { fields: { shape: "str[]", row: "bytes" } },
@@ -250,14 +243,12 @@ export const BINDING_DECLARATION = {
         set: { field: "str", optional: "flag", member: "json" },
       },
     },
-    LocalFieldDef: { fields: { field: "str", validator: "json?" } },
     TableDef: {
       fields: {
         name: "str",
         placement: "Placement",
         columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
-        localFields: "LocalFieldDef[]?",
         document: "json?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
@@ -497,7 +488,6 @@ export const BINDING_DECLARATION = {
     "mutation.cacheWrite": { args: { call: "MutationCall" }, returns: "MutationRecord" },
     "mutation.fail": { args: { mutationId: "str", error: "str" } },
     "doc.read": { args: { table: "str", id: "str", merge: "str[]?" }, returns: "Row?" },
-    "doc.localFieldsRead": { args: { table: "str", id: "str" }, returns: "value" },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },

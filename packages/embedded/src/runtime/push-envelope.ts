@@ -88,10 +88,7 @@ function pointerRead(value: unknown, reference: ValidatorIdReference): string | 
 }
 
 function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
-  const omitted = [
-    ...(table?.mergeFields ?? []).map(({ field }) => field),
-    ...(table?.localFields ?? []).map(({ field }) => field),
-  ];
+  const omitted = (table?.mergeFields ?? []).map(({ field }) => field);
   return Value.json(omitted.length === 0 ? data : omitFields(data, omitted));
 }
 

@@ -343,8 +343,6 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
         };
         let commit_ts_doc_writes =
             pending(&mut batch.doc_writes.iter().map(|w| w.pending_commit_ts));
-        let commit_ts_local_field_writes =
-            pending(&mut batch.local_field_writes.iter().map(|w| w.pending_commit_ts));
         Ok(Self {
             doc_writes: batch
                 .doc_writes
@@ -365,27 +363,6 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 .map(|delete| storage::DeleteIn {
                     table: delete.table,
                     id: delete.id,
-                })
-                .collect(),
-            local_field_writes: batch
-                .local_field_writes
-                .into_iter()
-                .map(|write| {
-                    Ok(storage::LocalFieldWrite {
-                        value: json::encode(&write.value),
-                        table: write.table,
-                        id: write.id,
-                        field: write.field,
-                    })
-                })
-                .collect::<Result<_, Failure>>()?,
-            local_field_deletes: batch
-                .local_field_deletes
-                .into_iter()
-                .map(|delete| storage::LocalFieldDelete {
-                    table: delete.table,
-                    id: delete.id,
-                    field: delete.field,
                 })
                 .collect(),
             merge_ops: operations(batch.merge_ops)?,
@@ -415,7 +392,6 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                 .map(TryInto::try_into)
                 .collect::<Result<_, Failure>>()?,
             commit_ts_doc_writes,
-            commit_ts_local_field_writes,
         })
     }
 }
@@ -592,13 +568,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     },
                 });
             }
-            let mut local_fields = Vec::new();
-            for field in table.local_fields.unwrap_or_default() {
-                local_fields.push(storage::LocalFieldDef {
-                    field: field.field,
-                    validator: value(field.validator)?,
-                });
-            }
             tables.push(storage::TableDef {
                 search_indexes,
                 name: table.name,
@@ -615,7 +584,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     })
                     .collect(),
                 merge_fields,
-                local_fields,
                 document: value(table.document)?,
                 indexes,
             });
@@ -691,16 +659,6 @@ impl From<storage::StoreSchema> for Schema {
                                     optional: field.optional,
                                     member: text(field.member).unwrap_or_else(|| "null".to_owned()),
                                 },
-                            })
-                            .collect(),
-                    ),
-                    local_fields: Some(
-                        table
-                            .local_fields
-                            .into_iter()
-                            .map(|field| crate::LocalFieldDef {
-                                field: field.field,
-                                validator: text(field.validator),
                             })
                             .collect(),
                     ),
@@ -1005,12 +963,6 @@ impl Handler for EmbeddedStore {
             .doc()
             .read_fields(&table, &id, merge.as_deref())?
             .map(Row::from))
-    }
-
-    fn doc_local_fields_read(&self, table: String, id: String) -> Result<Value, Failure> {
-        Ok(json::decode(serde_json::Value::Object(
-            self.doc().local_fields().read(&table, &id)?,
-        ))?)
     }
 
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure> {
@@ -1415,22 +1367,11 @@ impl TryFrom<storage::Page> for Page {
     type Error = Failure;
 
     fn try_from(page: storage::Page) -> Result<Self, Failure> {
-        let local_fields = if page.local_fields.is_empty() {
-            None
-        } else {
-            Some(
-                page.local_fields
-                    .into_iter()
-                    .map(|(id, fields)| Ok((id, json::decode(serde_json::Value::Object(fields))?)))
-                    .collect::<Result<_, Failure>>()?,
-            )
-        };
         Ok(Self {
             shape: page.shape,
             rows: page.rows,
             cursor: page.cursor,
             versions: page.versions,
-            local_fields,
         })
     }
 }

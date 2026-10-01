@@ -365,7 +365,6 @@ impl Txn<'_> {
                         &[b"schedule", job.job_id.as_bytes()],
                     )?,
                     Origin::IdMapping(mapping) => local(&mapping.local_id)?,
-                    Origin::LocalField { id, .. } => local(&id)?,
                     _ => false,
                 };
                 if selected {

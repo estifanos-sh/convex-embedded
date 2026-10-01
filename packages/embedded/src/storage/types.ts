@@ -42,16 +42,10 @@ export interface TableDef {
   placement: "replicated" | "device";
   columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
-  localFields?: LocalFieldDef[];
   document?: ValidatorJSON;
   indexes: IndexDef[];
   /** Full-text indexes: the first field is the one searched, the rest the filter fields. */
   searchIndexes?: IndexDef[];
-}
-
-export interface LocalFieldDef {
-  field: string;
-  validator?: ValidatorJSON;
 }
 
 export interface StoreSchema {
@@ -92,8 +86,6 @@ export interface MergeOp {
 export interface WriteBatch {
   docWrites: DocWrite[];
   deletes: DeleteIn[];
-  localFieldWrites?: LocalFieldWrite[];
-  localFieldDeletes?: LocalFieldDelete[];
   mergeOps?: MergeOp[];
   mergeOnlyIds?: DeleteIn[];
   mergeRestores?: MergeRestore[];
@@ -102,20 +94,6 @@ export interface WriteBatch {
   idMappings?: IdMapping[];
   schedules?: ScheduledJob[];
   pendingCommitTs?: boolean;
-}
-
-export interface LocalFieldWrite {
-  table: string;
-  id: string;
-  field: string;
-  value: unknown;
-  pendingCommitTs?: true;
-}
-
-export interface LocalFieldDelete {
-  table: string;
-  id: string;
-  field: string;
 }
 
 export type MergeRestore =
@@ -246,7 +224,6 @@ export interface DocPage {
   docs: StoredDoc[];
   cursor: string | null;
   versions?: Record<string, number>;
-  deviceFields?: Record<string, Record<string, unknown>>;
   /** What holding the page costs, when its decoder froze it; a page holding binary has none. */
   cost?: number;
 }
@@ -453,10 +430,6 @@ export interface MergeField {
    * in the same order; each answers or fails on its own.
    */
   read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]>;
-}
-
-export interface LocalSurface {
-  fields: { read(table: string, id: string): Promise<Record<string, unknown>> };
 }
 
 export interface ResultEntry {
@@ -752,7 +725,6 @@ export interface RuntimeStorage {
   readonly doc: DocSurface;
   /** A store without the field slice opens no collaborative field handles. */
   readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change" | "wal">>;
-  readonly local?: LocalSurface;
   readonly clock: ClockSurface;
   readonly id: IdSurface;
   readonly result?: ResultSurface;
@@ -763,7 +735,7 @@ export interface RuntimeStorage {
 
 export type RuntimeStorageReader = Pick<
   RuntimeStorage,
-  "capabilities" | "doc" | "merge" | "local" | "id" | "result" | "remote"
+  "capabilities" | "doc" | "merge" | "id" | "result" | "remote"
 >;
 
 export type RuntimeStorageWriter = RuntimeStorage;

@@ -33,7 +33,6 @@ const schema: StoreSchema = {
       placement: "replicated",
       columns: [],
       indexes: [],
-      localFields: [{ field: "expanded", validator: { type: "boolean" } }],
     },
     {
       name: "preferences",
@@ -378,7 +377,6 @@ function fakeStore(): RuntimeStorageWriter {
     capabilities: { hasExactBounds: true },
     clock: { read: () => 10 },
     commit: async () => ({ changedTables: [], changes: [], commitSeq: 1 }),
-    local: { fields: { read: async () => ({}) } },
     doc: {
       read: async (table: string, rowId: string) =>
         table === "documents" && rowId === id

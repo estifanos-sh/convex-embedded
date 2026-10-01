@@ -197,7 +197,6 @@ fn schema(nested: &Shape) -> StoreSchema {
             Vec::new()
         },
         merge_fields: Vec::new(),
-        local_fields: Vec::new(),
         document: Some(document),
         indexes: if indexed {
             vec![IndexDef {

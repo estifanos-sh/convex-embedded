@@ -1,9 +1,8 @@
 use crate::keyspace::record::{Record, Values};
 use crate::store::{
-    origin_key, origin_record_check, replica_id_decode, MigrationStep, OriginCursor, OriginKind,
-    StorageError, StoreSchema, Txn,
+    origin_record_check, replica_id_decode, MigrationStep, OriginCursor, StorageError, StoreSchema,
+    Txn,
 };
-use crate::types::Origin;
 
 #[derive(Debug, Default)]
 struct CandidateMergeCursor {
@@ -13,20 +12,6 @@ struct CandidateMergeCursor {
     field: String,
     epoch: i64,
     effect_id: String,
-}
-
-/// Device fields a migration copies per step.
-const LOCAL_FIELD_PAGE: usize = 512;
-
-/// One device field as the source generation holds it; the last one copied is where the copy
-/// resumes.
-#[derive(Debug, Default)]
-struct LocalFieldCursor {
-    identity_key: String,
-    table: String,
-    id: String,
-    field: String,
-    value: Vec<u8>,
 }
 
 impl CandidateMergeCursor {
@@ -50,28 +35,6 @@ impl CandidateMergeCursor {
             field: values.text()?,
             epoch: values.int()?,
             effect_id: values.text()?,
-        })
-    }
-}
-
-impl LocalFieldCursor {
-    fn encode(&self) -> Vec<u8> {
-        Record::default()
-            .text(&self.identity_key)
-            .text(&self.table)
-            .text(&self.id)
-            .text(&self.field)
-            .into_bytes()
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        let mut values = Values::new(bytes);
-        Ok(Self {
-            identity_key: values.text()?,
-            table: values.text()?,
-            id: values.text()?,
-            field: values.text()?,
-            value: Vec::new(),
         })
     }
 }
@@ -164,10 +127,6 @@ impl Txn<'_> {
             .as_deref()
         {
             Some(b"origins" | b"complete") => {}
-            Some(b"fields") => {
-                return self
-                    .candidate_local_fields_copy_step(source_generation, candidate_generation)
-            }
             _ => return self.candidate_merge_copy_step(source_generation, candidate_generation),
         }
         if self.candidate_origin_copy_complete()? {
@@ -182,7 +141,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                    b"fields",
+                    b"complete",
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
@@ -481,97 +440,6 @@ impl Txn<'_> {
             .collect()
     }
 
-    /// Copies one page of the source generation's device fields into the candidate's origin log,
-    /// where the target contract's checks and the queue policy judge them and materialization
-    /// reads them. A device field is kept once, in its generation's table, so this copy is made
-    /// only while a migration runs.
-    #[inline(never)]
-    fn candidate_local_fields_copy_step(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let cursor = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| LocalFieldCursor::decode(&bytes))
-            .transpose()
-            .map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "candidate device field copy cursor is corrupt: {error}"
-                ))
-            })?
-            .unwrap_or_default();
-        let bound = self.driver.generation();
-        self.driver.generation_write(source_generation);
-        let page = self.candidate_local_fields_read(&cursor);
-        self.driver.generation_write(bound);
-        let page = page?;
-        let Some(last) = page.last() else {
-            self.atomic(|| {
-                self.write_bootstrap(
-                    crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                    b"complete",
-                )?;
-                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
-            })?;
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        };
-        let next = last.encode();
-        let records = page.len();
-        self.atomic(|| {
-            for field in &page {
-                self.origin_write_for_generation_identity(
-                    candidate_generation,
-                    &field.identity_key,
-                    OriginKind::LocalField,
-                    &origin_key(&[
-                        field.table.as_bytes(),
-                        field.id.as_bytes(),
-                        field.field.as_bytes(),
-                    ]),
-                    &Origin::LocalField {
-                        table: field.table.clone(),
-                        id: field.id.clone(),
-                        field: field.field.clone(),
-                        value: crate::json::text(&local_field_value(&field.value)?),
-                    }
-                    .encode(),
-                )?;
-            }
-            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records,
-        })
-    }
-
-    fn candidate_local_fields_read(
-        &self,
-        after: &LocalFieldCursor,
-    ) -> Result<Vec<LocalFieldCursor>, StorageError> {
-        Ok(self
-            .driver
-            .keys(&mut |keys| {
-                keys.local_fields_after(
-                    (&after.identity_key, &after.table, &after.id, &after.field),
-                    LOCAL_FIELD_PAGE,
-                )
-            })?
-            .into_iter()
-            .map(|field| LocalFieldCursor {
-                identity_key: field.identity,
-                table: field.table,
-                id: field.id,
-                field: field.field,
-                value: field.value,
-            })
-            .collect())
-    }
-
     fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {
         Ok(self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
@@ -592,12 +460,4 @@ impl Txn<'_> {
             .transpose()?
             .unwrap_or_default())
     }
-}
-
-fn local_field_value(bytes: &[u8]) -> Result<crate::Value, StorageError> {
-    crate::Value::decode(bytes).map_err(|refusal| StorageError::Decode {
-        expected: "device field value",
-        index: refusal.at,
-        got: refusal.expected.to_owned(),
-    })
 }

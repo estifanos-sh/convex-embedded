@@ -41,7 +41,6 @@ import {
   disclosedFields,
   guardDisclosure,
   hidesMergeFields,
-  omitHiddenFields,
   type DisclosureMap,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
@@ -661,13 +660,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         ? read.docs.filter((doc) => this.matchesBounds(doc))
         : read.docs;
       if (this.recordPage(read)) this.recordRange(read, witnessed);
-      const local =
-        this.view === "device" && def.placement === "replicated" ? read.deviceFields : undefined;
-      let page = read.docs;
-      if (local !== undefined || hidden) {
-        page = read.docs.map((doc) => shown(def, doc, local?.[doc._id], this.disclosure));
-        if (!hidden) Value.freeze(page);
-      }
+      const page = hidden ? read.docs.map((doc) => shown(def, doc, this.disclosure)) : read.docs;
       const stored = exact && page === read.docs ? beyond : passes;
       const out: StoredDoc[] = [];
       for (const doc of page) {
@@ -755,10 +748,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         ...(at === undefined ? {} : { after: at }),
         ...(merge === undefined ? {} : { merge }),
       });
-      const local =
-        this.view === "device" && this.def.placement === "replicated"
-          ? read.page.deviceFields
-          : undefined;
       const out: StoredDoc[] = [];
       const docs = read.page.docs.values();
       for (const [index, id] of read.ids.entries()) {
@@ -766,10 +755,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         if (stored === undefined)
           throw new EmbeddedInvariantError(`search result ${id} has no document`);
         this.tracker?.doc?.(this.def.name, stored._id);
-        const doc =
-          local !== undefined || hidden
-            ? shown(this.def, stored, local?.[stored._id], this.disclosure)
-            : stored;
+        const doc = hidden ? shown(this.def, stored, this.disclosure) : stored;
         const score = read.scores[index] ?? 0;
         this.scores.set(doc._id, score);
         at = { score, creationTime: doc._creationTime, id: doc._id };
@@ -1005,19 +991,16 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 }
 
-/** The stored row as the function sees it: device fields laid over, undisclosed fields hidden. */
+/** The stored row as the function sees it, its undisclosed fields hidden. */
 export function shown(
   def: TableDef,
   stored: StoredDoc,
-  fields: Record<string, unknown> | undefined,
   disclosure: DisclosureMap | undefined,
 ): StoredDoc {
   const all = (def.mergeFields ?? []).map(({ field }) => field);
   const selected = disclosedFields(disclosure, def.name, all);
-  const local = omitHiddenFields(fields, all, selected);
   // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
-  const doc: StoredDoc =
-    local === undefined && !hidesMergeFields(all, selected) ? stored : { ...stored, ...local };
+  const doc: StoredDoc = hidesMergeFields(all, selected) ? { ...stored } : stored;
   return guardDisclosure(def.name, doc, all, selected);
 }
 

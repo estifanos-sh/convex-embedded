@@ -90,7 +90,6 @@ export class FakeBinding implements NativeBinding {
   doc(): NativeDoc {
     return {
       read: undrawn("doc.read"),
-      localFieldsRead: undrawn("doc.localFieldsRead"),
       versionRead: undrawn("doc.versionRead"),
       pageRead: undrawn("doc.pageRead"),
       countRead: undrawn("doc.countRead"),

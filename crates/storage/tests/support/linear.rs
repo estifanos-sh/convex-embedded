@@ -71,7 +71,6 @@ fn table(name: &str, fields: &[&str], columns: &[&str], indexes: Vec<IndexDef>) 
         search_indexes: Vec::new(),
         name: name.into(),
         placement: TablePlacement::Device,
-        local_fields: vec![],
         columns: columns.iter().map(|name| column(name)).collect(),
         merge_fields: vec![],
         document: Some(serde_json::json!({ "type": "object", "value": value })),

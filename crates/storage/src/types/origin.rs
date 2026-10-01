@@ -49,13 +49,6 @@ impl IdentityState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
     Identity(IdentityState),
-    /// A device field, its value as Convex JSON, which the setup runner validates.
-    LocalField {
-        table: String,
-        id: String,
-        field: String,
-        value: String,
-    },
     Mutation {
         call: MutationCall,
         status: MutationStatus,
@@ -104,7 +97,6 @@ impl Origin {
     pub(crate) const fn kind(&self) -> OriginKind {
         match self {
             Self::Identity(_) => OriginKind::Identity,
-            Self::LocalField { .. } => OriginKind::LocalField,
             Self::Mutation { .. } => OriginKind::Mutation,
             Self::PushEnvelope(_) => OriginKind::PushEnvelope,
             Self::Schedule(_) => OriginKind::Schedule,
@@ -125,12 +117,6 @@ impl Origin {
         match self {
             Self::Identity(state) => return state.encode(),
             Self::PushEnvelope(envelope) => record.text(envelope),
-            Self::LocalField {
-                table,
-                id,
-                field,
-                value,
-            } => record.text(table).text(id).text(field).text(value),
             Self::Mutation {
                 call,
                 status,
@@ -228,12 +214,6 @@ impl Origin {
         let origin = match OriginKind::decode(kind)? {
             OriginKind::Identity => return IdentityState::decode(bytes).map(Self::Identity),
             OriginKind::PushEnvelope => Self::PushEnvelope(values.text()?),
-            OriginKind::LocalField => Self::LocalField {
-                table: values.text()?,
-                id: values.text()?,
-                field: values.text()?,
-                value: values.text()?,
-            },
             OriginKind::Mutation => Self::Mutation {
                 call: MutationCall {
                     mutation_id: values.text()?,

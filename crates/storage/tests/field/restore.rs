@@ -15,7 +15,6 @@ fn schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![],
             merge_fields: vec![MergeFieldDef {
                 field: "body".into(),

@@ -14,7 +14,6 @@ fn legacy_document_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "documents".into(),
             placement: TablePlacement::Device,
-            local_fields: vec![],
             columns: vec![
                 ColumnDef {
                     name: "idx_slug".into(),
@@ -96,8 +95,6 @@ fn commit_reports_row_changes_for_observability() {
         WriteBatch {
             merge_ops: Vec::new(),
             merge_restores: vec![],
-            local_field_writes: vec![],
-            local_field_deletes: vec![],
             doc_writes: vec![],
             deletes: vec![DeleteIn {
                 table: "issues".into(),
@@ -106,7 +103,6 @@ fn commit_reports_row_changes_for_observability() {
             fresh_ids: vec![],
             data_only_ids: vec![],
             commit_ts_doc_writes: vec![],
-            commit_ts_local_field_writes: vec![],
             id_mappings: vec![],
             schedules: vec![],
         },
@@ -139,8 +135,6 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
         WriteBatch {
             merge_ops: Vec::new(),
             merge_restores: vec![],
-            local_field_writes: vec![],
-            local_field_deletes: vec![],
             doc_writes: vec![DocWrite {
                 table: "issues".into(),
                 id: "i1".into(),
@@ -153,7 +147,6 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
                 document_id: "i1".into(),
             }],
             commit_ts_doc_writes: vec![],
-            commit_ts_local_field_writes: vec![],
             deletes: vec![],
             fresh_ids: vec![],
             id_mappings: vec![],
@@ -196,7 +189,6 @@ fn supports_camel_case_indexed_fields() {
             search_indexes: Vec::new(),
             name: "documents".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "idx_updatedat".into(),
                 field: Some("updatedAt".into()),
@@ -292,7 +284,6 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
         search_indexes: Vec::new(),
         name: "notes".into(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![],
         merge_fields: vec![],
         document: None,
@@ -438,7 +429,6 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
                 search_indexes: Vec::new(),
                 name: name.into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![],
                 merge_fields: vec![],
                 document: None,
@@ -457,7 +447,6 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
             search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "data".into(),
                 field: None,
@@ -712,7 +701,6 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
             search_indexes: Vec::new(),
             name: "notes".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![],
             merge_fields: vec![MergeFieldDef {
                 paged: false,
@@ -1396,7 +1384,6 @@ fn a_row_reads_back_as_written_under_its_shape() {
                 search_indexes: Vec::new(),
                 name: "shaped".into(),
                 placement: TablePlacement::Device,
-                local_fields: vec![],
                 columns: vec![],
                 merge_fields: vec![],
                 document: Some(serde_json::json!({"type": "object", "value": {
@@ -1458,7 +1445,6 @@ fn a_rolled_back_first_write_assigns_no_ordinal() {
         search_indexes: Vec::new(),
         name: name.into(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![],
         merge_fields: vec![],
         document: None,

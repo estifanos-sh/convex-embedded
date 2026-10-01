@@ -2498,44 +2498,6 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("serves a page's device fields across a data-only rewrite of one of its rows", async () => {
-    const store = await open(tmp("native_read_cache_device_fields.db"));
-    await store.setup({
-      hash: "5".repeat(64),
-      tables: [
-        {
-          name: "issues",
-          placement: "replicated",
-          columns: [{ name: "status" }],
-          indexes: [{ name: "by_status", fields: ["status"] }],
-          localFields: [{ field: "expanded" }],
-        },
-      ],
-    });
-    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
-    await store.commit(
-      {
-        docWrites: [],
-        deletes: [],
-        localFieldWrites: [{ table: "issues", id: "a", field: "expanded", value: true }],
-      },
-      { changes: "omit", source: "device" },
-    );
-    const spec = { table: "issues", index: "by_status", order: "asc" as const };
-    expect((await store.doc.page.read(spec)).deviceFields).toEqual({ a: { expanded: true } });
-
-    await store.commit({
-      docWrites: [issue("a", "A2", "open")],
-      deletes: [],
-      dataOnlyIds: [{ table: "issues", id: "a" }],
-    });
-    const page = await store.doc.page.read(spec);
-
-    expect(page.docs.map((doc) => doc.title)).toEqual(["A2"]);
-    expect(page.deviceFields).toEqual({ a: { expanded: true } });
-    await store.close();
-  });
-
   test("clear empties the retained-result surface with the rest of the scope", async () => {
     const store = await open(tmp("native_clear_results.db"));
     await store.setup(schema);

@@ -41,7 +41,6 @@ fn store(name: &str) -> EmbeddedStore {
                     field("votes", MergeFieldKind::Count, None),
                     field("tags", MergeFieldKind::Set, Some(json!({"type": "string"}))),
                 ],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

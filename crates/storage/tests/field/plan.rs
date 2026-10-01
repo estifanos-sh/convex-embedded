@@ -25,7 +25,6 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
         search_indexes: Vec::new(),
         name: "notes".into(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![],
         merge_fields: vec![MergeFieldDef {
             field: "body".into(),

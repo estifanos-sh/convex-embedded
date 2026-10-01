@@ -74,7 +74,6 @@ pub(crate) fn schema() -> StoreSchema {
                 search_indexes: Vec::new(),
                 name: "issues".into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![ColumnDef {
                     name: "status".into(),
                     field: None,
@@ -91,7 +90,6 @@ pub(crate) fn schema() -> StoreSchema {
                 search_indexes: Vec::new(),
                 name: "t".into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![],
                 merge_fields: vec![],
                 document: None,
@@ -110,7 +108,6 @@ pub(crate) fn bool_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "flags".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "active".into(),
                 field: None,
@@ -135,7 +132,6 @@ pub(crate) fn alias_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "users".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "idx_profile_email".into(),
                 field: Some("profile.email".into()),
@@ -169,7 +165,6 @@ pub(crate) fn sql_table() -> TableDef {
         search_indexes: Vec::new(),
         name: "issues".to_owned(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![
             ColumnDef {
                 field: None,
@@ -199,7 +194,6 @@ pub(crate) fn vals_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "vals".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "v".into(),
                 field: None,
@@ -293,15 +287,12 @@ pub(crate) fn flag(store: &EmbeddedStore, id: &str, active: ColValue) -> DocWrit
 pub(crate) fn doc_writes(rows: Vec<DocWrite>) -> WriteBatch {
     WriteBatch {
         doc_writes: rows,
-        local_field_writes: vec![],
-        local_field_deletes: vec![],
         merge_ops: vec![],
         merge_restores: vec![],
         deletes: vec![],
         fresh_ids: vec![],
         data_only_ids: vec![],
         commit_ts_doc_writes: vec![],
-        commit_ts_local_field_writes: vec![],
         id_mappings: vec![],
         schedules: vec![],
     }
@@ -478,7 +469,6 @@ pub(crate) fn merge_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "status".into(),
                 field: None,

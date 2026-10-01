@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, ffi::CString, path::Path, ptr, time::Duration};
 
 use binding::{
-    Column, ColumnDef, CommitOptions, DocWrite, Failure, IndexDef, LocalFieldDef, Placement,
-    Reader, Refusal, Reply, RowRef, Scalar, Schema, Source, StoreCall, TableDef, Value, WriteBatch,
-    Writer,
+    Column, ColumnDef, CommitOptions, DocWrite, Failure, IndexDef, Placement, Reader, Refusal,
+    Reply, RowRef, Scalar, Schema, Source, StoreCall, TableDef, Value, WriteBatch, Writer,
 };
 use convex_embedded_mobile::{cem_buffer_free, cem_close, cem_open_path, cem_request, Idle};
 
@@ -71,7 +70,7 @@ pub(crate) fn schema(hash: char, tables: Vec<TableDef>) -> Schema {
     }
 }
 
-/// A replicated `issues` table with a `status` column and index, and a `draft` device field.
+/// A replicated `issues` table with a `status` column and index.
 pub(crate) fn issues() -> TableDef {
     TableDef {
         search_indexes: None,
@@ -82,10 +81,6 @@ pub(crate) fn issues() -> TableDef {
             field: Some("status".to_owned()),
         }],
         merge_fields: None,
-        local_fields: Some(vec![LocalFieldDef {
-            field: "draft".to_owned(),
-            validator: None,
-        }]),
         document: None,
         indexes: vec![IndexDef {
             name: "by_status".to_owned(),
@@ -99,8 +94,6 @@ pub(crate) fn batch() -> WriteBatch {
     WriteBatch {
         doc_writes: vec![],
         deletes: vec![],
-        local_field_writes: vec![],
-        local_field_deletes: vec![],
         merge_ops: vec![],
         merge_restores: vec![],
         fresh_ids: vec![],

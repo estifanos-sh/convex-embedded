@@ -141,7 +141,6 @@ pub fn schema() -> StoreSchema {
                 search_indexes: Vec::new(),
                 name: "issues".into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![ColumnDef {
                     name: "status".into(),
                     field: None,
@@ -158,7 +157,6 @@ pub fn schema() -> StoreSchema {
                 search_indexes: Vec::new(),
                 name: "t".into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![],
                 merge_fields: vec![],
                 document: None,

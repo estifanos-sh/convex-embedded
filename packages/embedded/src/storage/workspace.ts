@@ -57,7 +57,6 @@ function mergeTable(left: TableDef, right: TableDef): TableDef {
     document: right.document ?? left.document,
     columns: [...retainedColumns, ...right.columns],
     mergeFields: targetAuthority(left.mergeFields ?? [], right.mergeFields ?? []),
-    localFields: targetAuthority(left.localFields ?? [], right.localFields ?? []),
     indexes: [...retainedIndexes, ...right.indexes],
   };
 }

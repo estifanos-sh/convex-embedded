@@ -270,7 +270,6 @@ struct ChangeBaselineKey {
 }
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
-    table.replicated_data(data)?;
     if table.merge_fields.is_empty() {
         return Ok(data.to_owned());
     }

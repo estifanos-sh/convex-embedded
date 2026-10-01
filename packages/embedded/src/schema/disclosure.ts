@@ -36,31 +36,6 @@ export function disclosedFields(
   return disclosure === undefined ? [...allFields] : [...(disclosure[table] ?? [])];
 }
 
-/** Drops an undisclosed merge field from a device overlay; every other key survives. */
-export function omitHiddenFields(
-  fields: Record<string, unknown> | undefined,
-  mergeFields: readonly string[],
-  selectedFields: readonly string[],
-): Record<string, unknown> | undefined {
-  if (fields === undefined || mergeFields.length === 0) return fields;
-  const selected = new Set(selectedFields);
-  const hidden = mergeFields.filter((field) => !hasSelectedDescendant(field, selected));
-  if (hidden.length === 0) return fields;
-  const dropped = new Set(hidden);
-  const kept: Record<string, unknown> = {};
-  for (const [field, value] of Object.entries(fields)) {
-    if (!dropped.has(field)) {
-      Object.defineProperty(kept, field, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-    }
-  }
-  return kept;
-}
-
 export function guardDisclosure<T extends Record<string, unknown>>(
   table: string,
   value: T,

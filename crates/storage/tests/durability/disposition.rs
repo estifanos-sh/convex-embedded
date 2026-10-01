@@ -321,7 +321,6 @@ pub(crate) fn open_merge(dir: &Path) -> EmbeddedStore {
                     paged: false,
                     member: None,
                 }],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

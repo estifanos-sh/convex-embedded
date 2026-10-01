@@ -13,8 +13,7 @@ use hegel::generators as gs;
 use hegel::{Hegel, TestCase};
 use storage::testkit::{schema_decode, schema_encode};
 use storage::{
-    ColumnDef, IndexDef, LocalFieldDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef,
-    TablePlacement,
+    ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
 };
 
 fn text(tc: &TestCase) -> String {
@@ -74,12 +73,6 @@ fn table(tc: &TestCase) -> TableDef {
                 projection: validator(tc),
                 paged: tc.draw(gs::booleans()),
                 member: validator(tc),
-            })
-            .collect(),
-        local_fields: (0..few(tc))
-            .map(|_| LocalFieldDef {
-                field: text(tc),
-                validator: validator(tc),
             })
             .collect(),
         document: validator(tc),

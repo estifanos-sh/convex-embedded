@@ -1,5 +1,4 @@
 use crate::support;
-use storage::testkit::Origin;
 use storage::{EmbeddedStore, ResultEntry, StoreSchema, TableDef, TablePlacement};
 use support::read_doc;
 
@@ -14,7 +13,6 @@ fn schema(hash: char) -> StoreSchema {
                 placement: TablePlacement::Device,
                 columns: vec![],
                 merge_fields: vec![],
-                local_fields: vec![],
                 document: None,
                 indexes: vec![],
             },
@@ -24,7 +22,6 @@ fn schema(hash: char) -> StoreSchema {
                 placement: TablePlacement::Replicated,
                 columns: vec![],
                 merge_fields: vec![],
-                local_fields: vec![],
                 document: None,
                 indexes: vec![],
             },
@@ -445,11 +442,6 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
         "placement": "replicated",
         "columns": [],
         "mergeFields": [],
-        "localFields": if drop_legacy {
-            serde_json::json!([])
-        } else {
-            serde_json::json!([{ "field": "draft", "validator": string }])
-        },
         "document": document("value"),
         "indexes": [],
     })];
@@ -461,7 +453,6 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
                 "placement": "device",
                 "columns": [],
                 "mergeFields": [],
-                "localFields": [],
                 "document": document("value"),
                 "indexes": [],
             }),
@@ -480,7 +471,7 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
 /// built from that report. A table or local field the target no longer declares has no target copy
 /// to fall back on, so anything this round trip drops is unrecoverable on the TypeScript side.
 #[test]
-fn migration_source_schema_carries_document_and_local_field_validators() {
+fn migration_source_schema_carries_document_validators() {
     let path = storage::testkit::Scratch::path("migration_source_schema_validators.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&wire_schema('0', "", false)).unwrap();
@@ -506,10 +497,6 @@ fn migration_source_schema_carries_document_and_local_field_validators() {
             "value": { "value": { "fieldType": { "type": "string" }, "optional": false } },
         }),
     );
-    assert_eq!(
-        table("issues")["localFields"],
-        serde_json::json!([{ "field": "draft", "validator": { "type": "string" } }]),
-    );
 }
 
 fn device_schema(hash: char, indexed: bool) -> StoreSchema {
@@ -526,7 +513,6 @@ fn device_schema(hash: char, indexed: bool) -> StoreSchema {
             vec![]
         },
         merge_fields: vec![],
-        local_fields: vec![],
         // The two generations' validators name different fields, so each keeps its rows under
         // another shape and migration re-encodes every row it copies.
         document: Some(if indexed {
@@ -649,122 +635,13 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
     );
 }
 
-fn local_field_schema(hash: char) -> StoreSchema {
-    StoreSchema {
-        hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
-        tables: vec![TableDef {
-            search_indexes: Vec::new(),
-            name: "notes".to_owned(),
-            placement: TablePlacement::Replicated,
-            columns: vec![],
-            merge_fields: vec![],
-            local_fields: vec![storage::LocalFieldDef {
-                field: "draft".to_owned(),
-                validator: None,
-            }],
-            document: None,
-            indexes: vec![],
-        }],
-    }
-}
-
-/// The local fields a candidate's origin log lists, as the target contract's checks read them.
-fn candidate_local_fields(store: &EmbeddedStore, generation: i64) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = store
-            .origin()
-            .page()
-            .read(generation, cursor.as_ref(), 512)
-            .unwrap();
-        for record in page.records.iter().filter(|record| record.kind == 3) {
-            let Origin::LocalField { id, value, .. } =
-                Origin::decode(record.kind, &record.payload).unwrap()
-            else {
-                panic!("a local field record holds another kind");
-            };
-            fields.push(format!("{id:?}={value}"));
-        }
-        match page.cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    fields.sort();
-    fields
-}
-
-#[test]
-fn local_fields_carry_across_migrations_with_and_without_their_row() {
-    let path = storage::testkit::Scratch::path("migration_local_fields.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&local_field_schema('0')).unwrap();
-    store
-        .doc()
-        .commit(
-            support::doc_writes(vec![storage::DocWrite {
-                table: "notes".to_owned(),
-                id: "notes|1".to_owned(),
-                data: storage::testkit::data(r#"{"title":"pulled"}"#),
-                cols: vec![],
-                creation_time: store.clock().read().unwrap(),
-            }]),
-            &support::remote_options(),
-        )
-        .unwrap();
-    store
-        .doc()
-        .commit(
-            storage::WriteBatch {
-                local_field_writes: ["notes|1", "notes|2"]
-                    .iter()
-                    .map(|id| storage::LocalFieldWrite {
-                        table: "notes".to_owned(),
-                        id: (*id).to_owned(),
-                        field: "draft".to_owned(),
-                        value: serde_json::json!(format!("draft of {id}")),
-                    })
-                    .collect(),
-                ..storage::WriteBatch::default()
-            },
-            &support::device_options(),
-        )
-        .unwrap();
-    let expected = vec![
-        r#""notes|1"="draft of notes|1""#.to_owned(),
-        r#""notes|2"="draft of notes|2""#.to_owned(),
-    ];
-    for hash in ['1', '2'] {
-        let target = local_field_schema(hash);
-        let candidate = support::prepare_migration(&store, &target).unwrap();
-        assert!(candidate.required);
-        assert_eq!(
-            candidate_local_fields(&store, candidate.candidate_generation),
-            expected,
-            "the candidate's contract checks do not see every local field"
-        );
-        commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
-    }
-}
-
-fn with_drafts(hash: char, indexed: bool) -> StoreSchema {
-    let mut schema = device_schema(hash, indexed);
-    let mut drafts = local_field_schema(hash).tables.remove(0);
-    "drafts".clone_into(&mut drafts.name);
-    schema.tables.push(drafts);
-    schema
-}
-
 /// What a setup writes into its candidate before first publication is only in the candidate:
-/// finalization keeps it and publishes it, device rows and device fields alike, over what the
-/// source held.
+/// finalization keeps it and publishes it over what the source held.
 #[test]
-fn a_setup_s_device_rows_and_fields_survive_finalization() {
+fn a_setup_s_device_rows_survive_finalization() {
     let path = storage::testkit::Scratch::path("migration_setup_writes.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&with_drafts('0', false)).unwrap();
+    store.setup(&device_schema('0', false)).unwrap();
     let note = |row: usize, text: &str| storage::DocWrite {
         table: "notes".to_owned(),
         id: format!("notes|{row:032}"),
@@ -779,24 +656,7 @@ fn a_setup_s_device_rows_and_fields_survive_finalization() {
             &support::device_options(),
         )
         .unwrap();
-    let draft = |id: &str, value: &str| storage::LocalFieldWrite {
-        table: "drafts".to_owned(),
-        id: id.to_owned(),
-        field: "draft".to_owned(),
-        value: serde_json::json!(value),
-    };
-    store
-        .doc()
-        .commit(
-            storage::WriteBatch {
-                local_field_writes: vec![draft("drafts|1", "source")],
-                ..storage::WriteBatch::default()
-            },
-            &support::device_options(),
-        )
-        .unwrap();
-
-    let mut target = with_drafts('1', true);
+    let mut target = device_schema('1', true);
     target.setup_hash = "setup:writes".to_owned();
     let candidate = support::prepare_migration(&store, &target).unwrap();
     support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
@@ -805,7 +665,6 @@ fn a_setup_s_device_rows_and_fields_survive_finalization() {
         table: "notes".to_owned(),
         id: format!("notes|{:032}", 2),
     }];
-    setup.local_field_writes = vec![draft("drafts|1", "setup"), draft("drafts|2", "setup")];
     store
         .doc()
         .commit(setup, &support::device_options())
@@ -850,14 +709,6 @@ fn a_setup_s_device_rows_and_fields_survive_finalization() {
     assert_eq!(
         setup_kind,
         vec![format!("notes|{:032}", 1), format!("notes|{:032}", 3)]
-    );
-    let again = support::prepare_migration(&store, &with_drafts('2', true)).unwrap();
-    assert_eq!(
-        candidate_local_fields(&store, again.candidate_generation),
-        vec![
-            r#""drafts|1"="setup""#.to_owned(),
-            r#""drafts|2"="setup""#.to_owned(),
-        ]
     );
 }
 

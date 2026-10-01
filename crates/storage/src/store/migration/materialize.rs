@@ -1,7 +1,6 @@
 use crate::keyspace::documents::{Doc, Stored};
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::memberships::Range;
-use crate::keyspace::merge::Place;
 use crate::store::{
     json_decode, json_i64, json_optional_i64, json_str, json_value, millis,
     origin_disposition_decode, origin_hash, Arc, Digest, DocWrite, FieldAt, FileMetadata,
@@ -129,11 +128,7 @@ impl Txn<'_> {
             let declared_plain = !source_table
                 .merge_fields
                 .iter()
-                .any(|def| def.field == field.field)
-                && !source_table
-                    .local_fields
-                    .iter()
-                    .any(|def| def.field == field.field);
+                .any(|def| def.field == field.field);
             if declared_plain
                 && self
                     .merge_manifest_read(&FieldAt::new(&table.name, row_id, &field.field))?
@@ -193,12 +188,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         match origin {
             Origin::Identity(_) => self.materialize_identity(record),
-            Origin::LocalField {
-                table,
-                id,
-                field,
-                value,
-            } => self.materialize_local_field(record, &table, &id, &field, &value),
             Origin::Mutation {
                 call,
                 status,
@@ -400,43 +389,6 @@ impl Txn<'_> {
         // The partition's entries were dropped as materialization entered it, so the write,
         // which skips entries whose keys it leaves unchanged, may not have written them.
         self.documents(&table, |documents| documents.index(&row.id, &entries))
-    }
-
-    fn materialize_local_field(
-        &self,
-        record: &OriginRecord,
-        table_name: &str,
-        id: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), StorageError> {
-        let table = self.store().tables.lock().get(table_name).cloned();
-        let Some(table) = table else {
-            return Ok(());
-        };
-        if table.def.placement != TablePlacement::Replicated
-            || !table
-                .def
-                .local_fields
-                .iter()
-                .any(|candidate| candidate.field == field)
-        {
-            return Ok(());
-        }
-        let value = crate::json::parse_pending(value)?.encode();
-        self.driver.keys(&mut |keys| {
-            keys.local_field_write(
-                Place {
-                    identity: &record.identity_key,
-                    table: table_name,
-                    row: id,
-                    field,
-                },
-                &value,
-                0.0,
-            );
-            Ok(())
-        })
     }
 
     fn materialize_push_envelope(

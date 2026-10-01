@@ -783,10 +783,6 @@ class FakeStorage implements RuntimeStorage {
           }
         }
       }
-      for (const write of batch.localFieldWrites ?? []) {
-        if (write.pendingCommitTs !== true && !Value.pending(write.value)) continue;
-        write.value = Value.resolve(write.value, commitTs);
-      }
       if (
         options.source === "local" &&
         "mutation" in options &&

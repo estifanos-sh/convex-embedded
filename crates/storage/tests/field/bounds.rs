@@ -40,7 +40,6 @@ fn store(name: &str) -> EmbeddedStore {
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
                 merge_fields: vec![field("inline", false), field("paged", true)],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

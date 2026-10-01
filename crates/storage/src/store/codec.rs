@@ -31,14 +31,6 @@ pub(super) fn resolve_pending_commit_ts(
             }
         }
     }
-    for index in std::mem::take(&mut batch.commit_ts_local_field_writes) {
-        let write = batch.local_field_writes.get_mut(index).ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
-                "commit timestamp local-field payload index {index} is out of range"
-            ))
-        })?;
-        resolve_pending_commit_ts_value(&mut write.value, timestamp)?;
-    }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {
             CommitMutation::Existing {

@@ -34,12 +34,7 @@ export class Change {
         _creationTime: write.creationTime,
       });
     }
-    for (const row of [
-      ...batch.deletes,
-      ...(batch.localFieldWrites ?? []),
-      ...(batch.localFieldDeletes ?? []),
-      ...(batch.mergeRestores ?? []),
-    ]) {
+    for (const row of [...batch.deletes, ...(batch.mergeRestores ?? [])]) {
       change.row(row.table, row.id, undefined);
     }
     return change;

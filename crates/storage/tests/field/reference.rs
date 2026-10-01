@@ -31,7 +31,6 @@ fn open(path: &std::path::Path) -> EmbeddedStore {
                     paged: false,
                     member: None,
                 }],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

@@ -3,7 +3,6 @@ import { expect, test } from "vitest";
 import {
   guardDisclosure,
   checkedDisclosure,
-  omitHiddenFields,
   type DisclosureMap,
 } from "../../src/schema/disclosure";
 import type { QueryMergeDisclosure } from "../../src/server/query";
@@ -64,16 +63,4 @@ test("guards nested merge paths while preserving plain siblings", () => {
   expect(Object.keys(body)).toEqual(["heading", "caption"]);
   expect(JSON.stringify(body)).toBe('{"heading":"Heading","caption":"plain"}');
   expect(() => document.title).toThrow("documents.title");
-});
-
-test("drops only undisclosed merge names from a row overlay", () => {
-  expect(
-    omitHiddenFields({ title: "hello", body: "large", other: 1 }, ["body", "title"], ["title"]),
-  ).toEqual({ other: 1, title: "hello" });
-  expect(omitHiddenFields({ expanded: true }, [], [])).toEqual({ expanded: true });
-  expect(omitHiddenFields({ title: "hello" }, ["title"], ["title"])).toEqual({ title: "hello" });
-  expect(omitHiddenFields({ body: { heading: "large" } }, ["body"], ["body.heading"])).toEqual({
-    body: { heading: "large" },
-  });
-  expect(omitHiddenFields(undefined, ["title"], [])).toBeUndefined();
 });

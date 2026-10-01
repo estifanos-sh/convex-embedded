@@ -15,8 +15,6 @@ import type {
   SearchSpec,
   RowRef,
   DocWrite,
-  LocalFieldWrite,
-  LocalFieldRef,
   MergeFieldKind,
   MergeOp,
   MergeRestore,
@@ -42,7 +40,6 @@ import type {
   IndexDef,
   Placement,
   MergeFieldDef,
-  LocalFieldDef,
   TableDef,
   Schema,
   IdentityState,
@@ -275,23 +272,6 @@ export function drawDocWrite(tc: TestCase): DocWrite {
   if ($pendingCommitTs) result.pendingCommitTs = true;
   return result;
 }
-export function drawLocalFieldWrite(tc: TestCase): LocalFieldWrite {
-  const $table = tc.draw(TEXT);
-  const $id = tc.draw(TEXT);
-  const $field = tc.draw(TEXT);
-  const $value = drawValue(tc, 2);
-  const $pendingCommitTs = tc.draw(gs.booleans());
-  const result: LocalFieldWrite = { table: $table, id: $id, field: $field, value: $value };
-  if ($pendingCommitTs) result.pendingCommitTs = true;
-  return result;
-}
-export function drawLocalFieldRef(tc: TestCase): LocalFieldRef {
-  const $table = tc.draw(TEXT);
-  const $id = tc.draw(TEXT);
-  const $field = tc.draw(TEXT);
-  const result: LocalFieldRef = { table: $table, id: $id, field: $field };
-  return result;
-}
 export function drawMergeFieldKind(tc: TestCase): MergeFieldKind {
   return tc.draw(gs.sampledFrom(["text", "count", "doc", "set"] as const));
 }
@@ -400,8 +380,6 @@ export function drawScheduledJob(tc: TestCase): ScheduledJob {
 export function drawWriteBatch(tc: TestCase): WriteBatch {
   const $docWrites = Array.from({ length: tc.draw(COUNT) }, () => drawDocWrite(tc));
   const $deletes = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
-  const $localFieldWrites = Array.from({ length: tc.draw(COUNT) }, () => drawLocalFieldWrite(tc));
-  const $localFieldDeletes = Array.from({ length: tc.draw(COUNT) }, () => drawLocalFieldRef(tc));
   const $mergeOps = Array.from({ length: tc.draw(COUNT) }, () => drawMergeOp(tc));
   const $mergeRestores = Array.from({ length: tc.draw(COUNT) }, () => drawMergeRestore(tc));
   const $freshIds = Array.from({ length: tc.draw(COUNT) }, () => drawRowRef(tc));
@@ -411,8 +389,6 @@ export function drawWriteBatch(tc: TestCase): WriteBatch {
   const result: WriteBatch = {
     docWrites: $docWrites,
     deletes: $deletes,
-    localFieldWrites: $localFieldWrites,
-    localFieldDeletes: $localFieldDeletes,
     mergeOps: $mergeOps,
     mergeRestores: $mergeRestores,
     freshIds: $freshIds,
@@ -547,14 +523,8 @@ export function drawPage(tc: TestCase): Page {
   const $versions = Object.fromEntries(
     Array.from({ length: tc.draw(COUNT) }, () => [tc.draw(TEXT), tc.draw(SAFE)]),
   );
-  const $localFields = tc.draw(gs.booleans())
-    ? Object.fromEntries(
-        Array.from({ length: tc.draw(COUNT) }, () => [tc.draw(TEXT), drawValue(tc, 2)]),
-      )
-    : undefined;
   const result: Page = { shape: $shape, rows: $rows, versions: $versions };
   if ($cursor !== undefined) result.cursor = $cursor;
-  if ($localFields !== undefined) result.localFields = $localFields;
   return result;
 }
 export function drawRow(tc: TestCase): Row {
@@ -701,22 +671,12 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
     }
   }
 }
-export function drawLocalFieldDef(tc: TestCase): LocalFieldDef {
-  const $field = tc.draw(TEXT);
-  const $validator = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
-  const result: LocalFieldDef = { field: $field };
-  if ($validator !== undefined) result.validator = $validator;
-  return result;
-}
 export function drawTableDef(tc: TestCase): TableDef {
   const $name = tc.draw(TEXT);
   const $placement = drawPlacement(tc);
   const $columns = Array.from({ length: tc.draw(COUNT) }, () => drawColumnDef(tc));
   const $mergeFields = tc.draw(gs.booleans())
     ? Array.from({ length: tc.draw(COUNT) }, () => drawMergeFieldDef(tc))
-    : undefined;
-  const $localFields = tc.draw(gs.booleans())
-    ? Array.from({ length: tc.draw(COUNT) }, () => drawLocalFieldDef(tc))
     : undefined;
   const $document = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $indexes = Array.from({ length: tc.draw(COUNT) }, () => drawIndexDef(tc));
@@ -730,7 +690,6 @@ export function drawTableDef(tc: TestCase): TableDef {
     indexes: $indexes,
   };
   if ($mergeFields !== undefined) result.mergeFields = $mergeFields;
-  if ($localFields !== undefined) result.localFields = $localFields;
   if ($document !== undefined) result.document = $document;
   if ($searchIndexes !== undefined) result.searchIndexes = $searchIndexes;
   return result;
@@ -1224,8 +1183,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   SearchSpec: drawSearchSpec,
   RowRef: drawRowRef,
   DocWrite: drawDocWrite,
-  LocalFieldWrite: drawLocalFieldWrite,
-  LocalFieldRef: drawLocalFieldRef,
   MergeFieldKind: drawMergeFieldKind,
   MergeOp: drawMergeOp,
   MergeRestore: drawMergeRestore,
@@ -1251,7 +1208,6 @@ export const DRAW: { [K in keyof Types]: (tc: TestCase) => Types[K] } = {
   IndexDef: drawIndexDef,
   Placement: drawPlacement,
   MergeFieldDef: drawMergeFieldDef,
-  LocalFieldDef: drawLocalFieldDef,
   TableDef: drawTableDef,
   Schema: drawSchema,
   IdentityState: drawIdentityState,
@@ -1329,7 +1285,6 @@ export const OPERATIONS: {
       ? Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT))
       : undefined,
   ],
-  "doc.localFieldsRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "doc.versionRead": (tc) => [tc.draw(TEXT), tc.draw(TEXT)],
   "doc.pageRead": (tc) => [drawReadSpec(tc)],
   "doc.countRead": (tc) => [drawCountSpec(tc)],

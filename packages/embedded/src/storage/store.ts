@@ -142,7 +142,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
     };
     this.origin = binding.origin;
     this.mutation = binding.mutation;
-    this.local = binding.local;
     this.merge = binding.merge;
     this.ledger = binding.ledger;
     this.wal = binding.wal;
@@ -159,7 +158,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
-  readonly local: StoreBinding["local"];
   readonly merge: StoreBinding["merge"];
   readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
@@ -239,11 +237,6 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
         if (pendingColumn(value)) write.cols[name] = timestamp;
       }
     }
-    delete write.pendingCommitTs;
-  }
-  for (const write of batch.localFieldWrites ?? []) {
-    if (write.pendingCommitTs !== true && !Value.pending(write.value)) continue;
-    write.value = Value.resolve(write.value, timestamp);
     delete write.pendingCommitTs;
   }
   delete batch.pendingCommitTs;

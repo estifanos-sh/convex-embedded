@@ -28,7 +28,6 @@ fn schema(indexed_value: bool) -> StoreSchema {
                 vec![]
             },
             merge_fields: vec![],
-            local_fields: vec![],
             document: None,
             indexes: vec![],
         }],
@@ -45,7 +44,6 @@ fn result_schema() -> StoreSchema {
             placement: TablePlacement::Replicated,
             columns: vec![],
             merge_fields: vec![],
-            local_fields: vec![],
             document: None,
             indexes: vec![],
         }],

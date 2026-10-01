@@ -42,7 +42,6 @@ fn document_store_as(
                     projection: None,
                     member: None,
                 }],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],
@@ -186,7 +185,6 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
                 projection: None,
                 member: None,
             }],
-            local_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),
         }],
@@ -752,7 +750,6 @@ fn titled(hash: char, merge: bool) -> StoreSchema {
             } else {
                 Vec::new()
             },
-            local_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),
         }],

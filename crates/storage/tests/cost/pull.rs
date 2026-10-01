@@ -23,7 +23,6 @@ fn schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![],
             merge_fields: vec![MergeFieldDef {
                 field: "body".into(),
@@ -460,7 +459,6 @@ fn disclose(held: usize) -> u64 {
         search_indexes: Vec::new(),
         name: "__e_revisions".into(),
         placement: TablePlacement::Replicated,
-        local_fields: vec![],
         columns: vec![ColumnDef {
             name: "revId".into(),
             field: None,

@@ -123,10 +123,6 @@ export function decodeRow(row: Call.Row | null | undefined): StoredDoc | undefin
   return row === undefined || row === null ? undefined : Rows.decode(row.shape, row.row).docs[0];
 }
 
-export function decodeDocFields(value: ConvexValue): Record<string, unknown> {
-  return fieldsOf(value, "persisted device fields");
-}
-
 /** Document data checked as a Convex object; the artifact bounds its size. */
 export function encodeDocData(data: unknown): ConvexValue {
   if (RuntimeValue.plain(data) === undefined) {
@@ -141,21 +137,7 @@ export function encodeDocData(data: unknown): ConvexValue {
  */
 export function decodePage(page: Call.Page): DocPage {
   const rows = Rows.decode(page.shape, page.rows);
-  const local = page.localFields;
-  const sidecars = {
-    cursor: page.cursor ?? null,
-    versions: page.versions,
-    ...(local === undefined
-      ? {}
-      : {
-          deviceFields: Object.fromEntries(
-            Object.entries(local).map(([id, row]) => [
-              id,
-              fieldsOf(row, "persisted device fields"),
-            ]),
-          ),
-        }),
-  };
+  const sidecars = { cursor: page.cursor ?? null, versions: page.versions };
   const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
   return Object.freeze({
     ...sidecars,
@@ -278,19 +260,6 @@ export function encodeBatch(batch: WriteBatch): {
       return write;
     }),
     deletes: batch.deletes,
-    localFieldWrites: (batch.localFieldWrites ?? []).map((write) => {
-      const pendingCommitTs = write.pendingCommitTs === true || RuntimeValue.pending(write.value);
-      if (pendingCommitTs) pending = true;
-      const encoded: Call.LocalFieldWrite = {
-        table: write.table,
-        id: write.id,
-        field: write.field,
-        value: RuntimeValue.check(write.value),
-      };
-      if (pendingCommitTs) encoded.pendingCommitTs = true;
-      return encoded;
-    }),
-    localFieldDeletes: batch.localFieldDeletes ?? [],
     mergeOps: (batch.mergeOps ?? []).map((entry) => encodeOp(entry)),
     mergeRestores: (batch.mergeRestores ?? []).map((restore) => encodeRestore(restore)),
     freshIds: batch.freshIds ?? [],
@@ -434,12 +403,6 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
         encodedTable.searchIndexes = table.searchIndexes.map(({ name }) => name);
       if (table.mergeFields !== undefined)
         encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
-      if (table.localFields !== undefined)
-        encodedTable.localFields = table.localFields.map((field) =>
-          field.validator === undefined
-            ? { field: field.field }
-            : { field: field.field, validator: JSON.stringify(field.validator) },
-        );
       if (table.document !== undefined) encodedTable.document = JSON.stringify(table.document);
       return encodedTable;
     }),
@@ -465,15 +428,6 @@ export function decodeSchema(schema: Call.Schema): StoreSchema {
       ...(table.mergeFields === undefined
         ? {}
         : { mergeFields: table.mergeFields.map((field) => decodeField(field)) }),
-      ...(table.localFields === undefined
-        ? {}
-        : {
-            localFields: table.localFields.map((field) =>
-              field.validator === undefined
-                ? { field: field.field }
-                : { field: field.field, validator: decodeJson(field.validator) },
-            ),
-          }),
       ...(table.document === undefined ? {} : { document: decodeJson(table.document) }),
     })),
   };

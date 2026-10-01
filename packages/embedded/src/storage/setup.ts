@@ -153,10 +153,7 @@ export class Setup<R> {
     }
   }
 
-  /**
-   * Every hydrated row and queued local-field origin must satisfy the target before cutover; an
-   * origin the target cannot accept is quarantined rather than published.
-   */
+  /** Every hydrated row must satisfy the target before cutover. */
   private async validate(generation: number): Promise<void> {
     const { store } = this;
     const tables = new Map(this.options.schema.tables.map((table) => [table.name, table]));
@@ -169,31 +166,9 @@ export class Setup<R> {
           pageSize: 512,
           table: table.name,
         });
-        for (const doc of page.docs)
-          checkTargetDoc(table, doc, page.deviceFields?.[doc._id], generation);
+        for (const doc of page.docs) checkTargetDoc(table, doc, generation);
         cursor = page.cursor ?? undefined;
       } while (cursor !== undefined);
-    }
-    for await (const entry of this.origins(generation, LOCAL_FIELD_ORIGIN)) {
-      const origin = localFieldOrigin(entry.payload);
-      const table = tables.get(origin.table);
-      const field = table?.localFields?.find((candidate) => candidate.field === origin.field);
-      const reason = `target contract does not accept ${origin.table}.${origin.field}`;
-      if (table?.placement !== "replicated" || field === undefined) {
-        await this.quarantine(generation, entry, reason);
-        continue;
-      }
-      const doc = await store.doc.read(origin.table, origin.id);
-      if (doc !== undefined || field.validator === undefined) continue;
-      try {
-        validateJson(origin.value, field.validator, `${origin.table}.${origin.field}`);
-      } catch (error) {
-        await this.quarantine(
-          generation,
-          entry,
-          `${reason} without a base document: ${errorMessage(error)}`,
-        );
-      }
     }
   }
 
@@ -252,40 +227,8 @@ export class Setup<R> {
     );
     return { done, records: page.records.length };
   }
-
-  /** The live origin records of one kind, paged through the store. */
-  private async *origins(generation: number, kind: number): AsyncGenerator<OriginRecordJson> {
-    let cursor: OriginPageJson["cursor"] = null;
-    do {
-      const page = originPage(
-        await this.store.origin.page.read(
-          generation,
-          cursor === null ? undefined : JSON.stringify(cursor),
-          512,
-        ),
-      );
-      for (const entry of page.records) {
-        if (entry.kind === kind && (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) === 0)
-          yield entry;
-      }
-      cursor = page.cursor;
-    } while (cursor !== null);
-  }
-
-  private quarantine(generation: number, origin: OriginRecordJson, reason: string): Promise<void> {
-    return this.store.migration.disposition.write({
-      generation,
-      identityKey: origin.identityKey,
-      kind: origin.kind,
-      recordKey: decodeBase64(origin.recordKey),
-      migrationId: "__embedded_target_contract__",
-      reason,
-      discard: false,
-    });
-  }
 }
 
-const LOCAL_FIELD_ORIGIN = 3;
 const PUSH_ENVELOPE_ORIGIN = 5;
 const ORIGIN_QUARANTINED_OR_DISCARDED = 3;
 
@@ -374,17 +317,6 @@ function originTexts(payload: string, count: number, what: string): string[] {
   return texts;
 }
 
-/** A queued local field write as its origin record carries it. */
-function localFieldOrigin(payload: string): {
-  table: string;
-  id: string;
-  field: string;
-  value: unknown;
-} {
-  const [table = "", id = "", field = "", value = ""] = originTexts(payload, 4, "local field");
-  return { table, id, field, value: JSON.parse(value) };
-}
-
 function compatible(
   envelope: Record<string, unknown>,
   tables: ReadonlyMap<string, TableDef>,
@@ -416,10 +348,10 @@ function compatible(
   return true;
 }
 
-/** The document validator with every collaborative or local field optional: the wire omits them. */
+/** The document validator with every collaborative field optional: the wire omits them. */
 function wireDocumentValidator(table: TableDef, document: ValidatorJSON): ValidatorJSON {
   let projected = document;
-  for (const { field } of [...(table.mergeFields ?? []), ...(table.localFields ?? [])]) {
+  for (const { field } of table.mergeFields ?? []) {
     projected = optionalValidatorPath(projected, field.split("."));
   }
   return projected;
@@ -449,12 +381,7 @@ function decodeBase64(value: string): Uint8Array {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
-function checkTargetDoc(
-  table: TableDef,
-  doc: StoredDoc,
-  localFields: Record<string, unknown> | undefined,
-  generation: number,
-): void {
+function checkTargetDoc(table: TableDef, doc: StoredDoc, generation: number): void {
   const check = (value: unknown, validator: ValidatorJSON, path: string): void => {
     try {
       validateJson(value, validator, path);
@@ -465,19 +392,6 @@ function checkTargetDoc(
   if (table.document !== undefined) {
     const { _creationTime, _id, ...data } = doc;
     check(data, table.document, table.name);
-  }
-  const declared = new Map((table.localFields ?? []).map((field) => [field.field, field]));
-  for (const [field, value] of Object.entries(localFields ?? {})) {
-    const local = declared.get(field);
-    if (local === undefined) {
-      throw targetDocError(
-        table,
-        doc._id,
-        generation,
-        `${table.name}.${field} is not a declared local field`,
-      );
-    }
-    if (local.validator !== undefined) check(value, local.validator, `${table.name}.${field}`);
   }
 }
 

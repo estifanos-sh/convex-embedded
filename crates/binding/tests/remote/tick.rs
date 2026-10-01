@@ -12,7 +12,6 @@ fn reroot_schema() -> StoreSchema {
             search_indexes: Vec::new(),
             name: "issues".into(),
             placement: TablePlacement::Replicated,
-            local_fields: vec![],
             columns: vec![ColumnDef {
                 name: "status".into(),
                 field: None,

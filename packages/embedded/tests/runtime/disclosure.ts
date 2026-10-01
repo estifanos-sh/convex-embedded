@@ -18,8 +18,7 @@ const schema = defineEmbeddedSchema({
 });
 const runtimeSchema = tables(schema.runtime);
 const id = localIdForKey("documents", "disclosure");
-const stored = { _id: id, _creationTime: 1 };
-const deviceFields = { [id]: { body: "large history", title: "Visible" } };
+const stored = { _id: id, _creationTime: 1, body: "large history", title: "Visible" };
 
 const localId = localIdForKey("documents", "a1b2c3d4e5f60718");
 const localStored = { _id: localId, _creationTime: 1, title: "projected" };
@@ -42,9 +41,8 @@ function reader(disclosure?: Readonly<Record<string, readonly string[]>>) {
     doc: {
       read: async () => stored,
       version: { read: async () => 1 },
-      page: { read: async () => ({ docs: [stored], cursor: null, deviceFields }) },
+      page: { read: async () => ({ docs: [stored], cursor: null }) },
     },
-    local: { fields: { read: async () => deviceFields[id] } },
     merge: { manifest: { read: async () => undefined } },
   };
   return new Reader(new FakeStore(store), runtimeSchema, undefined, "device", disclosure);
@@ -70,9 +68,7 @@ test("local get and collections enforce selected fields over cached hidden data"
 
 function localReader(
   runtime: typeof runtimeSchema,
-  documentId: string,
   document: StoredDoc,
-  device: Record<string, Record<string, unknown>>,
   disclosure?: Readonly<Record<string, readonly string[]>>,
   view: "device" | "replicated" = "device",
 ) {
@@ -81,9 +77,8 @@ function localReader(
     doc: {
       read: async () => document,
       version: { read: async () => 1 },
-      page: { read: async () => ({ docs: [document], cursor: null, deviceFields: device }) },
+      page: { read: async () => ({ docs: [document], cursor: null }) },
     },
-    local: { fields: { read: async () => device[documentId] } },
     merge: { manifest: { read: async () => undefined } },
   };
   return new Reader(new FakeStore(store), runtime, undefined, view, disclosure);
@@ -91,14 +86,7 @@ function localReader(
 
 test("a withheld merge field stays unreadable in a row the store froze", async () => {
   const frozen = Object.freeze({ ...localStored, body: "large history" });
-  const db = localReader(
-    runtimeSchema,
-    localId,
-    frozen,
-    {},
-    { documents: ["title"] },
-    "replicated",
-  );
+  const db = localReader(runtimeSchema, frozen, { documents: ["title"] }, "replicated");
 
   const taken = await db.query("documents").take(1);
   expect(taken[0]?.title).toBe("projected");

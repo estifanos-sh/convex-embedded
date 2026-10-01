@@ -8,11 +8,9 @@
 use crate::support;
 use serde_json::Value;
 use storage::{
-    AuthoritativeRow, DocWrite, EmbeddedStore, LocalFieldDef, LocalFieldWrite, MergeFieldDef,
-    MergeFieldKind, ReadSpec, RemoteMember, RemotePageWrite, StoreSchema, TableDef, TablePlacement,
-    WriteBatch,
+    AuthoritativeRow, DocWrite, EmbeddedStore, MergeFieldDef, MergeFieldKind, ReadSpec,
+    RemoteMember, RemotePageWrite, StoreSchema, TableDef, TablePlacement,
 };
-use support::device_options;
 use support::remote_options;
 use support::{doc_writes, parse_docs};
 
@@ -43,10 +41,6 @@ fn sidecar_schema() -> StoreSchema {
             placement: TablePlacement::Replicated,
             columns: vec![],
             merge_fields: vec![],
-            local_fields: vec![LocalFieldDef {
-                field: "expanded".into(),
-                validator: None,
-            }],
             document: None,
             indexes: vec![],
         }],
@@ -80,7 +74,6 @@ fn manifest_schema() -> StoreSchema {
                     member: None,
                 },
             ],
-            local_fields: vec![],
             document: None,
             indexes: vec![],
         }],
@@ -119,10 +112,6 @@ fn page(store: &EmbeddedStore) -> (Vec<String>, Vec<Value>) {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture seeds the pulled, local, and overlaid rows the equivalence check covers"
-)]
 fn batched_page_sidecars_match_every_per_row_read() {
     let store = EmbeddedStore::open(
         storage::testkit::Scratch::path("read_batch_sidecars.db")
@@ -170,29 +159,6 @@ fn batched_page_sidecars_match_every_per_row_read() {
 
     let (discovered, _) = page(&store);
     assert_eq!(discovered.len(), 3, "two pulled rows and one local row");
-    let with_overlay = discovered
-        .iter()
-        .find(|id| id.as_str() != "local-b")
-        .unwrap()
-        .clone();
-
-    // A device overlay on exactly one row leaves the others absent.
-    store
-        .doc()
-        .commit(
-            WriteBatch {
-                local_field_writes: vec![LocalFieldWrite {
-                    table: "notes".into(),
-                    id: with_overlay.clone(),
-                    field: "expanded".into(),
-                    value: serde_json::json!(true),
-                }],
-                ..WriteBatch::default()
-            },
-            &device_options(),
-        )
-        .unwrap();
-
     let (ids, docs) = page(&store);
     assert_eq!(ids, discovered, "the batched page preserves scan order");
     let keys = store
@@ -239,21 +205,12 @@ fn batched_page_sidecars_match_every_per_row_read() {
             store.doc().version().read("notes", id).unwrap(),
             "adoption version for {id}"
         );
-
-        let overlay = store.doc().local_fields().read("notes", id).unwrap();
-        assert_eq!(
-            batched.local_fields.get(id),
-            (!overlay.is_empty()).then_some(&overlay),
-            "device overlay for {id}"
-        );
     }
     assert_eq!(
         batched.versions.len(),
         2,
         "only the two projected rows carry a version"
     );
-    assert_eq!(batched.local_fields.len(), 1);
-    assert_eq!(batched.local_fields[&with_overlay]["expanded"], true);
 }
 
 #[test]

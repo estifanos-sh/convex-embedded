@@ -5,7 +5,7 @@
 
 use crate::support;
 
-use storage::{EmbeddedStore, StoreSchema, TableDef, TablePlacement, WriteBatch};
+use storage::{EmbeddedStore, WriteBatch};
 use support::linear::{id, issue, load, schema, write, Random, ISSUES};
 use support::{device_options, log_bytes, stored_bytes};
 
@@ -173,50 +173,4 @@ fn a_one_field_update_appends_about_its_row() {
         frame <= row + 64,
         "a one-field update of a {row} byte row appended {frame} log bytes"
     );
-}
-
-/// A local field is stored once too: its row in the local-fields table, with no origin record;
-/// migration reads the source generation's local fields.
-#[test]
-fn a_local_field_is_stored_once() {
-    let store = EmbeddedStore::open(":memory:", "", "").expect("open");
-    store
-        .setup(&StoreSchema {
-            hash: "6".repeat(64),
-            setup_hash: String::new(),
-            tables: vec![TableDef {
-                search_indexes: Vec::new(),
-                name: "notes".into(),
-                placement: TablePlacement::Replicated,
-                local_fields: vec![storage::LocalFieldDef {
-                    field: "draft".into(),
-                    validator: None,
-                }],
-                columns: vec![],
-                merge_fields: vec![],
-                document: None,
-                indexes: vec![],
-            }],
-        })
-        .expect("setup");
-    store
-        .doc()
-        .commit(
-            WriteBatch {
-                local_field_writes: (0..1_000)
-                    .map(|row| storage::LocalFieldWrite {
-                        table: "notes".into(),
-                        id: format!("notes|{row:032}"),
-                        field: "draft".into(),
-                        value: serde_json::json!(format!("draft {row}")),
-                    })
-                    .collect(),
-                ..WriteBatch::default()
-            },
-            &device_options(),
-        )
-        .expect("commit");
-    let origins = store.origin_count(3).expect("count");
-    println!("SPACE 1000 local fields: {origins} origin records");
-    assert_eq!(origins, 0, "local fields were copied into the origin log");
 }

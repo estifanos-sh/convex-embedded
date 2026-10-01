@@ -76,7 +76,6 @@ fn store(name: &str) -> EmbeddedStore {
                     field("body", MergeFieldKind::Text, false),
                     field("doc", MergeFieldKind::Doc, true),
                 ],
-                local_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),
             }],

@@ -18,7 +18,6 @@ fn schema() -> StoreSchema {
         placement: TablePlacement::Replicated,
         columns: Vec::new(),
         merge_fields: Vec::new(),
-        local_fields: Vec::new(),
         document: Some(document),
         indexes: Vec::new(),
     };

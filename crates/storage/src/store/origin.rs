@@ -147,24 +147,6 @@ impl Txn<'_> {
         self.origin_record_put(entry.key.as_bytes(), &Origin::RemoteResult(entry.clone()))
     }
 
-    pub(super) fn origin_local_field_write(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), StorageError> {
-        self.origin_record_put(
-            &origin_key(&[table.as_bytes(), id.as_bytes(), field.as_bytes()]),
-            &Origin::LocalField {
-                table: table.to_owned(),
-                id: id.to_owned(),
-                field: field.to_owned(),
-                value: value.to_owned(),
-            },
-        )
-    }
-
     pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         self.origin_record_put(
             &origin_key(&[mapping.table.as_bytes(), mapping.local_id.as_bytes()]),

@@ -15,7 +15,6 @@ fn store(name: &str) -> EmbeddedStore {
                 search_indexes: Vec::new(),
                 name: "notes".into(),
                 placement: TablePlacement::Replicated,
-                local_fields: vec![],
                 columns: vec![],
                 merge_fields: vec![MergeFieldDef {
                     paged: false,

@@ -168,7 +168,6 @@ function schema(target: boolean) {
         columns: target ? [{ name: "value" }] : [],
         mergeFields: [],
         mergeKinds: [],
-        localFields: [],
         indexes: [],
       },
     ],

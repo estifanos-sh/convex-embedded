@@ -1,12 +1,10 @@
-//! A text's paged projection and a row's device fields, each under `[identity][table][row]
-//! [field]…`:
+//! A text's paged projection, under `[identity][table][row][field]…`:
 //!
 //! - roots: `[ProjectionRoots]…[container]` → the epoch, version and layout it was derived for,
 //!   and the root;
 //! - pages: `[ProjectionPages]…[digest]` → the page's bytes;
 //! - insertion index: `[ProjectionIndex]…[insert][start]` → the leaf's label and position, with
-//!   `[ProjectionIndexByLabel]…[label][insert][start]` finding a label's rows;
-//! - device fields: `[LocalFields]…` → the value's JSON and its clock.
+//!   `[ProjectionIndexByLabel]…[label][insert][start]` finding a label's rows.
 
 use super::key::Key;
 use super::merge::Place;
@@ -21,19 +19,6 @@ type Rewrite<'r> = dyn FnMut(&[u8]) -> Result<Vec<u8>, StorageError> + 'r;
 
 /// A projection root as stored: epoch, version, layout and root.
 pub(crate) type Root = (i64, i64, String, String);
-
-/// One device field of a row, as a migration pages them across identities.
-/// A visit of one device field: its name and its value's encoding.
-type FieldVisit<'v> = dyn FnMut(&str, &[u8]) -> Result<(), StorageError> + 'v;
-
-pub(crate) struct LocalField {
-    pub(crate) identity: String,
-    pub(crate) table: String,
-    pub(crate) id: String,
-    pub(crate) field: String,
-    /// The field's value in the value codec.
-    pub(crate) value: Vec<u8>,
-}
 
 impl Keys<'_> {
     fn place_key(&self, table: Table, place: Place<'_>) -> Key {
@@ -194,110 +179,6 @@ impl Keys<'_> {
         self.clear(&index);
         let by_label = self.place_key(Table::ProjectionIndexByLabel, place);
         self.clear(&by_label);
-    }
-
-    pub(crate) fn local_field_write(&mut self, place: Place<'_>, value: &[u8], clock: f64) {
-        let key = self.place_key(Table::LocalFields, place).into_bytes();
-        let record = Record::default().bytes(value).real(clock);
-        self.write(key, record.into_bytes());
-    }
-
-    pub(crate) fn local_field_delete(&mut self, place: Place<'_>) {
-        let key = self.place_key(Table::LocalFields, place).into_bytes();
-        self.delete(key);
-    }
-
-    /// Each device field of a row with its value's encoding, by field.
-    pub(crate) fn local_fields(
-        &mut self,
-        identity: &str,
-        table: &str,
-        id: &str,
-        visit: &mut FieldVisit<'_>,
-    ) -> Result<(), StorageError> {
-        let prefix = self.key(Table::LocalFields, &[identity, table, id]);
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let field = fields.text()?;
-                visit(&field, Values::new(value).bytes()?)?;
-                Ok(true)
-            },
-        )
-    }
-
-    pub(crate) fn local_fields_delete(&mut self, identity: &str, table: &str, id: &str) {
-        let prefix = self.key(Table::LocalFields, &[identity, table, id]);
-        self.clear(&prefix);
-    }
-
-    /// Copies a row's device fields to `to_id`, keeping any `to_id` already holds.
-    pub(crate) fn local_fields_rekey(
-        &mut self,
-        identity: &str,
-        table: &str,
-        from_id: &str,
-        to_id: &str,
-    ) -> Result<(), StorageError> {
-        let prefix = self.key(Table::LocalFields, &[identity, table, from_id]);
-        let mut held = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                held.push((fields.text()?, value.to_vec()));
-                Ok(true)
-            },
-        )?;
-        for (field, value) in held {
-            let key = self
-                .key(Table::LocalFields, &[identity, table, to_id])
-                .text(&field)
-                .into_bytes();
-            if self.read(&key)?.is_none() {
-                self.write(key, value);
-            }
-        }
-        Ok(())
-    }
-
-    /// Up to `limit` device fields of every identity strictly after `after`, in key order.
-    pub(crate) fn local_fields_after(
-        &mut self,
-        after: (&str, &str, &str, &str),
-        limit: usize,
-    ) -> Result<Vec<LocalField>, StorageError> {
-        let prefix = self.table(Table::LocalFields);
-        let after = prefix
-            .clone()
-            .text(after.0)
-            .text(after.1)
-            .text(after.2)
-            .text(after.3)
-            .into_bytes();
-        let mut out = Vec::new();
-        self.range(
-            &prefix,
-            Some(&after),
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, value| {
-                out.push(LocalField {
-                    identity: fields.text()?,
-                    table: fields.text()?,
-                    id: fields.text()?,
-                    field: fields.text()?,
-                    value: Values::new(value).bytes()?.to_vec(),
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(out)
     }
 
     /// Rewrites every projection root's version and layout, so a test can stale them.

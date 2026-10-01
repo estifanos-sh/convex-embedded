@@ -97,7 +97,10 @@ fn a_deleted_store_reopens_empty_and_usable() {
                 &CommitOptions::default(),
             )
             .unwrap();
-        assert!(EmbeddedStore::delete(p).is_err(), "an open store refuses deletion");
+        assert!(
+            EmbeddedStore::delete(p).is_err(),
+            "an open store refuses deletion"
+        );
     }
     EmbeddedStore::delete(p).unwrap();
 

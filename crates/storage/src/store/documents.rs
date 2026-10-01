@@ -1,13 +1,12 @@
-use crate::keyspace::merge::Place;
 use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
 use super::references::References;
 use super::{
-    hex, millis, origin_key, resolve_pending_commit_ts, wall_ms, wall_ns, Arc, ColValue,
-    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
-    Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError, TableDef,
-    TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    hex, millis, origin_key, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions,
+    CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, MergeField,
+    Page, Projection, ReadSpec, Sha256, StorageError, TableDef, TablePlacement, Txn, WriteBatch,
+    DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
@@ -103,13 +102,6 @@ impl EmbeddedStore {
                 "device commits cannot contain replication metadata".to_owned(),
             ));
         }
-        if !options.is_device()
-            && (!batch.local_field_writes.is_empty() || !batch.local_field_deletes.is_empty())
-        {
-            return Err(StorageError::Unsatisfiable(
-                "device field writes require a device commit".to_owned(),
-            ));
-        }
         for mapping in &batch.id_mappings {
             self.validate_id_mapping_table(&mapping.table)?;
         }
@@ -121,29 +113,6 @@ impl EmbeddedStore {
         {
             let definition = self.def(table_name)?;
             definition.commit_source(options)?;
-        }
-        for (table_name, field) in batch
-            .local_field_writes
-            .iter()
-            .map(|write| (write.table.as_str(), write.field.as_str()))
-            .chain(
-                batch
-                    .local_field_deletes
-                    .iter()
-                    .map(|delete| (delete.table.as_str(), delete.field.as_str())),
-            )
-        {
-            let definition = self.def(table_name)?;
-            if definition.placement != TablePlacement::Replicated
-                || !definition
-                    .local_fields
-                    .iter()
-                    .any(|candidate| candidate.field == field)
-            {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "device field write targets undeclared field {table_name}.{field}"
-                )));
-            }
         }
         Ok(())
     }
@@ -470,7 +439,6 @@ impl Txn<'_> {
             rows: rows.finish(),
             cursor,
             versions: self.page_versions(&table.name, &ids)?,
-            local_fields: self.page_local_fields(&table.name, &ids)?,
         })
     }
 
@@ -506,42 +474,6 @@ impl Txn<'_> {
             );
         }
         Ok(())
-    }
-
-    pub(super) fn page_local_fields(
-        &self,
-        table: &str,
-        local_ids: &[&str],
-    ) -> Result<
-        std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-        StorageError,
-    > {
-        let mut fields = std::collections::BTreeMap::new();
-        let definition = self.store().def(table)?;
-        if local_ids.is_empty()
-            || definition.placement != TablePlacement::Replicated
-            || definition.local_fields.is_empty()
-        {
-            return Ok(fields);
-        }
-        let identity = self.identity_key.read();
-        let mut sorted = local_ids.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        self.driver.keys(&mut |keys| {
-            for local_id in &sorted {
-                keys.local_fields(&identity, table, local_id, &mut |field, value| {
-                    let value = local_field_json(value)?;
-                    fields
-                        .entry((*local_id).to_owned())
-                        .or_default()
-                        .insert(field.to_owned(), value);
-                    Ok(())
-                })?;
-            }
-            Ok(())
-        })?;
-        Ok(fields)
     }
 
     pub(super) fn page_versions(
@@ -671,28 +603,6 @@ impl Txn<'_> {
         }))
     }
 
-    pub(super) fn local_fields_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        Ident::decode(table)?;
-        let definition = self.store().def(table)?;
-        if definition.placement != TablePlacement::Replicated {
-            return Ok(serde_json::Map::new());
-        }
-        let mut fields = serde_json::Map::new();
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.local_fields(&identity, table, id, &mut |field, value| {
-                let value = local_field_json(value)?;
-                fields.insert(field.to_owned(), value);
-                Ok(())
-            })
-        })?;
-        Ok(fields)
-    }
-
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
         let floor = self
             .bootstrap_i64_read(crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY)?
@@ -719,8 +629,7 @@ impl Txn<'_> {
                 .push
                 .as_ref()
                 .is_some_and(|push| push.after_images_commit_ts)
-            || !batch.commit_ts_doc_writes.is_empty()
-            || !batch.commit_ts_local_field_writes.is_empty();
+            || !batch.commit_ts_doc_writes.is_empty();
         if !requires_commit_ts {
             return self.commit(&batch, options);
         }
@@ -763,70 +672,6 @@ impl Txn<'_> {
             for delete in &batch.deletes {
                 let table = &tables[delete.table.as_str()];
                 self.write_delete(delete, table)?;
-            }
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    fn write_local_fields(&self, batch: &WriteBatch) -> Result<(), StorageError> {
-        if batch.local_field_writes.is_empty() && batch.local_field_deletes.is_empty() {
-            return Ok(());
-        }
-        let logical_clock = if batch.local_field_writes.is_empty() {
-            0.0
-        } else {
-            self.store().clock.lock().now(wall_ms()?)
-        };
-        // A setup writes into a bound candidate, whose finalization rebuilds its device fields
-        // from its origin log: there, and only there, each write keeps its origin record.
-        let setup = self.bootstrap_i64_read(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY)?
-            != Some(self.driver.generation());
-        for write in &batch.local_field_writes {
-            let value = crate::json::decode_pending(write.value.clone())?;
-            let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
-                keys.local_field_write(
-                    Place {
-                        identity: &identity,
-                        table: &write.table,
-                        row: &write.id,
-                        field: &write.field,
-                    },
-                    &value.encode(),
-                    logical_clock,
-                );
-                Ok(())
-            })?;
-            if setup {
-                self.origin_local_field_write(
-                    &write.table,
-                    &write.id,
-                    &write.field,
-                    &crate::json::text(&value),
-                )?;
-            }
-        }
-        for delete in &batch.local_field_deletes {
-            let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
-                keys.local_field_delete(Place {
-                    identity: &identity,
-                    table: &delete.table,
-                    row: &delete.id,
-                    field: &delete.field,
-                });
-                Ok(())
-            })?;
-            if setup {
-                self.origin_delete(
-                    OriginKind::LocalField,
-                    &origin_key(&[
-                        delete.table.as_bytes(),
-                        delete.id.as_bytes(),
-                        delete.field.as_bytes(),
-                    ]),
-                )?;
             }
         }
         Ok(())
@@ -1141,7 +986,6 @@ impl Txn<'_> {
             self.id_write(mapping)?;
             self.origin_id_mapping_write(mapping)?;
         }
-        self.write_local_fields(batch)?;
         for job in &batch.schedules {
             self.schedule_write(job)?;
             self.origin_schedule_write(job)?;
@@ -1258,18 +1102,6 @@ impl Txn<'_> {
                 got: "another value".to_owned(),
             });
         };
-        if table.placement == TablePlacement::Replicated {
-            if let Some(field) = table
-                .local_fields
-                .iter()
-                .find(|field| fields.contains_key(&field.field))
-            {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "replicated document write contains device-only field {}.{}",
-                    table.name, field.field
-                )));
-            }
-        }
         for field in &table.merge_fields {
             if !keep.iter().any(|kept| kept == &field.field) {
                 crate::data::Data::remove(&mut fields, &field.field);
@@ -1339,15 +1171,4 @@ fn rendered_data(data: &Data, row: &str) -> Result<Vec<u8>, StorageError> {
     fields.remove("_id");
     fields.remove("_creationTime");
     Ok(data.encode(&fields))
-}
-
-/// A device field's stored value as the Convex JSON a read answers.
-fn local_field_json(bytes: &[u8]) -> Result<serde_json::Value, StorageError> {
-    crate::Value::decode(bytes)
-        .map(|value| crate::json::encode(&value))
-        .map_err(|refusal| StorageError::Decode {
-            expected: "device field value",
-            index: refusal.at,
-            got: refusal.expected.to_owned(),
-        })
 }

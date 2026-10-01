@@ -137,18 +137,12 @@ fn result(tc: &TestCase) -> ResultEntry {
 }
 
 fn origin(tc: &TestCase) -> Origin {
-    match tc.draw(gs::integers::<u8>().max_value(13)) {
+    match tc.draw(gs::integers::<u8>().max_value(12)) {
         0 => Origin::Identity(IdentityState {
             identity_key: text(tc),
             identity_json: opt_text(tc),
         }),
-        1 => Origin::LocalField {
-            table: text(tc),
-            id: text(tc),
-            field: text(tc),
-            value: text(tc),
-        },
-        2 => Origin::Mutation {
+        1 => Origin::Mutation {
             call: MutationCall {
                 args: text(tc),
                 mutation_id: text(tc),
@@ -164,10 +158,10 @@ fn origin(tc: &TestCase) -> Origin {
             error: opt_text(tc),
             commit_seq: tc.draw(gs::booleans()).then(|| int(tc)),
         },
-        3 => Origin::PushEnvelope(text(tc)),
-        4 => Origin::Schedule(schedule(tc)),
-        5 => Origin::Upload(upload(tc)),
-        6 => Origin::Blob {
+        2 => Origin::PushEnvelope(text(tc)),
+        3 => Origin::Schedule(schedule(tc)),
+        4 => Origin::Upload(upload(tc)),
+        5 => Origin::Blob {
             metadata: FileMetadata {
                 storage_id: text(tc),
                 sha256: text(tc),
@@ -180,14 +174,14 @@ fn origin(tc: &TestCase) -> Origin {
             bytes_hash: bytes(tc),
             deleted: tc.draw(gs::booleans()),
         },
-        7 => Origin::MergeEffect {
+        6 => Origin::MergeEffect {
             commit_seq: int(tc),
         },
-        8 => Origin::IdMapping(mapping(tc)),
-        9 => Origin::Threshold(int(tc)),
-        10 => Origin::Marker,
-        11 => Origin::RemoteProjection(head(tc)),
-        12 => Origin::RemoteMembership {
+        7 => Origin::IdMapping(mapping(tc)),
+        8 => Origin::Threshold(int(tc)),
+        9 => Origin::Marker,
+        10 => Origin::RemoteProjection(head(tc)),
+        11 => Origin::RemoteMembership {
             subscription: text(tc),
             member: RemoteMember {
                 table: text(tc),
@@ -202,7 +196,6 @@ fn origin(tc: &TestCase) -> Origin {
 fn kind(origin: &Origin) -> i64 {
     match origin {
         Origin::Identity(_) => 1,
-        Origin::LocalField { .. } => 3,
         Origin::Mutation { .. } => 4,
         Origin::PushEnvelope(_) => 5,
         Origin::Schedule(_) => 7,
