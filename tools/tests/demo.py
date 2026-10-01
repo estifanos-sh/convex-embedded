@@ -5,11 +5,16 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tool.commands import test as lanes
+from tool.commands.build import Build
 from tool.commands.demo import Action, App, Demo
 from tool.commands.setup import Browser, Setup
+from tool.core.budget import LEASE
+from tool.core.deployments import LEASED
+from tool.core.dist import HELD
 from tool.core.error import MissingError
 from tool.core.output import Output
 from tool.core.shell import Shell
+from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -92,3 +97,25 @@ def test_a_lane_that_requires_a_deployment_fails_before_running_without_one(
             require_deployment=True,
         )
     assert checkout.recorded == []
+
+
+def test_the_demo_lane_builds_the_wasm_before_it_bundles_the_demo(
+    checkout: Checkout,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def wasm(_: Build, **__: bool) -> Path:
+        with checkout.calls.open("a") as calls:
+            calls.write("wasm build\n")
+        return checkout.root / "index.wasm"
+
+    monkeypatch.setattr(Build, "wasm", wasm)
+    shell = checkout.shell.with_env(
+        {
+            "CONVEX_EMBEDDED_HOSTED": "local",
+            "CONVEX_EMBEDDED_BUDGET_DIR": str(checkout.root / "budget"),
+            **dict.fromkeys((LEASE, "MAKEFLAGS", HELD, LEASED, Tree.HELD)),
+        },
+    )
+    lanes.Test(checkout.workspace, shell, Output()).run(lanes.Lane.DEMO)
+    recorded = checkout.recorded
+    assert recorded[:3] == ["wasm build", "embedded run build:ts", "vite build"]

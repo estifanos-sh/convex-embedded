@@ -175,20 +175,35 @@ class Test(Command):
             case None:
                 return self.default()
             case Lane.RUST | Lane.MOBILE:
-                with (
-                    Budget.open(self.shell.env).acquire(self.shell, f"test {lane}") as leased,
-                    Budget.open(leased.env).jobserver.acquire(leased) as building,
-                ):
-                    if lane is Lane.RUST:
-                        test = Test(self.workspace, building, self.output)
-                        return test.rust(changed=changed, cost=cost, extra=list(self.extra))
-                    if platform is not None:
-                        Expo(self.workspace, building).compile(platform)
-                    return None
+                return self.compiled(lane, platform, changed=changed, cost=cost)
             case lane if lane in self.SPECIAL:
                 return self.special(lane, filters=filters, built=built)
+            case Lane.DEMO:
+                # The demo bundle serves the package's WASM artifact, which `dist` alone lacks.
+                Build(self.workspace, self.shell, self.output).wasm()
+                return self.lane(lane, filters=filters)
             case lane:
                 return self.lane(lane, filters=filters)
+
+    def compiled(
+        self,
+        lane: Lane,
+        platform: Platform | None,
+        *,
+        changed: bool,
+        cost: bool,
+    ) -> Outcome | None:
+        """Run the rust lane, or compile the Expo app, holding a slot and a jobserver token."""
+        with (
+            Budget.open(self.shell.env).acquire(self.shell, f"test {lane}") as leased,
+            Budget.open(leased.env).jobserver.acquire(leased) as building,
+        ):
+            if lane is Lane.RUST:
+                test = Test(self.workspace, building, self.output)
+                return test.rust(changed=changed, cost=cost, extra=list(self.extra))
+            if platform is not None:
+                Expo(self.workspace, building).compile(platform)
+            return None
 
     def rust(self, *, changed: bool, cost: bool, extra: list[str]) -> Outcome | None:
         tally = Rust(self.workspace, self.shell).run(extra, changed=changed, cost=cost)

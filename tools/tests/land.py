@@ -38,6 +38,15 @@ def test_the_demo_step_bundles_only_after_the_dist_build(tmp_path: Path) -> None
     assert "dist" in Validate.NEEDS["demo"]
 
 
+def test_the_demo_step_closure_builds_the_wasm_it_bundles_first(tmp_path: Path) -> None:
+    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
+    steps = list(validate.closure({"demo"}))
+
+    assert {"dist", "wasm", "deploy"} <= set(steps)
+    assert "wasm" in Validate.NEEDS["demo"]
+    assert steps.index("wasm") < steps.index("demo")
+
+
 def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
     tmp_path: Path,
 ) -> None:
