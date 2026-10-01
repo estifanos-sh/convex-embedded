@@ -9,6 +9,8 @@ mod backlog;
 mod batch;
 #[path = "cost/bounds.rs"]
 mod bounds;
+#[path = "cost/checkpoint.rs"]
+mod checkpoint;
 #[path = "cost/detail.rs"]
 mod detail;
 #[path = "cost/dirty.rs"]
