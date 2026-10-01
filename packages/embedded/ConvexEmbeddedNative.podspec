@@ -20,8 +20,14 @@ Pod::Spec.new do |s|
   s.libraries = "iconv"
   s.source_files = "ios/**/*.{h,m,mm,swift}"
   s.vendored_frameworks = "native/apple/ConvexEmbedded.xcframework"
+  # The xcframework's only simulator slice is arm64, so a simulator build that also builds
+  # x86_64 (a Release build builds every architecture) has no module to compile against.
   s.pod_target_xcconfig = {
     "DEFINES_MODULE" => "YES",
-    "SWIFT_COMPILATION_MODE" => "wholemodule"
+    "SWIFT_COMPILATION_MODE" => "wholemodule",
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
+  }
+  s.user_target_xcconfig = {
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
 end

@@ -42,6 +42,7 @@ class Demo(Command):
         ("tool demo dev", "the browser demo's dev server"),
         ("tool demo dev expo --optimized", "the Expo demo, optimized bundle"),
         ("tool demo ios", "the Expo demo on iOS"),
+        ("tool demo ios --optimized", "a release build on iOS"),
         ("tool demo export expo", "the iOS and Android bundles"),
         ("tool demo convex", "convex dev for demos/app"),
     )
@@ -73,7 +74,10 @@ class Demo(Command):
             ),
         ] = None,
         *,
-        optimized: Annotated[bool, typer.Option(help="expo dev: the optimized bundle.")] = False,
+        optimized: Annotated[
+            bool,
+            typer.Option(help="expo dev: the optimized bundle; ios, android: a release build."),
+        ] = False,
     ) -> None:
         demo = demo or (
             App.EXPO if action in {Action.IOS, Action.ANDROID, Action.EXPORT} else App.BROWSER
@@ -117,13 +121,20 @@ class Demo(Command):
                 self.expo("start", "--dev-client", *minified, tty=True)
             case Action.IOS | Action.ANDROID:
                 self.package()
+                # A release build embeds its bundle, so it runs without Metro.
+                release = (
+                    ("--configuration", "Release")
+                    if action == Action.IOS
+                    else ("--variant", "release")
+                )
+                served = release if optimized else ("--no-bundler",)
                 Build(self.workspace, self.shell, self.output).mobile(
                     action,
                     prepare=True,
                     dry_run=False,
                 )
                 java = Jdk(self.shell).env if action == Action.ANDROID else {}
-                self.expo(f"run:{action}", "--no-bundler", env=java)
+                self.expo(f"run:{action}", *served, env=java)
             case Action.EXPORT:
                 self.export()
             case _:
