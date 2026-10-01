@@ -18,10 +18,11 @@ class Dev(Command):
     reads = False
     summary = "Lease the shared dev deployments; deploy a revision."
     panel = "Integrate"
-    verbs = ("status", "deploy")
+    verbs = ("status", "deploy", "wipe")
     examples = (
         ("tool dev status", "who holds the deployments, and for how long"),
         ("tool dev deploy main", "deploy main to dev and the fixture, under the lease"),
+        ("tool dev wipe", "clear both deployments' documents, under the lease"),
     )
     # The scratch workspace a deploy of another revision builds in.
     CHECKOUT = "deploy"
@@ -62,3 +63,11 @@ class Dev(Command):
         )
         Validate(checkout, shell, self.output).deploy()
         self.output.result(f"deployed {revision} from {checkout.root}")
+
+    @Command.line
+    def wipe(self) -> None:
+        """Clear the dev and fixture deployments' tables, holding the lease."""
+        deployments = Deployments.open(self.shell.env)
+        with deployments.hold(self.shell, "wipe") as leased:
+            deployments.wipe(leased, self.workspace)
+        self.output.result("wiped the dev and fixture deployments")

@@ -67,6 +67,7 @@ class Step(StrEnum):
     PAGED_CHROMIUM = "paged-chromium"
     PAGED_WEBKIT = "paged-webkit"
     SMOKE = "smoke"
+    DIST = "dist"
     DEMO = "demo"
     AFFECTED = "affected"
     MUTANTS = "mutants"
@@ -123,7 +124,9 @@ class Validate(Command):
         "surface": ("native", "wasm"),
         **dict.fromkeys(BROWSER, ("wasm", "wasm-testkit", "deploy")),
         "smoke": ("native",),
-        "demo": ("wasm", "deploy"),
+        # The demo bundles against the package's `dist`, which the generation step builds.
+        "dist": ("generate",),
+        "demo": ("dist", "wasm", "deploy"),
     }
     # The tracked files a step's verdict depends on. Rust-only steps key on the Rust sources and the
     # tool; every other cached step keys on the whole tree. install, generate and deploy always run.
@@ -416,10 +419,11 @@ class Validate(Command):
                     frontier.append(need)
         bodies = {
             **self.full(),
+            "dist": lambda shell: Build(self.workspace, shell, self.output).ts(),
             "demo": self.lane("demo"),
             "affected": lambda shell: Validate(self.workspace, shell, self.output).affected(paths),
         }
-        order = (*self.STEPS, "demo", "affected")
+        order = (*self.STEPS, "dist", "demo", "affected")
         return {step: bodies[step] for step in order if step in wanted}
 
     def unhosted(self) -> tuple[str, ...]:

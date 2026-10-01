@@ -32,6 +32,13 @@ def test_a_demo_only_landing_runs_the_demo_lanes_on_what_they_load(tmp_path: Pat
     assert not steps & {"unit", "server", "remote", "browser", "affected", "py"}
 
 
+def test_the_demo_step_bundles_only_after_the_dist_build(tmp_path: Path) -> None:
+    steps = _landing(tmp_path, "demos/app/convex/documents.ts")
+
+    assert "dist" in steps
+    assert "dist" in Validate.NEEDS["demo"]
+
+
 def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
     tmp_path: Path,
 ) -> None:

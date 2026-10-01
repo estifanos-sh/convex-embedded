@@ -8,9 +8,11 @@ as they run; the kernel drops it when its holder exits, crashes or is killed.
 import contextlib
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import sys
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
+import zipfile
 
 from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.lock import Lock
@@ -18,9 +20,9 @@ from tool.core.screen import Screen
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
-    from pathlib import Path
 
     from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
 
 # Set in the environment of whatever runs under the lease, child `tool` processes included, so a
 # step nested in a leased run (a landing's deploy, a bisect's lane) runs inside it.
@@ -30,6 +32,9 @@ LEASED = "CONVEX_EMBEDDED_DEV_LEASE"
 @dataclass(frozen=True, slots=True)
 class Deployments:
     path: Path
+    # What a wipe clears: the app's own tables, and the embedded component's. Static hosting keeps
+    # the uploaded demo, and the fixture's migrations component its state.
+    COMPONENTS: ClassVar[tuple[str | None, ...]] = (None, "embedded")
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Deployments:
@@ -66,6 +71,31 @@ class Deployments:
             yield shell.with_env({LEASED: str(self.path)})
         finally:
             lock.close()
+
+    def wipe(self, shell: Shell, workspace: Workspace, *, fixture: bool = True) -> None:
+        """Clear every document of the dev deployment, and of the fixture unless told not to.
+
+        An import of an empty snapshot with `--replace-all` empties each table the schema names
+        and drops the rest. The caller holds the lease.
+        """
+        roots = [workspace.root, *([workspace.package / "tests/fixture"] if fixture else [])]
+        with workspace.temporary("wipe-") as scratch:
+            empty = Path(scratch) / "empty.zip"
+            zipfile.ZipFile(empty, "w").close()
+            for root in roots:
+                for component in self.COMPONENTS:
+                    scope = ("--component", component) if component else ()
+                    shell.run(
+                        workspace.vp,
+                        "exec",
+                        "convex",
+                        "import",
+                        "--replace-all",
+                        "--yes",
+                        *scope,
+                        empty,
+                        cwd=root,
+                    )
 
     def holder(self, shell: Shell) -> Holder | None:
         """Return who holds the lease now, as the processes with it open confirm, or `None`."""

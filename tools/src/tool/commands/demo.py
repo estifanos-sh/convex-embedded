@@ -137,6 +137,10 @@ class Demo(Command):
     def build(self) -> None:
         """Build the browser demo's bundle into `demos/browser/vite/dist`."""
         self.package()
+        self.bundle()
+
+    def bundle(self) -> None:
+        """Bundle the browser demo against the package's `dist` as it is."""
         self.shell.run(self.workspace.vp, "build", cwd=self.browser)
 
     def expo(self, *args: str, tty: bool = False) -> None:

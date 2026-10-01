@@ -230,7 +230,7 @@ class Test(Command):
 
     def vitest(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
         if name == Lane.DEMO:
-            Demo(self.workspace, self.shell, self.output).build()
+            return self.demo(filters)
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         slots = self.SLOTS.get(name, 1)
         tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
@@ -239,6 +239,20 @@ class Test(Command):
             failed = tally is None or tally.failed > 0
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
         return Vitest.evidenced(name, tally)
+
+    def demo(self, filters: tuple[str, ...]) -> Outcome:
+        """Bundle the demo over a `dist` no build swaps under it, wipe dev, and run the lane.
+
+        Documents earlier runs left on the dev deployment skew the demo's durability counts, so
+        each run starts from an empty deployment; the caller holds the dev lease.
+        """
+        Demo(self.workspace, self.shell, self.output).package()
+        with Dist.open(self.workspace).read(self.shell, "demo") as reading:
+            Demo(self.workspace, reading, self.output).bundle()
+            Deployments.open(reading.env).wipe(reading, self.workspace, fixture=False)
+            tally = Vitest(self.workspace, reading).run(Lane.DEMO, *filters)
+        self.shell.output.tally(Lane.DEMO, tally)
+        return Vitest.evidenced(Lane.DEMO, tally)
 
     def default(self) -> Outcome:
         self.pack()

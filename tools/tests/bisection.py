@@ -47,5 +47,5 @@ def test_bisection_finds_the_first_failing_commit_and_records_each_trial(
 def test_a_hosted_lane_is_judged_on_its_own_build_and_deploy(tmp_path: Path) -> None:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
-    assert set(validate.closure({"demo"})) == {"demo", "wasm", "deploy"}
+    assert set(validate.closure({"demo"})) == {"demo", "dist", "wasm", "deploy"}
     assert set(validate.closure({"runtime"})) == {"runtime", "native"}
