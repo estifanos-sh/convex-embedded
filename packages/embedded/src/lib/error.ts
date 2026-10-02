@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { inadmissible } from "../merge/inadmissible";
-import { ADMISSION_CODES } from "../merge/refusal";
+import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 
 /** @internal */
 export function errorMessage(error: unknown): string {
@@ -99,22 +99,28 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
  */
 export class EmbeddedError extends Error {
   readonly code: EmbeddedErrorCode;
+  /**
+   * The admission law an `EMBEDDED_INADMISSIBLE` append broke, the same code the deployment's
+   * `ConvexError` carries as `data.refusal`; absent for every other code.
+   */
+  readonly refusal?: AdmissionCode;
 
   /**
    * Creates an Embedded error.
    *
    * @param code Stable category for application recovery logic.
    * @param message Optional diagnostic text; defaults to the category's mapped message.
-   * @param options Native error options such as `cause`.
+   * @param options Native error options such as `cause`, and an inadmissible append's `refusal`.
    */
   constructor(
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
-    options?: ErrorOptions,
+    options?: ErrorOptions & { refusal?: AdmissionCode },
   ) {
     super(message, options);
     this.name = "ConvexEmbeddedError";
     this.code = code;
+    if (options?.refusal !== undefined) this.refusal = options.refusal;
   }
 }
 
@@ -122,10 +128,11 @@ export class EmbeddedError extends Error {
 export function storageError(error: unknown): Error {
   const message = errorMessage(error);
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
-  // The store refused an append by the one vocabulary both engines share: it surfaces as the
-  // deployment's own typed refusal, so a caller branches on one shape wherever it ran.
+  // The store refused an append by the one vocabulary both engines share: it surfaces with the
+  // refusal the deployment's `ConvexError` carries, so a caller branches on one code wherever it ran.
   const refusal = ADMISSION_CODES.find((known) => known === /refused (\w+)$/.exec(message)?.[1]);
-  if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined) return inadmissible(refusal);
+  if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
+    return new EmbeddedInadmissibleError(refusal, { cause: error });
   const code = embeddedErrorCode(marker);
   if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
     return new IndeterminateMutationError(message, { cause: error });
@@ -217,6 +224,24 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
 }
 
 /**
+ * An append the field refused, named by the one refusal vocabulary both engines share: the
+ * device's form of the deployment's `ConvexError` with `{ code: "EMBEDDED_INADMISSIBLE", refusal }`.
+ *
+ * @internal
+ */
+export class EmbeddedInadmissibleError extends EmbeddedError {
+  declare readonly refusal: AdmissionCode;
+
+  constructor(refusal: AdmissionCode, options?: ErrorOptions) {
+    super("EMBEDDED_INADMISSIBLE", `the field refused the append: ${refusal}`, {
+      ...options,
+      refusal,
+    });
+    this.name = "ConvexEmbeddedInadmissibleError";
+  }
+}
+
+/**
  * A broken engine or binding assumption no caller can reach; its message names what broke.
  *
  * @internal
@@ -251,6 +276,18 @@ export function hostedError(
   message: string,
 ): ConvexError<{ code: EmbeddedErrorCode; message: string }> {
   return new ConvexError({ code, message });
+}
+
+/**
+ * The `ConvexError` deployment code throws for a device-shaped error: an inadmissible append keeps
+ * its refusal, as the deployment's own admission answers it.
+ *
+ * @internal
+ */
+export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
+  return error.refusal === undefined
+    ? hostedError(error.code, error.message)
+    : inadmissible(error.refusal);
 }
 
 /** The closed code a deployment settled a local write with instead of applying it. */

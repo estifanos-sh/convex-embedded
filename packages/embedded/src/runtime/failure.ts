@@ -1,5 +1,6 @@
 import { ConvexError, type JSONValue } from "convex/values";
 import { EMBEDDED_ERROR_CODES, EmbeddedError, type EmbeddedErrorCode } from "../lib/error";
+import { ADMISSION_CODES } from "../merge/refusal";
 import { Value } from "./value";
 
 /** A handler's failure as the store records it, and back. */
@@ -16,6 +17,7 @@ export class Failure {
         kind: "error",
         message: error.message,
         name: error.name,
+        ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
       });
     }
     if (error instanceof Error) {
@@ -38,9 +40,11 @@ export class Failure {
     const code = Object.keys(EMBEDDED_ERROR_CODES).find(
       (known): known is EmbeddedErrorCode => known === parsed.code,
     );
+    const refusal = ADMISSION_CODES.find((known) => known === parsed.refusal);
+    const typed = code === undefined ? undefined : new EmbeddedError(code, message, { refusal });
     // An application's own error is the application's to type; it answers a retry as it was thrown.
     // ast-grep-ignore: no-untyped-error
-    const error = code === undefined ? new Error(message) : new EmbeddedError(code, message);
+    const error = typed ?? new Error(message);
     if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
     return error;
   }

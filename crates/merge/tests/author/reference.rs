@@ -363,5 +363,5 @@ fn a_container_published_inside_itself_is_refused() {
     author
         .map_assign(Some(&inner), "outer", outer_value)
         .expect("outer under inner");
-    assert_eq!(author.finish().err(), Some(EncodeError::InvalidOwnership));
+    assert_eq!(author.finish().err(), Some(EncodeError::OwnershipCycle));
 }

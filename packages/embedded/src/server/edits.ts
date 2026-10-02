@@ -1,6 +1,6 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
-import { EmbeddedError, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
 import type { ContainerRef } from "../merge/binding";
 import { Diff } from "../merge/diff";
 import { Editor, type FieldKind, type LocatedScalar } from "../merge/editor";
@@ -138,7 +138,7 @@ export class Edits {
       const key = JSON.stringify([table, id, field]);
       const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
       this.#edits.set(key, { at, editor });
-      await new Patch(editor).write(diff);
+      await hostedWrite(() => new Patch(editor).write(diff));
     }
     for (const { at, editor } of this.#edits.values()) {
       const group = editor.scope?.group;
@@ -222,7 +222,7 @@ export function diffed(kind: FieldKind, base: unknown, written: unknown): Diff {
   try {
     return new Diff(kind, base, written);
   } catch (error) {
-    if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
+    if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
 }
@@ -232,7 +232,7 @@ export async function hostedWrite(write: () => Promise<void>): Promise<void> {
   try {
     await write();
   } catch (error) {
-    if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
+    if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
 }

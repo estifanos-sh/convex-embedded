@@ -16,7 +16,7 @@ import {
   type RuntimeIdentity,
   type WorkerResponse,
 } from "../../src/browser/protocol";
-import { EmbeddedError } from "../../src/lib/error";
+import { EmbeddedError, EmbeddedInadmissibleError } from "../../src/lib/error";
 import {
   Coordinator,
   type Channels,
@@ -175,6 +175,14 @@ describe("browser deployment coordination", () => {
     expect(crossed).toMatchObject({
       code: "EMBEDDED_RUNTIME",
       name: "ConvexEmbeddedOperationIndeterminateError",
+    });
+    const refused = deserializeError(
+      serializeError(new EmbeddedInadmissibleError("ownerNotUnique")),
+    );
+    expect(refused).toMatchObject({
+      code: "EMBEDDED_INADMISSIBLE",
+      refusal: "ownerNotUnique",
+      name: "ConvexEmbeddedInadmissibleError",
     });
   });
 

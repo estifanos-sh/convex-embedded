@@ -831,7 +831,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
                     // node it saw retracted, itself or with an ancestor.
                     let message = error.to_string();
                     assert!(
-                        matches!(error, StorageError::Unsatisfiable(_))
+                        matches!(error, StorageError::InvalidArgument(_))
                             && (message.ends_with("TreeCycle")
                                 || message.ends_with("InvalidReference")),
                         "device {device} commit {commit}: {message}"

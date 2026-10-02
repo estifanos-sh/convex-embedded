@@ -2,7 +2,7 @@ import { Value, commitTsPlaceholder } from "../../src/runtime/value";
 import { Failure } from "../../src/runtime/failure";
 import { nextUpdate, reported, settled, temporaryPath as tmp, until } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
-import { EmbeddedInvalidArgumentError, errorMessage } from "../../src/lib/error";
+import { EmbeddedError, EmbeddedInvalidArgumentError, errorMessage } from "../../src/lib/error";
 import { reference } from "../testkit/component";
 import { files, scheduler, system } from "../testkit/context";
 import { branded } from "../testkit/id";
@@ -1710,9 +1710,9 @@ describe("runtime", () => {
         embedded(boundSchema).analysis.storeSchema,
       );
       const limitExceeded = (error: unknown) =>
-        error instanceof ConvexError &&
-        error.data.code === "EMBEDDED_INADMISSIBLE" &&
-        error.data.refusal === "limitExceeded";
+        error instanceof EmbeddedError &&
+        error.code === "EMBEDDED_INADMISSIBLE" &&
+        error.refusal === "limitExceeded";
       const id = text(await r.mutation("docs:seed", {}));
       await expect(r.mutation("docs:grow", { id })).rejects.toSatisfy(limitExceeded);
       const kept = (await r.query("docs:get", { id })) as { body: string; tags: string[] };
@@ -1757,9 +1757,9 @@ describe("runtime", () => {
         embedded(rowSchema).analysis.storeSchema,
       );
       const limitExceeded = (error: unknown) =>
-        error instanceof ConvexError &&
-        error.data.code === "EMBEDDED_INADMISSIBLE" &&
-        error.data.refusal === "limitExceeded";
+        error instanceof EmbeddedError &&
+        error.code === "EMBEDDED_INADMISSIBLE" &&
+        error.refusal === "limitExceeded";
       const seeded = text(await r.mutation("notes:put", { size: 1 }));
       await hegel.testAsync(async (tc) => {
         const size = tc.draw(
@@ -2606,6 +2606,13 @@ describe("runtime", () => {
     expect(plain.message).toBe("boom");
 
     expect(Failure.decode("mutation failed: x").message).toBe("mutation failed: x");
+
+    const refused = Failure.decode(
+      Failure.encode(
+        new EmbeddedError("EMBEDDED_INADMISSIBLE", "refused", { refusal: "truncated" }),
+      ),
+    );
+    expect(refused).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "truncated" });
   });
 
   test("auth snapshots and action execution work locally", async () => {

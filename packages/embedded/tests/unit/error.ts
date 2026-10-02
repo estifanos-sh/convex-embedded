@@ -1,4 +1,3 @@
-import { ConvexError } from "convex/values";
 import { expect, test } from "vitest";
 
 import {
@@ -53,14 +52,12 @@ test("does not infer indeterminate outcomes from diagnostic text or ordinary sto
   );
 });
 
-test("a store's admission refusal surfaces as the deployment's typed refusal", () => {
+test("a store's admission refusal surfaces with the deployment's typed refusal", () => {
   const refused = storageError(
     new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused limitExceeded"),
   );
-  expect(refused).toBeInstanceOf(ConvexError);
-  expect(refused).toMatchObject({
-    data: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
-  });
+  expect(refused).toBeInstanceOf(EmbeddedError);
+  expect(refused).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" });
   const unknown = new Error("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused ???");
   // A marker naming no law is still the typed code, never an untyped error.
   expect(storageError(unknown)).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", cause: unknown });
@@ -124,7 +121,7 @@ test("every failure a binding call answers crosses as a typed error", () => {
   );
   expect(
     reply("[convex-embedded:EMBEDDED_INADMISSIBLE] merge admission refused targetNotLive"),
-  ).toThrow(ConvexError);
+  ).toThrow(expect.objectContaining({ code: "EMBEDDED_INADMISSIBLE", refusal: "targetNotLive" }));
   expect(reply("[convex-embedded:EMBEDDED_STORE_ENDED] ended")).toThrow(StoreEndedError);
 });
 

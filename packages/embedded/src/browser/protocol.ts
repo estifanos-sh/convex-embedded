@@ -9,6 +9,7 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
+import type { AdmissionCode } from "../merge/refusal";
 import type { Program } from "./program";
 
 /**
@@ -122,6 +123,7 @@ export type WorkerResponse =
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
+  refusal?: AdmissionCode;
   message: string;
   name?: string;
   stack?: string;
@@ -146,7 +148,11 @@ export function deserializeError(error: SerializedError): Error {
         ? new IndeterminateMutationError(error.message)
         : error.embeddedCode === "EMBEDDED_STORE_ENDED"
           ? new StoreEndedError(error.message)
-          : new EmbeddedError(error.embeddedCode, error.message);
+          : new EmbeddedError(
+              error.embeddedCode,
+              error.message,
+              error.refusal === undefined ? undefined : { refusal: error.refusal },
+            );
     if (error.name !== undefined) out.name = error.name;
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
@@ -171,6 +177,9 @@ export function serializeError(error: unknown): SerializedError {
   if (error instanceof Error) {
     return {
       embeddedCode: error instanceof EmbeddedError ? error.code : undefined,
+      ...(error instanceof EmbeddedError && error.refusal !== undefined
+        ? { refusal: error.refusal }
+        : {}),
       message: error.message,
       name: error.name,
       stack: error.stack,

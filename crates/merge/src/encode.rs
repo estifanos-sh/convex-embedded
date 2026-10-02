@@ -176,10 +176,13 @@ pub enum EncodeError {
     EmptyText,
     /// A retraction naming no scalar, or naming one twice.
     NonCanonicalScalars,
-    /// A retraction or mark covering more scalars than one insert may write.
+    /// An insert, retraction or mark covering more scalars than one insert may write.
     TooManyScalars,
     InvalidReference,
+    /// A container this group created and published other than exactly once.
     InvalidOwnership,
+    /// A container this group created that owns itself through the containers it publishes.
+    OwnershipCycle,
     ScalarOffsetOverflow,
     /// A requirement before a contribution, two requirements on one slot, or evidence that does
     /// not fit its selector.

@@ -728,7 +728,7 @@ impl Author {
         let last = u16::try_from(scalar_count - 1)
             .ok()
             .filter(|offset| *offset <= MAX_SCALAR_OFFSET)
-            .ok_or(EncodeError::ScalarOffsetOverflow)?;
+            .ok_or(EncodeError::TooManyScalars)?;
         let after = after.map(scalar_bytes).transpose()?;
         let operation_id = self.push(AuthoredOperation::TextInsert {
             container: container.map(operation_bytes),
@@ -920,7 +920,7 @@ impl Author {
             let mut path = HashSet::new();
             while let Some(current) = at {
                 if !path.insert(current) {
-                    return Err(EncodeError::InvalidOwnership);
+                    return Err(EncodeError::OwnershipCycle);
                 }
                 at = self.owners.get(current).and_then(Option::as_ref);
             }

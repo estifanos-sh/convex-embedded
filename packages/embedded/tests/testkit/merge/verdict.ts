@@ -4,6 +4,7 @@ import { FieldEngine } from "../../../src/component/merge/engine";
 import { commit, materialize } from "../../../src/component/protocol";
 import { create as revisionCreate, restore as revisionRestore } from "../../../src/component/rev";
 import { bytesHash } from "../../../src/lib/hash";
+import { EmbeddedError } from "../../../src/lib/error";
 import { Update } from "../../../src/merge/frame";
 import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
@@ -73,8 +74,9 @@ const settled = (error: unknown): Admission =>
     ? "deferred"
     : "refused";
 
-/** The code a refusal carries: a component rejection's, or a codec or admission `Refusal`'s. */
+/** The code a refusal carries: a component's or a device's rejection, or a `Refusal`'s. */
 export const code = (error: unknown): string | undefined => {
+  if (error instanceof EmbeddedError) return error.refusal;
   if (error instanceof ConvexError) {
     const refusal = at(error.data, "refusal");
     return typeof refusal === "string" ? refusal : undefined;

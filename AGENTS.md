@@ -446,7 +446,13 @@ plan of every mark.
 
 Every error a caller can see is typed: an `EmbeddedError` with its `EmbeddedErrorCode` on the
 device, and a `ConvexError` whose data carries the code on the deployment, which Convex forwards
-where it redacts any other error. A caller branches on the code, never on a message. A write the
+where it redacts any other error. A caller branches on the code, never on a message. An append
+the field refuses, at authoring or admission, is `EMBEDDED_INADMISSIBLE` with its `refusal` from
+the one vocabulary both engines share (`ADMISSION_CODES`): the device's `EmbeddedError.refusal`
+and the deployment's `data.refusal` name the same law for the same write
+(`packages/embedded/tests/runtime/refusal.ts`); a plan no frame could spell (a forged or
+misplaced identity, a visible tree cycle, an empty insertion, more than 256 commands) is the
+caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_CONFLICT`, `EMBEDDED_REJECTED`, `EMBEDDED_DIVERGENCE`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one

@@ -1,6 +1,10 @@
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError, storageError } from "../lib/error";
+import {
+  EmbeddedInadmissibleError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedUnsupportedError,
+  storageError,
+} from "../lib/error";
 import { fits } from "../merge/limits";
-import { inadmissible } from "../merge/inadmissible";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
@@ -32,7 +36,7 @@ import {
 } from "../schema/field";
 import * as wire from "../merge/wire";
 import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
-import { validateJson } from "./validate";
+import { admitted, validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
   data,
@@ -629,7 +633,7 @@ export class Writer<DM extends GenericDataModel>
     if (def.document)
       validateJson(visible, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const data = Value.clone(visible);
-    if (!fits(data)) throw inadmissible("limitExceeded");
+    if (!fits(data)) throw new EmbeddedInadmissibleError("limitExceeded");
     const { writes } = this;
     writes.remove(def.name, id, false);
     const previous = writes.docWrites.get(def.name)?.get(id);
@@ -670,7 +674,7 @@ export class Writer<DM extends GenericDataModel>
     seed: unknown,
   ): MergeOp {
     const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
-    if (!fits(next)) throw inadmissible("limitExceeded");
+    if (!fits(next)) throw new EmbeddedInadmissibleError("limitExceeded");
     this.stage(
       def,
       current._id,
@@ -907,7 +911,15 @@ export class Writer<DM extends GenericDataModel>
           `${def.name}.${merge.field} is written by its own path`,
         );
       written += 1;
-      if (!fits(value[key])) throw inadmissible("limitExceeded");
+      if (!fits(value[key])) throw new EmbeddedInadmissibleError("limitExceeded");
+      // The deployment's admission judges a set's members against the declared member validator
+      // before any row validator sees them, so the device refuses them by the same law.
+      if (
+        merge.kind === "set" &&
+        Array.isArray(value[key]) &&
+        !value[key].every((member) => admitted(member, merge.member))
+      )
+        throw new EmbeddedInadmissibleError("memberSchemaMismatch");
       if (this.writes.fresh(def.name, id)) continue;
       this.writes.patch(def.name, id, key, Value.clone(value[key]));
       this.tracker?.written?.(def.name, id, key);
@@ -982,7 +994,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
       );
     }
     if (!fits(initial)) {
-      throw inadmissible("limitExceeded");
+      throw new EmbeddedInadmissibleError("limitExceeded");
     }
     if (
       meta.kind === "doc" &&

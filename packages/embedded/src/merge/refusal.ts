@@ -75,4 +75,10 @@ export const ADMISSION_CODES = [
   "zeroActor",
 ] as const;
 
+/**
+ * The admission law an inadmissible append broke: an `EmbeddedError`'s `refusal` on the device,
+ * and a `ConvexError`'s `data.refusal` on the deployment.
+ *
+ * @public
+ */
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];

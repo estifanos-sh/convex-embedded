@@ -1,5 +1,6 @@
 export { EmbeddedError } from "./lib/error";
 export type { EmbeddedErrorCode } from "./lib/error";
+export type { AdmissionCode } from "./merge/refusal";
 export type {
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,

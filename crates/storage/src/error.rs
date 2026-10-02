@@ -133,14 +133,32 @@ impl StorageError {
     }
 }
 
+/// An authoring refusal is the one an admitting path gives the group's frame, so a caller sees
+/// the same `EMBEDDED_INADMISSIBLE` refusal on the device and the deployment; a plan no frame
+/// could spell (a forged or misplaced identity, a visible tree cycle, an empty insertion, a
+/// command past the group's 256) is the caller's own malformed input.
 impl From<merge::EncodeError> for StorageError {
     fn from(source: merge::EncodeError) -> Self {
-        match source {
-            merge::EncodeError::RequirementNotHeld => {
-                Self::Inadmissible(merge::Refusal::RequirementNotHeld)
+        use merge::{EncodeError, Refusal};
+        let refusal = match source {
+            EncodeError::EmptyGroup => Refusal::EmptyGroup,
+            EncodeError::TooManyScalars => Refusal::LimitExceeded,
+            EncodeError::ScalarOffsetOverflow => Refusal::ScalarOffsetOverflow,
+            EncodeError::InvalidOwnership => Refusal::OwnerNotUnique,
+            EncodeError::OwnershipCycle => Refusal::OwnershipCycle,
+            EncodeError::RequirementNotHeld => Refusal::RequirementNotHeld,
+            EncodeError::TooManyOperations
+            | EncodeError::EmptyText
+            | EncodeError::NonCanonicalScalars
+            | EncodeError::InvalidReference
+            | EncodeError::NonCanonicalRequirements
+            | EncodeError::TreeCycle => {
+                return Self::InvalidArgument(format!(
+                    "merge group cannot be authored: {source:?}"
+                ));
             }
-            source => Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}")),
-        }
+        };
+        Self::Inadmissible(refusal)
     }
 }
 
@@ -176,6 +194,43 @@ mod tests {
             ),
         ] {
             assert_eq!(error.with_rollback(rollback).code(), "EMBEDDED_STORE_ENDED");
+        }
+    }
+
+    #[test]
+    fn an_authoring_refusal_is_typed_by_the_shared_vocabulary() {
+        use merge::{EncodeError, Refusal};
+        for (source, refusal) in [
+            (EncodeError::EmptyGroup, Some(Refusal::EmptyGroup)),
+            (EncodeError::TooManyScalars, Some(Refusal::LimitExceeded)),
+            (
+                EncodeError::ScalarOffsetOverflow,
+                Some(Refusal::ScalarOffsetOverflow),
+            ),
+            (EncodeError::InvalidOwnership, Some(Refusal::OwnerNotUnique)),
+            (EncodeError::OwnershipCycle, Some(Refusal::OwnershipCycle)),
+            (
+                EncodeError::RequirementNotHeld,
+                Some(Refusal::RequirementNotHeld),
+            ),
+            (EncodeError::TooManyOperations, None),
+            (EncodeError::EmptyText, None),
+            (EncodeError::NonCanonicalScalars, None),
+            (EncodeError::InvalidReference, None),
+            (EncodeError::NonCanonicalRequirements, None),
+            (EncodeError::TreeCycle, None),
+        ] {
+            let error = StorageError::from(source.clone());
+            match refusal {
+                Some(refusal) => {
+                    assert_eq!(error.code(), "EMBEDDED_INADMISSIBLE", "{source:?}");
+                    assert_eq!(
+                        error.to_string(),
+                        format!("merge admission refused {}", refusal.code())
+                    );
+                }
+                None => assert_eq!(error.code(), "EMBEDDED_INVALID_ARGUMENT", "{source:?}"),
+            }
         }
     }
 

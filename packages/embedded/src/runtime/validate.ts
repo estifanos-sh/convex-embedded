@@ -9,6 +9,11 @@ export function validateJson(value: unknown, validator: ValidatorJSON, path: str
   if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
+/** Whether `value` matches the declared validator. */
+export function admitted(value: unknown, validator: ValidatorJSON): boolean {
+  return check(value, validator, "value") === undefined;
+}
+
 function check(value: unknown, validator: ValidatorJSON, path: string): string | undefined {
   if (value === undefined) return `${path} is required but absent`;
   switch (validator.type) {
