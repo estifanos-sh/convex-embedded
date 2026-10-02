@@ -12,7 +12,9 @@ const SHAPES = [
 describe("browser reset across tabs", () => {
   for (const shape of SHAPES) {
     test(`${shape.tabs} tabs, ${shape.resetters} resetting at once`, async () => {
-      const channel = `reset-${shape.tabs}-${Math.trunc(getTimerTime())}`;
+      // The browser context persists across runs, and the page's clock starts over in each, so
+      // a name from the clock alone can reopen the store an earlier run left behind.
+      const channel = `reset-${shape.tabs}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
       const result = await reset().embeddedResetFromFollower(channel, shape);
       expect(result.failures).toEqual([]);
       expect(result.leaders).toBe(1);
