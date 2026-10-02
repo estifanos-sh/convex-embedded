@@ -17,7 +17,7 @@ const client = new ConvexEmbeddedClient({
     documents: () => import("./convex/documents.js"),
     embedded: () => import("./convex/embedded.js"),
   },
-  path: ".convex-embedded/app.sqlite3",
+  path: ".convex-embedded/app.store",
   schema,
   url: process.env.CONVEX_URL,
 });

@@ -130,6 +130,7 @@ function workerMain(): void {
   const inside = (file: string): boolean =>
     spelled(file).startsWith(data.root) && !file.includes("/node_modules/");
   const stem = (file: string): string => file.replace(/\.[^./]+$/, "");
+  const generated = stem(data.generatedPath);
   const loaded = new Set<string>();
   type Transpiler = { transformSync(source: string, options: object): { code: string } };
   let transpiler: Transpiler | undefined;
@@ -165,7 +166,8 @@ function workerMain(): void {
       const importer = parent?.startsWith("file:") ? fileURLToPath(parent) : undefined;
       if (importer !== undefined && specifier.startsWith(".")) {
         const target = spelled(path.resolve(path.dirname(importer), specifier));
-        if (stem(target) === stem(data.generatedPath)) {
+        // `./embedded.generated` names the contract with no extension, which `stem` would strip.
+        if (target === generated || stem(target) === generated) {
           return {
             shortCircuit: true,
             url: "data:text/javascript,export const embeddedManifest = {}; export const local = undefined;",

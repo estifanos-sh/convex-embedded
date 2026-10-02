@@ -19,7 +19,7 @@ export default defineConfig({
 The adapter discovers device-capable functions, generates
 `convex/embedded.generated.ts`, builds the dedicated worker, and emits the WASM
 storage asset. One worker owns one storage instance; the page client sends
-function calls and collaborative command plans to it.
+function calls to it.
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";

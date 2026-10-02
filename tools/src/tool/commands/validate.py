@@ -160,7 +160,8 @@ class Validate(Command):
         "rust-toolchain",
         ".config/",
     )
-    # Whole-tree steps that read those too: the ast-grep rules and the test layout check.
+    # Whole-tree steps that read those too: the ast-grep rules, the test layout and the docs'
+    # cited tests.
     WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
     # Steps whose output compiles the generated contract IDs in, so a rotated ID rebuilds them.
     ARTIFACTS = frozenset({"native", "wasm", "wasm-testkit"})
@@ -185,6 +186,7 @@ class Validate(Command):
             ("contract", "fmt", "clippy", "shape", "affected"),
         ),
         (re.compile(r"\.ast-grep/|sgconfig\.yml$"), ("shape",)),
+        (re.compile(r"docs/content/|packages/embedded/README\.md$"), ("check", "shape")),
         (re.compile(r"packages/embedded/src/"), ("contract", "check", "shape", "dead")),
         (
             re.compile(r"packages/|demos/|package\.json$|pnpm-|tsconfig|vite\.config"),

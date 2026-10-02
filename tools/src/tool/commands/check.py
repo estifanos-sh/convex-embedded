@@ -7,6 +7,7 @@ import typer
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.choice import Choice
+from tool.core.citations import Citations
 from tool.core.command import Command
 from tool.core.dist import Dist
 from tool.core.error import FailureError, ToolError
@@ -32,7 +33,7 @@ class Check(Command):
     )
     WHAT: ClassVar[dict[Gate, str]] = {
         Gate.CONTRACT: "generated files match their sources",
-        Gate.SHAPE: "ast-grep rules and test layout",
+        Gate.SHAPE: "ast-grep rules, test layout and the docs' cited tests",
         Gate.TS: "vp check: format, lint, types",
         Gate.PY: "ruff, ty and pytest",
         Gate.DEAD: "fallow: unused files, exports and types",
@@ -117,6 +118,9 @@ class Check(Command):
             raise ToolError(
                 f"test layout (AGENTS.md, Shape): {found[0]}{more}\n" + "\n".join(found[1:]),
             )
+        if found := Citations.open(self.shell, self.workspace.root).check():
+            more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+            raise ToolError(f"cited test: {found[0]}{more}\n" + "\n".join(found[1:]))
 
     def ts(self) -> None:
         self.vp()

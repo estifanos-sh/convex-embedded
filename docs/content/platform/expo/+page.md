@@ -34,7 +34,7 @@ Metro loads. Restart Metro after changing the schema or device function graph.
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
 
 const client = new ConvexEmbeddedClient({
-  path: "app.sqlite3",
+  path: "app.store",
   url: process.env.EXPO_PUBLIC_CONVEX_URL,
 });
 await client.open();

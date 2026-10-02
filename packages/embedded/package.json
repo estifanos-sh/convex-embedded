@@ -8,7 +8,6 @@
     "local-first",
     "offline",
     "react-native",
-    "sqlite",
     "wasm"
   ],
   "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",

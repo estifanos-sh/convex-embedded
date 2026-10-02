@@ -13,7 +13,7 @@
     "deck": "Ordinary Convex schemas and functions, backed by durable device storage and replication.",
     "paletteLabel": "Add Embedded to a Convex project",
     "paletteSlug": "/platform/browser",
-    "paletteText": "local \u00b7 replicated \u00b7 remote",
+    "paletteText": "local · replicated · hosted",
     "cards": [
       {
         "slug": "/platform/browser",
@@ -28,7 +28,7 @@
       {
         "slug": "/features/collaborative-fields",
         "title": "Collaborative fields",
-        "body": "Author one atomic typed plan and apply it through an authorized field."
+        "body": "Columns whose concurrent edits merge instead of overwriting."
       },
       {
         "slug": "/platform/node",

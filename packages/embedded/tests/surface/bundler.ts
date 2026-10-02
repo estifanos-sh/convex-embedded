@@ -266,6 +266,34 @@ export const openB = local.internalAction({ handler: () => null });
     });
   });
 
+  test.each(["./embedded.generated", "./embedded.generated.js", "./embedded.generated.ts"])(
+    "bootstraps the default generated contract imported as %s before it exists",
+    async (specifier) => {
+      await withFixture(async ({ convexDir, localDir, root }) => {
+        await writeEmbeddedEntrypoint(convexDir, specifier);
+        await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+        await file(localDir, "drafts.ts", localFunctions());
+
+        const written = await generate({ local: "local", root });
+        const bundle = await checked({ local: "local", root });
+
+        expect(written.generated.path).toBe(path.join(convexDir, "embedded.generated.ts"));
+        expect(bundle.manifest.messages?.list?.placement).toBe("replicated");
+      });
+    },
+  );
+
+  test("the README quickstart's generated contract is current", async () => {
+    const root = fileURLToPath(new URL("../../../../demos/quickstart", import.meta.url));
+    const { default: schema } = await import("../../../../demos/quickstart/convex/schema");
+    const bundle = await Bundle.open(
+      new Project({ analysis: schema.analysis, local: "local", root }),
+    );
+
+    await bundle.generated.check();
+    expect(Object.keys(bundle.manifest).sort()).toEqual(["events", "files", "history", "notes"]);
+  });
+
   test("does not rewrite an unchanged generated contract", async () => {
     await withEmbeddedFixture(async ({ root }) => {
       const written = await generate({ root });
