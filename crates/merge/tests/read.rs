@@ -5,6 +5,9 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 #[path = "support/history.rs"]
 mod history;
 
+#[path = "support/sequence.rs"]
+mod sequence;
+
 #[path = "read/conflicts.rs"]
 mod conflicts;
 #[path = "read/materialized.rs"]

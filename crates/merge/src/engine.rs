@@ -568,14 +568,18 @@ impl Engine {
         self.examined.get()
     }
 
-    /// The read work a text or tree container has spent since last asked, clearing it: what a
-    /// cost gate counts in place of time.
+    /// The read work a sequence, text or tree container has spent since last asked, clearing it:
+    /// what a cost gate counts in place of time.
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn work(&self, container_id: &str) -> Option<Work> {
         match &self.slots.get(container_id)?.out {
             KindState::Text(state) => Some(state.work().take()),
             KindState::Tree(state) => Some(Work {
+                visits: state.take_work(),
+                ..Work::default()
+            }),
+            KindState::Sequence(state) => Some(Work {
                 visits: state.take_work(),
                 ..Work::default()
             }),

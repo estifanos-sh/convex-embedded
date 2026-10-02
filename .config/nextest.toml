@@ -17,7 +17,7 @@ failure-output = "immediate-final"
 # judges a mutant every other test missed again under mutants-cost, which runs those binaries too
 # and still drops the release-scale gates.
 [profile.mutants]
-default-filter = "not (binary(bench) | binary(cost) | test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/))"
+default-filter = "not (binary(bench) | binary(cost) | test(/^scale::|walk::warm_tree_reads|walk::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench|^rank::|_at_every_scale|cost_twice_their_output|skip_zero_weight/))"
 fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 3 }
 

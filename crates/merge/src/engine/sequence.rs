@@ -431,6 +431,14 @@ impl SequenceState {
         self.order.subtree_end(label, at, depth)
     }
 
+    /// Chunks, tree nodes and entries the order's walks and seeks examined since last asked.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn take_work(&self) -> usize {
+        self.order
+            .examined
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether the insert `id` introduces an element that renders.
     pub(super) fn is_materialized(&self, id: &str) -> bool {
         self.visible.contains(id)
@@ -474,6 +482,10 @@ impl SequenceState {
                 };
                 entries.extend(self.shown(&slot.placement));
             }
+            #[cfg(any(test, feature = "testkit"))]
+            self.order
+                .examined
+                .fetch_add(cursor.examined, std::sync::atomic::Ordering::Relaxed);
         }
         (length, entries)
     }
@@ -526,6 +538,10 @@ impl SequenceState {
     pub(super) fn position_index(&self, anchor: &str, affinity: PositionAffinity) -> Option<usize> {
         let (label, at) = self.locate(anchor)?;
         let chunk = self.order.find(label)?;
+        #[cfg(any(test, feature = "testkit"))]
+        self.order
+            .examined
+            .fetch_add(chunk.entries.len(), std::sync::atomic::Ordering::Relaxed);
         let before =
             self.order.prefix(label) + chunk.entries[..at].iter().map(Item::weight).sum::<usize>();
         Some(before + usize::from(affinity == PositionAffinity::Left && chunk.entries[at].visible))
