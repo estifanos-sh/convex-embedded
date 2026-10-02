@@ -307,6 +307,13 @@ message is diagnostic text. The package constructs no untyped `Error` outside `l
 | `EMBEDDED_STORE_INCOMPATIBLE`                                                      | the path holds a store another layout wrote, or bytes no engine store holds; open refuses it, leaves every byte, and opens only after a reset                                    | `crates/storage/tests/store/reset.rs` `an_engine_store_refuses_a_path_holding_a_sql_database`, `tests/unit/storageerror.ts`, `tests/browser/runtime.ts` "devtools resets an incompatible local OPFS store and reopens it"                           |
 | `EMBEDDED_HOSTED_INDETERMINATE`                                                    | a hosted mutation or action returned no definitive result before the hosted timeout; the deployment may have committed it. A hosted query in the same case is `EMBEDDED_OFFLINE` | `tests/runtime/client.ts` "a hosted write is EMBEDDED_HOSTED_INDETERMINATE and a hosted read EMBEDDED_OFFLINE", `tests/unit/error.ts`                                                                                                               |
 
+An append the field refuses, at authoring on the device or at admission on the deployment, is
+`EMBEDDED_INADMISSIBLE` with a `refusal` from the one vocabulary both engines share
+(`AdmissionCode`): `error.refusal` on the device and `data.refusal` on the deployment name the same
+law for the same write, and a same-id retry of a write settled that way answers the same refusal.
+The authoring limits and the refusal each one answers are listed under
+[Collaborative fields](/features/collaborative-fields#limits) (`tests/runtime/refusal.ts`).
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot

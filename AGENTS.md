@@ -329,6 +329,9 @@ rejects.
   holds the same bounds whole (its fields, every inline projection among them, by the same
   `fits`): a device write or a hosted replicated mutation whose row would cross one is
   `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
+  One text insertion holds at most 32,768 scalars, and one retraction or mark covers at most
+  32,768 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
+  `limitExceeded` on both sides, and nothing splits the write: the application does.
 
 ### Admission laws
 

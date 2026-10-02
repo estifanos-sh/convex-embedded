@@ -54,3 +54,26 @@ Large documents are normalized the Convex way: keep each block in a row of its o
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary
 paginated query. Offline, a mutation runs on the device and its change merges when it syncs; a
 scheduled or internal mutation writes the same way on the deployment.
+
+## Limits
+
+Embedded states its limits and refuses a write past one with a typed error; it never splits,
+truncates or retries the write. The error is the same on the device and on the deployment: an
+`EmbeddedError` with `code` (and `refusal`) on the device, a `ConvexError` with `data.code` (and
+`data.refusal`) on the deployment. A refused mutation writes nothing, authors no change, and spends
+nothing of the field's history, so the application decides what to do instead: split a long paste
+into several mutations, or keep a large body in rows of its own.
+
+| Limit                                                                                                                | Past it                                                 |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| One text insertion holds at most 32,768 characters (Unicode scalar values)                                           | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
+| One removal or mark covers at most 32,768 characters                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
+| A mutation's write of one field compiles to at most 256 changes (inserts, removals, members, keys, moves)            | `EMBEDDED_INVALID_ARGUMENT`                             |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
+| A row holds the same bounds whole: its fields and every collaborative value among them, as one Convex document       | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
+| A set member matches the member validator `e.set(member)` declares                                                   | `EMBEDDED_INADMISSIBLE`, refusal `memberSchemaMismatch` |
+| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                             |
+
+A text diff is at most one insertion and one removal per changed run, so a write that replaces
+more than 32,768 characters in one place, such as a paste, is refused; a write of the same text in
+smaller steps is not.
