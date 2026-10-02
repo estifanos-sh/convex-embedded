@@ -36,6 +36,7 @@ const schema = defineEmbeddedSchema({
     doc: v.id("documents"),
     content: v.object({ text: v.string(), marks: v.array(v.any()) }),
   }).index("by_revId", ["revId"]),
+  notes: replicatedTable({ body: e.text() }),
 });
 const revisions = {
   create: child<"mutation">("rev/create"),
@@ -159,12 +160,51 @@ const rev = {
   }),
 };
 
+const notes = {
+  create: mutation({
+    args: {},
+    handler: async (ctx) => await ctx.db.insert("notes", { body: "" }),
+  }),
+  write: mutation({
+    args: { id: v.id("notes"), body: v.string(), save: v.boolean() },
+    handler: async (ctx, { id, body, save }) => {
+      await ctx.db.patch(id, { body });
+      if (!save) return null;
+      const note = await ctx.db.get(id);
+      if (note === null) throw new Error("missing");
+      const { revId } = forged<{ revId: string }>(
+        await ctx.runMutation(revisions.create, {
+          table: "notes",
+          rowId: id,
+          value: { body: note.body },
+          deleted: false,
+        }),
+      );
+      return revId;
+    },
+  }),
+  restore: mutation({
+    args: { id: v.id("notes"), revId: v.string() },
+    handler: async (ctx, { id, revId }) => {
+      const revision = forged<{ value: Record<string, unknown> }>(
+        await ctx.runMutation(revisions.restore, { table: "notes", rowId: id, revId }),
+      );
+      await ctx.db.replace(id, forged(revision.value));
+      return null;
+    },
+  }),
+  get: query({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => (await ctx.db.get(id))?.body ?? null,
+  }),
+};
+
 type Held = { order: string[]; texts: Record<string, string> };
 
 async function device(name: string) {
   const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
   await store.setup(schema.runtime);
-  const runner = new LocalRunner({ documents, rev }, store, schema.runtime);
+  const runner = new LocalRunner({ documents, rev, notes }, store, schema.runtime);
   return { runner, store };
 }
 
@@ -200,4 +240,28 @@ test("a savepoint spanning a document's blocks puts back its order and every cap
       await store.close();
     }
   }, settings(15));
+});
+
+test("a savepoint taken in a mutation holds that mutation's own collaborative writes, as a read there does", async () => {
+  let run = 0;
+  await hegel.testAsync(async (tc) => {
+    run += 1;
+    const { runner, store } = await device(`savepoint_own_${run}`);
+    try {
+      const id = text(await runner.mutation("notes:create", {}));
+      const saved = new Map<string, string>();
+      for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 6 })); step > 0; step -= 1) {
+        const body = tc.draw(gs.text({ alphabet: "abc ", maxSize: 6 }));
+        const save = tc.draw(gs.booleans());
+        const revId = await runner.mutation("notes:write", { id, body, save });
+        if (save) saved.set(text(revId), body);
+      }
+      for (const [revId, body] of saved) {
+        await runner.mutation("notes:restore", { id, revId });
+        expect(await runner.query("notes:get", { id })).toBe(body);
+      }
+    } finally {
+      await store.close();
+    }
+  }, settings(20));
 });

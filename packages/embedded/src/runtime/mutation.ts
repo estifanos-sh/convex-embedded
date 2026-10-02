@@ -152,12 +152,14 @@ export class Mutations {
       resolved.scope.instancePath === "embedded" && resolved.name.startsWith("rev:")
         ? resolved.name.slice(4)
         : undefined;
-    const snapshots = async (row: Record<string, unknown>): Promise<MergeRevisionSnapshot[]> =>
-      await store.merge.materialize.read(
-        String(row.table),
-        String(row.rowId),
-        root.staged(core.scope).mergeOpsOf(String(row.table), String(row.rowId)),
-      );
+    // A snapshot holds the mutation's own writes so far, as a read of the row there does.
+    const snapshots = async (row: Record<string, unknown>): Promise<MergeRevisionSnapshot[]> => {
+      const [table, rowId] = [String(row.table), String(row.rowId)];
+      return await store.merge.materialize.read(table, rowId, [
+        ...root.staged(core.scope).mergeOpsOf(table, rowId),
+        ...(await root.writer(core.scope).preview(table, rowId)),
+      ]);
+    };
     let checked = await fn.resolve(store, args, {
       checked: argsChecked,
       pending: tx !== undefined,

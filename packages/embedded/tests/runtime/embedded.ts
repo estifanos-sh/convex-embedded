@@ -2445,10 +2445,8 @@ describe("runtime", () => {
     });
     await r.mutation("docs:edit", { id, index: 9, insert: " later" });
     await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
-    // A savepoint snapshots a collaborative field as its groups stand when the mutation starts:
-    // the mutation's own write of it is authored when the mutation commits, after the snapshot,
-    // on the device and in the deployment's replay alike.
-    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh" });
+    // A savepoint holds the mutation's own write of a collaborative field, as a read there does.
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
     await store.close();
   });
 

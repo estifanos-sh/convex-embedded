@@ -46,7 +46,7 @@ import { Staged } from "./transaction";
 import { Pointer } from "../lib/pointer";
 import { hex } from "../merge/identity";
 import { validatorIdReferences } from "../schema/id";
-import { Editor } from "../merge/editor";
+import { Editor, type EditorPort } from "../merge/editor";
 import { Diff } from "../merge/diff";
 import { Patch as FieldPatch } from "../merge/patch";
 import { Nested } from "../merge/nested";
@@ -728,8 +728,11 @@ export class Writer<DM extends GenericDataModel>
     return next;
   }
 
-  /** The editor of one collaborative field: its edits commit as one group with the mutation. */
-  private edit(table: string, id: string, field: string): Editor {
+  /**
+   * The editor of one collaborative field: its edits commit as one group with the mutation. An
+   * unstaged one compiles the same group without committing it.
+   */
+  private edit(table: string, id: string, field: string, staged = true): Editor {
     const def = this.mergeTarget("field", table, id);
     const kind = mergeKind(def, field);
     if (kind === undefined)
@@ -742,7 +745,7 @@ export class Writer<DM extends GenericDataModel>
       );
     const at = { table: def.name, rowId: id, field };
     const { store } = this;
-    return this.writes.editor(def.name, id, field, kind, {
+    const port: EditorPort = {
       open: async () => {
         const writer = await store.merge.writer.read(at, kind);
         return {
@@ -751,7 +754,68 @@ export class Writer<DM extends GenericDataModel>
         };
       },
       read: (request) => this.fieldRead(def.name, id, field, request),
-    });
+    };
+    return staged ? this.writes.editor(def.name, id, field, kind, port) : new Editor(kind, port);
+  }
+
+  /**
+   * Compiles one written collaborative field, the change from the value the mutation found to the
+   * value it wrote, into its editor; answers that base, and the editor when the field changed.
+   */
+  async #compile(
+    write: { table: string; id: string; field: string; value: unknown },
+    staged: boolean,
+  ): Promise<{ base: unknown; editor: Editor | undefined } | undefined> {
+    const { table, id, field, value } = write;
+    const def = tableDef(this.schema, table, this.view);
+    const kind = mergeKind(def, field);
+    if (kind === undefined) return undefined;
+    const marked = marks(def, field);
+    const stored = await this.base(def, id, field);
+    const base =
+      stored === undefined ? emptyMergeValue(kind, marked) : mergeSeed(stored, field, kind, marked);
+    // The group names rows by their lineage ids, as the field's history does.
+    const [from, to] = await Promise.all([
+      this.#lineage(def, field, base),
+      this.#lineage(def, field, value),
+    ]);
+    if (kind === "doc" || marked) {
+      const editor = this.edit(table, id, field, staged);
+      const nested = new Nested(editor, new Reads(editor));
+      await (marked ? nested.text(from, to) : nested.write(documentShape(def, field), from, to));
+      return { base, editor };
+    }
+    const diff = new Diff(kind, from, to);
+    if (diff.empty) return { base, editor: undefined };
+    const editor = this.edit(table, id, field, staged);
+    await new FieldPatch(editor).write(diff);
+    return { base, editor };
+  }
+
+  /**
+   * The ops this mutation's writes of a row's collaborative fields would author if it committed
+   * now, staging nothing: a savepoint taken in the mutation holds them, as a read there does.
+   * Each is the group the commit authors, unless the mutation writes the field again after.
+   */
+  async preview(table: string, id: string): Promise<MergeOp[]> {
+    const name = tableDef(this.schema, table, this.view).name;
+    const ops: MergeOp[] = [];
+    for (const write of this.writes.patches.values()) {
+      if (tableDef(this.schema, write.table, this.view).name !== name || write.id !== id) continue;
+      const compiled = await this.#compile(write, false);
+      const editor = compiled?.editor;
+      const group = editor?.scope?.group;
+      if (editor === undefined || editor.empty || group === undefined) continue;
+      ops.push({
+        table: name,
+        id,
+        field: write.field,
+        seed: compiled?.base,
+        plan: editor.plan(),
+        group,
+      });
+    }
+    return ops;
   }
 
   /**
@@ -762,30 +826,9 @@ export class Writer<DM extends GenericDataModel>
   async settle(): Promise<void> {
     // A written field's seed is the value the mutation found, never the one it staged.
     const bases = new Map<string, unknown>();
-    for (const [key, { table, id, field, value }] of this.writes.patches) {
-      const def = tableDef(this.schema, table, this.view);
-      const kind = mergeKind(def, field);
-      if (kind === undefined) continue;
-      const marked = marks(def, field);
-      const stored = await this.base(def, id, field);
-      const base =
-        stored === undefined
-          ? emptyMergeValue(kind, marked)
-          : mergeSeed(stored, field, kind, marked);
-      bases.set(key, base);
-      // The group names rows by their lineage ids, as the field's history does.
-      const [from, to] = await Promise.all([
-        this.#lineage(def, field, base),
-        this.#lineage(def, field, value),
-      ]);
-      if (kind === "doc" || marked) {
-        const editor = this.edit(table, id, field);
-        const nested = new Nested(editor, new Reads(editor));
-        await (marked ? nested.text(from, to) : nested.write(documentShape(def, field), from, to));
-        continue;
-      }
-      const diff = new Diff(kind, from, to);
-      if (!diff.empty) await new FieldPatch(this.edit(table, id, field)).write(diff);
+    for (const [key, write] of this.writes.patches) {
+      const compiled = await this.#compile(write, true);
+      if (compiled !== undefined) bases.set(key, compiled.base);
     }
     for (const { table, id, field, editor } of this.writes.edits.values()) {
       const group = editor.scope?.group;
