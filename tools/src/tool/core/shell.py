@@ -5,16 +5,18 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import time
-from typing import TYPE_CHECKING, ClassVar
+from typing import IO, TYPE_CHECKING, Any, ClassVar
 
 from tool.core.error import FailureError, MissingError
 from tool.core.output import Output
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
+    from tool.core.cancel import Cancel
     from tool.core.meter import Meter
     from tool.core.task import Task
 
@@ -38,6 +40,8 @@ class Shell:
     # its whole output in a file shown only when it fails. `None` streams everything, as
     # TOOL_VERBOSE=1 asks.
     logs: Path | None = None
+    # A run that stops at its first failure starts each command through this, which can stop them.
+    cancel: Cancel | None = None
     # How often a metered run's log is read for progress.
     TICK: ClassVar[float] = 0.2
 
@@ -66,6 +70,52 @@ class Shell:
 
     def showing(self, output: Output) -> Shell:
         return replace(self, output=output)
+
+    def cancelling(self, cancel: Cancel) -> Shell:
+        return replace(self, cancel=cancel)
+
+    def launch(
+        self,
+        command: list[str],
+        where: Path,
+        environment: Mapping[str, str],
+        stdout: int | IO[Any],
+        stderr: int | IO[Any],
+    ) -> Process:
+        """Start a process; under a `cancel`, in a process group of its own that it can stop."""
+
+        def start() -> Process:
+            return subprocess.Popen(
+                command,
+                cwd=where,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                pass_fds=self.keep,
+                process_group=None if self.cancel is None else 0,
+            )
+
+        return start() if self.cancel is None else self.cancel.start(start)
+
+    def settle(self, process: Process) -> None:
+        if self.cancel is not None:
+            self.cancel.forget(process)
+
+    @staticmethod
+    def stop(processes: Iterable[Process], grace: float) -> None:
+        """Terminate each process's group, and kill a group whose leader outlives `grace`."""
+        running = list(processes)
+        for process in running:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGTERM)
+        for process in running:
+            try:
+                process.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
 
     @contextlib.contextmanager
     def waiting(self, message: str) -> Iterator[None]:
@@ -145,16 +195,11 @@ class Shell:
                 offset = out.tell()
                 # A logged command never reads the terminal: a prompt it shows lands in its log,
                 # where nobody answers it (`convex dev` asks about AI files when stdin is a TTY).
-                process = subprocess.Popen(
-                    command,
-                    cwd=where,
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=subprocess.STDOUT,
-                    pass_fds=self.keep,
-                )
-                code = self.follow(process, log, offset, task, meter)
+                process = self.launch(command, where, environment, out, subprocess.STDOUT)
+                try:
+                    code = self.follow(process, log, offset, task, meter)
+                finally:
+                    self.settle(process)
         finally:
             task.done(ok=code == 0)
         if code != 0:
@@ -222,15 +267,19 @@ class Shell:
 
     def capture(self, *args: Arg, cwd: Path | None = None, env: Env | None = None) -> Captured:
         """Run a command to completion; return its exit code and both streams, however it exits."""
-        return subprocess.run(
-            self.argv(args),
-            cwd=cwd or self.cwd,
-            env=self.merge(self.env, env or {}),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            pass_fds=self.keep,
-            check=False,
+        command = self.argv(args)
+        environment = self.merge(self.env, env or {})
+        pipe = subprocess.PIPE
+        process = self.launch(command, cwd or self.cwd, environment, pipe, pipe)
+        try:
+            stdout, stderr = process.communicate()
+        finally:
+            self.settle(process)
+        return subprocess.CompletedProcess(
+            command,
+            process.returncode,
+            stdout.decode(errors="replace"),
+            stderr.decode(errors="replace"),
         )
 
     def spawn(self, *args: Arg, log: Path, env: Env | None = None, piped: bool = False) -> Process:

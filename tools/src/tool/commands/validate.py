@@ -270,6 +270,16 @@ class Validate(Command):
                 help="Print the chosen steps and whether they need the dev lease (JSON); run none.",
             ),
         ] = False,
+        fail_fast: Annotated[
+            bool,
+            typer.Option(
+                "--fail-fast",
+                help=(
+                    "Stop at the first failed step: stop the running ones and start no other. "
+                    "`--landing` implies it."
+                ),
+            ),
+        ] = False,
     ) -> Outcome:
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
@@ -300,7 +310,17 @@ class Validate(Command):
             self.output.result(json.dumps({"steps": list(chosen), "lease": lease}))
             return Outcome()
         scope = "validate --changed" if changed else "land" if landing else "validate"
-        report = self.execute(chosen, needs, scope, name, out, refresh=no_cache, dev=dev)
+        stop = fail_fast or landing is not None
+        report = self.execute(
+            chosen,
+            needs,
+            scope,
+            name,
+            out,
+            refresh=no_cache,
+            dev=dev,
+            stop=stop,
+        )
         return Outcome(
             problems=()
             if report.ok
@@ -317,8 +337,12 @@ class Validate(Command):
         *,
         refresh: bool = False,
         dev: bool = False,
+        stop: bool = False,
     ) -> Report:
-        """Run `chosen` as a graph over `needs`, cached, show it, and return its report."""
+        """Run `chosen` as a graph over `needs`, cached, show it, and return its report.
+
+        With `stop` the run ends at its first failed step, releasing the tree and the lease at once.
+        """
         name = name or time.strftime("%Y%m%d-%H%M%S")
         directory = out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
@@ -348,7 +372,7 @@ class Validate(Command):
             if chosen.keys() & self.DEPLOYED:
                 lease = Deployments.open(shell.env).hold(shell, scope)
                 shell = held.enter_context(lease)
-            report.run(chosen, shell, needs, cache, refresh=refresh)
+            report.run(chosen, shell, needs, cache, refresh=refresh, stop=stop)
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
         return report
@@ -375,6 +399,12 @@ class Validate(Command):
             log = None if step.log is None else Path(step.log)
             lines = [] if log is None else log.read_text(errors="replace").splitlines()
             self.output.failure(step.name, lines, log, lead)
+        if report.cancelled:
+            failed = [step.name for step in report.steps if step.state == "failed"]
+            self.output.warning(
+                f"stopped at the first failure ({', '.join(failed)}); "
+                f"cancelled {', '.join(report.cancelled)}",
+            )
 
     def key(self, step: str) -> str | None:
         """Fingerprint `step`'s inputs as they are now, or `None` for a step that always runs."""

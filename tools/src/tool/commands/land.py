@@ -1,18 +1,27 @@
 import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
-from typing import Annotated
+import sys
+import time
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 from tool.commands.lane import Lane
 from tool.commands.stack import Stack
+from tool.core.budget import COMMAND, Budget, Holder
 from tool.core.command import Command
 from tool.core.deployments import Deployments
 from tool.core.error import FailureError, RefusalError
+from tool.core.lock import Lock
+from tool.core.screen import Screen
 from tool.size.attribution import Attribution
 from tool.size.record import Record
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class Land(Command):
@@ -44,17 +53,56 @@ class Land(Command):
         ] = False,
     ) -> None:
         """Land each batch in turn; a batch that fails is rolled back, leaving main as it was."""
-        self.start()
-        batches = self.batches(lanes)
-        sizes = []
-        for number, batch in enumerate(batches, 1):
-            if len(batches) > 1:
-                self.output.progress(f"batch {number} of {len(batches)}: {' '.join(batch)}")
-            if self.attempt(batch, full=full) and (line := self.size()):
-                sizes.append(line)
+        with self.hold(" ".join(lanes)):
+            self.start()
+            batches = self.batches(lanes)
+            sizes = []
+            for number, batch in enumerate(batches, 1):
+                if len(batches) > 1:
+                    self.output.progress(f"batch {number} of {len(batches)}: {' '.join(batch)}")
+                if self.attempt(batch, full=full) and (line := self.size()):
+                    sizes.append(line)
         for line in sizes:
             self.output.result(line)
         self.output.result(f"landed {' '.join(lanes)}; main is {self.one('main', 'change_id')}")
+
+    @property
+    def lock(self) -> Path:
+        return self.workspace.scratch / "land.lock"
+
+    @contextlib.contextmanager
+    def hold(self, what: str) -> Iterator[None]:
+        """Hold the checkout's landing lock for the whole landing; wait, naming the holder.
+
+        Two landings in one checkout would each stack onto the main they found and move it to
+        their own commit, the later dropping what the earlier landed.
+        """
+        Budget.open(self.shell.env).ordered(self.shell.env, f"take the landing lock for {what}")
+        lock = Lock.open(self.lock, block=False)
+        if lock is None:
+            with self.shell.waiting(f"land: {what} waits for {self.holder()}"):
+                lock = Lock.open(self.lock)
+        try:
+            lock.write(
+                {
+                    "pid": os.getpid(),
+                    "lane": what,
+                    "command": self.shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
+                    "since": time.time(),
+                },
+            )
+            yield
+        finally:
+            lock.close()
+
+    def holder(self) -> str:
+        fields = Lock.holder(self.lock)
+        if fields is None:
+            return "a landing that just finished"
+        owners = Lock.owners(self.shell, [self.lock]).get(self.lock.name, [])
+        holder = Holder.decode(0, fields).verified(owners)
+        held = Screen.span(time.time() - holder.since) if holder.since else "?"
+        return f"the landing of {holder.lane} `{holder.command}` (pid {holder.pid}, held {held})"
 
     def start(self) -> None:
         """Take an empty change on main in the integration checkout, refusing over any work.
@@ -163,6 +211,7 @@ class Land(Command):
     def land(self, batch: list[str], *, full: bool) -> tuple[bool, Stack]:
         """Stack, validate and move main to `batch`; return whether it built the browser module."""
         stack = Stack(self.workspace, self.shell, self.output)
+        base = self.one("main", "commit_id")
         top = stack.stack(batch, "main")
         self.shell.run("jj", "new", "--quiet", top)
         self.shell.run("pnpm", "install", "--offline")
@@ -180,10 +229,24 @@ class Land(Command):
                 "-m",
                 f"land: regenerate for {' '.join(batch)}",
             )
+        self.claim(base)
         self.shell.run("jj", "bookmark", "set", "--quiet", "main", "-r", landed)
         if landed == "@":
             self.shell.run("jj", "new", "--quiet", "main")
         return built, stack
+
+    def claim(self, base: str) -> None:
+        """Refuse to move main unless it is still `base`, the commit the batch was stacked onto.
+
+        Moving a main that moved meanwhile would drop whatever moved it.
+        """
+        now = self.one("main", "commit_id")
+        if now != base:
+            raise RefusalError(
+                action="move main",
+                reason=f"main moved from {base[:12]} to {now[:12]} while the landing ran",
+                fix="land again: it stacks onto main as it is now",
+            )
 
     def settle(self, batch: list[str], stack: Stack) -> None:
         """Release the landed lanes and the copies the stack no longer needs."""
@@ -203,7 +266,7 @@ class Land(Command):
         This process holds the dev lease while it runs when a step the child chose needs it; the
         child finds the lease held in its environment and never asks for it again.
         """
-        chosen = ("--skip", "install", "generate") if full else ("--landing", "main")
+        chosen = ("--fail-fast", "--skip", "install", "generate") if full else ("--landing", "main")
         plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
         steps = [str(step) for step in plan["steps"]]
         paths = self.paths("main", "@")

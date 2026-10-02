@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import threading
 from typing import TYPE_CHECKING
 
 from hypothesis import given, settings
@@ -16,12 +17,18 @@ from tool.core.deployments import LEASED, Deployments
 from tool.core.dist import HELD
 from tool.core.error import FailureError, RefusalError, ToolError
 from tool.core.output import Output
+from tool.core.report import Report
 from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from tool.core.report import Body
+
+# A wait on another thread; only a hang guard.
+TOGETHER = 120.0
 
 
 def _landing(tmp_path: Path, *paths: str) -> set[str]:
@@ -217,6 +224,8 @@ def _landable(
     """
     repo = Repo(tmp_path)
     repo.commit("base")
+    # The landing lock lives in the checkout's `target/tool`, which the repository ignores.
+    (repo.root / ".gitignore").write_text("target/\n")
     (repo.root / "tools").mkdir()
     (repo.root / "tools/tool").write_text(TOOL)
     (repo.root / "tools/gate").write_text("exit 1\n")
@@ -417,3 +426,174 @@ def test_a_landing_plan_names_its_steps_and_whether_they_need_the_lease(
     plan = json.loads(capsys.readouterr().out)
     assert {"demo", "deploy"} <= set(plan["steps"])
     assert plan["lease"] is True
+
+
+@st.composite
+def _graphs(draw: st.DrawFn) -> tuple[list[str], dict[str, tuple[str, ...]], str]:
+    """Draw a validate graph of `quick` and `slow` steps, each needing earlier ones, and one `fail`.
+
+    A slow step ends only when the run cancels it, so the failing step needs nothing behind one.
+    """
+    count = draw(st.integers(2, 6))
+    failing = draw(st.integers(0, count - 1))
+    names: list[str] = []
+    needs: dict[str, tuple[str, ...]] = {}
+    free: list[str] = []
+    for at in range(count):
+        kind = "fail" if at == failing else draw(st.sampled_from(["quick", "slow"]))
+        name = f"{kind}{at}"
+        among = free if kind == "fail" else names
+        wanted = tuple(draw(st.sets(st.sampled_from(among), max_size=2))) if among else ()
+        if kind == "quick" and all(need in free for need in wanted):
+            free.append(name)
+        names.append(name)
+        needs[name] = wanted
+    return names, needs, names[failing]
+
+
+def _step(name: str, pids: Path) -> Body:
+    """Return a step that fails, passes, or runs until the run cancels it, by its name."""
+
+    def run(shell: Shell) -> None:
+        if name.startswith("fail"):
+            shell.run("sh", "-c", "exit 3")
+        elif name.startswith("slow"):
+            # It never ends on its own: only the run's cancel ends it, with what it started.
+            shell.run("sh", "-c", f'sleep 3600 & echo $$ $! >> "{pids}"; wait')
+        else:
+            shell.run("true")
+
+    return run
+
+
+@given(drawn=_graphs())
+@settings(max_examples=25, deadline=None)
+def test_a_landing_validation_stops_at_its_first_failed_step(
+    tmp_path_factory: pytest.TempPathFactory,
+    drawn: tuple[list[str], dict[str, tuple[str, ...]], str],
+) -> None:
+    names, needs, failing = drawn
+    tmp_path = tmp_path_factory.mktemp("stop")
+    pids = tmp_path / "pids"
+
+    report = Report.open("stop", tmp_path)
+    report.run(
+        {name: _step(name, pids) for name in names},
+        Shell(tmp_path, output=Output()),
+        needs,
+        stop=True,
+    )
+
+    steps = {step.name: step for step in report.steps}
+    assert set(steps) == set(names)
+    assert steps[failing].state == "failed"
+    assert not report.ok
+    for name, step in steps.items():
+        if name != failing:
+            assert step.state == ("ok" if step.ok else "cancelled")
+        if name.startswith("slow"):
+            assert step.state == "cancelled"
+    # Nothing behind the failure, or behind a step only the cancel ends, ever started.
+    blocked = {failing, *(name for name in names if name.startswith("slow"))}
+    for name in names:
+        if blocked & set(needs[name]):
+            assert steps[name].log is None
+            blocked.add(name)
+    # Every process a cancelled step started is gone, its children with it.
+    for pid in map(int, pids.read_text().split() if pids.exists() else ()):
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+@given(
+    landings=st.integers(2, 4),
+    pauses=st.lists(st.integers(0, 3), min_size=4, max_size=4),
+)
+@settings(max_examples=10, deadline=None)
+def test_a_second_landing_never_overlaps_the_first(
+    tmp_path_factory: pytest.TempPathFactory,
+    landings: int,
+    pauses: list[int],
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("landlock")
+    env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
+    for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD):
+        env.pop(name, None)
+    inside: list[str] = []
+    overlaps: list[list[str]] = []
+    guard = threading.Lock()
+    started = threading.Barrier(landings, timeout=TOGETHER)
+
+    def land(number: int) -> None:
+        # Each landing opens the lock file itself, as a separate `tool land` process would.
+        landing = Land(Workspace(tmp_path), Shell(tmp_path, env, output=Output()), Output())
+        started.wait()
+        with landing.hold(f"lane{number}"):
+            with guard:
+                inside.append(f"lane{number}")
+                if len(inside) > 1:
+                    overlaps.append(list(inside))
+            assert f"lane{number}" in landing.holder()
+            # A pause lets a waiting landing try the lock while this one holds it.
+            for _ in range(pauses[number]):
+                threading.Event().wait(0.01)
+            with guard:
+                inside.remove(f"lane{number}")
+
+    threads = [threading.Thread(target=land, args=(n,)) for n in range(landings)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(TOGETHER)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert overlaps == []
+    assert inside == []
+
+
+class Moved(Land):
+    """A landing during whose validation something else moves main."""
+
+    how = "advance"
+
+    def validate(self, batch: list[str], *, full: bool) -> list[str]:
+        steps = super().validate(batch, full=full)
+        # Another process, not this landing: its operations are not the landing's to roll back.
+        other = Shell(
+            self.shell.cwd,
+            {**self.shell.env, "JJ_OP_USERNAME": "other"},
+            output=Output(),
+        )
+        if self.how == "advance":
+            other.run("jj", "new", "--quiet", "--no-edit", "main", "-m", "landed elsewhere")
+            other.run(
+                "jj",
+                "bookmark",
+                "set",
+                "--quiet",
+                "main",
+                "-r",
+                'children(main) & description(substring:"landed elsewhere")',
+            )
+        else:
+            other.run("jj", "describe", "--quiet", "main", "-m", "main rewritten")
+        return steps
+
+
+@settings(max_examples=2, deadline=None, derandomize=True, database=None)
+@given(how=st.sampled_from(["advance", "rewrite"]))
+def test_a_landing_refuses_to_move_a_main_that_moved_under_it(
+    tmp_path_factory: pytest.TempPathFactory,
+    how: str,
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("cas")
+    repo, land = _landable(tmp_path, "exit 0\n")
+    moved = Moved(land.workspace, land.shell, land.output)
+    moved.how = how
+
+    with pytest.raises(RefusalError, match="main moved"):
+        moved.run(["a"])
+
+    expected = "landed elsewhere" if how == "advance" else "main rewritten"
+    assert repo.described("main") == [expected]
+    assert "a" not in repo.described("::main")

@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 import json
 import threading
@@ -8,7 +7,9 @@ import traceback
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.board import Board
+from tool.core.cancel import Cancel
 from tool.core.error import ToolError
+from tool.core.graph import Graph
 from tool.core.outcome import Outcome
 from tool.core.screen import Screen
 from tool.core.shell import Shell
@@ -18,7 +19,6 @@ from tool.theme.glyph import Glyph
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
-    from concurrent.futures import Future
     from pathlib import Path
 
     from tool.core.table import Cell
@@ -38,9 +38,13 @@ class Step:
     problems: tuple[str, ...]
     # Skipped because its inputs are unchanged since it last passed; `seconds` is that run's.
     cached: bool = False
+    # Stopped, or never started, because another step failed first in a run that stops there.
+    cancelled: bool = False
 
     def line(self) -> str:
-        status = "hit " if self.cached else "ok  " if self.ok else "FAIL"
+        status = (
+            "hit " if self.cached else "ok  " if self.ok else "STOP" if self.cancelled else "FAIL"
+        )
         tests = ""
         if self.tally is not None:
             tally = self.tally
@@ -53,6 +57,8 @@ class Step:
             return "hit"
         if self.ok:
             return "ok"
+        if self.cancelled:
+            return "cancelled"
         return "needs" if self.log is None and self.problems[:1] != () else "failed"
 
     MARKS: ClassVar[dict[str, Cell]] = {
@@ -60,6 +66,7 @@ class Step:
         "hit": (Glyph.HIT, "hit"),
         "failed": (Glyph.FAIL, "fail"),
         "needs": (Glyph.QUEUED, "skip"),
+        "cancelled": (Glyph.QUEUED, "skip"),
     }
 
     @property
@@ -77,7 +84,7 @@ class Step:
         detail = self.problems[0].splitlines()[0] if self.problems else ""
         return (
             (mark, style),
-            (self.name, "skip" if state == "needs" else ""),
+            (self.name, "skip" if state in {"needs", "cancelled"} else ""),
             (state, style),
             ("" if state == "needs" else Screen.span(self.seconds), "dim"),
             self.tests,
@@ -124,7 +131,7 @@ class Report:
         directory.mkdir(parents=True, exist_ok=True)
         return cls(name, directory)
 
-    def run(
+    def run(  # noqa: PLR0913 -- a graph, its shell, needs and cache, and how it ends
         self,
         bodies: Mapping[str, Body],
         shell: Shell,
@@ -132,6 +139,7 @@ class Report:
         cache: tuple[Verdicts, Callable[[str], str | None]] | None = None,
         *,
         refresh: bool = False,
+        stop: bool = False,
     ) -> None:
         """Run each body as a step, its output logged to the step's own file.
 
@@ -141,47 +149,19 @@ class Report:
         input key, taken when the step would start (after the steps it needs), matches the verdict
         of its last pass is recorded as a hit without running; with `refresh`, every step runs and
         its verdict is still recorded.
+
+        With `stop`, the first step that fails ends the run: every command the running steps
+        started is stopped, its process group terminated, no other step starts, and each is
+        recorded as cancelled. A step still waiting on a lock after the stop's grace is recorded
+        too and left behind: its thread is a daemon's, and it can start no command.
         """
         graph = {
             name: tuple(n for n in (needs or {}).get(name, ()) if n in bodies) for name in bodies
         }
+        cancel = Cancel() if stop else None
+        scoped = shell if cancel is None else shell.cancelling(cancel)
+        Graph(self, bodies, graph, scoped, cache, refresh, cancel).run()
         order = list(bodies)
-        pending = dict.fromkeys(order)
-        keys: dict[str, str | None] = {}
-        running: dict[Future[Step], str] = {}
-        with (
-            ThreadPoolExecutor(max_workers=len(order) or 1) as pool,
-            Board(shell.output, graph) as board,
-        ):
-            while pending or running:
-                for name in [n for n in order if n in pending]:
-                    if any(n in pending or n in running.values() for n in graph[name]):
-                        continue
-                    del pending[name]
-                    keys[name] = None if cache is None else cache[1](name)
-                    settled = self.settle(name, graph[name], cache, keys[name], refresh=refresh)
-                    if settled is not None:
-                        board.finish(settled)
-                        continue
-                    board.start(name)
-                    scoped = shell.showing(shell.output.within(board.row(name)))
-                    body = bodies[name]
-                    running[
-                        pool.submit(
-                            self.step,
-                            name,
-                            lambda log, body=body, scoped=scoped: body(scoped.logged(log)),
-                        )
-                    ] = name
-                if not running:
-                    continue
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
-                for future in done:
-                    del running[future]
-                    step = future.result()
-                    board.finish(step)
-                    if cache is not None:
-                        self.remember(step, cache[0], keys.get(step.name))
         self.steps.sort(
             key=lambda step: order.index(step.name) if step.name in order else len(order),
         )
@@ -229,7 +209,13 @@ class Report:
     def passed(self, name: str) -> bool:
         return any(step.name == name and step.ok for step in self.steps)
 
-    def step(self, name: str, body: Callable[[Path], Outcome | None]) -> Step:
+    def step(
+        self,
+        name: str,
+        body: Callable[[Path], Outcome | None],
+        cancel: Cancel | None = None,
+    ) -> Step:
+        """Run one step; one that fails once `cancel` stopped the run was cancelled, not failed."""
         log = self.directory / f"{name}.txt"
         log.write_text("")
         started = time.monotonic()
@@ -241,14 +227,40 @@ class Report:
             outcome = Outcome(problems=(f"{type(crash).__name__}: {crash}",))
             with log.open("a") as out:
                 out.write("".join(traceback.format_exception(crash)))
-        return self.record(name, round(time.monotonic() - started, 1), str(log), outcome)
+        cancelled = cancel is not None and cancel.cancelled and not outcome.ok
+        if cancelled:
+            outcome = Outcome(outcome.tally, Graph.CANCELLED)
+        seconds = round(time.monotonic() - started, 1)
+        return self.record(name, seconds, str(log), outcome, cancelled=cancelled)
 
-    def record(self, name: str, seconds: float, log: str | None, outcome: Outcome) -> Step:
-        step = Step(name, outcome.ok, seconds, log, outcome.tally, outcome.problems)
+    def record(
+        self,
+        name: str,
+        seconds: float,
+        log: str | None,
+        outcome: Outcome,
+        *,
+        cancelled: bool = False,
+    ) -> Step:
+        """Record a step once; a step left behind by a stopped run that ends later is not kept."""
+        step = Step(
+            name,
+            outcome.ok,
+            seconds,
+            log,
+            outcome.tally,
+            outcome.problems,
+            cancelled=cancelled,
+        )
         with self.lock:
-            self.steps.append(step)
-            self.write()
+            if all(kept.name != name for kept in self.steps):
+                self.steps.append(step)
+                self.write()
         return step
+
+    @property
+    def cancelled(self) -> list[str]:
+        return [step.name for step in self.steps if step.cancelled]
 
     @property
     def ok(self) -> bool:
