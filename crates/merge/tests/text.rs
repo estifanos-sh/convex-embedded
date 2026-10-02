@@ -1,6 +1,9 @@
 #[global_allocator]
 static HEAP: testkit::Heap = testkit::Heap::new();
 
+#[path = "support/document.rs"]
+mod document;
+
 #[path = "support/history.rs"]
 mod history;
 
