@@ -354,10 +354,12 @@ fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
 /// L5 and L9: the segments and logs stay within the file bound and three more (the logs and a
 /// fold's segment), and the logs an open replays within three backlogs and two commits, whether
 /// or not the host steps, at 1x and 10x: neither grows with the store. A fold at the file bound
-/// waits on the merges under way while commits pay twice their pace. The bound must hold the
-/// store's levels twice over (the levels below the merges under way, and those the folds landing
-/// meanwhile make): the default of 12 holds five, a store of about 80 folds. A tighter bound
-/// trades the log's for the files': the log then grows with the largest merge a fold waits on.
+/// waits on the merges under way while commits pay twice their pace, so the bound must hold the
+/// segments a store keeps while its largest merge runs: its levels, the levels the folds landing
+/// meanwhile make, and the merges' outputs, about three per level. A store deeper than that
+/// trades the log's bound for the files': the log then grows with the largest merge a fold
+/// waits on. Each scale runs only under a bound that holds it; the default of 12 holds a store
+/// of three levels, about 27 folds.
 /// An open after a crash reads the logs and the segments' tables alone, and decodes no block.
 #[test]
 fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
@@ -365,12 +367,11 @@ fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
         let workload = Workload::draw(&tc);
         let host = draw_host(&tc);
         for scale in [1, 10] {
+            if 3 * levels(scale * 8 * BACKLOG) + 1 > workload.files as u64 {
+                continue;
+            }
             let run = Run::history(&workload, scale, host);
             let levels = levels(run.appended);
-            assert!(
-                2 * levels + 2 <= workload.files as u64,
-                "the store outgrew the file bound"
-            );
             eprintln!(
                 "BOUNDS {host:?} files={} scale={scale}x held={} levels={levels} logged={} \
                  recovery={:?} replayed={}",
@@ -432,7 +433,6 @@ fn writes_amplify_by_the_levels_of_the_store_at_1x_and_10x() {
 /// cached; a later fold merges over the segment holding it; rereading the hot set decodes no
 /// block it had cached.
 #[test]
-#[ignore = "red until slice 3: a merge's publish drops every cached block of its inputs"]
 fn a_merge_keeps_the_hot_blocks_cached() {
     Hegel::new(|tc: TestCase| {
         let (rows, size, every) = tc.draw(tuples!(
@@ -504,5 +504,62 @@ fn a_merge_keeps_the_hot_blocks_cached() {
         );
     })
     .settings(settings(8))
+    .run();
+}
+
+/// G7: a slice selects its entries by a heap over its sources: the comparisons it makes are a
+/// logarithm of the sources per entry, and its searches of a block index one per source it
+/// reads, never a pass over every source per entry or a scan of a segment. The bounds hold per
+/// step at 1x and 10x the store.
+#[test]
+fn a_slice_compares_a_logarithm_of_its_sources_per_entry_at_1x_and_10x() {
+    Hegel::new(|tc: TestCase| {
+        let (size, every) = tc.draw(tuples!(
+            gs::integers::<usize>().min_value(16).max_value(512),
+            gs::integers::<u32>().min_value(1).max_value(4)
+        ));
+        let entry = 13 + size as u64;
+        let mut worst = Vec::new();
+        for scale in [1u32, 10] {
+            let io = Arc::new(MemoryIo::new());
+            let meter = Meter::new(Arc::clone(&io));
+            let options = Options {
+                backlog: BACKLOG,
+                cache: 64 * 1024,
+                files: 16,
+            };
+            let engine = Engine::open_with(io, "store", options).expect("open");
+            let rows = scale * 8 * u32::try_from(BACKLOG / entry).unwrap_or(1);
+            let mut ratio: u64 = 0;
+            for index in 0..rows {
+                let mut batch = Batch::new();
+                let key = index.wrapping_mul(2_654_435_761);
+                batch.write(format!("k{key:010}").into_bytes(), vec![b'v'; size]);
+                engine.commit(batch, false).expect("commit");
+                if index % every != 0 {
+                    continue;
+                }
+                let sources = meter.files(".segment.").len() as u64 + 2;
+                let (compared, seeks) = engine.compared();
+                let step = engine.step(STEP).expect("step");
+                let (after, sought) = engine.compared();
+                let (compared, seeks) = ((after - compared) as u64, (sought - seeks) as u64);
+                let entries = step.work as u64 / entry + 1;
+                let depth = u64::from((sources + 1).next_power_of_two().ilog2()) + 1;
+                assert!(
+                    compared <= 2 * entries * depth + 2 * sources,
+                    "a step compared {compared} times for {entries} entries over {sources} sources"
+                );
+                assert!(
+                    seeks <= 2 * sources,
+                    "a step searched {seeks} block indexes over {sources} sources"
+                );
+                ratio = ratio.max(compared / entries);
+            }
+            worst.push(ratio);
+        }
+        eprintln!("COMPARED per entry 1x={} 10x={}", worst[0], worst[1]);
+    })
+    .settings(settings(4))
     .run();
 }

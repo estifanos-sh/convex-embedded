@@ -8,6 +8,7 @@ use crate::frame::{Held, Item, Op, Place, Source};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
+use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
 use crate::segment::{Block, Builder, Reach, Segment};
 use crate::{Error, Io};
@@ -489,7 +490,7 @@ impl Engine {
             ranges.push(segment.ranges());
         }
         let mut visited = 0;
-        for item in Merge::new(sources, ranges, descending) {
+        for item in Merge::new(sources, ranges, descending, &self.cache) {
             if visited >= limit {
                 break;
             }
@@ -745,6 +746,7 @@ impl Engine {
             self.io
                 .delete(&Segment::name(&self.name, job.builder.id()))
                 .ok();
+            self.cache.delete(job.builder.id());
         }
     }
 
@@ -801,6 +803,7 @@ impl Engine {
         let sliced = self.slice_job(state, index, budget);
         if sliced.is_err() {
             self.io.delete(&Segment::name(&self.name, id)).ok();
+            self.cache.delete(id);
         }
         sliced
     }
@@ -828,7 +831,7 @@ impl Engine {
                 .map(|segment| segment.range(lower, Bound::Unbounded, false))
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();
-            let mut merged = Merge::new(sources, shadows, false);
+            let mut merged = Merge::new(sources, shadows, false, &self.cache);
             loop {
                 let Some(entry) = merged.next() else {
                     if job.after.is_none() {
@@ -850,6 +853,7 @@ impl Engine {
                 }
                 if !(job.oldest && value.is_none()) {
                     job.builder.push(key, value)?;
+                    self.carry(&mut job.builder, &members)?;
                 }
                 written += cost;
                 job.read += cost as u64;
@@ -864,6 +868,14 @@ impl Engine {
             .builder
             .seal(&job.ranges, budget.saturating_sub(written))?;
         written += sealed;
+        {
+            let members: Vec<&Segment> = job
+                .inputs
+                .iter()
+                .filter_map(|id| state.segments.iter().find(|segment| segment.id == *id))
+                .collect();
+            self.carry(&mut job.builder, &members)?;
+        }
         if !whole {
             state.jobs.insert(index, job);
             return Ok((written, false));
@@ -890,6 +902,18 @@ impl Engine {
             self.cache.delete(replaced.id);
         }
         Ok((written, true))
+    }
+
+    /// Caches the block a merge just closed when reads kept hitting a block of its inputs that
+    /// held the same keys, so the publish that drops the inputs' blocks keeps what reads hit.
+    fn carry(&self, builder: &mut Builder, members: &[&Segment]) -> Result<(), Error> {
+        let Some((_, first, last)) = builder.closed() else {
+            return Ok(());
+        };
+        if members.iter().any(|segment| segment.hot(first, last)) {
+            builder.carry(&self.cache)?;
+        }
+        Ok(())
     }
 
     /// Runs every merge the segments call for to its end.
@@ -996,6 +1020,13 @@ impl Engine {
     #[cfg(feature = "testkit")]
     pub fn decoded(&self) -> usize {
         self.cache.blocks()
+    }
+
+    /// Key comparisons merges and scans made to order their sources, and searches of a
+    /// segment's block index for where a range starts, since the engine opened.
+    #[cfg(feature = "testkit")]
+    pub fn compared(&self) -> (usize, usize) {
+        self.cache.work()
     }
 
     /// Where the bytes of the engine's files go.
@@ -1488,89 +1519,6 @@ impl Transaction {
             },
             durable,
         )
-    }
-}
-
-/// Sorted sources merged into one, the earliest source winning a key several hold, and a key
-/// an earlier source's range deletes left out.
-struct Merge<'a> {
-    sources: Vec<Source<'a>>,
-    /// Each source's next entry, once read: `None` before the first read and past the last.
-    heads: Vec<Option<Item<'a>>>,
-    /// Whether each source's head was read, so an exhausted source is not read again.
-    started: Vec<bool>,
-    /// Each source's range deletions, which hide what later sources hold.
-    shadows: Vec<&'a Ranges>,
-    descending: bool,
-}
-
-impl<'a> Merge<'a> {
-    fn new(sources: Vec<Source<'a>>, shadows: Vec<&'a Ranges>, descending: bool) -> Self {
-        let count = sources.len();
-        Self {
-            sources,
-            heads: (0..count).map(|_| None).collect(),
-            started: vec![false; count],
-            shadows,
-            descending,
-        }
-    }
-
-    /// Reads the next entry of source `index` into its head.
-    fn advance(&mut self, index: usize) -> Result<(), Error> {
-        self.started[index] = true;
-        self.heads[index] = self.sources[index].next().transpose()?;
-        Ok(())
-    }
-}
-
-impl<'a> Iterator for Merge<'a> {
-    type Item = Result<Item<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            for index in 0..self.sources.len() {
-                if !self.started[index] {
-                    if let Err(error) = self.advance(index) {
-                        return Some(Err(error));
-                    }
-                }
-            }
-            let mut best: Option<usize> = None;
-            for (index, head) in self.heads.iter().enumerate() {
-                let Some(item) = head else { continue };
-                let better = best.is_none_or(|current| {
-                    let held = self.heads[current].as_ref().map_or(&[][..], Item::key);
-                    if self.descending {
-                        item.key() > held
-                    } else {
-                        item.key() < held
-                    }
-                });
-                if better {
-                    best = Some(index);
-                }
-            }
-            let winner = best?;
-            let item = self.heads[winner].take()?;
-            self.started[winner] = false;
-            for index in winner + 1..self.sources.len() {
-                while self.heads[index]
-                    .as_ref()
-                    .is_some_and(|other| other.key() == item.key())
-                {
-                    if let Err(error) = self.advance(index) {
-                        return Some(Err(error));
-                    }
-                }
-            }
-            if !self.shadows[..winner]
-                .iter()
-                .any(|ranges| ranges.covers(item.key()))
-            {
-                return Some(Ok(item));
-            }
-        }
     }
 }
 

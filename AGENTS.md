@@ -553,8 +553,10 @@ the log is past its backlog or a fold waits on the file bound), and no commit or
 log or runs a merge to its end: every job occupies at most one bounded step of work units (bytes
 read and written, and each sync at its weight), whatever the store's size, and an author waits
 behind at most one step. A fold at the file bound waits on the merges under way; with a bound that
-holds the store's levels twice over, the files stay within it and the logs an open replays within
-three backlogs; and each appended byte is written about once per level of the store.
+holds about three segments per level of the store, the files stay within it and the logs an open
+replays within three backlogs. Each appended byte is written about once per level of the store; a
+merge orders its sources by a heap, a logarithm of them in comparisons per entry; and it caches each
+block it writes over blocks reads were hitting, so a merge keeps the hot set cached.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
 every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,

@@ -35,6 +35,9 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
 const FOOTER: usize = 20;
+/// Blocks of one input a merge's hot check looks at for one block it writes: an output block
+/// holds about one input block's entries, and a few more cover the edges of its range.
+const HOT: usize = 8;
 const MAGIC: u32 = 0x4c53_4d34;
 
 pub(crate) struct Segment {
@@ -80,6 +83,10 @@ pub(crate) struct Builder {
     unsynced: u64,
     /// The index table and footer once every entry is in, and how much of it is written.
     tail: Option<Tail>,
+    /// The block closed last, as stored, and whether `closed` has answered it yet: a merge
+    /// caches it when the blocks it replaces were hot.
+    stored: Vec<u8>,
+    fresh: bool,
 }
 
 struct Tail {
@@ -142,11 +149,36 @@ impl Builder {
             buffered: 0,
             unsynced: 0,
             tail: None,
+            stored: Vec::new(),
+            fresh: false,
         })
     }
 
     pub(crate) fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The block closed since the last call, once: its number and its first and last keys.
+    pub(crate) fn closed(&mut self) -> Option<(usize, &[u8], &[u8])> {
+        if !std::mem::take(&mut self.fresh) {
+            return None;
+        }
+        let number = self.index.len().checked_sub(1)?;
+        let place = &self.index[number];
+        Some((number, &place.first, &place.last))
+    }
+
+    /// Caches the block closed last under this segment, as a block reads keep hitting, so the
+    /// segment serves them once it is published. Costs the decode of one block.
+    pub(crate) fn carry(&self, cache: &Cache) -> Result<(), Error> {
+        let Some(number) = self.index.len().checked_sub(1) else {
+            return Ok(());
+        };
+        #[cfg(feature = "testkit")]
+        cache.decoded();
+        let block = Arc::new(Block::decode(&self.stored)?);
+        cache.warm(self.id, number, &block);
+        Ok(())
     }
 
     /// Appends an entry; entries come sorted and unique by key. Answers the bytes it adds.
@@ -204,11 +236,15 @@ impl Builder {
             at: self.at + self.out.len() as u64,
             size: length(packed.len() + 8),
         });
+        let start = self.out.len();
         self.out
             .extend_from_slice(&length(packed.len()).to_le_bytes());
         self.out
             .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
         self.out.extend_from_slice(packed);
+        self.stored.clear();
+        self.stored.extend_from_slice(&self.out[start..]);
+        self.fresh = true;
         self.buffered += self.block.len();
         self.block.clear();
         if self.buffered >= BLOCK * 4 {
@@ -592,6 +628,11 @@ impl Table {
         (first < end).then(|| (first, end - 1))
     }
 
+    /// The blocks holding keys from `first` to `last`, found by the block index alone.
+    fn spanning(&self, first: &[u8], last: &[u8]) -> Option<(usize, usize)> {
+        self.overlapping(Bound::Included(first), Bound::Included(last))
+    }
+
     /// Whether block `number`'s range holds `key`.
     fn covers(&self, number: usize, key: &[u8]) -> bool {
         self.index[number].first.as_slice() <= key
@@ -779,6 +820,14 @@ impl Segment {
     }
 
     /// Keys deleted in this segment and anything older; its own entries are newer than them.
+    /// Whether reads keep hitting a cached block of this segment holding keys from `first` to
+    /// `last`. Looks at no more than `HOT` blocks, so a check costs a search of the block index.
+    pub(crate) fn hot(&self, first: &[u8], last: &[u8]) -> bool {
+        self.table.spanning(first, last).is_some_and(|(low, high)| {
+            (low..=high.min(low + HOT)).any(|number| self.cache.hot(self.id, number))
+        })
+    }
+
     pub(crate) fn ranges(&self) -> &Ranges {
         &self.table.ranges
     }
@@ -919,6 +968,7 @@ impl Segment {
         descending: bool,
     ) -> Source<'a> {
         let table = &self.table;
+        self.cache.seeked();
         let Some((first, last)) = table.overlapping(lower, upper) else {
             return Box::new(std::iter::empty());
         };
