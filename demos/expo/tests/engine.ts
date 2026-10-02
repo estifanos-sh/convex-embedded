@@ -14,7 +14,7 @@ type Harness = {
   read: (id: string) => Promise<Record<string, unknown> | undefined>;
   renameDirectly: (id: string, title: string) => Promise<void>;
   outline: (id: string) => Promise<string[]>;
-  title: (id: string) => Promise<{ title: Title; close: () => Promise<void> }>;
+  title: (id: string, failing?: number) => Promise<{ title: Title; close: () => Promise<void> }>;
 };
 
 let harness: Harness | undefined;
@@ -53,10 +53,17 @@ async function openHarness(path: string): Promise<Harness> {
       await client.mutation(api.documents.write, { id: rowId(id), title });
     },
     outline: async (id) => await client.query(api.documents.outline, { id: rowId(id) }),
-    title: async (id) => {
-      const title = new Title((edit) =>
-        client.mutation(api.documents.editTitle, { id: rowId(id), ...edit }),
-      );
+    // As the screen opens one: seeded with the title it read, its first `failing` edits refused.
+    title: async (id, failing = 0) => {
+      let refusals = failing;
+      const read = (await client.query(api.documents.read, { id: rowId(id) }))[0];
+      const title = new Title(async (edit) => {
+        if (refusals > 0) {
+          refusals -= 1;
+          throw new Error("offline");
+        }
+        await client.mutation(api.documents.editTitle, { id: rowId(id), ...edit });
+      }, read?.title ?? "");
       return { title, close: async () => undefined };
     },
   };
@@ -110,14 +117,43 @@ void describe("collaborative title against the embedded engine", () => {
     assert.equal((await engine.read(created._id))?.title, "Hey!");
   });
 
+  void it("keeps an edit another writer made that the screen never read", async (context) => {
+    const engine = required();
+
+    const created = await engine.createDocument();
+    const ours = await engine.title(created._id);
+    context.after(ours.close);
+    await ours.title.type("Hello");
+    const theirs = await engine.title(created._id);
+    context.after(theirs.close);
+    await theirs.title.type("Hello!");
+    await ours.title.type("Hey");
+    assert.equal((await engine.read(created._id))?.title, "Hey!");
+  });
+
+  void it("retries a refused title from the text it was typed over", async (context) => {
+    const engine = required();
+
+    const created = await engine.createDocument();
+    const ours = await engine.title(created._id, 1);
+    context.after(ours.close);
+    const theirs = await engine.title(created._id);
+    context.after(theirs.close);
+    await assert.rejects(ours.title.type("Hey"), /offline/);
+    await theirs.title.type(`${created.title}!`);
+    ours.title.read(`${created.title}!`);
+    assert.equal(ours.title.draft, "Hey");
+    await ours.title.type(ours.title.draft);
+    assert.equal((await engine.read(created._id))?.title, "Hey!");
+  });
+
   void it("surfaces a failed write instead of reporting the title as saved", async () => {
     const engine = required();
 
     const created = await engine.createDocument();
-    const { title, close } = await engine.title(created._id);
-    await close();
+    const { title } = await engine.title(created._id, 1);
 
-    await assert.rejects(title.write("Hi"), /closed/);
+    await assert.rejects(title.type("Hi"), /offline/);
     assert.equal(title.pending, false);
   });
 

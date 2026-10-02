@@ -106,6 +106,18 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
 
+    // A read reaches the open binding as it arrives, which keeps the draft while a typed title is
+    // still unauthored; with no binding open yet, the read is the title.
+    const showTitle = useCallback((read: string) => {
+      const opened = titleRef.current;
+      if (opened) {
+        opened.title.read(read);
+        return;
+      }
+      titleValueRef.current = read;
+      setTitle(read);
+    }, []);
+
     const applyDocumentUpdate = useCallback(
       (generation: number, value: DocumentSnapshot | null) => {
         if (readGenerationRef.current !== generation) return;
@@ -119,9 +131,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         documentRef.current = value;
         loadedDocumentIdRef.current = value.id;
         setDocument(value);
-        if (titleRef.current?.title.pending) return;
-        titleValueRef.current = value.title;
-        setTitle(value.title);
+        showTitle(value.title);
       },
       [],
     );
@@ -132,7 +142,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       readAbortRef.current = null;
       readSubscriptionRef.current?.();
       readSubscriptionRef.current = null;
-    }, []);
+    }, [showTitle]);
 
     const read = useCallback(() => {
       const generation = readGenerationRef.current + 1;
@@ -166,7 +176,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
           markMaterialized(id);
           loadedDocumentIdRef.current = value.id;
           documentRef.current = value;
-          setTitle(value.title);
+          showTitle(value.title);
           setDocument(value);
           onReady?.(id);
         })
@@ -179,7 +189,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         .finally(() => {
           if (readGenerationRef.current === generation) setLoading(false);
         });
-    }, [applyDocumentUpdate, id, onReady]);
+    }, [applyDocumentUpdate, id, onReady, showTitle]);
 
     const retainDocumentRead = useCallback(() => {
       if (!id) return;
@@ -221,10 +231,17 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     useEffect(() => {
       if (openedDocumentId === undefined) return;
       const id = openedDocumentId as Id<"documents">;
-      titleRef.current = {
-        title: new Title((edit) => client.mutation(api.documents.editTitle, { id, ...edit })),
-      };
+      const title = new Title(
+        (edit) => client.mutation(api.documents.editTitle, { id, ...edit }),
+        titleValueRef.current,
+      );
+      titleRef.current = { title };
+      const stop = title.subscribe(() => {
+        titleValueRef.current = title.draft;
+        setTitle(title.draft);
+      });
       return () => {
+        stop();
         titleRef.current = null;
       };
     }, [openedDocumentId]);
@@ -236,7 +253,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       if (!opened) return;
       setSaveState("queued");
       setSaveError(null);
-      void opened.title.write(value).then(
+      void opened.title.type(value).then(
         () => {
           if (opened.title.pending) return;
           setSaveState("saved");

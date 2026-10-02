@@ -10,6 +10,8 @@ export type TitleEdit = { readonly base?: string; readonly next: string };
 export class Title {
   #desired: { next: string; base: string | undefined } | undefined;
   #writing: Promise<void> | undefined;
+  /** The base of a write that failed: the draft it was typed over is still unauthored. */
+  #failed: { base: string | undefined } | undefined;
   #draft: string;
   readonly #listeners = new Set<() => void>();
   // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
@@ -54,16 +56,20 @@ export class Title {
    * predate that write, and taking it once the write is authored would drop what was typed.
    */
   read(title: string): void {
-    if (!this.pending) this.#show(title);
+    if (!this.pending && this.#failed === undefined) this.#show(title);
   }
 
   /**
    * Writes `next`, superseding any write not yet authored; resolves once it is authored. `base` is
    * the text the draft showed before this edit: the edit is what changed from it, applied where
-   * that text still stands, so an edit another writer made meanwhile is kept, not typed over.
+   * that text still stands, so an edit another writer made meanwhile is kept, not typed over. After
+   * a failed write the edit is from the text that write was typed over, so writing the draft
+   * again retries it.
    */
   write(next: string, base?: string): Promise<void> {
-    this.#desired = { next, base: this.#desired === undefined ? base : this.#desired.base };
+    const from = this.#failed === undefined ? base : this.#failed.base;
+    this.#failed = undefined;
+    this.#desired = { next, base: this.#desired === undefined ? from : this.#desired.base };
     this.#writing ??= this.#drain().finally(() => {
       this.#writing = undefined;
     });
@@ -80,7 +86,13 @@ export class Title {
     while (this.#desired !== undefined) {
       const { next, base } = this.#desired;
       this.#desired = undefined;
-      await this.#edit(base === undefined ? { next } : { base, next });
+      try {
+        await this.#edit(base === undefined ? { next } : { base, next });
+      } catch (error) {
+        this.#desired = undefined;
+        this.#failed = { base };
+        throw error;
+      }
     }
   }
 }
