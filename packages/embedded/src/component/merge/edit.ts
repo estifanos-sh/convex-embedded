@@ -33,11 +33,11 @@ export interface Anchors {
 const encoder = new TextEncoder();
 
 /**
- * A mutation's plan for one field, compiled into the operations a hosted group carries: what
- * `ctx.db.field` edits author on the deployment when no device authored them. Every identity the
- * plan names is checked against the field and epoch it edits, and an insertion's anchor resolves
- * as the device engine resolves it: a container's end and the unit before another are read from
- * the field's order.
+ * A mutation's plan for one field, compiled into the operations a hosted group carries: the diff
+ * of a value a hosted mutation patched, authored on the deployment when no device authored it.
+ * Every identity the plan names is checked against the field and epoch it edits, and an
+ * insertion's anchor resolves as the device engine resolves it: a container's end and the unit
+ * before another are read from the field's order.
  */
 export class Edit {
   readonly #slots: Produced[] = [];

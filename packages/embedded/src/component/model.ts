@@ -115,9 +115,9 @@ export const writerValidator = v.object({
 });
 
 /**
- * The edits a mutation no device ran made to one field: the plan its `ctx.db.field` verbs built,
- * and the group `writer` named for it. It names no actor, counter, or context; the component
- * authors it as the field's hosted writer.
+ * The edits a mutation no device ran made to one field: the plan the diff of its patched value
+ * compiled into, and the group `writer` named for it. It names no actor, counter, or context; the
+ * component authors it as the field's hosted writer.
  */
 export const editRequestValidator = v.object({
   ...writerRequestValidator.fields,

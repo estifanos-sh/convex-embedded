@@ -182,7 +182,7 @@ export class Staged {
     }
   }
 
-  /** The editor of one field in this mutation: every `ctx.db.field` of it answers the same one. */
+  /** The editor of one field in this mutation: every edit of the field goes through it. */
   editor(table: string, id: string, field: string, kind: FieldKind, port: EditorPort): Editor {
     const key = `${rowKey(table, id)}\u0000${field}`;
     const existing = this.edits.get(key);

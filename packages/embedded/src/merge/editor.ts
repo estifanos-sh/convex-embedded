@@ -210,12 +210,11 @@ const plain = (value: unknown): value is Record<string, unknown> => {
 };
 
 /**
- * One collaborative field's edits within one mutation: a plan its verbs append to, authored as
- * one group when the mutation commits. A verb returns the identities it names, as `ctx.db.insert`
- * returns an id: the group they belong to is fixed at the first edit, so an identity is final the
- * moment it is returned, a later edit of the same mutation targets or anchors on it, and the
- * mutation may return it. Every `ctx.db.field` of one field in one mutation answers the same
- * editor, and its reads see the field as it stood before the mutation.
+ * One collaborative field's edits within one mutation: the plan the diff of its patched value
+ * compiles into, authored as one group when the mutation commits. The group is fixed at the first
+ * edit, so an identity a verb returns is final, and a later edit of the same mutation anchors on
+ * it. Every edit of one field in one mutation goes through the same editor, and its reads see the
+ * field as it stood before the mutation.
  */
 export class Editor {
   readonly #plan: Plan<ContainerKind, Value>;
