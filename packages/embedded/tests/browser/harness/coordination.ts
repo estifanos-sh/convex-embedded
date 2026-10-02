@@ -41,6 +41,15 @@ export const coordinationCommands = {
     const scope = open(commandContext);
     const tabs = await pages(scope, shape.tabs);
     try {
+      // The store is this test's own: the origin's default one keeps what earlier files left,
+      // and the pending counts below are this test's writes alone.
+      const [first] = tabs;
+      if (first === undefined) throw new Error("no tab");
+      await first.goto(scope.pageUrl);
+      await first.evaluate(
+        (id) => localStorage.setItem("convex-embedded.storageId", id),
+        storageId(channel),
+      );
       for (const tab of tabs) await within(install(scope, tab, channel), "a tab to open", 30_000);
       const [leader, ...followers] = await roles(...tabs);
       if (leader === undefined) throw new Error("no leader");
