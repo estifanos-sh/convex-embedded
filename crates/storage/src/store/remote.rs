@@ -886,6 +886,7 @@ impl Txn<'_> {
                 projections,
             } => {
                 let identity = self.identity_key.read();
+                let error = rejection.record();
                 self.driver.keys(&mut |keys| {
                     keys.mutation_settle(
                         &identity,
@@ -894,7 +895,7 @@ impl Txn<'_> {
                         &Outcome {
                             status: MutationStatus::Rejected,
                             result: None,
-                            error: Some(rejection.code()),
+                            error: Some(&error),
                             commit_seq: Seq::Keep,
                         },
                     )

@@ -135,6 +135,11 @@ test("a settled rejection and an indeterminate hosted write carry their typed co
   expect(new MutationRejectedError("m2", "application text")).toMatchObject({
     code: "EMBEDDED_REJECTED",
   });
+  const inadmissible = new MutationRejectedError("m3", "EMBEDDED_INADMISSIBLE:limitExceeded");
+  expect(inadmissible).toMatchObject({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" });
+  expect(
+    new MutationRejectedError("m4", "EMBEDDED_CONFLICT:limitExceeded").refusal,
+  ).toBeUndefined();
   const hosted = new EmbeddedHostedWriteIndeterminateError("no answer");
   expect(hosted).toBeInstanceOf(EmbeddedError);
   expect(hosted).toMatchObject({ code: "EMBEDDED_HOSTED_INDETERMINATE", message: "no answer" });

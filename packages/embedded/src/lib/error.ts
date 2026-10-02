@@ -302,7 +302,12 @@ export type MutationRejection =
 export class MutationRejectedError extends EmbeddedError {
   declare readonly code: MutationRejection;
 
-  constructor(mutationId: string, code: string | undefined) {
+  /**
+   * @param recorded The settlement the store kept: its code, and after a colon an inadmissible
+   * append's refusal.
+   */
+  constructor(mutationId: string, recorded: string | undefined) {
+    const [code, named] = (recorded ?? "").split(":");
     const rejection: MutationRejection =
       code === "EMBEDDED_CONFLICT" ||
       code === "EMBEDDED_DIVERGENCE" ||
@@ -310,7 +315,15 @@ export class MutationRejectedError extends EmbeddedError {
       code === "EMBEDDED_INADMISSIBLE"
         ? code
         : "EMBEDDED_REJECTED";
-    super(rejection, `mutation ${mutationId} was settled without being applied: ${rejection}`);
+    const refusal =
+      rejection === "EMBEDDED_INADMISSIBLE"
+        ? ADMISSION_CODES.find((known) => known === named)
+        : undefined;
+    super(
+      rejection,
+      `mutation ${mutationId} was settled without being applied: ${recorded ?? rejection}`,
+      refusal === undefined ? undefined : { refusal },
+    );
     this.name = "ConvexEmbeddedMutationRejectedError";
   }
 }

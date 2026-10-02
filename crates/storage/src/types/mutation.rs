@@ -687,7 +687,8 @@ pub enum Disposition {
         result: Option<String>,
     },
     /// Committed locally, then settled without being applied. `error` is the closed
-    /// [`crate::Rejection`] code; a same-id retry answers it instead of the local result.
+    /// [`crate::Rejection`] as [`crate::Rejection::record`] spells it, an inadmissible append's
+    /// refusal included; a same-id retry answers it instead of the local result.
     Rejected { commit_seq: i64, error: String },
 }
 

@@ -571,7 +571,7 @@ impl RejectionCode {
         match self {
             Self::Rejected => storage::Rejection::Rejected,
             Self::Divergence => storage::Rejection::Divergence,
-            Self::Inadmissible(_) => storage::Rejection::Inadmissible,
+            Self::Inadmissible(refusal) => storage::Rejection::Inadmissible(refusal),
             Self::Reclaimed => storage::Rejection::Reclaimed,
         }
     }

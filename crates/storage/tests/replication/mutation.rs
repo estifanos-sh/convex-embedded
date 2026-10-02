@@ -702,7 +702,7 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
             Rejection::Conflict,
             Rejection::Rejected,
             Rejection::Divergence,
-            Rejection::Inadmissible,
+            Rejection::Inadmissible(storage::Refusal::TargetNotLive),
             Rejection::Reclaimed,
         ][tc.draw(hegel::generators::integers::<usize>().max_value(4))];
         let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));

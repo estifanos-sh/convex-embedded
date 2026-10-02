@@ -468,7 +468,7 @@ fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
     if let Some(rejected) = rejection {
         let outcome = if rejected {
             RemoteSettlementOutcome::Rejected {
-                rejection: Rejection::Inadmissible,
+                rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
@@ -577,7 +577,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
                 },
                 MergeEdge::Rejected => Disposition::Rejected {
                     commit_seq,
-                    error: "EMBEDDED_INADMISSIBLE".into(),
+                    error: "EMBEDDED_INADMISSIBLE:limitExceeded".into(),
                 },
             },
         );
@@ -628,7 +628,7 @@ fn a_rejected_field_group_leaves_its_field_authorable() {
         &store,
         commit_seq,
         RemoteSettlementOutcome::Rejected {
-            rejection: Rejection::Inadmissible,
+            rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
             schedules: Vec::new(),
             targets: Vec::new(),
             projections: Vec::new(),

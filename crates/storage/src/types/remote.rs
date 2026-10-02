@@ -271,7 +271,8 @@ pub enum Rejection {
     Conflict,
     Rejected,
     Divergence,
-    Inadmissible,
+    /// The field refused the append, by the admission law it names.
+    Inadmissible(merge::Refusal),
     /// The deployment had already settled and reclaimed it, so its outcome is not known here:
     /// the next pull carries the authoritative rows.
     Reclaimed,
@@ -284,8 +285,18 @@ impl Rejection {
             Self::Conflict => "EMBEDDED_CONFLICT",
             Self::Rejected => "EMBEDDED_REJECTED",
             Self::Divergence => "EMBEDDED_DIVERGENCE",
-            Self::Inadmissible => "EMBEDDED_INADMISSIBLE",
+            Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
+        }
+    }
+
+    /// What the settled mutation keeps as its error: the code, and an inadmissible append's
+    /// refusal after a colon, so a same-id retry answers the refusal too.
+    #[must_use]
+    pub fn record(self) -> String {
+        match self {
+            Self::Inadmissible(refusal) => format!("{}:{}", self.code(), refusal.code()),
+            _ => self.code().to_owned(),
         }
     }
 }

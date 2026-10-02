@@ -881,7 +881,7 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
         &stores[requirer],
         "stale",
         stale_seq,
-        Rejection::Inadmissible,
+        Rejection::Inadmissible(Refusal::RequirementNotHeld),
     );
     let stale = &doc[requirer][stale_at];
 

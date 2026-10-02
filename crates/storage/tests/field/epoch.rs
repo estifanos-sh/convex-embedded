@@ -262,7 +262,7 @@ fn settle(store: &EmbeddedStore, row: &str, typed: &Typed, applied: bool) {
         }
     } else {
         RemoteSettlementOutcome::Rejected {
-            rejection: Rejection::Inadmissible,
+            rejection: Rejection::Inadmissible(Refusal::ForeignEpoch),
             schedules: Vec::new(),
             targets: Vec::new(),
             projections: Vec::new(),
