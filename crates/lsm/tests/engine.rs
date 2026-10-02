@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use hegel::generators as gs;
 use hegel::TestCase;
-use lsm::{Engine, MemoryIo, Order};
+use lsm::{Batch, Engine, MemoryIo, Order};
 use support::{key, settings, Dir, Files, History, Model, KEYS};
 
 fn bound(kind: u8, at: u8) -> Bound<Vec<u8>> {
@@ -167,4 +167,21 @@ fn a_scan_whose_bounds_cross_answers_no_rows() {
             );
         }
     }
+}
+
+/// A durable commit returns once its log is synced, with one sync; a commit that is not durable
+/// syncs nothing, so its author never waits on the device.
+#[test]
+fn a_durable_commit_syncs_its_log_once_and_another_never() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut syncs = Vec::new();
+    for durable in [false, true, false, true] {
+        let before = io.synced();
+        let mut batch = Batch::new();
+        batch.write(b"key".to_vec(), b"value".to_vec());
+        engine.commit(batch, durable).expect("commit");
+        syncs.push(io.synced() - before);
+    }
+    assert_eq!(syncs, [0, 1, 0, 1]);
 }

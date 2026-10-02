@@ -22,6 +22,7 @@ struct Journal {
     reads: usize,
     read: usize,
     written: usize,
+    synced: usize,
 }
 
 #[derive(Clone)]
@@ -120,6 +121,12 @@ impl MemoryIo {
     #[must_use]
     pub fn written(&self) -> usize {
         lock(&self.inner).written
+    }
+
+    /// Syncs served so far.
+    #[must_use]
+    pub fn synced(&self) -> usize {
+        lock(&self.inner).synced
     }
 
     /// The names of the files that exist.
@@ -232,6 +239,7 @@ impl MemoryIo {
                 reads: 0,
                 read: 0,
                 written: 0,
+                synced: 0,
             })),
         }
     }
@@ -378,6 +386,7 @@ impl File for MemoryFile {
             }
             journal.syncs = Some(left - 1);
         }
+        journal.synced += 1;
         journal.ops.push(Op::Sync(self.name.clone()));
         Ok(())
     }

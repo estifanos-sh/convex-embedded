@@ -9,6 +9,9 @@
 //! The lane pass is derandomized; `HEGEL_SOAK` (set by `tool laws --long`) draws from
 //! `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
 
+pub(crate) mod clock;
+pub(crate) mod meter;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::ops::Bound;

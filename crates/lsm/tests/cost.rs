@@ -5,3 +5,6 @@ mod support;
 
 #[path = "cost/checkpoint.rs"]
 mod checkpoint;
+
+#[path = "cost/maintenance.rs"]
+mod maintenance;
