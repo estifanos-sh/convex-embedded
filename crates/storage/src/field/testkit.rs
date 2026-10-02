@@ -33,6 +33,12 @@ impl MergeField {
         Self(self.0.fork())
     }
 
+    /// This field scoped to its canonical lineage key.
+    #[must_use]
+    pub fn scoped(self, lineage: [u8; 32]) -> Self {
+        Self(self.0.scoped(lineage))
+    }
+
     #[must_use]
     pub fn groups(&self) -> usize {
         self.0.group_count()
@@ -44,6 +50,12 @@ impl MergeField {
 
     pub fn admit(&mut self, kind: MergeFieldKind, bytes: &[u8]) -> Result<(), StorageError> {
         self.0.admit(kind, bytes)
+    }
+
+    /// Judges one frame as an author's own commit judges it: its requirements against this
+    /// field before the group lands, then the group's admission.
+    pub fn validate(&self, kind: MergeFieldKind, frame: &[u8]) -> Result<(), StorageError> {
+        self.0.validate_group(kind, frame)
     }
 
     pub fn admit_hydrated(
