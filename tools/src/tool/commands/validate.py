@@ -400,7 +400,7 @@ class Validate(Command):
             "wasm-testkit": lambda shell: Validate(workspace, shell, self.output).wasm(
                 testkit=True,
             ),
-            "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
+            "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(wipe=True),
             "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
             **{lane: self.lane(lane) for lane in self.LANES},
             **{name: self.project(name) for name in self.BROWSER},
@@ -522,8 +522,17 @@ class Validate(Command):
     def wasm(self, *, testkit: bool = False) -> None:
         Build(self.workspace, self.shell, self.output).wasm(testkit=testkit)
 
-    def deploy(self) -> None:
-        with Deployments.open(self.shell.env).hold(self.shell, "deploy") as leased:
+    def deploy(self, *, wipe: bool = False) -> None:
+        """Deploy this tree to the dev and fixture deployments under the lease.
+
+        With `wipe`, as the graph's deploy step asks, both are emptied first: documents an earlier
+        tree wrote under another schema (a failed landing rolls the tree back, never the data)
+        would fail this tree's schema validation.
+        """
+        deployments = Deployments.open(self.shell.env)
+        with deployments.hold(self.shell, "deploy") as leased:
+            if wipe:
+                deployments.wipe(leased, self.workspace)
             Validate(self.workspace, leased, self.output).push()
 
     def push(self) -> None:

@@ -1,16 +1,23 @@
+import contextlib
 import json
+import os
 from typing import TYPE_CHECKING
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 import pytest
+from recorder import Recorder
 from repo import Repo
 
 from tool.commands.land import Land
 from tool.commands.validate import Validate
+from tool.core.budget import LEASE
+from tool.core.deployments import LEASED, Deployments
+from tool.core.dist import HELD
 from tool.core.error import FailureError, RefusalError, ToolError
 from tool.core.output import Output
 from tool.core.shell import Shell
+from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -20,6 +27,55 @@ if TYPE_CHECKING:
 def _landing(tmp_path: Path, *paths: str) -> set[str]:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
     return set(validate.landing(list(paths)))
+
+
+@given(
+    path=st.sampled_from(
+        [
+            "demos/browser/vite/src/app.tsx",
+            "demos/app/convex/documents.ts",
+            "packages/embedded/tests/browser/durability.ts",
+            "packages/embedded/src/component/schema.ts",
+        ],
+    ),
+    nested=st.booleans(),
+    hosted=st.sampled_from([None, "local"]),
+)
+@settings(max_examples=20, deadline=None)
+def test_a_landing_deploy_wipes_both_deployments_first_and_only_under_the_lease(
+    tmp_path_factory: pytest.TempPathFactory,
+    path: str,
+    nested: bool,  # noqa: FBT001
+    hosted: str | None,
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("landwipe")
+    env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
+    for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD, "CONVEX_EMBEDDED_HOSTED"):
+        env.pop(name, None)
+    if hosted:
+        env["CONVEX_EMBEDDED_HOSTED"] = hosted
+    shell = Recorder(tmp_path, env, statuses=[0] * 8)
+    deployments = Deployments.open(env)
+    validate = Validate(Workspace(tmp_path), shell, Output())
+    deploy = validate.landing([path])["deploy"]
+
+    # The step takes the lease itself, or runs inside the landing's; a run against a private local
+    # backend takes none, so its deploy must refuse before touching either deployment.
+    with deployments.hold(shell, "land") if nested else contextlib.nullcontext(shell) as held:
+        if hosted == "local":
+            with pytest.raises(RefusalError, match="lease"):
+                deploy(held)
+            assert shell.calls == []
+            return
+        deploy(held)
+
+    commands = [" ".join(args[1:]) for args, _ in shell.calls]
+    wipes = [at for at, command in enumerate(commands) if "import --replace-all" in command]
+    deploys = [at for at, command in enumerate(commands) if "dev --once" in command]
+    assert deploys
+    assert len(wipes) == len(deploys) * len(Deployments.COMPONENTS)
+    assert max(wipes) < min(deploys)
+    assert all(called[LEASED] == str(deployments.path) for _, called in shell.calls)
 
 
 def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> None:
