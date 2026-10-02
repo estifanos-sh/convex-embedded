@@ -248,16 +248,17 @@ class Test(Command):
             case _:
                 return self.stress()
 
-    def lane(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
+    def lane(self, name: str, *, filters: tuple[str, ...] = (), wipe: bool = True) -> Outcome:
         """Run one vitest lane and judge it by its report; a hosted one under the dev lease."""
         if name in self.DEPLOYED:
             with Deployments.open(self.shell.env).hold(self.shell, f"test {name}") as leased:
-                return Test(self.workspace, leased, self.output).vitest(name, filters=filters)
-        return self.vitest(name, filters=filters)
+                test = Test(self.workspace, leased, self.output)
+                return test.vitest(name, filters=filters, wipe=wipe)
+        return self.vitest(name, filters=filters, wipe=wipe)
 
-    def vitest(self, name: str, *, filters: tuple[str, ...] = ()) -> Outcome:
+    def vitest(self, name: str, *, filters: tuple[str, ...] = (), wipe: bool = True) -> Outcome:
         if name == Lane.DEMO:
-            return self.demo(filters)
+            return self.demo(filters, wipe=wipe)
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         slots = self.SLOTS.get(name, 1)
         tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters, slots=slots)
@@ -267,17 +268,19 @@ class Test(Command):
             return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
         return Vitest.evidenced(name, tally)
 
-    def demo(self, filters: tuple[str, ...]) -> Outcome:
+    def demo(self, filters: tuple[str, ...], *, wipe: bool = True) -> Outcome:
         """Bundle the demo over a `dist` no build swaps under it, wipe dev, and run the lane.
 
         Documents earlier runs left on the dev deployment skew the demo's durability counts, so
         each run starts from an empty deployment; the caller holds the dev lease. A run against a
-        private local backend holds no lease and wipes nothing: the backend is its own.
+        private local backend holds no lease and wipes nothing: the backend is its own. A validate
+        graph passes `wipe=False`: its deploy step, which this step waits on, wiped already, and the
+        hosted browser steps running beside this one read rows a wipe here would delete.
         """
         Demo(self.workspace, self.shell, self.output).package()
         with Dist.open(self.workspace).read(self.shell, "demo") as reading:
             Demo(self.workspace, reading, self.output).bundle()
-            if not Deployments.local(reading):
+            if wipe and not Deployments.local(reading):
                 Deployments.open(reading.env).wipe(reading, self.workspace, fixture=False)
             tally = Vitest(self.workspace, reading).run(Lane.DEMO, *filters)
         self.shell.output.tally(Lane.DEMO, tally)

@@ -450,7 +450,7 @@ class Validate(Command):
         bodies = {
             **self.full(),
             "dist": lambda shell: Build(self.workspace, shell, self.output).ts(),
-            "demo": self.lane("demo"),
+            "demo": lambda shell: Test(self.workspace, shell, self.output).lane("demo", wipe=False),
             "affected": lambda shell: Validate(self.workspace, shell, self.output).affected(paths),
         }
         order = (*self.STEPS, "dist", "demo", "affected")

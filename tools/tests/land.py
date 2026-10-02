@@ -78,6 +78,38 @@ def test_a_landing_deploy_wipes_both_deployments_first_and_only_under_the_lease(
     assert all(called[LEASED] == str(deployments.path) for _, called in shell.calls)
 
 
+@given(
+    path=st.sampled_from(
+        [
+            "demos/browser/vite/src/app.tsx",
+            "demos/app/convex/documents.ts",
+        ],
+    ),
+)
+@settings(max_examples=6, deadline=None)
+def test_a_graph_demo_step_never_wipes_the_deployment_its_hosted_neighbours_test_against(
+    tmp_path_factory: pytest.TempPathFactory,
+    path: str,
+) -> None:
+    tmp_path = tmp_path_factory.mktemp("demowipe")
+    env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
+    for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD, "CONVEX_EMBEDDED_HOSTED"):
+        env.pop(name, None)
+    shell = Recorder(tmp_path, env, statuses=[0] * 8)
+    validate = Validate(Workspace(tmp_path), shell, Output())
+    steps = validate.landing([path])
+    assert "demo" in steps
+    assert "deploy" in Validate.NEEDS["demo"]
+
+    # The browser and webkit steps need only what demo needs, so they run beside it: a wipe there
+    # deletes the rows their hosted tests are reading. The deploy step demo waits on wipes first.
+    with Deployments.open(env).hold(shell, "land") as leased:
+        steps["demo"](leased)
+
+    commands = [" ".join(args[1:]) for args, _ in shell.calls]
+    assert not [command for command in commands if "import --replace-all" in command]
+
+
 def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> None:
     assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape"}
 

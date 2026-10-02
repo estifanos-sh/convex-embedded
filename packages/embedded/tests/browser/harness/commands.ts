@@ -231,7 +231,24 @@ export const browserCommands = {
       await waitForRemoteStatus(page, reconnectEventStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const remoteRows = await hosted.query(listRootDocuments, { id: remoteId });
       if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
-        throw new Error("Offline replay overwrote the authoritative hosted revision.");
+        const diagnostic = await page.evaluate(async () => {
+          const state = globalThis.__embeddedHostedState;
+          const rows = await state.rows();
+          return {
+            errors: state.errors,
+            events: state.events.slice(-120),
+            remoteTickTotals: state.remoteTickTotals,
+            revisions: rows[0] ? await state.revs(rows[0]._id) : [],
+            rows,
+          };
+        });
+        // An empty answer is a row something else deleted under the test (a wipe of the shared
+        // deployment), never a replay that overwrote it.
+        const what =
+          remoteRows.length === 0
+            ? "The hosted row left the deployment during the test"
+            : "Offline replay overwrote the authoritative hosted revision";
+        throw new Error(`${what}: ${JSON.stringify({ ...diagnostic, converged, remoteRows })}`);
       }
       const observed = await poll(
         async () =>
