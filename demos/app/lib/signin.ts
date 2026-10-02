@@ -1,0 +1,70 @@
+/**
+ * The demo's sign-in: a fixed development key pair signs a token naming whoever the user says
+ * they are, so sign-in works offline and against any deployment the demo runs on, with no
+ * account service. Anyone holding the demo holds the private key, so the identity it proves is a
+ * name, never an account: it exercises `client.auth` and `ctx.auth`, not access control.
+ */
+export const ISSUER = "https://demo.convex-embedded.dev";
+export const AUDIENCE = "convex-embedded-demo";
+
+const PUBLIC_KEY = {
+  kty: "EC",
+  crv: "P-256",
+  x: "_vpIBDCZHEWEqg_2zOyP0vi6y31QOfaN_P3Y0tJCZnE",
+  y: "-Ae_iJ3YEMlKv99isb-otbTWd6xUnl2mvCozKlY2WZ4",
+};
+const PRIVATE_KEY = { ...PUBLIC_KEY, d: "0aYELDSi-YdtIPa81QlSg2QKER6Au2eHtvLYnsSweLk" };
+const KEY_ID = "demo";
+
+/** The key set `auth.config.ts` names, as the data URL Convex reads a JWKS from. */
+export const JWKS = `data:text/plain;charset=utf-8;base64,${btoa(
+  JSON.stringify({ keys: [{ ...PUBLIC_KEY, alg: "ES256", use: "sig", kid: KEY_ID }] }),
+)}`;
+
+/** How long a signed token is good for. */
+const LIFETIME_SECONDS = 24 * 60 * 60;
+
+/** One signed-in name, and the tokens that prove it. */
+export class SignIn {
+  readonly name: string;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  /** A fresh token for this name, signed on the device. */
+  async token(now: number): Promise<string> {
+    const issued = Math.floor(now / 1000);
+    const header = { alg: "ES256", typ: "JWT", kid: KEY_ID };
+    const claims = {
+      iss: ISSUER,
+      aud: AUDIENCE,
+      sub: this.name.toLowerCase(),
+      name: this.name,
+      iat: issued,
+      exp: issued + LIFETIME_SECONDS,
+    };
+    const signed = `${encode(JSON.stringify(header))}.${encode(JSON.stringify(claims))}`;
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      PRIVATE_KEY,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+    const signature = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      new TextEncoder().encode(signed),
+    );
+    return `${signed}.${encode(new Uint8Array(signature))}`;
+  }
+}
+
+/** Base64url without padding, as a JWT's parts are written. */
+function encode(value: string | Uint8Array): string {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}

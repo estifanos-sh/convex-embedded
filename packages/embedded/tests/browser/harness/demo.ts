@@ -175,6 +175,21 @@ export class DemoDeployment {
     await this.call("mutation", "rev:restore", { id, revId });
   }
 
+  /** A document's likes and tags, as the deployment holds them. */
+  async getMeta(id: string): Promise<{ likes: number; tags: string[] }> {
+    return await this.call("query", "meta:get", { id });
+  }
+
+  /** A document's review status and reviewer, as the deployment holds them. */
+  async getReview(id: string): Promise<{ status: string; reviewer: string | null } | null> {
+    return await this.call("query", "review:get", { id });
+  }
+
+  /** Changes a document's status with no signed-in identity, which the deployment refuses. */
+  async updateReviewUnauthenticated(id: string, status: string): Promise<void> {
+    await this.call("mutation", "review:update", { id, status });
+  }
+
   private async call<T>(kind: "mutation" | "query", path: string, args: unknown): Promise<T> {
     const response = await fetch(`${this.url}/api/${kind}`, {
       body: JSON.stringify({ args, format: "convex_encoded_json", path }),

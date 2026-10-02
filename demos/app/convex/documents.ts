@@ -165,6 +165,7 @@ export const write = replicated.mutation({
         title: args.title ?? "Untitled",
         updatedAt: args.updatedAt ?? readTime(),
       });
+      await ctx.db.insert("meta", { documentId: id, likes: 0, tags: [] });
       const created = await ctx.db.get(id);
       if (!created) throw new Error("Document was not created.");
       return summary(created);
@@ -421,6 +422,11 @@ export const del = replicated.mutation({
     for (const attachment of attachments) {
       await ctx.db.delete(attachment._id);
     }
+    const meta = await ctx.db
+      .query("meta")
+      .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
+      .collect();
+    for (const row of meta) await ctx.db.delete(row._id);
     await ctx.db.delete(args.id);
     return null;
   },

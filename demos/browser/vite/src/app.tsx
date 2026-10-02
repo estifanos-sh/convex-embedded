@@ -1,5 +1,4 @@
 import {
-  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -13,7 +12,6 @@ import type { ReactElement, RefObject } from "react";
 import {
   ArrowLeft,
   CircleCheck,
-  Clock3,
   Cloud,
   CloudOff,
   CloudUpload,
@@ -23,19 +21,13 @@ import {
   Paperclip,
   Pin,
   Plus,
-  RotateCcw,
-  Save,
   Search,
   Trash2,
   TriangleAlert,
   X,
 } from "lucide-react";
 
-import {
-  UploadFetch,
-  type EmbeddedConnectionState,
-  type EmbeddedRevision,
-} from "@estifanos-sh/convex-embedded/browser";
+import { UploadFetch, type EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/browser";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
@@ -44,42 +36,17 @@ import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~lo
 import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/body";
-import { client } from "./lib/client";
+import { client, session } from "./lib/client";
+import { revisionSections } from "./lib/revisions";
+import { DocumentMeta } from "./document-meta";
+import { RevisionsPanel } from "./revisions-panel";
+import { SignInBar, useSession } from "./sign-in";
+import { useEmbeddedWatch, type QueryState } from "./lib/use-watch";
 import { Title } from "../../../app/lib/title";
 import { Pages, type PagesSnapshot, type PagesStatus } from "../../../app/lib/pages";
 
 const embeddedFilePath = "/__convex_embedded/file/";
 const upload = new UploadFetch(client);
-const timeFormatter = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  month: "short",
-});
-
-type EmbeddedRev = {
-  revId: string;
-  rootId: string;
-  origin: "edit" | "peer" | "reroot" | "set" | "savepoint";
-  status: "current" | "archived" | "conflict";
-  updatedTime: number;
-};
-
-type HistoryPreview = {
-  createdAt: number;
-  merge: EmbeddedRevision["merge"];
-  rev: EmbeddedRev;
-  updatedAt: number;
-};
-
-type HistoryGroup = {
-  count: number;
-  latestTime: number;
-  earliestTime: number;
-  kind: "activity" | "snapshot" | "restore" | "conflict";
-  rev: EmbeddedRev;
-};
-
 type UploadNotice = {
   fileName: string;
   phase: "queued" | "local" | "syncing" | "synced" | "failed";
@@ -87,6 +54,7 @@ type UploadNotice = {
 };
 
 const reselectGraceMs = 1_500;
+const noSubscription = () => {};
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const pageSize = 32;
 const documentKey = (document: DocumentSummary): string => document._id;
@@ -158,6 +126,7 @@ export function App(): ReactElement {
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
   const connection = useConnectionState();
+  const sessionState = useSession(session);
   const [searchQuery, setSearchQuery] = useState("");
   const documentPages = useMemo(
     () =>
@@ -234,14 +203,10 @@ export function App(): ReactElement {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [revs, setRevs] = useState<EmbeddedRev[]>([]);
-  const [preview, setPreview] = useState<HistoryPreview | null>(null);
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const titlesRef = useRef(new Map<Id<"documents">, Title>());
   const titleRef = useRef<Title | null>(null);
-  const previewCacheRef = useRef(new Map<string, HistoryPreview>());
-  const selectedHistoryRevIdRef = useRef<string | null>(null);
   const snapshotPendingRef = useRef(false);
   const documents = useMemo(
     () =>
@@ -299,9 +264,25 @@ export function App(): ReactElement {
         ? createdFallback
         : null;
   const currentTitle = selectedDocument ? selectedDocument.title : "No document selected";
-  const currentRev = useMemo(() => currentRevFromList(revs), [revs]);
-  const historyGroups = useMemo(() => groupSavedRevs(revs), [revs]);
-  const historyConnected = connection.replication.status === "online";
+  // A document's revisions are read on the device while the panel is open, so it lists refused
+  // writes and savepoints offline too, the ones only this device holds among them.
+  const revisionsWatch = useMemo(
+    () =>
+      selectedDocumentId === null || !historyOpen
+        ? null
+        : client.watch(api.rev.list, {
+            where: { id: selectedDocumentId },
+            paginationOpts: { cursor: null, numItems: 64 },
+          }),
+    [historyOpen, selectedDocumentId],
+  );
+  const revisionsQuery = useEmbeddedWatch(revisionsWatch);
+  const revisions = useMemo(
+    () => (revisionsQuery.query === "ready" ? revisionsQuery.value.page : []),
+    [revisionsQuery],
+  );
+  const sections = useMemo(() => revisionSections(revisions), [revisions]);
+  const preview = revisions.find((revision) => revision.revId === selectedHistoryRevId) ?? null;
 
   useEffect(() => {
     if (createdFallback && documents.some((item) => item._id === createdFallback._id)) {
@@ -380,46 +361,20 @@ export function App(): ReactElement {
   }, [selectedDocumentWatch, title]);
 
   useEffect(() => {
-    if (!selectedDocument) return;
-    setPreview(null);
     setSelectedHistoryRevId(null);
-    selectedHistoryRevIdRef.current = null;
-    previewCacheRef.current.clear();
-    setRevs([]);
-  }, [selectedDocument?._id]);
+  }, [selectedDocumentId]);
 
-  const refreshHistory = useCallback(async () => {
-    if (!selectedDocument) return;
-    const result = await client.query(api.rev.list, {
-      where: { id: selectedDocument._id },
-      paginationOpts: { cursor: null, numItems: 64 },
-    });
-    setRevs(sortRevs(result.page.map(revisionFromWire)));
-  }, [selectedDocument]);
-
+  // The device moves to an identity's own partition of the store once the deployment accepts it,
+  // so the document selected under the last identity is selected again from the new list.
+  const partition = `${sessionState.name ?? ""}:${String(sessionState.accepted)}`;
+  const signedInAs = useRef(partition);
   useEffect(() => {
-    if (!selectedDocument || !historyOpen || !historyConnected) return;
-    void refreshHistory().catch((error) => setAppError(errorMessage(error)));
-  }, [historyConnected, historyOpen, refreshHistory, selectedDocument]);
-
-  useEffect(() => {
-    if (!selectedDocument || !historyOpen || !historyConnected) return;
-    const watch = client.watch(api.rev.list, {
-      where: { id: selectedDocument._id },
-      paginationOpts: { cursor: null, numItems: 64 },
-    });
-    const read = () => {
-      try {
-        const result = watch.localQueryResult();
-        if (result) setRevs(sortRevs(result.page.map(revisionFromWire)));
-      } catch (error) {
-        setAppError(errorMessage(error));
-      }
-    };
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, [historyConnected, historyOpen, selectedDocument]);
+    if (signedInAs.current === partition) return;
+    signedInAs.current = partition;
+    titlesRef.current.clear();
+    setCreatedFallback(null);
+    setSelectedDocumentId(null);
+  }, [partition]);
 
   const settleTitle = useCallback(async () => {
     await titleRef.current?.settled;
@@ -495,61 +450,18 @@ export function App(): ReactElement {
     try {
       await flushBody();
       await settleTitle();
-      const revision = await client.mutation(api.rev.create, {
-        id: selectedDocument._id,
-      });
-      const nextPreview = previewFromRevision(revision);
-      previewCacheRef.current.set(nextPreview.rev.revId, nextPreview);
-      selectedHistoryRevIdRef.current = nextPreview.rev.revId;
-      setSelectedHistoryRevId(nextPreview.rev.revId);
-      setPreview(nextPreview);
-      await refreshHistory();
+      const revision = await client.mutation(api.rev.create, { id: selectedDocument._id });
+      setSelectedHistoryRevId(revision.revId);
     } catch (error) {
       setAppError(errorMessage(error));
     } finally {
       snapshotPendingRef.current = false;
       setHistoryBusy(false);
     }
-  }, [flushBody, refreshHistory, selectedDocument, settleTitle]);
+  }, [flushBody, selectedDocument, settleTitle]);
 
-  const selectRev = useCallback(
-    async (rev: EmbeddedRev) => {
-      if (!selectedDocument) return;
-      selectedHistoryRevIdRef.current = rev.revId;
-      setSelectedHistoryRevId(rev.revId);
-      setAppError(null);
-      const cached = previewCacheRef.current.get(rev.revId);
-      if (cached) {
-        setPreview(cached);
-        return;
-      }
-      setPreview(null);
-      setHistoryBusy(true);
-      try {
-        const revision = await client.query(api.rev.get, {
-          id: selectedDocument._id,
-          revId: rev.revId,
-        });
-        if (selectedHistoryRevIdRef.current !== rev.revId) return;
-        if (!revision) {
-          setPreview(null);
-          setAppError(`Snapshot from ${formatTime(rev.updatedTime)} could not be loaded.`);
-          return;
-        }
-        const nextPreview = previewFromRevision(revision, rev);
-        previewCacheRef.current.set(rev.revId, nextPreview);
-        setPreview(nextPreview);
-      } catch (error) {
-        if (selectedHistoryRevIdRef.current === rev.revId) setAppError(errorMessage(error));
-      } finally {
-        setHistoryBusy(false);
-      }
-    },
-    [selectedDocument],
-  );
-
-  const restorePreview = useCallback(async () => {
-    if (!selectedDocument || !preview || preview.rev.status === "current") return;
+  const restoreRevision = useCallback(async () => {
+    if (!selectedDocument || !preview || preview.status === "active") return;
     setHistoryBusy(true);
     setAppError(null);
     try {
@@ -557,20 +469,16 @@ export function App(): ReactElement {
       await settleTitle();
       await client.mutation(api.rev.restore, {
         id: selectedDocument._id,
-        revId: preview.rev.revId,
+        revId: preview.revId,
       });
       setBodyReopenNonce((nonce) => nonce + 1);
-      previewCacheRef.current.clear();
-      await refreshHistory();
-      setPreview(null);
       setSelectedHistoryRevId(null);
-      selectedHistoryRevIdRef.current = null;
     } catch (error) {
       setAppError(errorMessage(error));
     } finally {
       setHistoryBusy(false);
     }
-  }, [flushBody, preview, refreshHistory, selectedDocument, settleTitle]);
+  }, [flushBody, preview, selectedDocument, settleTitle]);
 
   const filteredDocuments = searchPages === null ? documents : searchPage.results;
   const documentListRef = useRef<HTMLDivElement | null>(null);
@@ -589,6 +497,7 @@ export function App(): ReactElement {
         <div className="documentsLayout" data-mobile-pane={mobilePane}>
           <aside className="panel documentsSidebar">
             <div className="searchToolbar">
+              <SignInBar session={session} />
               <div className="searchRow">
                 <div className="searchField">
                   <Search className="shrink-0" size={15} />
@@ -732,17 +641,14 @@ export function App(): ReactElement {
                 <button
                   className="iconButton"
                   type="button"
-                  aria-label="Open snapshot history"
+                  aria-label="Open revisions"
                   disabled={!selectedDocument}
                   onClick={() => {
                     if (selectedDocument) setHistoryOpen(true);
                   }}
-                  title="Snapshot history"
+                  title="Revisions"
                 >
                   <History size={16} />
-                  {historyGroups.length > 0 ? (
-                    <span className="historyBadge">{historyGroups.length}</span>
-                  ) : null}
                 </button>
                 <button
                   className="iconButton danger"
@@ -756,6 +662,15 @@ export function App(): ReactElement {
                 </button>
               </div>
             </header>
+
+            {selectedDocumentId === null ? null : (
+              <DocumentMeta
+                key={selectedDocumentId}
+                documentId={selectedDocumentId}
+                signedIn={sessionState.accepted}
+                reportError={(error) => setAppError(errorMessage(error))}
+              />
+            )}
 
             {uploadNotice ? <UploadStatus notice={uploadNotice} connection={connection} /> : null}
 
@@ -782,31 +697,17 @@ export function App(): ReactElement {
           </section>
         </div>
 
-        {historyOpen ? (
-          <HistoryModal
+        {historyOpen && selectedDocument ? (
+          <RevisionsPanel
             busy={historyBusy}
-            currentRev={currentRev}
-            currentTitle={currentTitle}
             document={selectedDocument}
-            error={
-              historyConnected ? appError : "Snapshot history becomes available when connected."
-            }
+            error={appError}
             preview={preview}
-            groups={historyGroups}
-            selectedRevId={selectedHistoryRevId}
+            sections={sections}
             onClose={() => setHistoryOpen(false)}
-            onRefresh={() => {
-              if (historyConnected) void refreshHistory();
-            }}
-            onRestore={() => void restorePreview()}
-            onCreateSnapshot={() => void createSnapshot()}
-            onSelect={(rev) => void selectRev(rev)}
-            onSelectCurrent={() => {
-              selectedHistoryRevIdRef.current = null;
-              setSelectedHistoryRevId(null);
-              setPreview(null);
-              setAppError(null);
-            }}
+            onCreateSavepoint={() => void createSnapshot()}
+            onRestore={() => void restoreRevision()}
+            onSelect={setSelectedHistoryRevId}
           />
         ) : null}
         {deleteOpen && selectedDocument ? (
@@ -820,56 +721,6 @@ export function App(): ReactElement {
       </main>
     </div>
   );
-}
-
-type QueryState<T> =
-  | { query: "loading" }
-  | { query: "ready"; value: T }
-  | { query: "failed"; error: unknown };
-
-type QueryWatch<T> = {
-  localQueryResult(): T | undefined;
-  onUpdate(callback: () => void): () => void;
-};
-
-const loadingQuery: QueryState<never> = { query: "loading" };
-const noSubscription = () => {};
-
-export function useEmbeddedWatch<T>(watch: QueryWatch<T> | null): QueryState<T> {
-  const snapshot = useRef<{ state: QueryState<T>; watch: QueryWatch<T> | null }>({
-    state: loadingQuery,
-    watch,
-  });
-  const getSnapshot = useCallback((): QueryState<T> => {
-    if (snapshot.current.watch !== watch) {
-      snapshot.current = { state: loadingQuery, watch };
-    }
-    if (watch === null) return snapshot.current.state;
-    try {
-      const value = watch.localQueryResult();
-      if (value === undefined) return snapshot.current.state;
-      if (
-        snapshot.current.state.query === "ready" &&
-        Object.is(snapshot.current.state.value, value)
-      ) {
-        return snapshot.current.state;
-      }
-      return (snapshot.current.state = { query: "ready", value });
-    } catch (error) {
-      if (
-        snapshot.current.state.query === "failed" &&
-        Object.is(snapshot.current.state.error, error)
-      ) {
-        return snapshot.current.state;
-      }
-      return (snapshot.current.state = { query: "failed", error });
-    }
-  }, [watch]);
-  const subscribe = useCallback(
-    (notify: () => void) => watch?.onUpdate(notify) ?? noSubscription,
-    [watch],
-  );
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
@@ -1159,364 +1010,6 @@ function EmptyDocumentState(props: {
       </div>
     </div>
   );
-}
-
-function HistoryModal(props: {
-  busy: boolean;
-  currentRev: EmbeddedRev | null;
-  currentTitle: string;
-  document: DocumentSummary | null;
-  error: string | null;
-  onClose: () => void;
-  onCreateSnapshot: () => void;
-  onRefresh: () => void;
-  onRestore: () => void;
-  onSelect: (rev: EmbeddedRev) => void;
-  onSelectCurrent: () => void;
-  preview: HistoryPreview | null;
-  groups: HistoryGroup[];
-  selectedRevId: string | null;
-}): ReactElement {
-  const viewingDraft = props.selectedRevId === null;
-  const loadingSelectedVersion =
-    props.selectedRevId !== null && props.preview === null && props.busy;
-  const canRestore = props.preview !== null && props.preview.rev.status !== "current";
-  const detailTitle = props.currentTitle || "Untitled";
-  const detailTime = props.preview
-    ? `Snapshot from ${formatTime(props.preview.createdAt)}`
-    : loadingSelectedVersion
-      ? "Loading snapshot"
-      : "Live local document";
-
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      props.onClose();
-    };
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => document.removeEventListener("keydown", closeOnEscape, true);
-  }, [props.onClose]);
-
-  return (
-    <div
-      className="historyModal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Snapshot history"
-      onPointerDown={(event) => {
-        if (!(event.target instanceof Element)) return;
-        if (!event.target.closest(".historyModalShell")) props.onClose();
-      }}
-    >
-      <div className="historyModalBackdrop" aria-hidden="true" onClick={props.onClose} />
-      <div
-        className="historyModalShell panel"
-        data-mobile-view={props.selectedRevId === null ? "list" : "preview"}
-      >
-        <div className="historyPreview">
-          <div className="panelHeader">
-            <button
-              className="iconButton mobileHistoryPreviewBack"
-              type="button"
-              aria-label="Back to snapshot history"
-              onClick={props.onSelectCurrent}
-            >
-              <ArrowLeft size={18} />
-            </button>
-            <div className="historyPreviewTitle">
-              <h2>{detailTitle}</h2>
-              <p>{detailTime}</p>
-            </div>
-            {canRestore ? (
-              <button
-                className="iconButton mobileHistoryRestore"
-                type="button"
-                disabled={props.busy}
-                aria-label="Restore snapshot"
-                onClick={props.onRestore}
-              >
-                <RotateCcw size={17} />
-              </button>
-            ) : null}
-          </div>
-          <div className="historyPreviewBody">
-            {loadingSelectedVersion ? (
-              <div className="historyLoading">
-                <Loader2 className="animate-spin" size={16} />
-                Loading snapshot
-              </div>
-            ) : (
-              <SnapshotFields document={props.document} preview={props.preview} />
-            )}
-          </div>
-        </div>
-
-        <aside className="historySidebar">
-          <div className="panelHeader">
-            <div>
-              <h2>Snapshot history</h2>
-              <p>
-                {props.groups.length} {props.groups.length === 1 ? "entry" : "entries"}
-              </p>
-            </div>
-            <button
-              className="iconButton"
-              type="button"
-              aria-label="Close snapshot history"
-              onClick={props.onClose}
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="historyToolbar">
-            <button
-              className="primaryCommand"
-              type="button"
-              disabled={props.busy}
-              onClick={props.onCreateSnapshot}
-            >
-              {props.busy ? <Loader2 className="animate-spin" size={15} /> : <Save size={15} />}
-              Create snapshot
-            </button>
-            <button
-              className="iconButton"
-              type="button"
-              onClick={props.onRefresh}
-              aria-label="Refresh history"
-              title="Refresh"
-            >
-              <History size={15} />
-            </button>
-          </div>
-
-          <div className="historyRows">
-            {props.error ? <div className="historyError">{props.error}</div> : null}
-            <p className="historyGroupLabel">Live</p>
-            <button
-              className={["historyRow", viewingDraft ? "active" : ""].join(" ")}
-              type="button"
-              onClick={props.onSelectCurrent}
-            >
-              <FileText size={15} />
-              <span>
-                <strong>Current document</strong>
-                <small>
-                  {props.currentRev
-                    ? `Updated ${formatTime(props.currentRev.updatedTime)}`
-                    : "No snapshot baseline yet"}
-                </small>
-              </span>
-            </button>
-
-            <p className="historyGroupLabel">Snapshots</p>
-            <div>
-              {props.groups.map((group) => (
-                <button
-                  key={group.rev.revId}
-                  type="button"
-                  className={[
-                    "historyRow",
-                    props.selectedRevId === group.rev.revId ? "active" : "",
-                  ].join(" ")}
-                  onClick={() => props.onSelect(group.rev)}
-                >
-                  {group.kind === "activity" ? <Clock3 size={15} /> : <Save size={15} />}
-                  <span>
-                    <strong>{historyGroupTitle(group)}</strong>
-                    <small>{historyGroupSubtitle(group)}</small>
-                  </span>
-                </button>
-              ))}
-              {props.groups.length === 0 ? <p className="historyEmpty">No snapshots yet.</p> : null}
-            </div>
-          </div>
-
-          <div className="historyActions">
-            {canRestore ? (
-              <button
-                className="primaryCommand"
-                type="button"
-                disabled={props.busy}
-                onClick={props.onRestore}
-              >
-                <RotateCcw size={15} />
-                Restore snapshot
-              </button>
-            ) : (
-              <p>
-                {props.selectedRevId === null
-                  ? "Select a snapshot to preview or restore it."
-                  : loadingSelectedVersion
-                    ? "Loading selected snapshot."
-                    : "Selected snapshot could not be restored."}
-              </p>
-            )}
-          </div>
-        </aside>
-      </div>
-    </div>
-  );
-}
-
-function SnapshotFields(props: {
-  document: DocumentSummary | null;
-  preview: HistoryPreview | null;
-}): ReactElement {
-  const { document, preview } = props;
-  const rows: Array<{ label: string; value: string }> = preview
-    ? [{ label: "updatedAt", value: formatTime(preview.updatedAt) }]
-    : document
-      ? [
-          { label: "title", value: document.title || "—" },
-          { label: "updatedAt", value: formatTime(document.updatedAt) },
-        ]
-      : [];
-  return (
-    <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
-      <h2 className="mb-6 font-display text-2xl font-bold leading-tight text-content-primary">
-        {preview ? "Snapshot contents" : "Live document"}
-      </h2>
-      <dl className="mb-8 grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7">
-        {rows.map((row) => (
-          <Fragment key={row.label}>
-            <dt className="text-content-tertiary">{row.label}</dt>
-            <dd className="truncate text-content-secondary">{row.value}</dd>
-          </Fragment>
-        ))}
-      </dl>
-      {preview ? (
-        <>
-          <h3 className="mb-3 font-display text-lg font-bold text-content-primary">
-            Collaborative fields
-          </h3>
-          {preview.merge.length === 0 ? (
-            <p className="text-[0.95rem] leading-7 text-content-secondary">
-              This revision captured no collaborative field state.
-            </p>
-          ) : (
-            <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7">
-              {preview.merge.map((field) => (
-                <Fragment key={field.field}>
-                  <dt className="text-content-tertiary">
-                    {field.field} · {field.kind}
-                  </dt>
-                  <dd className="truncate font-mono text-xs text-content-secondary">
-                    {field.hash}
-                  </dd>
-                </Fragment>
-              ))}
-            </dl>
-          )}
-          <p className="mt-8 text-[0.95rem] leading-7 text-content-tertiary">
-            Restoring reinstates these fields from their retained bytes. They are stored as causal
-            history addressed by digest, not as a value a query can return, so there is nothing to
-            preview here.
-          </p>
-        </>
-      ) : (
-        <p className="text-[0.95rem] leading-7 text-content-tertiary">
-          Create a snapshot to retain the current title and body alongside this metadata.
-        </p>
-      )}
-    </article>
-  );
-}
-
-function sortRevs(list: readonly EmbeddedRev[]): EmbeddedRev[] {
-  return [...list].sort((a, b) => b.updatedTime - a.updatedTime);
-}
-
-function revisionFromWire(revision: EmbeddedRevision): EmbeddedRev {
-  const conflict = revision.origin === "rejected" || revision.origin === "displaced";
-  return {
-    revId: revision.revId,
-    rootId: revision.groupId,
-    origin:
-      revision.origin === "savepoint"
-        ? "savepoint"
-        : revision.origin === "displaced"
-          ? "set"
-          : "reroot",
-    status: revision.status === "active" ? "current" : conflict ? "conflict" : "archived",
-    updatedTime: revision.createdAt,
-  };
-}
-
-function currentRevFromList(list: readonly EmbeddedRev[]): EmbeddedRev | null {
-  return list.find((rev) => rev.status === "current") ?? null;
-}
-
-function groupSavedRevs(list: readonly EmbeddedRev[]): HistoryGroup[] {
-  const saved = list.filter((rev) => rev.status !== "current");
-  const groups: HistoryGroup[] = [];
-  for (const rev of saved) {
-    const previous = groups[groups.length - 1];
-    const kind = revGroupKind(rev);
-    if (
-      kind === "activity" &&
-      previous &&
-      previous.kind === "activity" &&
-      previous.rev.rootId === rev.rootId
-    ) {
-      previous.count += 1;
-      previous.earliestTime = rev.updatedTime;
-      continue;
-    }
-    groups.push({
-      count: 1,
-      latestTime: rev.updatedTime,
-      earliestTime: rev.updatedTime,
-      kind,
-      rev,
-    });
-  }
-  return groups;
-}
-
-function revGroupKind(rev: EmbeddedRev): HistoryGroup["kind"] {
-  if (rev.status === "conflict") return "conflict";
-  if (rev.origin === "edit" || rev.origin === "peer") return "activity";
-  if (rev.origin === "reroot" || rev.origin === "set") return "restore";
-  return "snapshot";
-}
-
-function historyGroupTitle(group: HistoryGroup): string {
-  switch (group.kind) {
-    case "activity":
-      return group.count > 1 ? `${group.count} edits` : "Edit";
-    case "conflict":
-      return "Conflict copy";
-    case "restore":
-      return "Restored version";
-    default:
-      return "Snapshot";
-  }
-}
-
-function historyGroupSubtitle(group: HistoryGroup): string {
-  if (group.kind === "activity" && group.count > 1) {
-    const earliest = formatTime(group.earliestTime);
-    const latest = formatTime(group.latestTime);
-    return earliest === latest ? latest : `${earliest} – ${latest}`;
-  }
-  return formatTime(group.latestTime);
-}
-
-function previewFromRevision(revision: EmbeddedRevision, fallback?: EmbeddedRev): HistoryPreview {
-  const rev = fallback ?? revisionFromWire(revision);
-  const value = revision.value ?? {};
-  return {
-    createdAt: fallback?.updatedTime ?? rev.updatedTime,
-    merge: revision.merge ?? [],
-    rev,
-    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : rev.updatedTime,
-  };
-}
-
-function formatTime(value: number): string {
-  return timeFormatter.format(value);
 }
 
 function embeddedFileToken(url: string): string | null {

@@ -396,6 +396,131 @@
     color: var(--color-content-accent);
   }
 
+  .signIn {
+    display: flex;
+    min-height: 30px;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    color: var(--color-content-tertiary);
+    font-size: 12px;
+  }
+
+  .signIn input {
+    min-width: 0;
+    flex: 1;
+    border: 1px solid var(--color-border-transparent);
+    border-radius: 6px;
+    background: var(--color-background-tertiary);
+    color: var(--color-content-primary);
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .signInName {
+    overflow: hidden;
+    color: var(--color-content-primary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .signIn small {
+    flex: 1;
+  }
+
+  .documentMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid var(--color-border-transparent);
+    color: var(--color-content-secondary);
+    padding: 6px 16px;
+    font-size: 12px;
+  }
+
+  .metaLikes {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--color-border-transparent);
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+
+  .metaLikes:hover:not(:disabled) {
+    border-color: var(--color-border-selected);
+    color: var(--color-brand-red);
+  }
+
+  .metaTags {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .metaTag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 999px;
+    background: var(--color-background-tertiary);
+    color: var(--color-content-primary);
+    padding: 2px 4px 2px 8px;
+  }
+
+  .metaTag button {
+    display: inline-flex;
+    border-radius: 999px;
+    color: var(--color-content-tertiary);
+    padding: 2px;
+  }
+
+  .metaTag button:hover {
+    color: var(--color-content-primary);
+  }
+
+  .metaTagInput {
+    width: 96px;
+    border: 0;
+    background: transparent;
+    color: var(--color-content-primary);
+    padding: 2px 4px;
+    font-size: 12px;
+  }
+
+  .metaTagInput:focus {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .metaStatus {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .metaStatus select {
+    border: 1px solid var(--color-border-transparent);
+    border-radius: 6px;
+    background: var(--color-background-tertiary);
+    color: var(--color-content-primary);
+    padding: 2px 26px 2px 8px;
+    font-size: 12px;
+  }
+
+  .metaStatus select:disabled {
+    opacity: 0.6;
+  }
+
+  .metaReviewer {
+    color: var(--color-content-tertiary);
+  }
+
   .pinnedCount {
     display: flex;
     align-items: center;

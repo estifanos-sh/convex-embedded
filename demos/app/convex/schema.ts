@@ -33,6 +33,10 @@ const schema = defineEmbeddedSchema({
   }).index("by_documentId", ["documentId"]),
   documents: replicatedTable({
     body: order(),
+    // A plain field, written server-first: two devices that change it from the same status
+    // conflict, and the one that lands second keeps its write as a revision of the document.
+    status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
+    reviewer: v.optional(v.string()),
     slug: v.string(),
     title: e.text(),
     updatedAt: v.number(),
@@ -40,6 +44,12 @@ const schema = defineEmbeddedSchema({
     .index("by_slug", ["slug"])
     .index("by_updatedAt", ["updatedAt"])
     .searchIndex("search_title", { searchField: "title" }),
+  // A document's likes and tags, beside it so the document list never materializes them.
+  meta: replicatedTable({
+    documentId: v.id("documents"),
+    likes: e.count(),
+    tags: e.set(v.string()),
+  }).index("by_documentId", ["documentId"]),
   // A savepoint's blocks, by value, under the revision of their document it was taken with.
   savedBlocks: replicatedTable({
     block: v.id("blocks"),

@@ -13,8 +13,10 @@ import type * as embedded from "../embedded.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
 import type * as lib_attachments from "../lib/attachments.js";
+import type * as meta from "../meta.js";
 import type * as remote from "../remote.js";
 import type * as rev from "../rev.js";
+import type * as review from "../review.js";
 import type * as time from "../time.js";
 
 import type {
@@ -29,8 +31,10 @@ declare const fullApi: ApiFromModules<{
   files: typeof files;
   http: typeof http;
   "lib/attachments": typeof lib_attachments;
+  meta: typeof meta;
   remote: typeof remote;
   rev: typeof rev;
+  review: typeof review;
   time: typeof time;
 }>;
 
