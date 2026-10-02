@@ -12,6 +12,7 @@ import { convexTest, type TestConvex } from "convex-test";
 import componentSchema from "../../src/component/schema";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { e } from "../../src/schema/values";
 import { component } from "./component";
 
 /**
@@ -20,6 +21,7 @@ import { component } from "./component";
  */
 export const schema = defineEmbeddedSchema({
   notes: replicatedTable({ a: v.number(), b: v.number(), locked: v.boolean() }),
+  cards: replicatedTable({ title: e.text() }),
 });
 
 const hosted = defineSchema(schema.tables);
@@ -44,6 +46,25 @@ export async function write(
 export const set = embedded.replicated.mutation({
   args: { id: v.id("notes"), field: v.union(v.literal("a"), v.literal("b")), value: v.number() },
   handler: async (ctx, args) => await write(ctx.db, args),
+});
+
+/**
+ * Bumps `b` on a row that exists, and files a card in its place when it is gone: the run that
+ * finds the row and the run that does not author different collaborative inserts.
+ */
+export const touch = embedded.replicated.mutation({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) await ctx.db.insert("cards", { title: "gone" });
+    else await ctx.db.patch(id, { b: row.b + 1 });
+    return null;
+  },
+});
+
+export const remove = mutationGeneric({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => await ctx.db.delete(id),
 });
 
 /** A deployment job: locks or unlocks a row, or sets a field whatever the row holds. */

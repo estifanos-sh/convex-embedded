@@ -180,8 +180,21 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         const lineage = replay.inserts[insert.ordinal]?.localId;
         if (lineage !== undefined) capture.lineages.inserted(insert.table, insert.id, lineage);
       }
-      await effects.initializers(capture.initializers());
-      const verified = await effects.finish();
+      // The carried effects are judged after the replay's own reads: a run whose reads moved can
+      // author inserts and edits the device's never did, and settles as the conflict it is.
+      const verified = await effects
+        .initializers(capture.initializers())
+        .then(async () => await effects.finish())
+        .catch(async (error: unknown) => {
+          if (!witnessState.conflict || replayFailureOf(error, true) !== null) throw error;
+          // A row only this run inserted is rolled back with it: the deployment never holds it,
+          // and no device row answers its id.
+          const inserted = new Set(capture.inserts().map(({ id }) => id));
+          const targets = (await capture.changes())
+            .filter(({ rowId }) => !inserted.has(rowId))
+            .map(({ table, rowId }) => ({ table, rowId }));
+          throw replayFailure("EMBEDDED_CONFLICT", targets, witnessState.reason);
+        });
       schedules.finish();
       uploads.finish();
       await revisions.finish();

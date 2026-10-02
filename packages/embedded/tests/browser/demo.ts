@@ -692,29 +692,33 @@ describe("browser demo pressure", () => {
     expect(body).toContain(`${runId} base`);
     expect(body).not.toContain("lost");
     expect(await readDemoBody(typist)).toContain(settled);
-    // Input typed against the epoch the restore replaced cannot stand on the restored history:
-    // the deployment refuses those groups as `foreignEpoch`, the device keeps them as refusals
-    // rather than rewriting the restored document with them, and it carries on at the new epoch.
-    // A later write naming a block only a refused write inserted names a row the deployment never
-    // held, which settles `EMBEDDED_REJECTED` as any unresolved row does.
+    // Input typed against the epoch the restore replaced cannot stand on the restored history.
+    // Which refusal it meets depends on when the device learns of the restore, so each is held
+    // to its law rather than to an order: a group of the replaced epoch is refused
+    // `foreignEpoch`; a write whose reads the restore moved (a block it deleted) settles as the
+    // conflict it is and keeps the device's version; a later write naming a block only a refused
+    // write inserted names a row the deployment never held, which settles `EMBEDDED_REJECTED` as
+    // any unresolved row does. None of them rewrites the restored document.
     const probe = await readDemoProbe(typist);
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
-    if (displaced.length > 0)
-      expect(displaced[0], JSON.stringify(displaced)).toMatchObject({
-        functionName: "documents:saveBody",
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "foreignEpoch",
-      });
     for (const settlement of displaced) {
-      expect(settlement.functionName).toBe("documents:saveBody");
-      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_REJECTED"]).toContain(settlement.code);
+      expect(settlement.functionName, JSON.stringify(displaced)).toBe("documents:saveBody");
+      expect(["EMBEDDED_INADMISSIBLE", "EMBEDDED_CONFLICT", "EMBEDDED_REJECTED"]).toContain(
+        settlement.code,
+      );
       if (settlement.code === "EMBEDDED_INADMISSIBLE")
         expect(settlement.refusal).toBe("foreignEpoch");
+      if (settlement.code === "EMBEDDED_REJECTED")
+        expect(settlement.cause ?? "").not.toContain("EMBEDDED_MERGE_EFFECT");
     }
     expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
     expectNoFault(typist, probe);
-    expect(await deployment.listRetainedRevs(id)).toEqual([]);
+    const conflicts = displaced.some((settlement) => settlement.code === "EMBEDDED_CONFLICT");
+    for (const revision of await deployment.listRetainedRevs(id)) {
+      expect(conflicts, "only a conflict keeps a version on the deployment").toBe(true);
+      expect(revision.origin).toBe("conflict");
+    }
     await expectNoLoss(author, id);
   }, 300_000);
 
