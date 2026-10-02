@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -10,6 +11,7 @@ from contender import Contender
 import pytest
 
 from tool.core.budget import Budget, Lease
+from tool.core.deployments import Deployments
 from tool.core.error import RefusalError
 from tool.core.lock import Lock
 from tool.core.quiet import Quiet
@@ -17,7 +19,6 @@ from tool.core.shell import Shell
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 SLOTS = 2
 CORES = 3
@@ -57,6 +58,18 @@ def _contend(env: dict[str, str], kind: str, record: Path, limit: int) -> None:
             holding.append(first)
         assert not any(contender.holding for contender in contenders)
         holding.pop(0).release()
+
+
+def test_a_test_resolves_the_budget_and_dev_lease_in_its_own_directory(
+    private_budget: Path,
+    tmp_path: Path,
+) -> None:
+    env = Shell(tmp_path).env
+    budget = Budget.open(env)
+    assert budget.directory == private_budget
+    assert budget.jobserver.fifo.is_relative_to(private_budget)
+    assert Deployments.open(env).path.is_relative_to(private_budget)
+    assert not budget.directory.is_relative_to(Path.home() / ".cache")
 
 
 def test_settings_come_from_env_then_config_file(tmp_path: Path) -> None:
