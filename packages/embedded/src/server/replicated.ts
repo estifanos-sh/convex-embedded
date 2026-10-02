@@ -17,7 +17,7 @@ import type { GenericValidator, PropertyValidators } from "convex/values";
 import type { EmbeddedDatabaseWriter } from "../schema/field";
 import type { Installation } from "./installation";
 import { replicatedMutation } from "./mutation";
-import { replicatedQuery, type QueryMergeDisclosure } from "./query";
+import { replicatedQuery } from "./query";
 
 export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
@@ -37,7 +37,7 @@ export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
 type ArgsValidator = PropertyValidators | void | GenericValidator;
 type ReturnsValidator = PropertyValidators | GenericValidator | void;
 
-/** A replicated function's definition: Convex's, plus the merge fields its handler reads. */
+/** A replicated function's definition, as Convex's. */
 type Definition<
   Ctx,
   Args extends ArgsValidator,
@@ -47,13 +47,6 @@ type Definition<
 > = {
   args?: Args;
   returns?: Returns;
-  /**
-   * The merge fields this function reads, per table. A field left out is neither materialized on
-   * the deployment nor readable by the handler, and its read witness is not verified on push:
-   * the handler could not have depended on it. Every declared field still replicates. Omit it to
-   * read every declared field.
-   */
-  merge?: QueryMergeDisclosure;
   handler: (ctx: Ctx, ...args: Rest) => Value;
 };
 

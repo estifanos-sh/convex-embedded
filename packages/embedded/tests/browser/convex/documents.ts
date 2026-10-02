@@ -43,8 +43,6 @@ const textSpliceValidator = v.object({
 });
 
 export const read = replicated.query({
-  // Mirrors the demo's own declaration: `body` is not disclosed through the metadata list.
-  merge: { documents: ["title"] },
   args: {
     id: v.id("documents").optional(),
     slug: v.string().optional(),
@@ -87,7 +85,6 @@ export const saveBody = replicated.mutation({
 
 /** The title's own edit: `text` appended at its end. */
 export const appendTitle = replicated.mutation({
-  merge: { documents: ["title"] },
   args: { id: v.id("documents"), text: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {

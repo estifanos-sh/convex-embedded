@@ -136,7 +136,6 @@ export const write = replicated.mutation({
 
 /** The notes most recently updated first, a page at a time, each with its title. */
 export const notes = replicated.query({
-  merge: { notes: ["title"] },
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
     const result = await ctx.db

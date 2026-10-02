@@ -30,7 +30,7 @@ import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
-import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
+import { Disclosure } from "../schema/disclosure";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
 const TRANSPORT_FIELD = "embeddedTransport";
@@ -52,7 +52,6 @@ export type FunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
-      merge?: QueryMergeDisclosure;
     }
   >
 >;
@@ -64,8 +63,6 @@ export type Measured = Infer<typeof measuredValidator>;
 type QueryTransportResult = Infer<typeof transportResultValidator>;
 export type QueryRow = Infer<typeof trackedRowValidator>;
 
-export type QueryMergeDisclosure = DisclosureMap;
-
 /**
  * A replicated query as its builder's implementation receives it: the typed overload has already
  * checked the handler against the definition's validators, so only its presence matters here.
@@ -73,7 +70,6 @@ export type QueryMergeDisclosure = DisclosureMap;
 export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
-  merge?: QueryMergeDisclosure;
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
@@ -109,9 +105,9 @@ const trackedRowValidator = v.object({
   /** The kind of each `mergeFields` entry, in order. */
   mergeKinds: v.array(mergeKindValidator),
   /**
-   * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
-   * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
-   * not, so a keystroke in it never re-executes this query.
+   * The merge fields the query's handler read, when narrower than `mergeFields`. A field outside
+   * it is replicated as a manifest only: its epoch and kind travel, its history and its live
+   * cursor do not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.array(v.string()).optional(),
 });
@@ -154,12 +150,11 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   installation: Installation,
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
-  const { component, mergeFields } = installation;
+  const { component } = installation;
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
   const handler = definition.handler as QueryHandler;
   {
-    const disclosure = checkedDisclosure(definition.merge, mergeFields);
     const args = asObjectValidator(definition.args ?? {});
     if (args.kind !== "object") {
       throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
@@ -190,68 +185,75 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           if (componentIdentity(component) !== transport.installation) return ineligible("foreign");
           stack = [...transport.stack, metadata.name];
         }
-        const capture = new Capture(
-          ctx,
-          installation,
-          disclosure,
-          undefined,
-          transport !== undefined,
-        );
-        capture.seek = transport?.boundary;
-        capture.measure = transport?.measure;
-        capture.bare = transport?.bare === true;
-        const appCtx = {
-          ...ctx,
-          db: capture,
-          runQuery: replicatedRunQuery(
+        let capture: Capture | undefined;
+        const pages: Capture["pages"] = new Map();
+        const pass = async (disclosure: Disclosure): Promise<unknown> => {
+          const run = new Capture(
+            ctx,
             installation,
-            transport === undefined
-              ? (reference, args) => runQuery(ctx, reference, args)
-              : (reference, args) => disclosedRevisions(ctx, capture, reference, args),
-            transport === undefined
-              ? undefined
-              : async (reference, args) => {
-                  const nested = transportResult(
-                    await runQuery(
-                      ctx,
-                      reference,
-                      withTransport(args, {
-                        installation: transport.installation,
-                        stack,
-                        ...(transport.page === undefined ? {} : { page: transport.page }),
-                      }),
-                    ),
-                  );
-                  if (nested === undefined || nested.embeddedResult === "ineligible") {
-                    throw ineligibleQuery(
-                      "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
+            disclosure,
+            undefined,
+            transport !== undefined,
+          );
+          capture = run;
+          run.pages = pages;
+          run.seek = transport?.boundary;
+          run.measure = transport?.measure;
+          const appCtx = {
+            ...ctx,
+            db: run,
+            runQuery: replicatedRunQuery(
+              installation,
+              transport === undefined
+                ? (reference, args) => runQuery(ctx, reference, args)
+                : (reference, args) => disclosedRevisions(ctx, run, reference, args),
+              transport === undefined
+                ? undefined
+                : async (reference, args) => {
+                    const nested = transportResult(
+                      await runQuery(
+                        ctx,
+                        reference,
+                        withTransport(args, {
+                          installation: transport.installation,
+                          stack,
+                          ...(transport.page === undefined ? {} : { page: transport.page }),
+                        }),
+                      ),
                     );
-                  }
-                  if (nested.installation !== transport.installation) {
-                    throw ineligibleQuery(
-                      "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
-                    );
-                  }
-                  capture.reads?.add(nested.reads);
-                  if (nested.embeddedResult === "refused") throw nestedRefusal(nested.message);
-                  capture.add(nested.rows);
-                  return nested.result;
-                },
-          ),
+                    if (nested === undefined || nested.embeddedResult === "ineligible") {
+                      throw ineligibleQuery(
+                        "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
+                      );
+                    }
+                    if (nested.installation !== transport.installation) {
+                      throw ineligibleQuery(
+                        "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
+                      );
+                    }
+                    run.reads?.add(nested.reads);
+                    if (nested.embeddedResult === "refused") throw nestedRefusal(nested.message);
+                    run.add(nested.rows);
+                    return nested.result;
+                  },
+            ),
+          };
+          return await handler(appCtx, authoredArgs);
         };
         let result: unknown;
+        let disclosure: Disclosure;
         try {
-          result = await handler(appCtx, authoredArgs);
+          ({ value: result, disclosure } = await Disclosure.run(pass, transport?.bare === true));
         } catch (error) {
           if (transport?.page !== true) throw error;
           return {
             embeddedResult: "refused" as const,
             installation: transport.installation,
             message: error instanceof Error ? error.message : String(error),
-            reads: capture.reads?.list() ?? [],
+            reads: capture?.reads?.list() ?? [],
           };
         }
-        if (transport === undefined) return result;
+        if (transport === undefined || capture === undefined) return result;
         const rows = capture.read();
         return {
           embeddedResult: "eligible" as const,
@@ -261,14 +263,13 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           reads: capture.reads?.list() ?? [],
           ...(capture.start === undefined ? {} : { start: capture.start }),
           ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-          ...(capture.skipped ? { skipped: true } : {}),
+          ...(disclosure.bare && !disclosure.empty ? { skipped: true } : {}),
         };
       },
     });
     return Object.assign(registered, {
       __embeddedHandler: definition.handler,
       __embeddedPlacement: "replicated" as const,
-      __embeddedMergeDisclosure: disclosure,
     });
   }
 }

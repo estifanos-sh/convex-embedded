@@ -9,10 +9,8 @@ import type {
 
 import { hashDocument, hashFields, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
-import { disclosedFields } from "../schema/disclosure";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { QueryMergeDisclosure } from "./query";
 import { boundedRejectionReason } from "./replay";
 
 export const MAX_TRACKED_ROWS = 1_024;
@@ -97,7 +95,6 @@ export async function inspectWitnesses(
   capture: Capture,
   { tableNames, mergeFields, placements }: Installation,
   witnesses: ReadWitness[],
-  disclosure?: QueryMergeDisclosure,
 ): Promise<{
   conflict: boolean;
   /** What the first conflicting witness saw against what the deployment holds, for the settlement. */
@@ -149,19 +146,10 @@ export async function inspectWitnesses(
         `${witness.table}/${witness.rowId}: the mutation read plain hash ${witness.plainHash} but the deployment holds ${currentHash}: ${JSON.stringify(current)}`,
       );
     }
-    // A field the handler cannot read cannot have shaped the mutation, so its witness is not
-    // verified: verifying one means reading the field's newest effects, which contends with
-    // every concurrent write to that field.
-    const disclosed = new Set(
-      disclosedFields(disclosure, witness.table, [
-        ...(mergeFields.get(witness.table)?.keys() ?? []),
-      ]),
-    );
     for (const field of witness.merge) {
       if (mergeFields.get(witness.table)?.has(field.field) !== true) {
         throw refused("Point witness addresses an undeclared merge field.");
       }
-      if (!disclosed.has(field.field)) continue;
       merge.push({
         table: witness.table,
         rowId: witness.rowId,

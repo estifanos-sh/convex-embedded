@@ -25,14 +25,7 @@ const textSpliceValidator = v.object({
   insert: v.string(),
 });
 
-/**
- * The largest page of documents the deployment can actually serve.
- *
- * A replicated query materializes every merge field of every row its handler read, and the component
- * counts those fields per row against a 128-field bound, so a table declaring two of them — `title`
- * and `body` — is bounded at 64 rows. Asking for more is not a longer list: the materialization
- * refuses and takes the whole query with it.
- */
+/** The largest page of documents a list asks for. */
 const MAX_DOCUMENTS = 64;
 
 function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
@@ -48,8 +41,6 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
  * as the document's visible name.
  */
 export const read = replicated.query({
-  merge: { documents: ["title"] },
-
   args: {
     id: v.id("documents").optional(),
     slug: v.string().optional(),
@@ -90,7 +81,6 @@ export const read = replicated.query({
 
 /** Every document, most recently updated first, a page at a time. */
 export const list = replicated.query({
-  merge: { documents: ["title"] },
   args: { paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(summaryValidator),
   handler: async (ctx, args) => {
@@ -105,7 +95,6 @@ export const list = replicated.query({
 
 /** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
 export const search = replicated.query({
-  merge: { documents: ["title"] },
   args: { query: v.string(), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(summaryValidator),
   handler: async (ctx, args) => {
@@ -160,8 +149,6 @@ function documentLimit(value: number | undefined): number {
  * travels here at all; it moves through {@link saveBody}.
  */
 export const write = replicated.mutation({
-  // A title splice reads the title it edits; the body never shapes it.
-  merge: { documents: ["title"] },
   args: {
     id: v.id("documents").optional(),
     slug: v.string().optional(),
@@ -219,7 +206,6 @@ export const write = replicated.mutation({
  * one.
  */
 export const editTitle = replicated.mutation({
-  merge: { documents: ["title"] },
   args: { id: v.id("documents"), base: v.optional(v.string()), next: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {

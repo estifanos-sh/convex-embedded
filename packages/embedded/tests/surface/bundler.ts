@@ -62,36 +62,6 @@ describe("embedded bundler core", () => {
     });
   });
 
-  test("includes normalized merge disclosure in canonical manifest metadata", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(
-        convexDir,
-        "messages.ts",
-        `import { replicated } from "./embedded";
-export const list = replicated.query({ merge: { documents: ["body", "title", "title"] } });
-`,
-      );
-      const first = await createFixtureBundle(root);
-      expect(first.manifest.messages?.list).toEqual({
-        kind: "query",
-        placement: "replicated",
-        visibility: "public",
-        merge: { documents: ["body", "title"] },
-      });
-
-      await file(
-        convexDir,
-        "messages.ts",
-        `import { replicated } from "./embedded";
-export const list = replicated.query({ merge: { documents: ["body"] } });
-`,
-      );
-      const second = await createFixtureBundle(root);
-      expect(second.manifestHash).not.toBe(first.manifestHash);
-      expect(second.manifest.messages?.list.merge).toEqual({ documents: ["body"] });
-    });
-  });
-
   test("keeps hosted merge maintenance together in the public manifest", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
@@ -519,7 +489,7 @@ export const echo = query({ args: {}, handler: async () => null });
         `import { embedded, replicated } from "./embedded";
 const deviceQuery = replicated.query;
 export const list: unknown = deviceQuery({});
-export const count = (embedded.replicated.query)({ merge: { documents: ["title"] } });
+export const count = (embedded.replicated.query)({});
 `,
       );
 
@@ -530,7 +500,6 @@ export const count = (embedded.replicated.query)({ merge: { documents: ["title"]
           kind: "query",
           placement: "replicated",
           visibility: "public",
-          merge: { documents: ["title"] },
         },
         list: { kind: "query", placement: "replicated", visibility: "public" },
       });
@@ -962,7 +931,7 @@ describe("embedded module placement", () => {
         convexDir,
         "documents.ts",
         `import { replicated } from "./embedded";
-export const read = replicated.query({ merge: { documents: ["title"] } });
+export const read = replicated.query({});
 `,
       );
       await file(
@@ -980,7 +949,6 @@ export const { create, get, list, restore, remove } = revisions("documents");
           kind: "query",
           placement: "replicated",
           visibility: "public",
-          merge: { documents: ["title"] },
         },
       });
       expect(bundle.manifest.rev).toEqual({

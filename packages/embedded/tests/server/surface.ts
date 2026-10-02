@@ -379,9 +379,9 @@ describe("server surface", () => {
 
     let read = embedded.replicated.query({
       args: {},
-      merge: { documents: [] },
       returns: v.any(),
-      handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
+      handler: async (ctx) =>
+        (await ctx.db.get("documents", branded("documents", document._id)))?.owner,
     });
     await pull();
     expect(rowsSeen).toEqual([
@@ -687,14 +687,13 @@ describe("server surface", () => {
     ]);
   });
 
-  test("captures selected merge fields with closed-world and legacy disclosure", async () => {
+  test("builds only the merge fields its handler reads", async () => {
     const hosted = { _id: "documents:1", _creationTime: 1, owner: "owner-1" };
     const hydrated: Record<string, unknown> = { title: "title", body: "body" };
     const materializeCalls: unknown[] = [];
-    const run = async (merge: Record<string, readonly string[]> | undefined, readBody: boolean) => {
+    const run = async (readBody: boolean) => {
       const embedded = defineEmbedded({ component, schema });
       const query = embedded.replicated.query({
-        ...(merge === undefined ? {} : { merge }),
         args: {},
         returns: v.any(),
         handler: async (ctx) => {
@@ -718,22 +717,17 @@ describe("server surface", () => {
       );
     };
 
-    const selected = await run({ documents: ["body"] }, true);
+    const selected = await run(true);
     expect(at(materializeCalls.at(-1), "rows", 0, "fields")).toEqual(["body"]);
     expect(selected).toMatchObject({ result: { body: "body" } });
 
-    const callsBeforeOmittedTable = materializeCalls.length;
-    const omittedTable = await run({ counters: ["value"] }, false);
-    expect(materializeCalls.length).toBe(callsBeforeOmittedTable);
-    expect(omittedTable).toMatchObject({ result: "owner-1" });
-
-    const legacy = await run(undefined, true);
-    expect(at(materializeCalls.at(-1), "rows", 0, "fields")).toEqual(["body"]);
-    expect(legacy).toMatchObject({ result: { body: "body" } });
+    const callsBeforeOwner = materializeCalls.length;
+    const owner = await run(false);
+    expect(materializeCalls.length).toBe(callsBeforeOwner);
+    expect(owner).toMatchObject({ result: "owner-1" });
 
     const listEmbedded = defineEmbedded({ component, schema });
     const listQuery = listEmbedded.replicated.query({
-      merge: { documents: [] },
       args: {},
       returns: v.any(),
       handler: async (ctx) =>
@@ -778,71 +772,9 @@ describe("server surface", () => {
         // Replication covers every declared field; the disclosed `fields` above never hydrate body.
         mergeFields: ["body"],
         mergeKinds: ["text"],
+        disclosedFields: [],
       })),
     });
-  });
-
-  test("a mutation discloses the merge fields it reads, and the rest never materialize", async () => {
-    const embedded = defineEmbedded({ component, schema });
-    const row = { _id: "documents:one", _creationTime: 1, owner: "owner-1", title: "t" };
-    const run = (value: unknown, materializeCalls: unknown[]) =>
-      fn.invoke(
-        value,
-        {
-          db: { get: async () => row, normalizeId: () => null },
-          meta: {
-            getFunctionMetadata: async () => ({
-              name: "documents:test",
-              visibility: "internal",
-              componentPath: "",
-              type: "mutation",
-            }),
-          },
-          runQuery: async (reference: unknown, args: unknown) => {
-            if (reference !== component.protocol.materialize) throw new Error("unexpected query");
-            materializeCalls.push(args);
-            return [{ table: "documents", rowId: row._id, values: { body: "history" } }];
-          },
-          runMutation: async () => null,
-        },
-        {},
-      );
-
-    const none: unknown[] = [];
-    const owner = await run(
-      embedded.replicated.mutation({
-        args: {},
-        merge: { documents: [] },
-        handler: async (ctx) => {
-          const document = await ctx.db.get("documents", branded("documents", "documents:one"));
-          expect(() => at(document, "body")).toThrow(/body/);
-          return document?.owner;
-        },
-      }),
-      none,
-    );
-    expect(owner).toBe("owner-1");
-    expect(none, "an undisclosed field is never hydrated").toEqual([]);
-
-    const all: unknown[] = [];
-    const body = await run(
-      embedded.replicated.mutation({
-        args: {},
-        handler: async (ctx) =>
-          (await ctx.db.get("documents", branded("documents", "documents:one")))?.body,
-      }),
-      all,
-    );
-    expect(body).toBe("history");
-    expect(all).toHaveLength(1);
-
-    expect(() =>
-      embedded.replicated.mutation({
-        args: {},
-        merge: { documents: ["missing"] },
-        handler: async () => null,
-      }),
-    ).toThrow(/Unknown merge field/);
   });
 
   test("completes results without returned documents outside the component", async () => {
@@ -1186,7 +1118,6 @@ describe("server surface", () => {
     reads: unknown[] = [],
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
     schemaDefinition: EmbeddedSchema = schema,
-    merge?: Record<string, string[]>,
     registered?: (embedded: ReturnType<typeof defineEmbedded>) => {
       readonly mutation: Parameters<typeof fn.invoke>[0];
       readonly args: Record<string, unknown>;
@@ -1327,7 +1258,6 @@ describe("server surface", () => {
     const target = registered?.(embedded) ?? {
       mutation: embedded.replicated.mutation({
         args: {},
-        ...(merge === undefined ? {} : { merge }),
         handler: forged<(ctx: unknown) => Promise<unknown>>(handler),
       }),
       args: {},
@@ -1860,7 +1790,7 @@ describe("server surface", () => {
     expect(rows).toEqual([]);
   });
 
-  test("verifies merge read witnesses only for fields the mutation disclosed", async () => {
+  test("verifies every merge read witness the device's run carries", async () => {
     const reads = [
       {
         kind: "point" as const,
@@ -1873,23 +1803,11 @@ describe("server surface", () => {
         ],
       },
     ];
-    const witnessed = async (merge?: Record<string, string[]>) => {
-      const { commits } = await replayHarness(
-        [],
-        async () => null,
-        null,
-        undefined,
-        reads,
-        [],
-        schema,
-        merge,
-      );
-      const witnesses = at(commits, 0, "request", "verification", "witnesses");
-      return Array.isArray(witnesses) ? witnesses.map((witness) => at(witness, "field")) : [];
-    };
-    expect(await witnessed()).toEqual(["value", "members"]);
-    expect(await witnessed({ counters: ["value"] })).toEqual(["value"]);
-    expect(await witnessed({ counters: [] })).toEqual([]);
+    const { commits } = await replayHarness([], async () => null, null, undefined, reads);
+    const witnesses = at(commits, 0, "request", "verification", "witnesses");
+    expect(
+      Array.isArray(witnesses) ? witnesses.map((witness) => at(witness, "field")) : [],
+    ).toEqual(["value", "members"]);
   });
 
   test("an untyped result naming a row the mutation inserted replays as the device ran it", async () => {
@@ -1938,7 +1856,6 @@ describe("server surface", () => {
         [],
         inserts,
         plainSchema,
-        undefined,
         undefined,
         await device(ran),
       );
@@ -2142,7 +2059,6 @@ describe("server surface", () => {
       [parentDocument._id, parentDocument],
     ]);
     const child = embedded.replicated.query({
-      merge: { documents: ["title"] },
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
@@ -2152,7 +2068,6 @@ describe("server surface", () => {
     });
     const childReference = makeFunctionReference<"query">("documents:child");
     const parent = embedded.replicated.query({
-      merge: { documents: [] },
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
@@ -2272,7 +2187,7 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) =>
-        (await ctx.db.query("documents").collect()).map((document) => document.title),
+        (await ctx.db.query("documents").collect()).map((document) => document.body),
     });
     const reads: number[] = [];
     const result = await fn.invoke(

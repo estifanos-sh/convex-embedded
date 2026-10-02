@@ -8,6 +8,7 @@ import type {
   GenericDatabaseWriter,
   GenericDocument,
   GenericQueryCtx,
+  PaginationResult,
 } from "convex/server";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
@@ -15,7 +16,7 @@ import type { ChangedRow } from "../component/fan";
 import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
-import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/disclosure";
+import type { Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { ProjectedQuery } from "./hosted";
 import { fits } from "../merge/limits";
@@ -24,7 +25,7 @@ import { IndexKey } from "./key";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
-import type { Boundary, Measured, QueryMergeDisclosure, QueryRow, Start } from "./query";
+import type { Boundary, Measured, QueryRow, Start } from "./query";
 import type { RevisionExpectation } from "./revision";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -58,7 +59,12 @@ export class Capture implements HostedWriter {
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
+  /** The rows this query's own handler read, as the deployment materialized them. */
   private readonly captured = new Map<string, QueryRow>();
+  /** The rows nested queries read, each disclosed by its own handler. */
+  private readonly nested = new Map<string, QueryRow>();
+  /** Every row `captured` and `nested` hold, in the order the query first read it. */
+  readonly #members: string[] = [];
   /** The ids inside collaborative values: hosted as the handler sees them, lineage in groups. */
   readonly lineages: Lineages;
   /**
@@ -70,6 +76,11 @@ export class Capture implements HostedWriter {
   private hostedOnly = false;
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
+  /**
+   * The page each paginated read of a query's runs answered, by what it asked: Convex answers one
+   * paginated read per function, and a query whose handler runs again reads its first run's page.
+   */
+  pages = new Map<string, PaginationResult<GenericDocument>>();
   /** The boundary the run's first paginated read without a cursor starts past, until it does. */
   seek: Boundary | undefined;
   /** The hosted cursor that boundary resolved to. */
@@ -78,15 +89,11 @@ export class Capture implements HostedWriter {
   measure: Boundary | undefined;
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
-  /** Whether rows read here only count: their collaborative fields read as empty, unread. */
-  bare = false;
-  /** Whether a bare read left some row's collaborative fields unread. */
-  skipped = false;
-
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
     private readonly installation: Installation,
-    private readonly disclosure: QueryMergeDisclosure | undefined,
+    /** What a query's handler reads; a mutation builds every field of each row it reads. */
+    private readonly disclosure: Disclosure | undefined,
     private readonly writes?: HostedWriter,
     recording = false,
   ) {
@@ -192,6 +199,18 @@ export class Capture implements HostedWriter {
     if (restore) this.restoreGrants.delete(memberKey(table, id));
   }
 
+  /** The page `read` answers, or the one an earlier run of the query read for the same ask. */
+  async paginated(
+    key: string,
+    read: () => Promise<PaginationResult<GenericDocument>>,
+  ): Promise<PaginationResult<GenericDocument>> {
+    const held = this.pages.get(key);
+    if (held !== undefined) return held;
+    const page = await read();
+    this.pages.set(key, page);
+    return page;
+  }
+
   /** A hosted row by its string id, or `null` when the id is not one of the table's. */
   async known(table: string, id: string): Promise<GenericDocument | null> {
     const found = this.real.normalizeId(table, id);
@@ -219,33 +238,36 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * A batch of hosted rows projected to the replicated shape, their disclosed collaborative
-   * fields materialized in one component read, and each recorded as a row the query read.
+   * A batch of hosted rows projected to the replicated shape, the collaborative fields its
+   * disclosure builds materialized in one component read, and each recorded as a row the query
+   * read.
    */
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
     const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
-    const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
-    const fields = disclosedFields(this.disclosure, table, declared);
-    const hydratedFields = fields;
+    const merge = this.installation.mergeFields.get(table) ?? new Map();
+    const declared = [...merge.keys()];
+    const bare = this.disclosure?.bare === true;
+    const fields = this.disclosure === undefined ? declared : this.disclosure.fields(table);
     const required = new Map(
-      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
-        merge.optional !== true && hydratedFields.includes(field) ? [[field, merge]] : [],
+      [...merge].flatMap(([field, definition]) =>
+        definition.optional !== true && (bare || fields.includes(field))
+          ? [[field, definition]]
+          : [],
       ),
     );
     const shapes = Object.fromEntries(
-      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(
-        ([field, merge]): [string, unknown][] =>
-          merge.kind === "doc" && rich(merge.shape)
-            ? [[field, merge.shape]]
-            : merge.kind === "text" && merge.marks === true
-              ? [[field, { kind: "text", marks: true }]]
-              : [],
+      [...merge].flatMap(([field, definition]): [string, unknown][] =>
+        definition.kind === "doc" && rich(definition.shape)
+          ? [[field, definition.shape]]
+          : definition.kind === "text" && definition.marks === true
+            ? [[field, { kind: "text", marks: true }]]
+            : [],
       ),
     );
     const shaped = Object.keys(shapes).length > 0 ? { shapes } : {};
     const missing = rows.flatMap((row) =>
       typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
-        ? [{ table, rowId: row._id, fields: hydratedFields, ...shaped }]
+        ? [{ table, rowId: row._id, fields, ...shaped }]
         : [],
     );
     // The component materializes a bounded number of rows and fields per read; a wider page is
@@ -254,20 +276,15 @@ export class Capture implements HostedWriter {
       1,
       Math.min(
         MAX_MATERIALIZE_ROWS,
-        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, hydratedFields.length)),
+        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, fields.length)),
       ),
     );
-    if (this.bare && hydratedFields.length > 0 && missing.length > 0) this.skipped = true;
-    if (this.bare) {
+    if (bare) {
       for (const { rowId } of missing) {
         this.overlays.set(memberKey(table, rowId), fillMergeValues(required, {}));
       }
     }
-    for (
-      let start = 0;
-      !this.bare && hydratedFields.length > 0 && start < missing.length;
-      start += batch
-    ) {
+    for (let start = 0; fields.length > 0 && start < missing.length; start += batch) {
       const rows = missing.slice(start, start + batch);
       const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
         rows,
@@ -288,7 +305,7 @@ export class Capture implements HostedWriter {
       if (edited === undefined) continue;
       const values: Record<string, Value> = {};
       for (const [field, value] of edited)
-        if (hydratedFields.includes(field))
+        if (fields.includes(field))
           values[field] = await this.lineages.hosted(table, field, await value());
       previewed.set(key, values);
     }
@@ -299,39 +316,66 @@ export class Capture implements HostedWriter {
       for (const [field, value] of this.initialMerge.get(key) ?? []) {
         assignFieldPath(materialized, field, value);
       }
-      const visible = guardDisclosure(table, materialized, declared, fields);
       this.reads?.row(table, row._id);
       if (this.writes === undefined) {
+        if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
         this.captured.set(key, {
           table,
           rowId: row._id,
-          fields: visible,
+          fields: materialized,
           mergeFields: declared,
           mergeKinds: declared.map((field) => {
-            const definition = this.installation.mergeFields.get(table)?.get(field);
+            const definition = merge.get(field);
             if (definition === undefined)
               throw hostedError("EMBEDDED_INVARIANT", `Unknown merge field ${table}.${field}.`);
             return definition.kind;
           }),
-          ...(hidesMergeFields(declared, hydratedFields)
-            ? { disclosedFields: hydratedFields }
-            : {}),
         });
         this.assertBound();
       }
-      return visible;
+      return this.disclosure?.watch(table, materialized, declared) ?? materialized;
     });
   }
 
   /** Rows a nested replicated query read, joined to this capture's. */
   add(rows: QueryRow[]): void {
-    for (const row of rows) this.captured.set(memberKey(row.table, row.rowId), row);
+    for (const row of rows) {
+      const key = memberKey(row.table, row.rowId);
+      if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
+      this.nested.set(key, row);
+    }
     this.assertBound();
   }
 
-  /** Every row this query read, for the subscription that replicates them. */
+  /**
+   * Every row this query read, for the subscription that replicates them: each carries the
+   * collaborative fields a handler that read it disclosed, and a field none read travels as a
+   * manifest only.
+   */
   read(): QueryRow[] {
-    return [...this.captured.values()];
+    return this.#members.flatMap((key) => {
+      const row = this.captured.get(key);
+      const other = this.nested.get(key);
+      if (row === undefined) return other === undefined ? [] : [other];
+      const disclosed = new Set([
+        ...(this.disclosure?.disclosed(row.table) ?? row.mergeFields),
+        ...(other === undefined ? [] : (other.disclosedFields ?? other.mergeFields)),
+      ]);
+      const narrower = row.mergeFields.some((field) => !disclosed.has(field));
+      // A dotted field is removed from inside an object the handler may have returned.
+      const fields = narrower ? structuredClone(record(row.fields) ?? {}) : record(row.fields);
+      for (const field of row.mergeFields) {
+        if (fields !== undefined && !disclosed.has(field))
+          assignFieldPath(fields, field, DELETE_FIELD);
+      }
+      return [
+        {
+          ...row,
+          fields: other === undefined ? fields : { ...fields, ...record(other.fields) },
+          ...(narrower ? { disclosedFields: [...disclosed].sort() } : {}),
+        },
+      ];
+    });
   }
 
   inserts(): Array<{ ordinal: number; table: string; id: string }> {
@@ -467,7 +511,7 @@ export class Capture implements HostedWriter {
   }
 
   private assertBound(): void {
-    if (this.captured.size > MAX_CAPTURED_ROWS) {
+    if (this.#members.length > MAX_CAPTURED_ROWS) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`,

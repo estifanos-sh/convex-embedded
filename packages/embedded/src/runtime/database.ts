@@ -26,7 +26,7 @@ import type {
 } from "../storage/types";
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
-import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
+import { root, type Disclosure } from "../schema/disclosure";
 import {
   type EmbeddedDatabaseWriter,
   type EmbeddedInsertDocument,
@@ -98,12 +98,6 @@ function belongs(schema: Schema, table: string, id: string): boolean {
 
 function mergeFields(def: TableDef): string[] {
   return (def.mergeFields ?? []).map(({ field }) => field);
-}
-
-/** The top-level field a dotted path starts at. */
-function root(path: string): string {
-  const [top = path] = path.split(".");
-  return top;
 }
 
 interface MergeReadWitness {
@@ -178,7 +172,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly schema: Schema,
     protected readonly tracker?: ReadTracker,
     protected readonly view: StoreView = "replicated",
-    protected readonly disclosure?: DisclosureMap,
+    protected readonly disclosure?: Disclosure,
   ) {}
 
   /** Whether this function edited a field of the row: a query edits nothing. */
@@ -361,18 +355,17 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   }
 
   /**
-   * The stored row with the merge fields the function disclosed, plus `field` when a merge intent
-   * reads it. An undisclosed merge field is never materialized: its value can be the size of the
-   * field's whole history, and nothing the function can observe depends on it.
+   * The stored row with the merge fields the function's disclosure builds, plus `field` when a
+   * merge intent reads it. A field the handler never reads is never materialized: its value can
+   * be the size of the field's whole history, and nothing the function observes depends on it.
    */
   protected base(def: TableDef, id: string, field?: string) {
     const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
     let pending = this.bases.get(key);
     if (pending) return pending;
     const { store } = this;
-    const all = mergeFields(def);
-    const selected =
-      this.disclosure === undefined ? undefined : disclosedFields(this.disclosure, def.name, all);
+    // A table without collaborative fields reads through the store's shared row cache.
+    const selected = def.mergeFields?.length ? this.disclosure?.fields(def.name) : undefined;
     if (field !== undefined && selected !== undefined && !selected.includes(field))
       selected.push(field);
     pending = store.doc.read(def.name, id, selected);
@@ -455,9 +448,8 @@ export class Writer<DM extends GenericDataModel>
     private readonly writes: Staged = new Staged(),
     tracker?: ReadTracker,
     view: StoreView = "replicated",
-    disclosure?: DisclosureMap,
   ) {
-    super(store, schema, tracker, view, disclosure);
+    super(store, schema, tracker, view);
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
@@ -842,21 +834,6 @@ export class Writer<DM extends GenericDataModel>
       const current = await this.read(table, id, "none", false);
       if (!current) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
       const plan = editor.plan();
-      if (
-        !disclosedFields(this.disclosure, def.name, mergeFields(def)).includes(field) &&
-        (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
-      ) {
-        this.stage(def, current._id, data(current), current._creationTime, { mergeOnly: true });
-        this.writes.mergeOp({
-          table: def.name,
-          id,
-          field,
-          seed: emptyMergeValue(kind),
-          plan,
-          group,
-        });
-        continue;
-      }
       const seeded = await this.read(table, id, { seed: field }, false);
       if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
       const key = `${table}\u0000${id}\u0000${field}`;

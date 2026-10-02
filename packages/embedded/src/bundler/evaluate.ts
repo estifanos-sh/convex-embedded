@@ -1,7 +1,6 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Worker } from "node:worker_threads";
 
-import type { DisclosureMap } from "../schema/disclosure";
 import type { Project } from "./project";
 import type { Resolver } from "./resolver";
 
@@ -93,7 +92,6 @@ export interface Registration {
   kind: "query" | "mutation" | "action";
   placement: "replicated" | "remote";
   visibility: "public" | "internal";
-  merge?: DisclosureMap;
 }
 
 /** One Convex module as evaluating it found it. */
@@ -214,12 +212,10 @@ function workerMain(): void {
     const declared = field("__embeddedPlacement");
     if (declared === "transport") return undefined;
     const placement = declared === "replicated" ? "replicated" : "remote";
-    const merge = field("__embeddedMergeDisclosure");
     return {
       kind,
       placement,
       visibility: field("isInternal") === true ? "internal" : "public",
-      ...(merge === undefined ? {} : { merge: JSON.parse(JSON.stringify(merge)) }),
     };
   };
   // The worker runs this function's own source; a test or build transform may rewrite a literal

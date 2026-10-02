@@ -10,7 +10,6 @@ import type {
   StoredDoc,
   WriteBatch,
 } from "../storage/types";
-import type { DisclosureMap } from "../schema/disclosure";
 import { Editor, type EditorPort, type FieldKind } from "../merge/editor";
 import { Value } from "./value";
 import { Change } from "./change";
@@ -58,7 +57,6 @@ interface ScopedMutationBatch {
 interface TransactionOptions {
   placement: "replicated" | "local";
   tracker?: ReadTracker;
-  disclosure?: DisclosureMap;
 }
 
 const LISTS = [
@@ -323,7 +321,6 @@ export class Transaction {
         this.staged(scope),
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",
-        root ? this.options.disclosure : undefined,
       );
       this.writers.set(scope.instancePath, existing);
     }

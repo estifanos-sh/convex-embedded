@@ -25,7 +25,6 @@ export const page = replicated.query({
  * splices the title it read and patches it back; the engine diffs the write into the group.
  */
 export const retitle = replicated.mutation({
-  merge: { documents: ["title"] },
   args: { id: v.id("documents"), index: v.number(), delete: v.number(), insert: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {

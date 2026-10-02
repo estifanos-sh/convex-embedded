@@ -187,8 +187,9 @@ export class Retained {
     if (mapping === undefined || mapping.mapping === "local") return true;
     const base = await store.doc.base?.read(table, id);
     if (base === undefined) return true;
-    const current = await store.doc.read(table, id);
     const omitted = mergeFields.get(table) ?? [];
+    // The hash omits every collaborative field, so none is built.
+    const current = await store.doc.read(table, id, []);
     return (await hashDocument(current ?? null, omitted)) !== (await hashDocument(base, omitted));
   }
 

@@ -136,7 +136,6 @@ export class Mutations {
       new Transaction(core, {
         placement: fn.placement === "local" ? "local" : "replicated",
         tracker: reads,
-        disclosure: fn.mergeDisclosure,
       });
     const mark = tx?.mark();
     const replay = options.revisionReplay;

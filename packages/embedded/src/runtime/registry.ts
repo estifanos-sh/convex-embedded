@@ -41,7 +41,6 @@ export type RuntimeFunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
-      merge?: Readonly<Record<string, readonly string[]>>;
     }
   >
 >;
@@ -273,7 +272,6 @@ export class Runnable {
     readonly handler: (ctx: unknown, args: Record<string, unknown>) => unknown,
     readonly argsJson?: ValidatorJSON,
     readonly returnsJson?: ValidatorJSON | null,
-    readonly mergeDisclosure?: Readonly<Record<string, readonly string[]>>,
   ) {}
 
   static decode(value: unknown, builtInPlacement?: FunctionPlacement): Runnable | undefined {
@@ -291,7 +289,6 @@ export class Runnable {
           candidate.handler as Runnable["handler"],
           candidate.args && { type: "object", value: fieldsJson(candidate.args) },
           candidate.returns && validatorJson(candidate.returns),
-          candidate.merge,
         );
       }
     }
@@ -324,7 +321,6 @@ export class Runnable {
       handler as Runnable["handler"],
       exported(field("exportArgs")) ?? undefined,
       exported(field("exportReturns")),
-      disclosure(field("__embeddedMergeDisclosure")),
     );
   }
 
@@ -405,22 +401,6 @@ export class Runnable {
     if (this.returnsJson) validateJson(checked, this.returnsJson, "return value");
     return checked;
   }
-}
-
-function disclosure(value: unknown): Readonly<Record<string, readonly string[]>> | undefined {
-  const fields = record(value);
-  if (fields === undefined) return undefined;
-  const out: Record<string, readonly string[]> = {};
-  for (const [table, names] of Object.entries(fields)) {
-    if (!Array.isArray(names)) return undefined;
-    const declared: string[] = [];
-    for (const name of names) {
-      if (typeof name !== "string") return undefined;
-      declared.push(name);
-    }
-    out[table] = declared;
-  }
-  return out;
 }
 
 // Convex's registered functions carry their validators as `exportArgs()`/`exportReturns()`

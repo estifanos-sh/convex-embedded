@@ -14,14 +14,13 @@ import { canonicalResult } from "../contract/result";
 import { currentRuntime } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
 import { hashValue } from "../lib/hash";
-import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import { validatorJson } from "../schema/meta";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import { Edits } from "./edits";
 import type { Installation } from "./installation";
-import { assertReplicated, replicatedRunQuery, type QueryMergeDisclosure } from "./query";
+import { assertReplicated, replicatedRunQuery } from "./query";
 import {
   REPLAY_FIELD,
   assertExpectedInserts,
@@ -47,7 +46,6 @@ import { Mirror } from "./mirror";
 export type MutationDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
-  merge?: QueryMergeDisclosure;
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
@@ -71,7 +69,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
     definition.returns === undefined
       ? undefined
       : validatorJson(asObjectValidator(definition.returns));
-  const disclosure = checkedDisclosure(definition.merge, mergeFields);
   if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
   }
@@ -87,7 +84,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         ...authoredArgs
       }: Record<string, unknown> & { [REPLAY_FIELD]?: ReplayRequest },
     ) => {
-      const capture = new Capture(ctx, installation, disclosure, ctx.db);
+      const capture = new Capture(ctx, installation, undefined, ctx.db);
       // Each of these is a round trip to the host; a replay needs all three, so they travel
       // together.
       const [metadata, identity, requestMetadata] =
@@ -127,13 +124,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         authoredArgs,
         replay,
       );
-      const witnessState = await inspectWitnesses(
-        ctx,
-        capture,
-        installation,
-        replay.reads,
-        disclosure,
-      );
+      const witnessState = await inspectWitnesses(ctx, capture, installation, replay.reads);
       const mutationId = replay.mutationId;
       const effects = new EffectCursor(ctx, installation, capture, replay.merge);
       await effects.prepare();
@@ -300,7 +291,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   return Object.assign(registered, {
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
-    __embeddedMergeDisclosure: disclosure,
   });
 }
 

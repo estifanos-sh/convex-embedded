@@ -1,108 +1,93 @@
-import { expect, test } from "vitest";
+import { defineSchema, defineTable, type DataModelFromSchemaDefinition } from "convex/server";
 import { v } from "convex/values";
+import { expect, test } from "vitest";
 
-import { Reader, tables } from "../../src/runtime/database";
-import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { LocalRunner } from "../../src/runtime/runner";
 import { e } from "../../src/schema/values";
-import type { StoredDoc } from "../../src/storage/types";
-import { branded, localIdForKey } from "../testkit/id";
-import { FakeStore } from "../testkit/fake/store";
-import { first } from "../testkit/value";
+import type { ReadSpec } from "../../src/storage/types";
+import { defineFunctions } from "../testkit/functions";
+import { nativeModule, openNativeStore } from "../testkit/native";
+import { temporaryPath } from "../testkit/runtime";
+import { embedded } from "../testkit/schema";
 
-const schema = defineEmbeddedSchema({
-  documents: replicatedTable({
-    body: e.text(),
-    title: e.text(),
-  }),
-  notes: replicatedTable({ title: v.string() }),
+const schema = defineSchema({
+  docs: defineTable({ owner: v.string(), title: e.text(), body: e.text() }),
 });
-const runtimeSchema = tables(schema.runtime);
-const id = localIdForKey("documents", "disclosure");
-const stored = { _id: id, _creationTime: 1, body: "large history", title: "Visible" };
-
-const localId = localIdForKey("documents", "a1b2c3d4e5f60718");
-const localStored = { _id: localId, _creationTime: 1, title: "projected" };
-
-// A cursor names the read it came from: a full scan of `documents`, ascending.
-const startCursor = btoa(
-  JSON.stringify({
-    f: ["_creationTime", "_id"],
-    k: [0, ""],
-    u: [],
-    q: JSON.stringify({ table: "documents", index: null, order: "asc", bounds: [] }),
-  }),
-)
-  .replaceAll("+", "-")
-  .replaceAll("/", "_")
-  .replaceAll("=", "");
-
-function reader(disclosure?: Readonly<Record<string, readonly string[]>>) {
-  const store = {
-    doc: {
-      read: async () => stored,
-      version: { read: async () => 1 },
-      page: { read: async () => ({ docs: [stored], cursor: null }) },
+const { mutation, query } =
+  defineFunctions<DataModelFromSchemaDefinition<typeof schema>>().replicated;
+const docs = {
+  seed: mutation({
+    args: { count: v.number(), body: v.string() },
+    handler: async (ctx, args) => {
+      for (let index = 0; index < args.count; index++)
+        await ctx.db.insert("docs", { owner: "o", title: `T${index}`, body: args.body });
     },
-    merge: { manifest: { read: async () => undefined } },
+  }),
+  owners: query({
+    args: {},
+    handler: async (ctx) => (await ctx.db.query("docs").take(16)).map((doc) => doc.owner),
+  }),
+  titles: query({
+    args: {},
+    handler: async (ctx) => (await ctx.db.query("docs").take(16)).map((doc) => doc.title),
+  }),
+  whole: query({ args: {}, handler: async (ctx) => await ctx.db.query("docs").first() }),
+};
+
+/**
+ * A device whose rows each hold a body of `scalars`, counting what its store builds for a page:
+ * the collaborative fields each page read asks for, and the scalars the rows it answers carry.
+ */
+async function device(name: string, scalars: number) {
+  const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
+  const storeSchema = embedded(schema).analysis.storeSchema;
+  await store.setup(storeSchema);
+  const runner = new LocalRunner({ docs }, store, storeSchema);
+  await runner.mutation("docs:seed", { count: 16, body: "b".repeat(scalars) });
+  const work = { fields: [] as string[], scalars: 0 };
+  const read = store.doc.page.read;
+  store.doc.page.read = async (spec: ReadSpec) => {
+    const page = await read(spec);
+    work.fields.push(...(spec.merge ?? ["title", "body"]));
+    for (const doc of page.docs) {
+      for (const field of ["title", "body"]) {
+        const value = doc[field];
+        if (typeof value === "string") work.scalars += value.length;
+      }
+    }
+    return page;
   };
-  return new Reader(new FakeStore(store), runtimeSchema, undefined, "device", disclosure);
+  return { runner, store, work };
 }
 
-test("local get and collections enforce selected fields over cached hidden data", async () => {
-  const db = reader({ documents: ["title"] });
-  const document = await db.get("documents", branded("documents", id));
-  expect(document?.title).toBe("Visible");
-  expect(() => document?.body).toThrow("documents.body");
-
-  const taken = await db.query("documents").take(1);
-  expect(taken).toHaveLength(1);
-  expect(taken[0]?.title).toBe("Visible");
-  expect(() => taken[0]?.body).toThrow("documents.body");
-
-  const page = await reader({ documents: ["title"] })
-    .query("documents")
-    .paginate({ numItems: 1, cursor: startCursor });
-  expect(page.page[0]?.title).toBe("Visible");
-  expect(() => page.page[0]?.body).toThrow("documents.body");
+test("a device query that never reads a collaborative field builds none", async () => {
+  const { runner, store, work } = await device("disclosure-none.db", 8);
+  expect(await runner.query("docs:owners", {})).toHaveLength(16);
+  expect(work).toEqual({ fields: [], scalars: 0 });
+  await store.close();
 });
 
-function localReader(
-  runtime: typeof runtimeSchema,
-  document: StoredDoc,
-  disclosure?: Readonly<Record<string, readonly string[]>>,
-  view: "device" | "replicated" = "device",
-) {
-  const store = {
-    capabilities: { hasExactBounds: true },
-    doc: {
-      read: async () => document,
-      version: { read: async () => 1 },
-      page: { read: async () => ({ docs: [document], cursor: null }) },
-    },
-    merge: { manifest: { read: async () => undefined } },
-  };
-  return new Reader(new FakeStore(store), runtime, undefined, view, disclosure);
-}
-
-test("a withheld merge field stays unreadable in a row the store froze", async () => {
-  const frozen = Object.freeze({ ...localStored, body: "large history" });
-  const db = localReader(runtimeSchema, frozen, { documents: ["title"] }, "replicated");
-
-  const taken = await db.query("documents").take(1);
-  expect(taken[0]?.title).toBe("projected");
-  expect(() => taken[0]?.body).toThrow("documents.body");
-  expect(Object.keys(first(taken))).toEqual(["_id", "_creationTime", "title"]);
+test("a device query that reads the title builds the title alone", async () => {
+  const { runner, store, work } = await device("disclosure-title.db", 8);
+  const titles = await runner.query("docs:titles", {});
+  expect(titles).toEqual(Array.from({ length: 16 }, (_unused, index) => `T${index}`));
+  expect(new Set(work.fields)).toEqual(new Set(["title"]));
+  await store.close();
 });
 
-test("an omitted table is closed-world and omitted metadata keeps legacy hydration", async () => {
-  const closed = reader({ notes: ["title"] });
-  const document = await closed.get("documents", branded("documents", id));
-  expect(() => document?.title).toThrow("documents.title");
-  expect(() => document?.body).toThrow("documents.body");
-  const rows = await closed.query("documents").collect();
-  expect(() => rows[0]?.title).toThrow("documents.title");
+test("a device query that returns a whole row builds every field it carries", async () => {
+  const { runner, store } = await device("disclosure-whole.db", 3);
+  expect(await runner.query("docs:whole", {})).toMatchObject({ title: "T0", body: "bbb" });
+  await store.close();
+});
 
-  const legacy = await reader().get("documents", branded("documents", id));
-  expect(legacy?.title).toBe("Visible");
-  expect(legacy?.body).toBe("large history");
+test("a device list page's work does not grow with the bodies it never reads", async () => {
+  const small = await device("disclosure-small.db", 64);
+  const large = await device("disclosure-large.db", 640);
+  expect(await large.runner.query("docs:titles", {})).toEqual(
+    await small.runner.query("docs:titles", {}),
+  );
+  expect(large.work).toEqual(small.work);
+  await small.store.close();
+  await large.store.close();
 });

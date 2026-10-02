@@ -75,7 +75,6 @@ const textModules = {
   }),
   retitle: text.mutation({
     args: { id: v.id("documents"), title: v.string() },
-    merge: { documents: [] },
     returns: v.null(),
     handler: async (ctx, args) => {
       await ctx.db.patch(args.id, { title: args.title });

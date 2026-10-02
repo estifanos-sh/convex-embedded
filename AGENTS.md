@@ -433,6 +433,21 @@ private backend (`packages/embedded/tests/remote/search.ts`). Where they can par
   `f32` rounding may order either way; the device sums in byte order. Sums of one or two terms
   are exact.
 
+### Disclosure
+
+A replicated function declares nothing about the collaborative fields it reads: what its handler
+reads is what it discloses. A query builds only the fields its handler reads of the rows it reads
+(a property read, an `in` test, an enumeration of the row's keys, or the row returned), by one
+rule on the device and the deployment (`Disclosure`, `src/schema/disclosure.ts`): a run that reads
+a field it did not build runs again building every field the last run read, and the run that
+misses none answers, its paginated read reused from the first run since Convex answers one per
+function. A field no run reads is never built and replicates as a lazy manifest, so its edits never
+re-run the query, and a list page's work does not grow with the fields it never reads
+(`tests/server/disclosure.ts`, `tests/runtime/disclosure.ts`, and the parity property
+`tests/unit/disclosure.ts`). A mutation cannot run twice without discarding its effects, so it
+builds every field of a row it reads (never of a row it only patches), and its read witnesses name
+only the fields its handler read.
+
 ### Read cost laws
 
 A text read costs what it returns. A page, range, point, position or mark-slot read spends work

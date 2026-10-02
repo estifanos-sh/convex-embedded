@@ -138,8 +138,11 @@ export class ProjectedQuery implements HostedQuery {
         ? { query: this.inner, skip: 0, near: undefined }
         : await this.start(boundary, options.cursor === null);
     if (near !== undefined) this.capture.start = { cursor: null, near: near.slice().buffer };
-    const read = await query.paginate(
-      skip === 0 ? options : { ...options, numItems: options.numItems + skip },
+    const asked = skip === 0 ? options : { ...options, numItems: options.numItems + skip };
+    const { index, range, order, filtered } = this.source;
+    const read = await this.capture.paginated(
+      canonicalJson({ table: this.table, index, order, filtered, asked }),
+      () => query.paginate(asked),
     );
     const page = skip === 0 ? read : { ...read, page: read.page.slice(skip) };
     const measure = this.capture.measure;
@@ -147,7 +150,6 @@ export class ProjectedQuery implements HostedQuery {
       this.capture.measure = undefined;
       this.capture.measured = await this.measured(page, measure);
     }
-    const { index, range, order, filtered } = this.source;
     this.capture.reads?.range(this.table, index, range, {
       order,
       rows: page.page,

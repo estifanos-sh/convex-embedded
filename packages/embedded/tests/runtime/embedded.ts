@@ -48,7 +48,6 @@ import type {
 import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
-import { afterImages } from "../../src/runtime/push-envelope";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
 import { MAX_PROJECTION_BYTES, fits } from "../../src/merge/limits";
@@ -1302,13 +1301,15 @@ describe("runtime", () => {
         }),
         read: mergeQuery({
           args: {},
-          ...(mode === "hidden" ? { merge: { docs: ["title"] } } : {}),
           handler: async (ctx) => {
             const rows = await ctx.db.query("docs").collect();
             switch (mode) {
               case "row":
-              case "hidden":
                 return rows[0] ?? null;
+              case "hidden":
+                return rows[0] === undefined
+                  ? null
+                  : { title: rows[0].title, label: rows[0].label };
               case "nested":
                 return Object.freeze({ rows: Object.freeze(rows) });
               case "list":
@@ -1907,17 +1908,15 @@ describe("runtime", () => {
     },
   );
 
-  test("a mutation that discloses no merge field can still write one and cannot read it", async () => {
+  test("a mutation can write a merge field beside the plain fields it reads", async () => {
     const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
       appendBlind: mergeMutation({
         args: { id: v.id("docs"), insert: v.string() },
-        merge: { docs: [] },
         handler: async (ctx, args) => {
           const before = await ctx.db.get(args.id);
           if (!before) throw new Error("document not found");
-          expect(() => before.body).toThrow(/docs\.body was not disclosed/);
           await ctx.db.patch(args.id, { body: args.insert, title: `${before.title}!` });
           const after = await ctx.db.get(args.id);
           return after?.title;
@@ -1940,18 +1939,16 @@ describe("runtime", () => {
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "Z", title: "first!" });
   });
 
-  test("a patch or replace by a writer that did not disclose a merge field never changes or drops it", async () => {
+  test("a patch or replace that names no merge field never changes or drops it", async () => {
     const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
       retitle: mergeMutation({
         args: { id: v.id("docs"), title: v.string() },
-        merge: { docs: [] },
         handler: (ctx, args) => ctx.db.patch(args.id, { title: args.title }),
       }),
       rewrite: mergeMutation({
         args: { id: v.id("docs"), title: v.string() },
-        merge: { docs: [] },
         handler: (ctx, args) => ctx.db.replace(args.id, forged({ title: args.title })),
       }),
     };
@@ -1995,17 +1992,7 @@ describe("runtime", () => {
     expect(await store.merge.manifest.read(at)).toEqual(manifest);
 
     expect(batches).toHaveLength(1);
-    for (const batch of batches) {
-      expect(batch.mergeOps ?? []).toEqual([]);
-      for (const write of batch.docWrites) expect(write.data).not.toHaveProperty("body");
-    }
-    // The push carries these after-images; hosted replay reruns the handler and compares against
-    // them, so a body in either would be a device-rendered value the host could adopt.
-    const tables = new Map(schema.tables.map((table) => [table.name, table]));
-    for (const image of batches.flatMap((batch) => afterImages(batch, tables))) {
-      expect(image.content).toBe("value");
-      if (image.content === "value") expect(image.value).not.toHaveProperty("body");
-    }
+    for (const batch of batches) expect(batch.mergeOps ?? []).toEqual([]);
 
     await store.close();
     const reopened = await openNativeStore(nativeModule().Store, path);

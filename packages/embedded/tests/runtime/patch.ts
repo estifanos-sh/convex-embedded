@@ -7,7 +7,7 @@ import { FieldEngine, groupId } from "../../src/component/merge/engine";
 import { unhex } from "../../src/merge/identity";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { base64, unbase64 } from "../../src/lib/base64";
-import { hashValue } from "../../src/lib/hash";
+import { canonicalJson, hashValue } from "../../src/lib/hash";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import type { MergeKind } from "../../src/component/merge/engine";
 import { LocalRunner } from "../../src/runtime/runner";
@@ -825,7 +825,7 @@ test("a carried move or mark the handler's write does not compile to is refused,
     const claimed = tc.draw(gs.booleans())
       ? { ...written, items }
       : { ...written, content: held.content };
-    if (JSON.stringify(claimed) === JSON.stringify(written)) return;
+    if (canonicalJson(claimed) === canonicalJson(written)) return;
     const refusal = await replay(
       docs.plan,
       { id: HOSTED, plan: claimed },

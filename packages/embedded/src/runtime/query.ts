@@ -37,12 +37,7 @@ import {
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
 import { fieldValue } from "../schema/field";
-import {
-  disclosedFields,
-  guardDisclosure,
-  hidesMergeFields,
-  type DisclosureMap,
-} from "../schema/disclosure";
+import type { Disclosure } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
 import { column } from "./doc";
@@ -352,7 +347,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     private readonly overlay: () => QueryOverlay | undefined,
     private readonly tracker?: ReadTracker,
     private readonly view: "replicated" | "device" = "replicated",
-    private readonly disclosure?: DisclosureMap,
+    private readonly disclosure?: Disclosure,
     private readonly initializer = true,
   ) {}
 
@@ -644,10 +639,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     // rewrote, are checked.
     const exact = this.store.capabilities?.hasExactBounds === true && boundsExact(bounds);
     const hidden = this.hidden();
-    const merge =
-      this.disclosure === undefined
-        ? undefined
-        : disclosedFields(this.disclosure, def.name, this.mergeFields());
+    const merge = hidden ? this.disclosure?.fields(def.name) : undefined;
     let cursor: string | undefined;
     let pageSize = firstPage;
     for (;;) {
@@ -730,10 +722,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const staging = new Map(staged.map((doc) => [doc._id, doc]));
     const deleted = overlay === undefined ? [] : [...overlay.deleted];
     const hidden = this.hidden();
-    const merge =
-      this.disclosure === undefined
-        ? undefined
-        : disclosedFields(this.disclosure, this.def.name, this.mergeFields());
+    const merge = hidden ? this.disclosure?.fields(this.def.name) : undefined;
     const limit = this.limitCount;
     let emitted = 0;
     let at: SearchKey | undefined =
@@ -829,10 +818,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     return (this.def.mergeFields ?? []).map(({ field }) => field);
   }
 
-  /** Whether the function's disclosure withholds a merge field of this table. */
+  /** Whether the function's disclosure watches what it reads of this table's rows. */
   private hidden(): boolean {
-    const all = this.mergeFields();
-    return hidesMergeFields(all, disclosedFields(this.disclosure, this.def.name, all));
+    return this.disclosure !== undefined && this.mergeFields().length > 0;
   }
 
   private activeOverlay(): QueryOverlay | undefined {
@@ -996,17 +984,14 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 }
 
-/** The stored row as the function sees it, its undisclosed fields hidden. */
+/** The stored row as the function sees it: each collaborative field it reads is recorded. */
 export function shown(
   def: TableDef,
   stored: StoredDoc,
-  disclosure: DisclosureMap | undefined,
+  disclosure: Disclosure | undefined,
 ): StoredDoc {
-  const all = (def.mergeFields ?? []).map(({ field }) => field);
-  const selected = disclosedFields(disclosure, def.name, all);
-  // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
-  const doc: StoredDoc = hidesMergeFields(all, selected) ? { ...stored } : stored;
-  return guardDisclosure(def.name, doc, all, selected);
+  const fields = (def.mergeFields ?? []).map(({ field }) => field);
+  return disclosure?.watch(def.name, stored, fields) ?? stored;
 }
 
 function integer(value: number, method: string, min: number): void {
