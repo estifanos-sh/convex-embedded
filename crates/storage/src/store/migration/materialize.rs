@@ -238,8 +238,7 @@ impl Txn<'_> {
     /// table in name order; answers `done` once every device table is copied. A device row is
     /// kept once, in its generation's documents, so the source generation is its only copy.
     fn materialize_devices_step(&self) -> Result<MigrationStep, StorageError> {
-        let generation = self.driver.generation();
-        let source = self.devices_source(generation)?;
+        let source = self.devices_source()?;
         let cursor = self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| DeviceCursor::decode(&bytes))
@@ -260,19 +259,12 @@ impl Txn<'_> {
             });
         };
         let records = rows.len();
-        let entered = cursor
-            .as_ref()
-            .is_none_or(|cursor| cursor.table != table || cursor.identity != identity);
         let next = DeviceCursor {
             after: rows.last().map(|row| row.key.clone()),
             table: table.clone(),
             identity: identity.clone(),
         };
         self.atomic(|| {
-            if source == generation && entered {
-                self.driver
-                    .keys(&mut |keys| keys.documents_unindex(generation, &table, &identity))?;
-            }
             let previous_identity = self.identity_key.read();
             self.identity_key.write(identity.clone());
             let written = rows
@@ -291,21 +283,8 @@ impl Txn<'_> {
         })
     }
 
-    /// The generation whose device documents materialization copies: the source's, or, once the
-    /// setup ran and finalization reset the candidate, the candidate's own, which hold the
-    /// setup's writes and are laid out again in place under the target.
-    fn devices_source(&self, generation: i64) -> Result<i64, StorageError> {
-        let setup_ran = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
-            .as_deref()
-            == Some(b"complete");
-        let finalizing = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
-            .as_deref()
-            == Some(b"running");
-        if setup_ran && finalizing {
-            return Ok(generation);
-        }
+    /// The generation whose device documents materialization copies.
+    fn devices_source(&self) -> Result<i64, StorageError> {
         self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(

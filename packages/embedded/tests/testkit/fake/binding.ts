@@ -63,7 +63,6 @@ export class FakeBinding implements NativeBinding {
       bind: undrawn("migration.bind"),
       materialize: undrawn("migration.materialize"),
       unbind: undrawn("migration.unbind"),
-      complete: undrawn("migration.complete"),
       finalize: undrawn("migration.finalize"),
       cutover: undrawn("migration.cutover"),
       delete: undrawn("migration.delete"),

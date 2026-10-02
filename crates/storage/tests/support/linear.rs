@@ -82,7 +82,6 @@ fn table(name: &str, fields: &[&str], columns: &[&str], indexes: Vec<IndexDef>) 
 pub(crate) fn schema() -> StoreSchema {
     StoreSchema {
         hash: "5".repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             table(
                 "issues",

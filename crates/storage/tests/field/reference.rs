@@ -17,7 +17,6 @@ fn open(path: &std::path::Path) -> EmbeddedStore {
     store
         .setup(&StoreSchema {
             hash: "8".repeat(64),
-            setup_hash: String::new(),
             tables: vec![TableDef {
                 search_indexes: Vec::new(),
                 name: "lists".to_owned(),

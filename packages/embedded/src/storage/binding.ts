@@ -62,7 +62,6 @@ export interface MigrationSurface {
   bind(schema: StoreSchema, generation: number): Promise<void>;
   materialize(generation: number): Promise<CandidateStep>;
   unbind(): Promise<void>;
-  complete(generation: number): Promise<void>;
   finalize(schema: StoreSchema, generation: number): Promise<void>;
   cutover(schema: StoreSchema, generation: number): Promise<void>;
   delete(generation: number): Promise<CandidateStep>;

@@ -1,6 +1,5 @@
 import type { Ids } from "./doc";
 import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
-import type { RunnerMode } from "../storage/setup";
 import { Entropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
@@ -20,7 +19,6 @@ export type Stop = () => void;
 export interface CoreOptions {
   deferNotify?(this: void, run: () => void): void;
   localModules?: LocalModuleMap;
-  mode?: RunnerMode;
   moduleGraphHash?: string;
   manifest?: RuntimeFunctionManifest;
   remote?: boolean;
@@ -36,7 +34,6 @@ export class Core {
   readonly scope: RuntimeScope;
   readonly registry: Registry;
   readonly ids: Ids;
-  readonly mode: RunnerMode;
   readonly remoteEnabled: boolean;
   readonly moduleGraphHash: string;
   readonly tables: ReadonlySet<InvalidationKey>;
@@ -59,7 +56,6 @@ export class Core {
     this.registry = new Registry(modules, schema, options.localModules, options.manifest);
     this.ids = this.registry.ids;
     this.scope = this.registry.root;
-    this.mode = options.mode ?? "active";
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
     this.tables = new Set(this.scope.schema.keys());

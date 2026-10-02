@@ -107,8 +107,6 @@ pub struct StoreContract {
     pub bootstrap_layout_hash: String,
     pub generation_layout_hash: String,
     pub origin_writer_hash: String,
-    /// Setup identity is stored independently in the bootstrap setup-plan record.
-    pub setup_hash: Option<String>,
 }
 
 impl StoreContract {
@@ -118,7 +116,6 @@ impl StoreContract {
             .text(&self.bootstrap_layout_hash)
             .text(&self.generation_layout_hash)
             .text(&self.origin_writer_hash)
-            .opt_text(self.setup_hash.as_deref())
             .into_bytes()
     }
 
@@ -129,7 +126,6 @@ impl StoreContract {
             bootstrap_layout_hash: values.text()?,
             generation_layout_hash: values.text()?,
             origin_writer_hash: values.text()?,
-            setup_hash: values.opt_text()?,
         })
     }
 }
@@ -170,7 +166,6 @@ impl StoreContract {
             bootstrap_layout_hash: layout.bootstrap.clone(),
             generation_layout_hash: layout.generation.clone(),
             origin_writer_hash: layout.origin_writer.clone(),
-            setup_hash: None,
         }
     }
 
@@ -180,7 +175,6 @@ impl StoreContract {
         self.bootstrap_layout_hash == layout.bootstrap
             && self.generation_layout_hash == layout.generation
             && self.origin_writer_hash == layout.origin_writer
-            && self.setup_hash.is_none()
     }
 
     /// Reader coverage is a runtime capability, not a reason to rewrite a store. Everything else
@@ -201,7 +195,6 @@ pub struct MigrationCandidate {
     pub candidate_generation: i64,
     /// A stale unpublished generation must be deleted before preparation can be retried.
     pub cleanup_generation: Option<i64>,
-    pub setup_complete: bool,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
     pub resumed: bool,

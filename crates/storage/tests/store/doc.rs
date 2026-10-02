@@ -9,7 +9,6 @@ use support::*;
 fn legacy_document_schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "documents".into(),
@@ -184,7 +183,6 @@ fn supports_camel_case_indexed_fields() {
     .unwrap();
     let schema = StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "documents".into(),
@@ -424,7 +422,6 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
     for name in ["issues; DROP TABLE x", "", "1abc"] {
         let bad = StoreSchema {
             hash: "0".repeat(64),
-            setup_hash: String::new(),
             tables: vec![TableDef {
                 search_indexes: Vec::new(),
                 name: name.into(),
@@ -442,7 +439,6 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
     }
     let reserved = StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".into(),
@@ -696,7 +692,6 @@ fn commits_only_append_to_the_wal() {
 fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "notes".into(),
@@ -1330,7 +1325,6 @@ fn a_row_reads_back_as_written_under_its_shape() {
     store
         .setup(&StoreSchema {
             hash: "7".repeat(64),
-            setup_hash: String::new(),
             tables: vec![TableDef {
                 search_indexes: Vec::new(),
                 name: "shaped".into(),
@@ -1403,7 +1397,6 @@ fn a_rolled_back_first_write_assigns_no_ordinal() {
     };
     let schema = StoreSchema {
         hash: "7".repeat(64),
-        setup_hash: String::new(),
         tables: vec![table("a"), table("b")],
     };
     let row = |store: &EmbeddedStore, table: &str, id: &str| DocWrite {

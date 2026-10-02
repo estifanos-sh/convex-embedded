@@ -10,7 +10,6 @@ use support::*;
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".into(),

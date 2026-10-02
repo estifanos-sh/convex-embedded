@@ -696,10 +696,8 @@ export function drawTableDef(tc: TestCase): TableDef {
 }
 export function drawSchema(tc: TestCase): Schema {
   const $hash = tc.draw(TEXT);
-  const $setupHash = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
   const $tables = Array.from({ length: tc.draw(COUNT) }, () => drawTableDef(tc));
   const result: Schema = { hash: $hash, tables: $tables };
-  if ($setupHash !== undefined) result.setupHash = $setupHash;
   return result;
 }
 export function drawIdentityState(tc: TestCase): IdentityState {
@@ -713,7 +711,6 @@ export function drawMigrationCandidate(tc: TestCase): MigrationCandidate {
   const $activeGeneration = tc.draw(SAFE);
   const $candidateGeneration = tc.draw(SAFE);
   const $cleanupGeneration = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
-  const $setupComplete = tc.draw(gs.booleans());
   const $sourceSchema = drawSchema(tc);
   const $deletedGenerations = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(SAFE));
   const $required = tc.draw(gs.booleans());
@@ -721,7 +718,6 @@ export function drawMigrationCandidate(tc: TestCase): MigrationCandidate {
   const result: MigrationCandidate = {
     activeGeneration: $activeGeneration,
     candidateGeneration: $candidateGeneration,
-    setupComplete: $setupComplete,
     sourceSchema: $sourceSchema,
     deletedGenerations: $deletedGenerations,
     required: $required,
@@ -1264,7 +1260,6 @@ export const OPERATIONS: {
   "migration.bind": (tc) => [drawSchema(tc), tc.draw(SAFE)],
   "migration.materialize": (tc) => [tc.draw(SAFE)],
   "migration.unbind": () => [],
-  "migration.complete": (tc) => [tc.draw(SAFE)],
   "migration.finalize": (tc) => [drawSchema(tc), tc.draw(SAFE)],
   "migration.cutover": (tc) => [drawSchema(tc), tc.draw(SAFE)],
   "migration.delete": (tc) => [tc.draw(SAFE)],

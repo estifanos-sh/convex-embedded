@@ -148,9 +148,9 @@ export interface EmbeddedClientOptions {
   otel?: OpenTelemetry;
   authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
-  /** The device-only modules the client bundles; a setup action must be registered in them. */
+  /** The device-only modules the client bundles. */
   localModules?: ConvexLocalModules;
-  /** The module graph a setup action must be stamped with, when the platform pins one. */
+  /** The module graph local registrations are stamped with, when the platform pins one. */
   moduleGraphHash?: string;
   runner?: EmbeddedRunner;
   store?: EmbeddedStore;
@@ -742,12 +742,11 @@ export class EmbeddedClient {
     try {
       opening.event("store-open");
       runner = await new Setup<LocalRunner>(store, {
-        runner: async ({ schema: runnerSchema, mode, remote }) => {
+        runner: async ({ schema: runnerSchema, remote }) => {
           const candidateRunner = new LocalRunner(source.modules, store, runnerSchema, {
             trace: this.tracer,
             localModules: this.options.localModules,
             manifest: source.manifest,
-            mode,
             moduleGraphHash,
             remote,
           });

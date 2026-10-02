@@ -50,7 +50,6 @@ export interface TableDef {
 
 export interface StoreSchema {
   hash: string;
-  setupHash?: string;
   tables: TableDef[];
 }
 

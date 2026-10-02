@@ -1,17 +1,16 @@
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
-    CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY,
-    CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY,
-    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_HASH_KEY, CANDIDATE_SETUP_STATE_KEY,
-    CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY,
+    CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
+    CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
+    CANDIDATE_QUEUE_POLICY_CURSOR_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY,
+    DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
 };
 use crate::keyspace::record::{Record, Values};
 use crate::store::documents::TableRuntime;
 use crate::store::{
-    contract_matches_current_layout, Arc, EmbeddedStore, MigrationCandidate, StorageError,
-    StoreContract, StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    contract_matches_current_layout, Arc, MigrationCandidate, StorageError, StoreContract,
+    StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
 };
 
 /// The active generation as every prepared candidate reports it.
@@ -22,14 +21,13 @@ pub(crate) struct MigrationSource {
 }
 
 impl MigrationSource {
-    /// The candidate at `generation` with nothing required, nothing resumed, and setup complete.
+    /// The candidate at `generation` with nothing required, and nothing resumed.
     pub(crate) fn candidate(self, generation: i64) -> MigrationCandidate {
         MigrationCandidate {
             active_generation: self.active_generation,
             candidate_generation: generation,
             cleanup_generation: None,
             source_schema: self.schema,
-            setup_complete: true,
             deleted_generations: self.deleted_generations,
             required: false,
             resumed: false,
@@ -45,15 +43,10 @@ pub(crate) struct ActiveStore {
 }
 
 impl Txn<'_> {
-    /// Lay out an empty store for `schema` without its setup hash; the schema as stored.
-    pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<StoreSchema, StorageError> {
-        let mut base_schema = schema.clone();
-        base_schema.setup_hash.clear();
-        let signature = base_schema.hash.clone();
-        let manifest = base_schema.encode();
-        self.replace_store(&base_schema, &signature, &manifest)?;
-        self.activate_schema(&base_schema)?;
-        Ok(base_schema)
+    /// Lay out an empty store for `schema`.
+    pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<(), StorageError> {
+        self.replace_store(schema, &schema.hash, &schema.encode())?;
+        self.activate_schema(schema)
     }
 
     /// Bind the driver to the bootstrapped active generation and read what it holds.
@@ -107,7 +100,6 @@ impl Txn<'_> {
         schema: &StoreSchema,
         active_generation: i64,
         target_json: &[u8],
-        target_setup_hash: &str,
     ) -> Result<Option<i64>, StorageError> {
         let resume = self
             .bootstrap_i64_read(CANDIDATE_GENERATION_KEY)?
@@ -119,13 +111,6 @@ impl Txn<'_> {
                     .flatten()
                     .as_deref()
                     == Some(target_json)
-            })
-            .filter(|_| {
-                self.bootstrap_read(CANDIDATE_SETUP_HASH_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(target_setup_hash.as_bytes())
             })
             .filter(|_| {
                 self.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)
@@ -178,7 +163,6 @@ impl Txn<'_> {
         schema: &StoreSchema,
         active_generation: i64,
         target_json: &[u8],
-        target_setup_hash: &str,
     ) -> Result<i64, StorageError> {
         let candidate_generation = self
             .bootstrap_i64_read(NEXT_GENERATION_KEY)?
@@ -205,17 +189,8 @@ impl Txn<'_> {
                 active_generation.to_string().as_bytes(),
             )?;
             self.write_bootstrap(CANDIDATE_CONTRACT_KEY, target_json)?;
-            self.write_bootstrap(CANDIDATE_SETUP_HASH_KEY, target_setup_hash.as_bytes())?;
             self.write_bootstrap(CANDIDATE_COPY_STATE_KEY, b"pending")?;
             self.write_bootstrap(CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap(
-                CANDIDATE_SETUP_STATE_KEY,
-                if target_setup_hash.is_empty() {
-                    b"skipped"
-                } else {
-                    b"pending"
-                },
-            )?;
             self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
             self.write_bootstrap(CANDIDATE_QUEUE_POLICY_STATE_KEY, b"collecting")?;
             for key in [
@@ -246,12 +221,12 @@ impl Txn<'_> {
         Ok(candidate_generation)
     }
 
-    /// The contract and setup hash `schema` targets, once the prepared candidate still matches
-    /// them and the active contract still passes the leader fence.
+    /// The contract `schema` targets, once the prepared candidate still matches it and the
+    /// active contract still passes the leader fence.
     pub(crate) fn candidate_target(
         &self,
         schema: &StoreSchema,
-    ) -> Result<(StoreContract, String), StorageError> {
+    ) -> Result<StoreContract, StorageError> {
         let candidate_target = self
             .bootstrap_contract_read(CANDIDATE_CONTRACT_KEY)?
             .ok_or_else(|| {
@@ -263,21 +238,12 @@ impl Txn<'_> {
         let target = StoreContract::for_schema(schema);
         self.active_contract()?;
         self.leader_fence_read()?;
-        let active_setup = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
-        let target_setup = EmbeddedStore::target_setup_hash(&active_setup, schema);
-        let candidate_setup = self.setup_hash_read(CANDIDATE_SETUP_HASH_KEY)?;
         if candidate_target != target {
             return Err(StorageError::IncompatibleStore(
                 "candidate contract no longer matches the target".to_owned(),
             ));
         }
-        if candidate_setup != target_setup {
-            return Err(StorageError::IncompatibleStore(
-                "candidate setup plan no longer matches the target; the active store was preserved"
-                    .to_owned(),
-            ));
-        }
-        Ok((target, target_setup))
+        Ok(target)
     }
 
     /// Bind the candidate's tables, validate its physical schema, then switch the bootstrap to
@@ -289,7 +255,6 @@ impl Txn<'_> {
         generation: i64,
         active_generation: i64,
         target: &StoreContract,
-        target_setup: &str,
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
         *self.store().tables.lock() = schema
@@ -311,9 +276,8 @@ impl Txn<'_> {
 
         self.driver.synchronous(true);
         let contract = target.encode();
-        let cutover = self.atomic(|| {
-            self.bootstrap_activate(active_generation, generation, &contract, target_setup)
-        });
+        let cutover =
+            self.atomic(|| self.bootstrap_activate(active_generation, generation, &contract));
         self.driver.synchronous(false);
         cutover?;
         self.driver.generation_write(generation);
@@ -329,7 +293,6 @@ impl Txn<'_> {
         active_generation: i64,
         generation: i64,
         contract: &[u8],
-        target_setup: &str,
     ) -> Result<(), StorageError> {
         if self.bootstrap_i64_read(ACTIVE_GENERATION_KEY)? != Some(active_generation) {
             return Err(StorageError::IncompatibleStore(
@@ -338,7 +301,6 @@ impl Txn<'_> {
         }
         self.write_bootstrap(ACTIVE_GENERATION_KEY, generation.to_string().as_bytes())?;
         self.write_bootstrap(ACTIVE_CONTRACT_KEY, contract)?;
-        self.write_bootstrap(ACTIVE_SETUP_HASH_KEY, target_setup.as_bytes())?;
         let mut deleted = self.deleted_generations_read()?;
         if !deleted.contains(&active_generation) {
             deleted.push(active_generation);
@@ -348,10 +310,8 @@ impl Txn<'_> {
             CANDIDATE_GENERATION_KEY,
             CANDIDATE_SOURCE_KEY,
             CANDIDATE_CONTRACT_KEY,
-            CANDIDATE_SETUP_HASH_KEY,
             CANDIDATE_COPY_STATE_KEY,
             CANDIDATE_MATERIALIZE_STATE_KEY,
-            CANDIDATE_SETUP_STATE_KEY,
             CANDIDATE_FINALIZE_STATE_KEY,
             CANDIDATE_COPY_CURSOR_KEY,
             CANDIDATE_MATERIALIZE_CURSOR_KEY,
@@ -368,10 +328,8 @@ impl Txn<'_> {
             CANDIDATE_GENERATION_KEY,
             CANDIDATE_SOURCE_KEY,
             CANDIDATE_CONTRACT_KEY,
-            CANDIDATE_SETUP_HASH_KEY,
             CANDIDATE_COPY_STATE_KEY,
             CANDIDATE_MATERIALIZE_STATE_KEY,
-            CANDIDATE_SETUP_STATE_KEY,
             CANDIDATE_FINALIZE_STATE_KEY,
             CANDIDATE_COPY_CURSOR_KEY,
             CANDIDATE_MATERIALIZE_CURSOR_KEY,

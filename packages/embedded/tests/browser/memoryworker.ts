@@ -329,7 +329,6 @@ function candidateTargetSchema(storeSchema: StoreSchema): StoreSchema {
   return {
     ...storeSchema,
     hash: "b".repeat(64),
-    setupHash: "",
     tables: storeSchema.tables.map((table) => {
       if (table.name !== "pins") return table;
       if (table.document?.type !== "object") {

@@ -14,7 +14,6 @@ use support::doc_writes;
 fn schema(indexed_value: bool) -> StoreSchema {
     StoreSchema {
         hash: if indexed_value { "b" } else { "a" }.repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "documents".to_owned(),
@@ -37,7 +36,6 @@ fn schema(indexed_value: bool) -> StoreSchema {
 fn result_schema() -> StoreSchema {
     StoreSchema {
         hash: "c".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".to_owned(),

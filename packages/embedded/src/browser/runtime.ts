@@ -253,7 +253,7 @@ export class Worker {
       progress({ name: "store-setup" });
       const bundle = await loading;
       const runner = await new Setup<LocalRunner>(opened, {
-        runner: async ({ schema: runnerSchema, mode, remote }) =>
+        runner: async ({ schema: runnerSchema, remote }) =>
           new LocalRunner(bundle.modules, opened, runnerSchema, {
             deferNotify: (run: () => void) => {
               setTimeout(run, 0);
@@ -261,7 +261,6 @@ export class Worker {
             localModules: bundle.localModules,
             moduleGraphHash: bundle.moduleGraphHash,
             manifest: bundle.manifest,
-            mode,
             remote,
             trace,
           }),

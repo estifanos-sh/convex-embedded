@@ -23,7 +23,6 @@ fn schema() -> StoreSchema {
     };
     StoreSchema {
         hash: "f".repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             table("documents", json!({ "type": "object", "value": {} })),
             table(

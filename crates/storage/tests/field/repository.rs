@@ -25,7 +25,6 @@ fn document_store_as(
     store
         .setup(&StoreSchema {
             hash: "1".repeat(64),
-            setup_hash: String::new(),
             tables: vec![TableDef {
                 search_indexes: Vec::new(),
                 name: "issues".to_owned(),
@@ -168,7 +167,6 @@ fn a_replica_writes_the_field_of_a_row_it_inserted_under_that_insert_s_lineage()
 fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".to_owned(),
@@ -732,7 +730,6 @@ fn a_pulled_field_s_accepted_frontier_names_none_of_its_pending_groups() {
 fn titled(hash: char, merge: bool) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".to_owned(),

@@ -68,7 +68,6 @@ pub(crate) const DOMINATING_CLOCK: f64 = 4.0e15;
 pub(crate) fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             TableDef {
                 search_indexes: Vec::new(),
@@ -103,7 +102,6 @@ pub(crate) fn schema() -> StoreSchema {
 pub(crate) fn bool_schema() -> StoreSchema {
     StoreSchema {
         hash: "1".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "flags".into(),
@@ -127,7 +125,6 @@ pub(crate) fn bool_schema() -> StoreSchema {
 pub(crate) fn alias_schema() -> StoreSchema {
     StoreSchema {
         hash: "2".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "users".into(),
@@ -189,7 +186,6 @@ pub(crate) fn sql_table() -> TableDef {
 pub(crate) fn vals_schema() -> StoreSchema {
     StoreSchema {
         hash: "3".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "vals".into(),
@@ -348,16 +344,6 @@ pub(crate) fn prepare_migration(
     Ok(candidate)
 }
 
-pub(crate) fn bind_migration(
-    store: &EmbeddedStore,
-    schema: &StoreSchema,
-    generation: i64,
-) -> Result<(), StorageError> {
-    store.migration().bind(schema, generation)?;
-    while !store.migration().materialize().step(generation)?.done {}
-    Ok(())
-}
-
 pub(crate) fn cutover_migration(
     store: &EmbeddedStore,
     schema: &StoreSchema,
@@ -464,7 +450,6 @@ pub(crate) fn device_options() -> CommitOptions {
 pub(crate) fn merge_schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".into(),

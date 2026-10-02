@@ -23,7 +23,6 @@ const FILLER: [&str; 6] = ["cloud", "north", "amber", "quiet", "lemon", "pixel"]
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "6".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: vec![IndexDef {
                 name: "search_body".to_owned(),
@@ -187,7 +186,6 @@ fn a_search_ranks_at_most_1024_rows() {
 fn text_schema() -> StoreSchema {
     StoreSchema {
         hash: "7".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: vec![IndexDef {
                 name: "search_body".to_owned(),

@@ -7,7 +7,6 @@ use crate::support::{schema, Store};
 fn documents() -> storage::StoreSchema {
     storage::StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![storage::TableDef {
             search_indexes: Vec::new(),
             name: "documents".to_owned(),

@@ -160,7 +160,6 @@ async function candidate(store: any, targetSchema: ReturnType<typeof schema>): P
 function schema(target: boolean) {
   return {
     hash: (target ? "b" : "a").repeat(64),
-    setupHash: "",
     tables: [
       {
         name: "documents",

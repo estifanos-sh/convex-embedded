@@ -11,7 +11,6 @@ fn schema() -> StoreSchema {
     let issues = support::schema().tables.remove(0);
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             issues,
             TableDef {

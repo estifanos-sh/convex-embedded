@@ -84,7 +84,6 @@ impl Store {
 pub(crate) fn schema(hash: char, tables: Vec<TableDef>) -> Schema {
     Schema {
         hash: hash.to_string().repeat(64),
-        setup_hash: None,
         tables,
     }
 }

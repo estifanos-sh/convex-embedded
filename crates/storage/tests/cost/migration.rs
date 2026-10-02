@@ -12,7 +12,6 @@ use support::{device_options, doc_writes};
 fn schema(indexed: bool) -> StoreSchema {
     StoreSchema {
         hash: if indexed { "e" } else { "d" }.repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "documents".to_owned(),

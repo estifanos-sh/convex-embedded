@@ -210,7 +210,6 @@ fn schema(nested: &Shape) -> StoreSchema {
     };
     StoreSchema {
         hash: "e".repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             table(
                 DOCUMENTS,

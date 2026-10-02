@@ -473,50 +473,6 @@ impl<'t> Keys<'t> {
             .collect()
     }
 
-    /// Deletes every document of `generation` except those of `kept` tables.
-    pub(crate) fn documents_drop_except(
-        &mut self,
-        generation: i64,
-        kept: &[&str],
-    ) -> Result<(), StorageError> {
-        let prefix = generation_key(generation);
-        let mut tables = Vec::with_capacity(kept.len());
-        for table in kept {
-            if let Some(ordinal) = self.name(Kind::Table, table)? {
-                tables.push(prefix.clone().ordinal(ordinal));
-            }
-        }
-        tables.sort();
-        let mut lower = prefix.as_bytes().to_vec();
-        for table in tables {
-            self.delete_range(lower, table.as_bytes().to_vec());
-            lower = table.end();
-        }
-        self.delete_range(lower, prefix.end());
-        Ok(())
-    }
-
-    /// Deletes the index entries of one identity's partition of `table` in `generation`.
-    pub(crate) fn documents_unindex(
-        &mut self,
-        generation: i64,
-        table: &str,
-        identity: &str,
-    ) -> Result<(), StorageError> {
-        let (Some(table), Some(identity)) = (
-            self.name(Kind::Table, table)?,
-            self.name(Kind::Identity, identity)?,
-        ) else {
-            return Ok(());
-        };
-        let partition = generation_key(generation).ordinal(table).ordinal(identity);
-        for tag in [INDEX, SEARCH] {
-            let entries = partition.clone().tag(tag);
-            self.delete_range(entries.as_bytes().to_vec(), entries.end());
-        }
-        Ok(())
-    }
-
     /// Deletes every document in every generation.
     pub(crate) fn documents_drop_all(&mut self) {
         let prefix = Key::new(DOCUMENTS);

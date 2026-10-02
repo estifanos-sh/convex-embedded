@@ -594,7 +594,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
         }
         Ok(Self {
             hash: schema.hash,
-            setup_hash: schema.setup_hash.unwrap_or_default(),
             tables,
         })
     }
@@ -620,7 +619,6 @@ impl From<storage::StoreSchema> for Schema {
         let text = |value: Option<serde_json::Value>| value.map(|value| value.to_string());
         Self {
             hash: schema.hash,
-            setup_hash: (!schema.setup_hash.is_empty()).then_some(schema.setup_hash),
             tables: schema
                 .tables
                 .into_iter()
@@ -849,7 +847,6 @@ impl Handler for EmbeddedStore {
             active_generation: candidate.active_generation,
             candidate_generation: candidate.candidate_generation,
             cleanup_generation: candidate.cleanup_generation,
-            setup_complete: candidate.setup_complete,
             source_schema: candidate.source_schema.into(),
             deleted_generations: candidate.deleted_generations,
             required: candidate.required,
@@ -871,10 +868,6 @@ impl Handler for EmbeddedStore {
 
     fn migration_unbind(&self) -> Result<(), Failure> {
         Ok(self.migration().unbind()?)
-    }
-
-    fn migration_complete(&self, generation: i64) -> Result<(), Failure> {
-        Ok(self.migration().complete(generation)?)
     }
 
     fn migration_finalize(&self, schema: Schema, generation: i64) -> Result<(), Failure> {

@@ -420,14 +420,12 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
       return encodedTable;
     }),
   };
-  if (schema.setupHash !== undefined) encoded.setupHash = schema.setupHash;
   return encoded;
 }
 
 export function decodeSchema(schema: Call.Schema): StoreSchema {
   return {
     hash: schema.hash,
-    ...(schema.setupHash === undefined ? {} : { setupHash: schema.setupHash }),
     tables: schema.tables.map((table): TableDef => ({
       name: table.name,
       placement: table.placement,
@@ -455,7 +453,6 @@ export function decodeCandidate(candidate: Call.MigrationCandidate): StoreSetupC
       : { cleanupGeneration: candidate.cleanupGeneration }),
     required: candidate.required,
     resumed: candidate.resumed,
-    setupComplete: candidate.setupComplete,
     sourceSchema: decodeSchema(candidate.sourceSchema),
     deletedGenerations: candidate.deletedGenerations,
   };

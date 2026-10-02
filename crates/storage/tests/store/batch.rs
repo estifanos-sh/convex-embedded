@@ -34,7 +34,6 @@ fn projection(server_id: &str, rank: i64, clock: Option<f64>) -> AuthoritativeRo
 fn sidecar_schema() -> StoreSchema {
     StoreSchema {
         hash: "a".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "notes".into(),
@@ -50,7 +49,6 @@ fn sidecar_schema() -> StoreSchema {
 fn manifest_schema() -> StoreSchema {
     StoreSchema {
         hash: "b".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "notes".into(),

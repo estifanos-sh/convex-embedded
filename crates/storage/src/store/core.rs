@@ -176,10 +176,7 @@ impl EmbeddedStore {
         let active = txn.active_contract()?;
         let requested = StoreContract::for_schema(schema);
         txn.leader_fence_read()?;
-        let active_setup =
-            txn.setup_hash_read(crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
-        let requested_setup = Self::target_setup_hash(&active_setup, schema);
-        if !active.has_same_candidate_identity(&requested) || requested_setup != active_setup {
+        if !active.has_same_candidate_identity(&requested) {
             return Err(StorageError::IncompatibleStore(
                 "the store contract changed; use the device migration runner instead of direct setup"
                     .to_owned(),
@@ -188,14 +185,6 @@ impl EmbeddedStore {
         txn.activate_schema(schema)?;
         txn.replica_id()?;
         Ok(())
-    }
-
-    pub(super) fn target_setup_hash(active_setup_hash: &str, schema: &StoreSchema) -> String {
-        if schema.setup_hash.is_empty() {
-            active_setup_hash.to_owned()
-        } else {
-            schema.setup_hash.clone()
-        }
     }
 
     pub(super) fn layout(&self) -> Result<Layout, StorageError> {
@@ -331,10 +320,6 @@ impl Txn<'_> {
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature.as_bytes())?;
             self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::ACTIVE_SETUP_HASH_KEY,
-                schema.setup_hash.as_bytes(),
-            )?;
             self.write_bootstrap(crate::keyspace::bootstrap::LEADER_FENCE_KEY, b"0")?;
             let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
@@ -438,19 +423,6 @@ impl Txn<'_> {
             .transpose()
     }
 
-    pub(super) fn setup_hash_read(&self, key: &str) -> Result<String, StorageError> {
-        if let Some(bytes) = self.bootstrap_read(key)? {
-            return String::from_utf8(bytes).map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "bootstrap {key} setup identity is not UTF-8: {error}"
-                ))
-            });
-        }
-        Err(StorageError::IncompatibleStore(format!(
-            "bootstrap {key} setup identity is missing; the store was preserved"
-        )))
-    }
-
     pub(super) fn commit_transaction(&self) -> Result<(), StorageError> {
         match self.transaction_commit() {
             Ok(()) => Ok(()),
@@ -529,23 +501,6 @@ impl Txn<'_> {
         schema: &StoreSchema,
         generation: i64,
     ) -> Result<(), StorageError> {
-        // Once the setup ran, the candidate's device documents are the source's with the setup's
-        // writes over them, and no other copy holds those writes: they are kept for
-        // materialization to lay out again under the target.
-        let setup_ran = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
-            .as_deref()
-            == Some(b"complete");
-        let kept: Vec<&str> = if setup_ran {
-            schema
-                .tables
-                .iter()
-                .filter(|table| table.placement == TablePlacement::Device)
-                .map(|table| table.name.as_str())
-                .collect()
-        } else {
-            Vec::new()
-        };
         self.driver.keys(&mut |keys| {
             keys.tables_drop_except(
                 generation,
@@ -559,7 +514,8 @@ impl Txn<'_> {
                     Table::RemoteRetiredReplicas,
                 ],
             );
-            keys.documents_drop_except(generation, &kept)
+            keys.documents_drop_generation(generation);
+            Ok(())
         })?;
         self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
         self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;

@@ -51,7 +51,6 @@ const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "5".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: vec![
                 IndexDef {
@@ -751,7 +750,6 @@ fn a_prefix_scores_the_smallest_terms_up_to_the_cap() {
 fn text_schema() -> StoreSchema {
     StoreSchema {
         hash: "6".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: vec![
                 IndexDef {

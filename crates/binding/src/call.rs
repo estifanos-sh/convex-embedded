@@ -2024,16 +2024,12 @@ impl TableDef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schema {
     pub hash: String,
-    pub setup_hash: Option<String>,
     pub tables: Vec<TableDef>,
 }
 
 impl Schema {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.hash);
-        out.option(self.setup_hash.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
         out.list(&self.tables, &mut |out, v0| {
             v0.encode(out);
         });
@@ -2042,7 +2038,6 @@ impl Schema {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             hash: input.str()?,
-            setup_hash: input.option(&mut |input| input.str())?,
             tables: input.list(&mut |input| TableDef::decode(input))?,
         })
     }
@@ -2051,9 +2046,6 @@ impl Schema {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             hash: tc.draw(gs::text().max_size(12)),
-            setup_hash: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
             tables: (0..tc.draw(count())).map(|_| TableDef::draw(tc)).collect(),
         }
     }
@@ -2096,7 +2088,6 @@ pub struct MigrationCandidate {
     pub active_generation: i64,
     pub candidate_generation: i64,
     pub cleanup_generation: Option<i64>,
-    pub setup_complete: bool,
     pub source_schema: Schema,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
@@ -2110,7 +2101,6 @@ impl MigrationCandidate {
         out.option(self.cleanup_generation.as_ref(), &mut |out, v0| {
             out.i64(*v0);
         });
-        out.bool(self.setup_complete);
         self.source_schema.encode(out);
         out.list(&self.deleted_generations, &mut |out, v0| {
             out.i64(*v0);
@@ -2124,7 +2114,6 @@ impl MigrationCandidate {
             active_generation: input.i64()?,
             candidate_generation: input.i64()?,
             cleanup_generation: input.option(&mut |input| input.i64())?,
-            setup_complete: input.bool()?,
             source_schema: Schema::decode(input)?,
             deleted_generations: input.list(&mut |input| input.i64())?,
             required: input.bool()?,
@@ -2140,7 +2129,6 @@ impl MigrationCandidate {
             cleanup_generation: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::integers::<i64>())),
-            setup_complete: tc.draw(gs::booleans()),
             source_schema: Schema::draw(tc),
             deleted_generations: (0..tc.draw(count()))
                 .map(|_| tc.draw(gs::integers::<i64>()))
@@ -3721,7 +3709,6 @@ pub trait Handler {
     fn migration_bind(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
     fn migration_materialize(&self, generation: i64) -> Result<MigrationStep, Failure>;
     fn migration_unbind(&self) -> Result<(), Failure>;
-    fn migration_complete(&self, generation: i64) -> Result<(), Failure>;
     fn migration_finalize(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
     fn migration_cutover(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
     fn migration_delete(&self, generation: i64) -> Result<MigrationStep, Failure>;
@@ -3811,9 +3798,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=41 | 43..=62 => Mode::Lane,
-        3 | 42 => Mode::Sync,
-        63..=72 => Mode::Remote,
+        0..=2 | 4..=40 | 42..=61 => Mode::Lane,
+        3 | 41 => Mode::Sync,
+        62..=71 => Mode::Remote,
         _ => return None,
     })
 }
@@ -3835,58 +3822,57 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             8 => answer_migration_bind(handler, &mut input),
             9 => answer_migration_materialize(handler, &mut input),
             10 => answer_migration_unbind(handler, &mut input),
-            11 => answer_migration_complete(handler, &mut input),
-            12 => answer_migration_finalize(handler, &mut input),
-            13 => answer_migration_cutover(handler, &mut input),
-            14 => answer_migration_delete(handler, &mut input),
-            15 => answer_migration_policy_read(handler, &mut input),
-            16 => answer_migration_policy_write(handler, &mut input),
-            17 => answer_migration_disposition_write(handler, &mut input),
-            18 => answer_origin_page_read(handler, &mut input),
-            19 => answer_mutation_cache_read(handler, &mut input),
-            20 => answer_mutation_cache_write(handler, &mut input),
-            21 => answer_mutation_fail(handler, &mut input),
-            22 => answer_doc_read(handler, &mut input),
-            23 => answer_doc_version_read(handler, &mut input),
-            24 => answer_doc_page_read(handler, &mut input),
-            25 => answer_doc_count_read(handler, &mut input),
-            26 => answer_doc_search_read(handler, &mut input),
-            27 => answer_doc_read_batch(handler, &mut input),
-            28 => answer_doc_base_read(handler, &mut input),
-            29 => answer_doc_commit(handler, &mut input),
-            30 => answer_merge_manifest_read(handler, &mut input),
-            31 => answer_merge_change_cursor(handler, &mut input),
-            32 => answer_merge_change_list(handler, &mut input),
-            33 => answer_merge_materialization_read(handler, &mut input),
-            34 => answer_merge_value_read(handler, &mut input),
-            35 => answer_merge_field_has(handler, &mut input),
-            36 => answer_merge_field_read_batch(handler, &mut input),
-            37 => answer_merge_field_writer(handler, &mut input),
-            38 => answer_ledger_delete(handler, &mut input),
-            39 => answer_wal_fence_write(handler, &mut input),
-            40 => answer_wal_write(handler, &mut input),
-            41 => answer_wal_write_bounded(handler, &mut input),
-            42 => answer_wal_checkpoint_due(handler, &mut input),
-            43 => answer_blob_read(handler, &mut input),
-            44 => answer_result_read(handler, &mut input),
-            45 => answer_result_write(handler, &mut input),
-            46 => answer_result_delete(handler, &mut input),
-            47 => answer_id_write(handler, &mut input),
-            48 => answer_id_read(handler, &mut input),
-            49 => answer_id_hosted_read(handler, &mut input),
-            50 => answer_id_list(handler, &mut input),
-            51 => answer_file_write(handler, &mut input),
-            52 => answer_file_read(handler, &mut input),
-            53 => answer_file_delete(handler, &mut input),
-            54 => answer_upload_list(handler, &mut input),
-            55 => answer_schedule_write(handler, &mut input),
-            56 => answer_schedule_list(handler, &mut input),
-            57 => answer_schedule_wake_read(handler, &mut input),
-            58 => answer_schedule_lease_write(handler, &mut input),
-            59 => answer_schedule_complete(handler, &mut input),
-            60 => answer_schedule_fail(handler, &mut input),
-            61 => answer_schedule_cancel(handler, &mut input),
-            62 => answer_fence_write(handler, &mut input),
+            11 => answer_migration_finalize(handler, &mut input),
+            12 => answer_migration_cutover(handler, &mut input),
+            13 => answer_migration_delete(handler, &mut input),
+            14 => answer_migration_policy_read(handler, &mut input),
+            15 => answer_migration_policy_write(handler, &mut input),
+            16 => answer_migration_disposition_write(handler, &mut input),
+            17 => answer_origin_page_read(handler, &mut input),
+            18 => answer_mutation_cache_read(handler, &mut input),
+            19 => answer_mutation_cache_write(handler, &mut input),
+            20 => answer_mutation_fail(handler, &mut input),
+            21 => answer_doc_read(handler, &mut input),
+            22 => answer_doc_version_read(handler, &mut input),
+            23 => answer_doc_page_read(handler, &mut input),
+            24 => answer_doc_count_read(handler, &mut input),
+            25 => answer_doc_search_read(handler, &mut input),
+            26 => answer_doc_read_batch(handler, &mut input),
+            27 => answer_doc_base_read(handler, &mut input),
+            28 => answer_doc_commit(handler, &mut input),
+            29 => answer_merge_manifest_read(handler, &mut input),
+            30 => answer_merge_change_cursor(handler, &mut input),
+            31 => answer_merge_change_list(handler, &mut input),
+            32 => answer_merge_materialization_read(handler, &mut input),
+            33 => answer_merge_value_read(handler, &mut input),
+            34 => answer_merge_field_has(handler, &mut input),
+            35 => answer_merge_field_read_batch(handler, &mut input),
+            36 => answer_merge_field_writer(handler, &mut input),
+            37 => answer_ledger_delete(handler, &mut input),
+            38 => answer_wal_fence_write(handler, &mut input),
+            39 => answer_wal_write(handler, &mut input),
+            40 => answer_wal_write_bounded(handler, &mut input),
+            41 => answer_wal_checkpoint_due(handler, &mut input),
+            42 => answer_blob_read(handler, &mut input),
+            43 => answer_result_read(handler, &mut input),
+            44 => answer_result_write(handler, &mut input),
+            45 => answer_result_delete(handler, &mut input),
+            46 => answer_id_write(handler, &mut input),
+            47 => answer_id_read(handler, &mut input),
+            48 => answer_id_hosted_read(handler, &mut input),
+            49 => answer_id_list(handler, &mut input),
+            50 => answer_file_write(handler, &mut input),
+            51 => answer_file_read(handler, &mut input),
+            52 => answer_file_delete(handler, &mut input),
+            53 => answer_upload_list(handler, &mut input),
+            54 => answer_schedule_write(handler, &mut input),
+            55 => answer_schedule_list(handler, &mut input),
+            56 => answer_schedule_wake_read(handler, &mut input),
+            57 => answer_schedule_lease_write(handler, &mut input),
+            58 => answer_schedule_complete(handler, &mut input),
+            59 => answer_schedule_fail(handler, &mut input),
+            60 => answer_schedule_cancel(handler, &mut input),
+            61 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4036,16 +4022,6 @@ fn answer_migration_unbind<H: Handler>(
 ) -> Result<Vec<u8>, Refusal> {
     input.finish()?;
     Ok(Reply::done(handler.migration_unbind()))
-}
-
-#[inline(never)]
-fn answer_migration_complete<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(Reply::done(handler.migration_complete(generation)))
 }
 
 #[inline(never)]
@@ -4944,29 +4920,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            63 => Self::RemoteStart {
+            62 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            64 => Self::RemoteClose,
-            65 => Self::RemotePull {
+            63 => Self::RemoteClose,
+            64 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            66 => Self::RemoteIdentity,
-            67 => Self::RemoteScopeWrite {
+            65 => Self::RemoteIdentity,
+            66 => Self::RemoteScopeWrite {
                 scope: input.str()?,
             },
-            68 => Self::RemoteNext,
-            69 => Self::RemoteAnswer {
+            67 => Self::RemoteNext,
+            68 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            70 => Self::RemoteFrame {
+            69 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            71 => Self::RemoteClosed {
+            70 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            72 => Self::RemoteWake,
+            71 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5252,9 +5228,6 @@ mod calls {
             generation: i64,
         },
         MigrationUnbind,
-        MigrationComplete {
-            generation: i64,
-        },
         MigrationFinalize {
             schema: Schema,
             generation: i64,
@@ -5467,35 +5440,31 @@ mod calls {
                 Self::MigrationUnbind => {
                     out.u64(10);
                 }
-                Self::MigrationComplete { generation } => {
-                    out.u64(11);
-                    out.i64(*generation);
-                }
                 Self::MigrationFinalize { schema, generation } => {
-                    out.u64(12);
+                    out.u64(11);
                     schema.encode(out);
                     out.i64(*generation);
                 }
                 Self::MigrationCutover { schema, generation } => {
-                    out.u64(13);
+                    out.u64(12);
                     schema.encode(out);
                     out.i64(*generation);
                 }
                 Self::MigrationDelete { generation } => {
-                    out.u64(14);
+                    out.u64(13);
                     out.i64(*generation);
                 }
                 Self::MigrationPolicyRead { generation } => {
-                    out.u64(15);
+                    out.u64(14);
                     out.i64(*generation);
                 }
                 Self::MigrationPolicyWrite { generation, policy } => {
-                    out.u64(16);
+                    out.u64(15);
                     out.i64(*generation);
                     out.str(policy);
                 }
                 Self::MigrationDispositionWrite { write } => {
-                    out.u64(17);
+                    out.u64(16);
                     write.encode(out);
                 }
                 Self::OriginPageRead {
@@ -5503,7 +5472,7 @@ mod calls {
                     cursor,
                     page_size,
                 } => {
-                    out.u64(18);
+                    out.u64(17);
                     out.i64(*generation);
                     out.option(cursor.as_ref(), &mut |out, v0| {
                         v0.encode(out);
@@ -5511,20 +5480,20 @@ mod calls {
                     out.u32(*page_size);
                 }
                 Self::MutationCacheRead { call } => {
-                    out.u64(19);
+                    out.u64(18);
                     call.encode(out);
                 }
                 Self::MutationCacheWrite { call } => {
-                    out.u64(20);
+                    out.u64(19);
                     call.encode(out);
                 }
                 Self::MutationFail { mutation_id, error } => {
-                    out.u64(21);
+                    out.u64(20);
                     out.str(mutation_id);
                     out.str(error);
                 }
                 Self::DocRead { table, id, merge } => {
-                    out.u64(22);
+                    out.u64(21);
                     out.str(table);
                     out.str(id);
                     out.option(merge.as_ref(), &mut |out, v0| {
@@ -5534,51 +5503,51 @@ mod calls {
                     });
                 }
                 Self::DocVersionRead { table, id } => {
-                    out.u64(23);
+                    out.u64(22);
                     out.str(table);
                     out.str(id);
                 }
                 Self::DocPageRead { spec } => {
-                    out.u64(24);
+                    out.u64(23);
                     spec.encode(out);
                 }
                 Self::DocCountRead { spec } => {
-                    out.u64(25);
+                    out.u64(24);
                     spec.encode(out);
                 }
                 Self::DocSearchRead { spec } => {
-                    out.u64(26);
+                    out.u64(25);
                     spec.encode(out);
                 }
                 Self::DocReadBatch { requests } => {
-                    out.u64(27);
+                    out.u64(26);
                     out.list(requests, &mut |out, v0| {
                         v0.encode(out);
                     });
                 }
                 Self::DocBaseRead { table, id } => {
-                    out.u64(28);
+                    out.u64(27);
                     out.str(table);
                     out.str(id);
                 }
                 Self::DocCommit { commit } => {
-                    out.u64(29);
+                    out.u64(28);
                     commit.encode(out);
                 }
                 Self::MergeManifestRead { field } => {
-                    out.u64(30);
+                    out.u64(29);
                     field.encode(out);
                 }
                 Self::MergeChangeCursor { field } => {
-                    out.u64(31);
+                    out.u64(30);
                     field.encode(out);
                 }
                 Self::MergeChangeList { request } => {
-                    out.u64(32);
+                    out.u64(31);
                     request.encode(out);
                 }
                 Self::MergeMaterializationRead { table, row_id, ops } => {
-                    out.u64(33);
+                    out.u64(32);
                     out.str(table);
                     out.str(row_id);
                     out.list(ops, &mut |out, v0| {
@@ -5586,124 +5555,124 @@ mod calls {
                     });
                 }
                 Self::MergeValueRead { field, ops } => {
-                    out.u64(34);
+                    out.u64(33);
                     field.encode(out);
                     out.list(ops, &mut |out, v0| {
                         v0.encode(out);
                     });
                 }
                 Self::MergeFieldHas { field } => {
-                    out.u64(35);
+                    out.u64(34);
                     field.encode(out);
                 }
                 Self::MergeFieldReadBatch { field, requests } => {
-                    out.u64(36);
+                    out.u64(35);
                     field.encode(out);
                     out.list(requests, &mut |out, v0| {
                         out.str(v0);
                     });
                 }
                 Self::MergeFieldWriter { request } => {
-                    out.u64(37);
+                    out.u64(36);
                     request.encode(out);
                 }
                 Self::LedgerDelete { up_to_seq } => {
-                    out.u64(38);
+                    out.u64(37);
                     out.i64(*up_to_seq);
                 }
                 Self::WalFenceWrite => {
-                    out.u64(39);
+                    out.u64(38);
                 }
                 Self::WalWrite => {
-                    out.u64(40);
+                    out.u64(39);
                 }
                 Self::WalWriteBounded { frames } => {
-                    out.u64(41);
+                    out.u64(40);
                     out.u32(*frames);
                 }
                 Self::WalCheckpointDue => {
-                    out.u64(42);
+                    out.u64(41);
                 }
                 Self::BlobRead { key } => {
-                    out.u64(43);
+                    out.u64(42);
                     out.str(key);
                 }
                 Self::ResultRead { key } => {
-                    out.u64(44);
+                    out.u64(43);
                     out.str(key);
                 }
                 Self::ResultWrite { entry } => {
-                    out.u64(45);
+                    out.u64(44);
                     entry.encode(out);
                 }
                 Self::ResultDelete { key } => {
-                    out.u64(46);
+                    out.u64(45);
                     out.str(key);
                 }
                 Self::IdWrite { mapping } => {
-                    out.u64(47);
+                    out.u64(46);
                     mapping.encode(out);
                 }
                 Self::IdRead { table, local_id } => {
-                    out.u64(48);
+                    out.u64(47);
                     out.str(table);
                     out.str(local_id);
                 }
                 Self::IdHostedRead { table, convex_id } => {
-                    out.u64(49);
+                    out.u64(48);
                     out.str(table);
                     out.str(convex_id);
                 }
                 Self::IdList { table } => {
-                    out.u64(50);
+                    out.u64(49);
                     out.str(table);
                 }
                 Self::FileWrite { input } => {
-                    out.u64(51);
+                    out.u64(50);
                     input.encode(out);
                 }
                 Self::FileRead { storage_id } => {
-                    out.u64(52);
+                    out.u64(51);
                     out.str(storage_id);
                 }
                 Self::FileDelete { storage_id } => {
-                    out.u64(53);
+                    out.u64(52);
                     out.str(storage_id);
                 }
                 Self::UploadList => {
-                    out.u64(54);
+                    out.u64(53);
                 }
                 Self::ScheduleWrite { job } => {
-                    out.u64(55);
+                    out.u64(54);
                     job.encode(out);
                 }
                 Self::ScheduleList => {
-                    out.u64(56);
+                    out.u64(55);
                 }
                 Self::ScheduleWakeRead => {
-                    out.u64(57);
+                    out.u64(56);
                 }
                 Self::ScheduleLeaseWrite { now_ms } => {
-                    out.u64(58);
+                    out.u64(57);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleComplete { job_id, now_ms } => {
-                    out.u64(59);
+                    out.u64(58);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleFail { job_id, now_ms } => {
-                    out.u64(60);
+                    out.u64(59);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::ScheduleCancel { job_id, now_ms } => {
-                    out.u64(61);
+                    out.u64(60);
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
                 Self::FenceWrite => {
-                    out.u64(62);
+                    out.u64(61);
                 }
             }
         }
@@ -5739,168 +5708,165 @@ mod calls {
                     generation: input.i64()?,
                 },
                 10 => Self::MigrationUnbind,
-                11 => Self::MigrationComplete {
-                    generation: input.i64()?,
-                },
-                12 => Self::MigrationFinalize {
+                11 => Self::MigrationFinalize {
                     schema: Schema::decode(input)?,
                     generation: input.i64()?,
                 },
-                13 => Self::MigrationCutover {
+                12 => Self::MigrationCutover {
                     schema: Schema::decode(input)?,
                     generation: input.i64()?,
                 },
-                14 => Self::MigrationDelete {
+                13 => Self::MigrationDelete {
                     generation: input.i64()?,
                 },
-                15 => Self::MigrationPolicyRead {
+                14 => Self::MigrationPolicyRead {
                     generation: input.i64()?,
                 },
-                16 => Self::MigrationPolicyWrite {
+                15 => Self::MigrationPolicyWrite {
                     generation: input.i64()?,
                     policy: input.str()?,
                 },
-                17 => Self::MigrationDispositionWrite {
+                16 => Self::MigrationDispositionWrite {
                     write: DispositionWrite::decode(input)?,
                 },
-                18 => Self::OriginPageRead {
+                17 => Self::OriginPageRead {
                     generation: input.i64()?,
                     cursor: input.option(&mut |input| OriginCursor::decode(input))?,
                     page_size: input.u32()?,
                 },
-                19 => Self::MutationCacheRead {
+                18 => Self::MutationCacheRead {
                     call: MutationCall::decode(input)?,
                 },
-                20 => Self::MutationCacheWrite {
+                19 => Self::MutationCacheWrite {
                     call: MutationCall::decode(input)?,
                 },
-                21 => Self::MutationFail {
+                20 => Self::MutationFail {
                     mutation_id: input.str()?,
                     error: input.str()?,
                 },
-                22 => Self::DocRead {
+                21 => Self::DocRead {
                     table: input.str()?,
                     id: input.str()?,
                     merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
                 },
-                23 => Self::DocVersionRead {
+                22 => Self::DocVersionRead {
                     table: input.str()?,
                     id: input.str()?,
                 },
-                24 => Self::DocPageRead {
+                23 => Self::DocPageRead {
                     spec: ReadSpec::decode(input)?,
                 },
-                25 => Self::DocCountRead {
+                24 => Self::DocCountRead {
                     spec: CountSpec::decode(input)?,
                 },
-                26 => Self::DocSearchRead {
+                25 => Self::DocSearchRead {
                     spec: SearchSpec::decode(input)?,
                 },
-                27 => Self::DocReadBatch {
+                26 => Self::DocReadBatch {
                     requests: input.list(&mut |input| DocReadRequest::decode(input))?,
                 },
-                28 => Self::DocBaseRead {
+                27 => Self::DocBaseRead {
                     table: input.str()?,
                     id: input.str()?,
                 },
-                29 => Self::DocCommit {
+                28 => Self::DocCommit {
                     commit: DocCommit::decode(input)?,
                 },
-                30 => Self::MergeManifestRead {
+                29 => Self::MergeManifestRead {
                     field: FieldRef::decode(input)?,
                 },
-                31 => Self::MergeChangeCursor {
+                30 => Self::MergeChangeCursor {
                     field: FieldRef::decode(input)?,
                 },
-                32 => Self::MergeChangeList {
+                31 => Self::MergeChangeList {
                     request: ChangeRequest::decode(input)?,
                 },
-                33 => Self::MergeMaterializationRead {
+                32 => Self::MergeMaterializationRead {
                     table: input.str()?,
                     row_id: input.str()?,
                     ops: input.list(&mut |input| MergeOp::decode(input))?,
                 },
-                34 => Self::MergeValueRead {
+                33 => Self::MergeValueRead {
                     field: FieldRef::decode(input)?,
                     ops: input.list(&mut |input| MergeOp::decode(input))?,
                 },
-                35 => Self::MergeFieldHas {
+                34 => Self::MergeFieldHas {
                     field: FieldRef::decode(input)?,
                 },
-                36 => Self::MergeFieldReadBatch {
+                35 => Self::MergeFieldReadBatch {
                     field: FieldRef::decode(input)?,
                     requests: input.list(&mut |input| input.str())?,
                 },
-                37 => Self::MergeFieldWriter {
+                36 => Self::MergeFieldWriter {
                     request: AuthorRequest::decode(input)?,
                 },
-                38 => Self::LedgerDelete {
+                37 => Self::LedgerDelete {
                     up_to_seq: input.i64()?,
                 },
-                39 => Self::WalFenceWrite,
-                40 => Self::WalWrite,
-                41 => Self::WalWriteBounded {
+                38 => Self::WalFenceWrite,
+                39 => Self::WalWrite,
+                40 => Self::WalWriteBounded {
                     frames: input.u32()?,
                 },
-                42 => Self::WalCheckpointDue,
-                43 => Self::BlobRead { key: input.str()? },
-                44 => Self::ResultRead { key: input.str()? },
-                45 => Self::ResultWrite {
+                41 => Self::WalCheckpointDue,
+                42 => Self::BlobRead { key: input.str()? },
+                43 => Self::ResultRead { key: input.str()? },
+                44 => Self::ResultWrite {
                     entry: ResultEntry::decode(input)?,
                 },
-                46 => Self::ResultDelete { key: input.str()? },
-                47 => Self::IdWrite {
+                45 => Self::ResultDelete { key: input.str()? },
+                46 => Self::IdWrite {
                     mapping: IdMapping::decode(input)?,
                 },
-                48 => Self::IdRead {
+                47 => Self::IdRead {
                     table: input.str()?,
                     local_id: input.str()?,
                 },
-                49 => Self::IdHostedRead {
+                48 => Self::IdHostedRead {
                     table: input.str()?,
                     convex_id: input.str()?,
                 },
-                50 => Self::IdList {
+                49 => Self::IdList {
                     table: input.str()?,
                 },
-                51 => Self::FileWrite {
+                50 => Self::FileWrite {
                     input: FileStore::decode(input)?,
                 },
-                52 => Self::FileRead {
+                51 => Self::FileRead {
                     storage_id: input.str()?,
                 },
-                53 => Self::FileDelete {
+                52 => Self::FileDelete {
                     storage_id: input.str()?,
                 },
-                54 => Self::UploadList,
-                55 => Self::ScheduleWrite {
+                53 => Self::UploadList,
+                54 => Self::ScheduleWrite {
                     job: ScheduledJob::decode(input)?,
                 },
-                56 => Self::ScheduleList,
-                57 => Self::ScheduleWakeRead,
-                58 => Self::ScheduleLeaseWrite {
+                55 => Self::ScheduleList,
+                56 => Self::ScheduleWakeRead,
+                57 => Self::ScheduleLeaseWrite {
                     now_ms: input.i64()?,
                 },
-                59 => Self::ScheduleComplete {
+                58 => Self::ScheduleComplete {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                60 => Self::ScheduleFail {
+                59 => Self::ScheduleFail {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                61 => Self::ScheduleCancel {
+                60 => Self::ScheduleCancel {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
                 },
-                62 => Self::FenceWrite,
+                61 => Self::FenceWrite,
                 _ => return Ok(None),
             }))
         }
 
         #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
         pub fn draw(tc: &hegel::TestCase) -> Self {
-            match tc.draw(gs::integers::<u64>().max_value(62)) {
+            match tc.draw(gs::integers::<u64>().max_value(61)) {
                 0 => Self::Setup {
                     schema: Schema::draw(tc),
                 },
@@ -5931,46 +5897,43 @@ mod calls {
                     generation: tc.draw(gs::integers::<i64>()),
                 },
                 10 => Self::MigrationUnbind,
-                11 => Self::MigrationComplete {
-                    generation: tc.draw(gs::integers::<i64>()),
-                },
-                12 => Self::MigrationFinalize {
+                11 => Self::MigrationFinalize {
                     schema: Schema::draw(tc),
                     generation: tc.draw(gs::integers::<i64>()),
                 },
-                13 => Self::MigrationCutover {
+                12 => Self::MigrationCutover {
                     schema: Schema::draw(tc),
                     generation: tc.draw(gs::integers::<i64>()),
                 },
-                14 => Self::MigrationDelete {
+                13 => Self::MigrationDelete {
                     generation: tc.draw(gs::integers::<i64>()),
                 },
-                15 => Self::MigrationPolicyRead {
+                14 => Self::MigrationPolicyRead {
                     generation: tc.draw(gs::integers::<i64>()),
                 },
-                16 => Self::MigrationPolicyWrite {
+                15 => Self::MigrationPolicyWrite {
                     generation: tc.draw(gs::integers::<i64>()),
                     policy: tc.draw(gs::text().max_size(12)),
                 },
-                17 => Self::MigrationDispositionWrite {
+                16 => Self::MigrationDispositionWrite {
                     write: DispositionWrite::draw(tc),
                 },
-                18 => Self::OriginPageRead {
+                17 => Self::OriginPageRead {
                     generation: tc.draw(gs::integers::<i64>()),
                     cursor: tc.draw(gs::booleans()).then(|| OriginCursor::draw(tc)),
                     page_size: tc.draw(gs::integers::<u32>()),
                 },
-                19 => Self::MutationCacheRead {
+                18 => Self::MutationCacheRead {
                     call: MutationCall::draw(tc),
                 },
-                20 => Self::MutationCacheWrite {
+                19 => Self::MutationCacheWrite {
                     call: MutationCall::draw(tc),
                 },
-                21 => Self::MutationFail {
+                20 => Self::MutationFail {
                     mutation_id: tc.draw(gs::text().max_size(12)),
                     error: tc.draw(gs::text().max_size(12)),
                 },
-                22 => Self::DocRead {
+                21 => Self::DocRead {
                     table: tc.draw(gs::text().max_size(12)),
                     id: tc.draw(gs::text().max_size(12)),
                     merge: tc.draw(gs::booleans()).then(|| {
@@ -5979,123 +5942,123 @@ mod calls {
                             .collect()
                     }),
                 },
-                23 => Self::DocVersionRead {
+                22 => Self::DocVersionRead {
                     table: tc.draw(gs::text().max_size(12)),
                     id: tc.draw(gs::text().max_size(12)),
                 },
-                24 => Self::DocPageRead {
+                23 => Self::DocPageRead {
                     spec: ReadSpec::draw(tc),
                 },
-                25 => Self::DocCountRead {
+                24 => Self::DocCountRead {
                     spec: CountSpec::draw(tc),
                 },
-                26 => Self::DocSearchRead {
+                25 => Self::DocSearchRead {
                     spec: SearchSpec::draw(tc),
                 },
-                27 => Self::DocReadBatch {
+                26 => Self::DocReadBatch {
                     requests: (0..tc.draw(count()))
                         .map(|_| DocReadRequest::draw(tc))
                         .collect(),
                 },
-                28 => Self::DocBaseRead {
+                27 => Self::DocBaseRead {
                     table: tc.draw(gs::text().max_size(12)),
                     id: tc.draw(gs::text().max_size(12)),
                 },
-                29 => Self::DocCommit {
+                28 => Self::DocCommit {
                     commit: DocCommit::draw(tc),
                 },
-                30 => Self::MergeManifestRead {
+                29 => Self::MergeManifestRead {
                     field: FieldRef::draw(tc),
                 },
-                31 => Self::MergeChangeCursor {
+                30 => Self::MergeChangeCursor {
                     field: FieldRef::draw(tc),
                 },
-                32 => Self::MergeChangeList {
+                31 => Self::MergeChangeList {
                     request: ChangeRequest::draw(tc),
                 },
-                33 => Self::MergeMaterializationRead {
+                32 => Self::MergeMaterializationRead {
                     table: tc.draw(gs::text().max_size(12)),
                     row_id: tc.draw(gs::text().max_size(12)),
                     ops: (0..tc.draw(count())).map(|_| MergeOp::draw(tc)).collect(),
                 },
-                34 => Self::MergeValueRead {
+                33 => Self::MergeValueRead {
                     field: FieldRef::draw(tc),
                     ops: (0..tc.draw(count())).map(|_| MergeOp::draw(tc)).collect(),
                 },
-                35 => Self::MergeFieldHas {
+                34 => Self::MergeFieldHas {
                     field: FieldRef::draw(tc),
                 },
-                36 => Self::MergeFieldReadBatch {
+                35 => Self::MergeFieldReadBatch {
                     field: FieldRef::draw(tc),
                     requests: (0..tc.draw(count()))
                         .map(|_| tc.draw(gs::text().max_size(12)))
                         .collect(),
                 },
-                37 => Self::MergeFieldWriter {
+                36 => Self::MergeFieldWriter {
                     request: AuthorRequest::draw(tc),
                 },
-                38 => Self::LedgerDelete {
+                37 => Self::LedgerDelete {
                     up_to_seq: tc.draw(gs::integers::<i64>()),
                 },
-                39 => Self::WalFenceWrite,
-                40 => Self::WalWrite,
-                41 => Self::WalWriteBounded {
+                38 => Self::WalFenceWrite,
+                39 => Self::WalWrite,
+                40 => Self::WalWriteBounded {
                     frames: tc.draw(gs::integers::<u32>()),
                 },
-                42 => Self::WalCheckpointDue,
-                43 => Self::BlobRead {
+                41 => Self::WalCheckpointDue,
+                42 => Self::BlobRead {
                     key: tc.draw(gs::text().max_size(12)),
                 },
-                44 => Self::ResultRead {
+                43 => Self::ResultRead {
                     key: tc.draw(gs::text().max_size(12)),
                 },
-                45 => Self::ResultWrite {
+                44 => Self::ResultWrite {
                     entry: ResultEntry::draw(tc),
                 },
-                46 => Self::ResultDelete {
+                45 => Self::ResultDelete {
                     key: tc.draw(gs::text().max_size(12)),
                 },
-                47 => Self::IdWrite {
+                46 => Self::IdWrite {
                     mapping: IdMapping::draw(tc),
                 },
-                48 => Self::IdRead {
+                47 => Self::IdRead {
                     table: tc.draw(gs::text().max_size(12)),
                     local_id: tc.draw(gs::text().max_size(12)),
                 },
-                49 => Self::IdHostedRead {
+                48 => Self::IdHostedRead {
                     table: tc.draw(gs::text().max_size(12)),
                     convex_id: tc.draw(gs::text().max_size(12)),
                 },
-                50 => Self::IdList {
+                49 => Self::IdList {
                     table: tc.draw(gs::text().max_size(12)),
                 },
-                51 => Self::FileWrite {
+                50 => Self::FileWrite {
                     input: FileStore::draw(tc),
                 },
-                52 => Self::FileRead {
+                51 => Self::FileRead {
                     storage_id: tc.draw(gs::text().max_size(12)),
                 },
-                53 => Self::FileDelete {
+                52 => Self::FileDelete {
                     storage_id: tc.draw(gs::text().max_size(12)),
                 },
-                54 => Self::UploadList,
-                55 => Self::ScheduleWrite {
+                53 => Self::UploadList,
+                54 => Self::ScheduleWrite {
                     job: ScheduledJob::draw(tc),
                 },
-                56 => Self::ScheduleList,
-                57 => Self::ScheduleWakeRead,
-                58 => Self::ScheduleLeaseWrite {
+                55 => Self::ScheduleList,
+                56 => Self::ScheduleWakeRead,
+                57 => Self::ScheduleLeaseWrite {
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                59 => Self::ScheduleComplete {
+                58 => Self::ScheduleComplete {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                60 => Self::ScheduleFail {
+                59 => Self::ScheduleFail {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
-                61 => Self::ScheduleCancel {
+                60 => Self::ScheduleCancel {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
                 },
@@ -6109,41 +6072,41 @@ mod calls {
         pub fn encode(&self, out: &mut Writer) {
             match self {
                 Self::RemoteStart { options } => {
-                    out.u64(63);
+                    out.u64(62);
                     options.encode(out);
                 }
                 Self::RemoteClose => {
-                    out.u64(64);
+                    out.u64(63);
                 }
                 Self::RemotePull { local_progress } => {
-                    out.u64(65);
+                    out.u64(64);
                     out.bool(*local_progress);
                 }
                 Self::RemoteIdentity => {
-                    out.u64(66);
+                    out.u64(65);
                 }
                 Self::RemoteScopeWrite { scope } => {
-                    out.u64(67);
+                    out.u64(66);
                     out.str(scope);
                 }
                 Self::RemoteNext => {
-                    out.u64(68);
+                    out.u64(67);
                 }
                 Self::RemoteAnswer { id, reply } => {
-                    out.u64(69);
+                    out.u64(68);
                     out.u32(*id);
                     out.bytes(reply);
                 }
                 Self::RemoteFrame { message } => {
-                    out.u64(70);
+                    out.u64(69);
                     out.str(message);
                 }
                 Self::RemoteClosed { reason } => {
-                    out.u64(71);
+                    out.u64(70);
                     out.str(reason);
                 }
                 Self::RemoteWake => {
-                    out.u64(72);
+                    out.u64(71);
                 }
             }
         }
@@ -6151,29 +6114,29 @@ mod calls {
         /// The call `op` numbers, its arguments read from `input`.
         pub fn read(op: u64, input: &mut Reader<'_>) -> Result<Option<Self>, Refusal> {
             Ok(Some(match op {
-                63 => Self::RemoteStart {
+                62 => Self::RemoteStart {
                     options: RemoteOptions::decode(input)?,
                 },
-                64 => Self::RemoteClose,
-                65 => Self::RemotePull {
+                63 => Self::RemoteClose,
+                64 => Self::RemotePull {
                     local_progress: input.bool()?,
                 },
-                66 => Self::RemoteIdentity,
-                67 => Self::RemoteScopeWrite {
+                65 => Self::RemoteIdentity,
+                66 => Self::RemoteScopeWrite {
                     scope: input.str()?,
                 },
-                68 => Self::RemoteNext,
-                69 => Self::RemoteAnswer {
+                67 => Self::RemoteNext,
+                68 => Self::RemoteAnswer {
                     id: input.u32()?,
                     reply: input.bytes()?,
                 },
-                70 => Self::RemoteFrame {
+                69 => Self::RemoteFrame {
                     message: input.str()?,
                 },
-                71 => Self::RemoteClosed {
+                70 => Self::RemoteClosed {
                     reason: input.str()?,
                 },
-                72 => Self::RemoteWake,
+                71 => Self::RemoteWake,
                 _ => return Ok(None),
             }))
         }

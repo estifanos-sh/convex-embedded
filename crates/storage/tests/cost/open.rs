@@ -20,7 +20,6 @@ const DECODED_BLOCK_MOST: u64 = 32 * 1024;
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "8".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".to_owned(),

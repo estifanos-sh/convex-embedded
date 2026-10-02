@@ -16,7 +16,6 @@ const PAGE_ROWS: usize = 500;
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "6".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".to_owned(),

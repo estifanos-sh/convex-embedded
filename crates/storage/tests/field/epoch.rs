@@ -21,7 +21,6 @@ const LINEAGE: [u8; 32] = [0x2e; 32];
 fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".into(),

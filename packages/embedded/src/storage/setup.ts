@@ -6,15 +6,12 @@ import { validateJson } from "../runtime/validate";
 import type { StorageBackend } from "./binding";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
 
-export type RunnerMode = "active";
-
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
   readonly generation: number;
   readonly cleanupGeneration?: number;
   readonly required: boolean;
   readonly resumed: boolean;
-  readonly setupComplete: boolean;
   readonly sourceSchema: StoreSchema;
   readonly deletedGenerations: readonly number[];
 }
@@ -28,7 +25,7 @@ export interface SetupOptions<R> {
   readonly remote: boolean;
   readonly schema: StoreSchema;
   /** A runner over `schema`. */
-  readonly runner: (spec: { mode: RunnerMode; remote: boolean; schema: StoreSchema }) => Promise<R>;
+  readonly runner: (spec: { remote: boolean; schema: StoreSchema }) => Promise<R>;
   readonly progress?: () => void;
 }
 
@@ -52,11 +49,7 @@ export class Setup<R> {
     const { options, store } = this;
     const prepared = await this.guarded(() => this.prepare());
     if (prepared.required) await this.migrate(prepared);
-    const runner = await options.runner({
-      mode: "active",
-      remote: options.remote,
-      schema: options.schema,
-    });
+    const runner = await options.runner({ remote: options.remote, schema: options.schema });
     for (const generation of this.deleted) {
       await this.advance(() => store.migration.delete(generation)).catch(() => undefined);
     }
@@ -399,5 +392,5 @@ function targetDocRemedy(table: TableDef, detail: string): string {
   if (merge !== undefined) {
     return `${table.name}.${merge.field} is declared a collaborative ${merge.kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value`;
   }
-  return `Fix the ${table.placement === "replicated" ? "mutation or migration" : "setup action"} that writes ${table.name} so every hydrated row satisfies the target schema`;
+  return `Fix the ${table.placement === "replicated" ? "mutation or migration" : "local mutation"} that writes ${table.name} so every hydrated row satisfies the target schema`;
 }

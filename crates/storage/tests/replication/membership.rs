@@ -789,7 +789,6 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
 fn dropped_merge_schema() -> StoreSchema {
     StoreSchema {
         hash: "1".repeat(64),
-        setup_hash: String::new(),
         tables: vec![TableDef {
             search_indexes: Vec::new(),
             name: "issues".into(),

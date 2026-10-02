@@ -26,7 +26,6 @@ fn store(name: &str) -> EmbeddedStore {
     store
         .setup(&StoreSchema {
             hash: "d".repeat(64),
-            setup_hash: String::new(),
             tables: vec![TableDef {
                 search_indexes: Vec::new(),
                 name: "notes".to_owned(),

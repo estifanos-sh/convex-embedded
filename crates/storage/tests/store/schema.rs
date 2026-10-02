@@ -88,7 +88,6 @@ fn a_stored_schema_round_trips_and_refuses_damaged_bytes() {
     Hegel::new(|tc: TestCase| {
         let schema = StoreSchema {
             hash: text(&tc),
-            setup_hash: text(&tc),
             tables: (0..few(&tc)).map(|_| table(&tc)).collect(),
         };
         laws_by(

@@ -163,7 +163,6 @@ impl StoreSchema {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut record = Record::default()
             .text(&self.hash)
-            .text(&self.setup_hash)
             .int(len(self.tables.len()));
         for def in &self.tables {
             record = table(record, def);
@@ -174,15 +173,10 @@ impl StoreSchema {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let hash = values.text()?;
-        let setup_hash = values.text()?;
         let tables = (0..count(&mut values)?)
             .map(|_| read_table(&mut values))
             .collect::<Result<_, _>>()?;
         values.end()?;
-        Ok(Self {
-            hash,
-            setup_hash,
-            tables,
-        })
+        Ok(Self { hash, tables })
     }
 }

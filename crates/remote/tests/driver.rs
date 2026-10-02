@@ -691,7 +691,6 @@ fn replay_reclaimed_result(consumed_seq: i64) -> FunctionResult {
 fn documents_merge_schema() -> storage::StoreSchema {
     storage::StoreSchema {
         hash: "0".repeat(64),
-        setup_hash: String::new(),
         tables: vec![storage::TableDef {
             search_indexes: Vec::new(),
             name: "documents".to_owned(),

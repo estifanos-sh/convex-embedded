@@ -232,7 +232,6 @@ export interface TableDef {
 }
 export interface Schema {
   hash: string;
-  setupHash?: string;
   tables: TableDef[];
 }
 export interface IdentityState {
@@ -243,7 +242,6 @@ export interface MigrationCandidate {
   activeGeneration: number;
   candidateGeneration: number;
   cleanupGeneration?: number;
-  setupComplete: boolean;
   sourceSchema: Schema;
   deletedGenerations: number[];
   required: boolean;
@@ -1720,11 +1718,6 @@ function readTableDef(input: Reader): TableDef {
 }
 function writeSchema(out: Writer, value: Schema): void {
   out.str(value.hash);
-  if (value.setupHash === undefined || value.setupHash === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.setupHash);
-  }
   out.count(value.tables.length);
   for (const v0 of value.tables) {
     writeTableDef(out, v0);
@@ -1732,10 +1725,8 @@ function writeSchema(out: Writer, value: Schema): void {
 }
 function readSchema(input: Reader): Schema {
   const $hash = input.str();
-  const $setupHash = input.bool() ? input.str() : undefined;
   const $tables = input.list(() => readTableDef(input));
   const result: Schema = { hash: $hash, tables: $tables };
-  if ($setupHash !== undefined) result.setupHash = $setupHash;
   return result;
 }
 function writeIdentityState(out: Writer, value: IdentityState): void {
@@ -1761,7 +1752,6 @@ function writeMigrationCandidate(out: Writer, value: MigrationCandidate): void {
     out.byte(1);
     out.i64(value.cleanupGeneration);
   }
-  out.bool(value.setupComplete);
   writeSchema(out, value.sourceSchema);
   out.count(value.deletedGenerations.length);
   for (const v0 of value.deletedGenerations) {
@@ -1774,7 +1764,6 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
   const $activeGeneration = input.i64();
   const $candidateGeneration = input.i64();
   const $cleanupGeneration = input.bool() ? input.i64() : undefined;
-  const $setupComplete = input.bool();
   const $sourceSchema = readSchema(input);
   const $deletedGenerations = input.list(() => input.i64());
   const $required = input.bool();
@@ -1782,7 +1771,6 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
   const result: MigrationCandidate = {
     activeGeneration: $activeGeneration,
     candidateGeneration: $candidateGeneration,
-    setupComplete: $setupComplete,
     sourceSchema: $sourceSchema,
     deletedGenerations: $deletedGenerations,
     required: $required,
@@ -2708,35 +2696,31 @@ function requestMigrationMaterialize(out: Writer, generation: number): void {
 function requestMigrationUnbind(out: Writer): void {
   out.u32(10);
 }
-function requestMigrationComplete(out: Writer, generation: number): void {
-  out.u32(11);
-  out.i64(generation);
-}
 function requestMigrationFinalize(out: Writer, schema: Schema, generation: number): void {
-  out.u32(12);
+  out.u32(11);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationCutover(out: Writer, schema: Schema, generation: number): void {
-  out.u32(13);
+  out.u32(12);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationDelete(out: Writer, generation: number): void {
-  out.u32(14);
+  out.u32(13);
   out.i64(generation);
 }
 function requestMigrationPolicyRead(out: Writer, generation: number): void {
-  out.u32(15);
+  out.u32(14);
   out.i64(generation);
 }
 function requestMigrationPolicyWrite(out: Writer, generation: number, policy: string): void {
-  out.u32(16);
+  out.u32(15);
   out.i64(generation);
   out.str(policy);
 }
 function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
-  out.u32(17);
+  out.u32(16);
   writeDispositionWrite(out, write);
 }
 function requestOriginPageRead(
@@ -2745,7 +2729,7 @@ function requestOriginPageRead(
   cursor: OriginCursor | undefined,
   pageSize: number,
 ): void {
-  out.u32(18);
+  out.u32(17);
   out.i64(generation);
   if (cursor === undefined || cursor === null) out.byte(0);
   else {
@@ -2755,20 +2739,20 @@ function requestOriginPageRead(
   out.u32(pageSize);
 }
 function requestMutationCacheRead(out: Writer, call: MutationCall): void {
-  out.u32(19);
+  out.u32(18);
   writeMutationCall(out, call);
 }
 function requestMutationCacheWrite(out: Writer, call: MutationCall): void {
-  out.u32(20);
+  out.u32(19);
   writeMutationCall(out, call);
 }
 function requestMutationFail(out: Writer, mutationId: string, error: string): void {
-  out.u32(21);
+  out.u32(20);
   out.str(mutationId);
   out.str(error);
 }
 function requestDocRead(out: Writer, table: string, id: string, merge?: readonly string[]): void {
-  out.u32(22);
+  out.u32(21);
   out.str(table);
   out.str(id);
   if (merge === undefined || merge === null) out.byte(0);
@@ -2781,48 +2765,48 @@ function requestDocRead(out: Writer, table: string, id: string, merge?: readonly
   }
 }
 function requestDocVersionRead(out: Writer, table: string, id: string): void {
-  out.u32(23);
+  out.u32(22);
   out.str(table);
   out.str(id);
 }
 function requestDocPageRead(out: Writer, spec: ReadSpec): void {
-  out.u32(24);
+  out.u32(23);
   writeReadSpec(out, spec);
 }
 function requestDocCountRead(out: Writer, spec: CountSpec): void {
-  out.u32(25);
+  out.u32(24);
   writeCountSpec(out, spec);
 }
 function requestDocSearchRead(out: Writer, spec: SearchSpec): void {
-  out.u32(26);
+  out.u32(25);
   writeSearchSpec(out, spec);
 }
 function requestDocReadBatch(out: Writer, requests: readonly DocReadRequest[]): void {
-  out.u32(27);
+  out.u32(26);
   out.count(requests.length);
   for (const v0 of requests) {
     writeDocReadRequest(out, v0);
   }
 }
 function requestDocBaseRead(out: Writer, table: string, id: string): void {
-  out.u32(28);
+  out.u32(27);
   out.str(table);
   out.str(id);
 }
 function requestDocCommit(out: Writer, commit: DocCommit): void {
-  out.u32(29);
+  out.u32(28);
   writeDocCommit(out, commit);
 }
 function requestMergeManifestRead(out: Writer, field: FieldRef): void {
-  out.u32(30);
+  out.u32(29);
   writeFieldRef(out, field);
 }
 function requestMergeChangeCursor(out: Writer, field: FieldRef): void {
-  out.u32(31);
+  out.u32(30);
   writeFieldRef(out, field);
 }
 function requestMergeChangeList(out: Writer, request: ChangeRequest): void {
-  out.u32(32);
+  out.u32(31);
   writeChangeRequest(out, request);
 }
 function requestMergeMaterializationRead(
@@ -2831,7 +2815,7 @@ function requestMergeMaterializationRead(
   rowId: string,
   ops: readonly MergeOp[],
 ): void {
-  out.u32(33);
+  out.u32(32);
   out.str(table);
   out.str(rowId);
   out.count(ops.length);
@@ -2840,7 +2824,7 @@ function requestMergeMaterializationRead(
   }
 }
 function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly MergeOp[]): void {
-  out.u32(34);
+  out.u32(33);
   writeFieldRef(out, field);
   out.count(ops.length);
   for (const v0 of ops) {
@@ -2848,7 +2832,7 @@ function requestMergeValueRead(out: Writer, field: FieldRef, ops: readonly Merge
   }
 }
 function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(35);
+  out.u32(34);
   writeFieldRef(out, field);
 }
 function requestMergeFieldReadBatch(
@@ -2856,7 +2840,7 @@ function requestMergeFieldReadBatch(
   field: FieldRef,
   requests: readonly string[],
 ): void {
-  out.u32(36);
+  out.u32(35);
   writeFieldRef(out, field);
   out.count(requests.length);
   for (const v0 of requests) {
@@ -2864,143 +2848,143 @@ function requestMergeFieldReadBatch(
   }
 }
 function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(37);
+  out.u32(36);
   writeAuthorRequest(out, request);
 }
 function requestLedgerDelete(out: Writer, upToSeq: number): void {
-  out.u32(38);
+  out.u32(37);
   out.i64(upToSeq);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(39);
+  out.u32(38);
 }
 function requestWalWrite(out: Writer): void {
-  out.u32(40);
+  out.u32(39);
 }
 function requestWalWriteBounded(out: Writer, frames: number): void {
-  out.u32(41);
+  out.u32(40);
   out.u32(frames);
 }
 function requestWalCheckpointDue(out: Writer): void {
-  out.u32(42);
+  out.u32(41);
 }
 function requestBlobRead(out: Writer, key: string): void {
-  out.u32(43);
+  out.u32(42);
   out.str(key);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(44);
+  out.u32(43);
   out.str(key);
 }
 function requestResultWrite(out: Writer, entry: ResultEntry): void {
-  out.u32(45);
+  out.u32(44);
   writeResultEntry(out, entry);
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(46);
+  out.u32(45);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(47);
+  out.u32(46);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(48);
+  out.u32(47);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(49);
+  out.u32(48);
   out.str(table);
   out.str(convexId);
 }
 function requestIdList(out: Writer, table: string): void {
-  out.u32(50);
+  out.u32(49);
   out.str(table);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(51);
+  out.u32(50);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(52);
+  out.u32(51);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(53);
+  out.u32(52);
   out.str(storageId);
 }
 function requestUploadList(out: Writer): void {
-  out.u32(54);
+  out.u32(53);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(55);
+  out.u32(54);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer): void {
-  out.u32(56);
+  out.u32(55);
 }
 function requestScheduleWakeRead(out: Writer): void {
-  out.u32(57);
+  out.u32(56);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
-  out.u32(58);
+  out.u32(57);
   out.i64(nowMs);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(59);
+  out.u32(58);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(60);
+  out.u32(59);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(61);
+  out.u32(60);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(62);
+  out.u32(61);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(63);
+  out.u32(62);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(64);
+  out.u32(63);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(65);
+  out.u32(64);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(66);
+  out.u32(65);
 }
 function requestRemoteScopeWrite(out: Writer, scope: string): void {
-  out.u32(67);
+  out.u32(66);
   out.str(scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(68);
+  out.u32(67);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(69);
+  out.u32(68);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(70);
+  out.u32(69);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(71);
+  out.u32(70);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(72);
+  out.u32(71);
 }
 function hostAuth(out: Writer, forceRefreshToken: boolean): void {
   out.u32(0);
@@ -3075,7 +3059,6 @@ export interface NativeMigration {
   bind(schema: Schema, generation: number): Promise<void>;
   materialize(generation: number): Promise<MigrationStep>;
   unbind(): Promise<void>;
-  complete(generation: number): Promise<void>;
   finalize(schema: Schema, generation: number): Promise<void>;
   cutover(schema: Schema, generation: number): Promise<void>;
   delete(generation: number): Promise<MigrationStep>;
@@ -3115,11 +3098,6 @@ class MigrationCalls implements NativeMigration {
   async unbind(): Promise<void> {
     const out = new Writer();
     requestMigrationUnbind(out);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async complete(generation: number): Promise<void> {
-    const out = new Writer();
-    requestMigrationComplete(out, generation);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
   async finalize(schema: Schema, generation: number): Promise<void> {
@@ -3930,7 +3908,6 @@ export interface Operations {
   "migration.bind": [schema: Schema, generation: number];
   "migration.materialize": [generation: number];
   "migration.unbind": [];
-  "migration.complete": [generation: number];
   "migration.finalize": [schema: Schema, generation: number];
   "migration.cutover": [schema: Schema, generation: number];
   "migration.delete": [generation: number];
@@ -4093,7 +4070,6 @@ const REQUESTS: Requests = {
   "migration.bind": requestMigrationBind,
   "migration.materialize": requestMigrationMaterialize,
   "migration.unbind": requestMigrationUnbind,
-  "migration.complete": requestMigrationComplete,
   "migration.finalize": requestMigrationFinalize,
   "migration.cutover": requestMigrationCutover,
   "migration.delete": requestMigrationDelete,
@@ -4180,7 +4156,6 @@ const PATHS: (keyof Operations)[] = [
   "migration.bind",
   "migration.materialize",
   "migration.unbind",
-  "migration.complete",
   "migration.finalize",
   "migration.cutover",
   "migration.delete",

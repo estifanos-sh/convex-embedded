@@ -157,7 +157,6 @@ export class NativeStore implements StoreBinding {
       bind: async (schema, generation) => migration.bind(encodeSchema(schema), generation),
       materialize: async (generation) => migration.materialize(generation),
       unbind: async () => migration.unbind(),
-      complete: async (generation) => migration.complete(generation),
       finalize: async (schema, generation) => migration.finalize(encodeSchema(schema), generation),
       cutover: async (schema, generation) => migration.cutover(encodeSchema(schema), generation),
       delete: async (generation) => migration.delete(generation),

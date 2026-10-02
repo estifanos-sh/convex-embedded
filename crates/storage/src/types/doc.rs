@@ -231,9 +231,8 @@ pub struct TableDef {
     #[serde(default)]
     pub merge_fields: Vec<MergeFieldDef>,
     /// The table's document validator, as the `ValidatorJSON` the application declared. The store
-    /// never reads it, but it is part of the schema the candidate reports back: a setup workspace
-    /// is built from the stored source schema, and a table the target no longer declares has no
-    /// other copy of its validator to fall back on.
+    /// never reads it, but it is part of the schema the candidate reports back, and a table the
+    /// target no longer declares has no other copy of its validator to fall back on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<serde_json::Value>,
     pub indexes: Vec<IndexDef>,
@@ -292,9 +291,6 @@ pub enum MergeFieldKind {
 pub struct StoreSchema {
     /// Canonical SHA-256 over the complete application schema, including validators.
     pub hash: String,
-    /// Build-stamped identity of the optional setup action passed to `open()`.
-    #[serde(default)]
-    pub setup_hash: String,
     pub tables: Vec<TableDef>,
 }
 

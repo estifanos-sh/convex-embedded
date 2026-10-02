@@ -1,11 +1,10 @@
 use super::{scoped, subviews};
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
-    CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
-    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SETUP_STATE_KEY,
-    CANDIDATE_SOURCE_KEY, PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY,
-    PAYLOAD_CLEANUP_STATE_KEY,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY,
+    CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
+    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, PAYLOAD_CLEANUP_CURSOR_KEY,
+    PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
@@ -14,8 +13,8 @@ use crate::store::migration::policy::{
 };
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, origin_cursor_json, Arc, BTreeMap,
-    EmbeddedStore, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
-    StoreContract, StoreSchema, Txn,
+    MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError, StoreContract,
+    StoreSchema, Txn,
 };
 
 scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, RecordDisposition, Policy }
@@ -88,36 +87,16 @@ impl Migration<'_> {
         })
     }
 
-    pub fn complete(&self, generation: i64) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.ensure_candidate(generation)?;
-            if txn.driver.generation() != generation {
-                return Err(StorageError::Unsatisfiable(
-                    "candidate setup can complete only while that generation is bound".to_owned(),
-                ));
-            }
-            txn.atomic(|| txn.write_bootstrap(CANDIDATE_SETUP_STATE_KEY, b"complete"))
-        })
-    }
-
     pub fn finalize(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {
             StoreSchema::decode(schema)?;
             txn.ensure_candidate(generation)?;
             if txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY)? != Some(txn.driver.generation()) {
                 return Err(StorageError::Unsatisfiable(
-                    "candidate setup must be unbound before cutover".to_owned(),
+                    "candidate must be unbound before finalizing".to_owned(),
                 ));
             }
             txn.candidate_target(schema)?;
-            if !matches!(
-                txn.bootstrap_read(CANDIDATE_SETUP_STATE_KEY)?.as_deref(),
-                Some(b"complete" | b"skipped")
-            ) {
-                return Err(StorageError::Unsatisfiable(
-                    "candidate app setup has not completed".to_owned(),
-                ));
-            }
             if txn
                 .bootstrap_read(CANDIDATE_QUEUE_POLICY_STATE_KEY)?
                 .as_deref()
@@ -189,15 +168,11 @@ impl Migration<'_> {
                     "candidate target materialization has not completed".to_owned(),
                 ));
             }
-            let (target, target_setup) = txn.candidate_target(schema)?;
+            let target = txn.candidate_target(schema)?;
             let previous_tables = txn.store().tables.lock().clone();
-            if let Err(error) = txn.candidate_publish(
-                schema,
-                generation,
-                active_generation,
-                &target,
-                &target_setup,
-            ) {
+            if let Err(error) =
+                txn.candidate_publish(schema, generation, active_generation, &target)
+            {
                 *txn.store().tables.lock() = previous_tables;
                 return Err(error);
             }
@@ -495,10 +470,6 @@ impl Txn<'_> {
         {
             return Ok(None);
         }
-        let active_setup_hash = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
-        if EmbeddedStore::target_setup_hash(&active_setup_hash, schema) != active_setup_hash {
-            return Ok(None);
-        }
         let generation = self.active_generation()?;
         self.driver.generation_write(generation);
         self.leader_fence_read()?;
@@ -521,15 +492,12 @@ impl Txn<'_> {
         let target_json = target.encode();
         let layout = self.store().layout()?;
         if layout == Layout::Empty {
-            let base_schema = self.store_create(schema)?;
-            if !schema.setup_hash.is_empty() {
-                return self.migration_prepare(schema);
-            }
+            self.store_create(schema)?;
             self.replica_id()?;
             let generation = self.driver.generation();
             return Ok(MigrationSource {
                 active_generation: generation,
-                schema: base_schema,
+                schema: schema.clone(),
                 deleted_generations: Vec::new(),
             }
             .candidate(generation));
@@ -544,8 +512,6 @@ impl Txn<'_> {
             deleted_generations,
         } = self.active_store(layout)?;
         self.leader_fence_read()?;
-        let active_setup_hash = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
-        let target_setup_hash = EmbeddedStore::target_setup_hash(&active_setup_hash, schema);
         let source = MigrationSource {
             active_generation,
             schema: source_schema,
@@ -557,7 +523,7 @@ impl Txn<'_> {
                     .to_owned(),
             ));
         }
-        if active.has_same_candidate_identity(&target) && target_setup_hash == active_setup_hash {
+        if active.has_same_candidate_identity(&target) {
             self.activate_schema(schema)?;
             self.replica_id()?;
             return Ok(source.candidate(active_generation));
@@ -571,14 +537,9 @@ impl Txn<'_> {
             ));
         }
         if let Some(candidate_generation) =
-            self.candidate_resume(schema, active_generation, &target_json, &target_setup_hash)?
+            self.candidate_resume(schema, active_generation, &target_json)?
         {
-            let setup_complete = matches!(
-                self.bootstrap_read(CANDIDATE_SETUP_STATE_KEY)?.as_deref(),
-                Some(b"complete" | b"skipped")
-            );
             return Ok(MigrationCandidate {
-                setup_complete,
                 required: true,
                 resumed: true,
                 ..source.candidate(candidate_generation)
@@ -591,9 +552,8 @@ impl Txn<'_> {
             });
         }
         let candidate_generation =
-            self.candidate_create(schema, active_generation, &target_json, &target_setup_hash)?;
+            self.candidate_create(schema, active_generation, &target_json)?;
         Ok(MigrationCandidate {
-            setup_complete: target_setup_hash.is_empty(),
             required: true,
             ..source.candidate(candidate_generation)
         })

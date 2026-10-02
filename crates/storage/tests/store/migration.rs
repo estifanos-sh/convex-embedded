@@ -5,7 +5,6 @@ use support::read_doc;
 fn schema(hash: char) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
         tables: vec![
             TableDef {
                 search_indexes: Vec::new(),
@@ -120,7 +119,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
         key: "result:issues:list".to_owned(),
         function: "issues:list".to_owned(),
         args: "{}".to_owned(),
-        schema_hash: active.hash.clone(),
+        schema_hash: active.hash,
         module_hash: "module:baseline".to_owned(),
         skeleton: br#"{"items":[null]}"#.to_vec(),
         paths: serde_json::to_vec(&serde_json::json!([{
@@ -138,8 +137,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     for kind in 14..=16 {
         assert!(source.records.iter().any(|record| record.kind == kind));
     }
-    let mut target = active;
-    target.setup_hash = "setup:package-only".to_owned();
+    let target = schema('1');
     let candidate = support::prepare_migration(&store, &target).unwrap();
     let carried = store
         .origin()
@@ -151,12 +149,6 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
         .iter()
         .filter(|record| (14..=16).contains(&record.kind))
         .all(|record| record.flags == 0));
-    support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
-    store
-        .migration()
-        .complete(candidate.candidate_generation)
-        .unwrap();
-    store.migration().unbind().unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
     assert_eq!(
@@ -388,36 +380,6 @@ fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
 }
 
 #[test]
-fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
-    let path = storage::testkit::Scratch::path("migration_setup_complete.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    let active = schema('0');
-    store.setup(&active).unwrap();
-
-    let mut target = schema('0');
-    target.setup_hash = "setup:complete".to_owned();
-    let candidate = support::prepare_migration(&store, &target).unwrap();
-    assert!(!candidate.setup_complete);
-    support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
-    store
-        .migration()
-        .complete(candidate.candidate_generation)
-        .unwrap();
-    store.migration().unbind().unwrap();
-    drop(store);
-
-    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    let resumed = support::prepare_migration(&reopened, &target).unwrap();
-    assert!(resumed.resumed);
-    assert!(resumed.setup_complete);
-    commit_candidate(&reopened, &target, resumed.candidate_generation).unwrap();
-
-    let deleted = support::prepare_migration(&reopened, &active).unwrap();
-    assert!(!deleted.required);
-    reopened.setup(&active).unwrap();
-}
-
-#[test]
 fn one_native_runtime_owns_a_physical_store_for_its_lifetime() {
     let path = storage::testkit::Scratch::path("migration_owner.db");
     let owner = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
@@ -429,7 +391,7 @@ fn one_native_runtime_owns_a_physical_store_for_its_lifetime() {
     EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
 }
 
-fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
+fn wire_schema(hash: char, drop_legacy: bool) -> StoreSchema {
     let string = serde_json::json!({ "type": "string" });
     let document = |field: &str| {
         serde_json::json!({
@@ -460,23 +422,22 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
     }
     serde_json::from_value(serde_json::json!({
         "hash": hash.to_string().repeat(64),
-        "setupHash": setup_hash,
         "tables": tables,
     }))
     .unwrap()
 }
 
 /// The wire schema TypeScript sends carries a per-table `document` validator and a per-local-field
-/// `validator`; the candidate reports the stored source schema back, and the setup workspace is
-/// built from that report. A table or local field the target no longer declares has no target copy
-/// to fall back on, so anything this round trip drops is unrecoverable on the TypeScript side.
+/// `validator`; the candidate reports the stored source schema back. A table or local field the
+/// target no longer declares has no target copy to fall back on, so anything this round trip drops
+/// is unrecoverable on the TypeScript side.
 #[test]
 fn migration_source_schema_carries_document_validators() {
     let path = storage::testkit::Scratch::path("migration_source_schema_validators.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&wire_schema('0', "", false)).unwrap();
+    store.setup(&wire_schema('0', false)).unwrap();
 
-    let target = wire_schema('1', "setup:drop-legacy", true);
+    let target = wire_schema('1', true);
     let candidate = support::prepare_migration(&store, &target).unwrap();
     assert!(candidate.required);
     let source = serde_json::to_value(&candidate.source_schema).unwrap();
@@ -538,7 +499,6 @@ fn device_schema(hash: char, indexed: bool) -> StoreSchema {
     };
     StoreSchema {
         hash: hash.to_string().repeat(64),
-        setup_hash: String::new(),
         tables: vec![device("notes", indexed), device("preferences", false)],
     }
 }
@@ -583,12 +543,6 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
     let target = device_schema('1', true);
     let candidate = support::prepare_migration(&store, &target).unwrap();
     assert!(candidate.required);
-    support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
-    store
-        .migration()
-        .complete(candidate.candidate_generation)
-        .unwrap();
-    store.migration().unbind().unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
     let all = support::paged_ids(
@@ -632,83 +586,6 @@ fn device_rows_carry_across_a_migration_that_indexes_them() {
     assert_eq!(
         (&note["kind"], &note["row"]),
         (&serde_json::json!("k2"), &serde_json::json!(1_003))
-    );
-}
-
-/// What a setup writes into its candidate before first publication is only in the candidate:
-/// finalization keeps it and publishes it over what the source held.
-#[test]
-fn a_setup_s_device_rows_survive_finalization() {
-    let path = storage::testkit::Scratch::path("migration_setup_writes.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&device_schema('0', false)).unwrap();
-    let note = |row: usize, text: &str| storage::DocWrite {
-        table: "notes".to_owned(),
-        id: format!("notes|{row:032}"),
-        data: storage::testkit::data(&serde_json::json!({"kind": text, "row": row}).to_string()),
-        cols: vec![],
-        creation_time: store.clock().read().unwrap(),
-    };
-    store
-        .doc()
-        .commit(
-            support::doc_writes((0..3).map(|row| note(row, "source")).collect()),
-            &support::device_options(),
-        )
-        .unwrap();
-    let mut target = device_schema('1', true);
-    target.setup_hash = "setup:writes".to_owned();
-    let candidate = support::prepare_migration(&store, &target).unwrap();
-    support::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
-    let mut setup = support::doc_writes(vec![note(1, "setup"), note(3, "setup")]);
-    setup.deletes = vec![storage::DeleteIn {
-        table: "notes".to_owned(),
-        id: format!("notes|{:032}", 2),
-    }];
-    store
-        .doc()
-        .commit(setup, &support::device_options())
-        .unwrap();
-    store
-        .migration()
-        .complete(candidate.candidate_generation)
-        .unwrap();
-    store.migration().unbind().unwrap();
-    commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
-
-    let kinds: Vec<(String, String)> = (0..4)
-        .filter_map(|row| {
-            read_doc(&store, "notes", &format!("notes|{row:032}")).map(|doc| {
-                (
-                    doc["row"].to_string(),
-                    doc["kind"].as_str().unwrap().to_owned(),
-                )
-            })
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        vec![
-            ("0".to_owned(), "source".to_owned()),
-            ("1".to_owned(), "setup".to_owned()),
-            ("3".to_owned(), "setup".to_owned()),
-        ]
-    );
-    let setup_kind = support::paged_ids(
-        &store,
-        &storage::ReadSpec {
-            table: "notes".to_owned(),
-            index: Some("by_kind".to_owned()),
-            bounds: Some(vec![storage::Bound::Eq {
-                value: storage::ColValue::Text("setup".to_owned()),
-            }]),
-            ..storage::ReadSpec::default()
-        },
-        50,
-    );
-    assert_eq!(
-        setup_kind,
-        vec![format!("notes|{:032}", 1), format!("notes|{:032}", 3)]
     );
 }
 

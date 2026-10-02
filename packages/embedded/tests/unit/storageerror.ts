@@ -33,7 +33,7 @@ describe("storage open error boundaries", () => {
     const error = await new Setup(store, {
       runner: async () => undefined,
       remote: false,
-      schema: { hash: "f".repeat(64), setupHash: "", tables: [] },
+      schema: { hash: "f".repeat(64), tables: [] },
     })
       .open()
       .then(

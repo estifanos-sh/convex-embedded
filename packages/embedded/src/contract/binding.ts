@@ -253,14 +253,13 @@ export const BINDING_DECLARATION = {
         searchIndexes: "str[]?",
       },
     },
-    Schema: { fields: { hash: "str", setupHash: "str?", tables: "TableDef[]" } },
+    Schema: { fields: { hash: "str", tables: "TableDef[]" } },
     IdentityState: { fields: { identityKey: "str", identity: "json?" } },
     MigrationCandidate: {
       fields: {
         activeGeneration: "i64",
         candidateGeneration: "i64",
         cleanupGeneration: "i64?",
-        setupComplete: "bool",
         sourceSchema: "Schema",
         deletedGenerations: "i64[]",
         required: "bool",
@@ -473,7 +472,6 @@ export const BINDING_DECLARATION = {
     "migration.bind": { args: { schema: "Schema", generation: "i64" } },
     "migration.materialize": { args: { generation: "i64" }, returns: "MigrationStep" },
     "migration.unbind": {},
-    "migration.complete": { args: { generation: "i64" } },
     "migration.finalize": { args: { schema: "Schema", generation: "i64" } },
     "migration.cutover": { args: { schema: "Schema", generation: "i64" } },
     "migration.delete": { args: { generation: "i64" }, returns: "MigrationStep" },
