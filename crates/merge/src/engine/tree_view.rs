@@ -95,11 +95,21 @@ impl<'a> TreeView<'a> {
         let membership = &self.state.membership;
         let parent = membership.parent(parent)?;
         let siblings = membership.siblings_of(parent)?;
+        #[cfg(any(test, feature = "testkit"))]
+        let seeks = siblings
+            .order
+            .examined
+            .load(std::sync::atomic::Ordering::Relaxed);
         let (before, visible) = siblings.before(anchor)?;
         #[cfg(any(test, feature = "testkit"))]
-        self.state
-            .work
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.state.work.fetch_add(
+            1 + siblings
+                .order
+                .examined
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - seeks,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if membership.retracted(parent) {
             return Some(0);
         }
