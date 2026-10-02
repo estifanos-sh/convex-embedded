@@ -657,10 +657,13 @@ describe("browser runtime", () => {
           steps,
         }),
       );
-      const backfilled = steps.reduce((sum, step) => sum + step.frames, 0);
-      expect(backfilled, "the checkpoints drained the log past its bound").toBeGreaterThanOrEqual(
-        2 * 2_048,
-      );
+      // Commits pay their share of the fold and merge work, so the steps do only the rest: the
+      // log's bound is the engine's law (`crates/lsm/tests/cost/maintenance.rs`), and here two
+      // checkpoints drain to nothing pending while authors are still writing.
+      expect(
+        latencies.length,
+        "two checkpoints drained to nothing pending while authors wrote",
+      ).toBeLessThan(1_200);
       expect(
         Math.max(...steps.map((step) => step.frames)),
         "the most frames one checkpoint job folded",

@@ -108,7 +108,7 @@ fn code(error: &Error) -> i32 {
         Error::Io { .. } => -1,
         Error::Corrupt { .. } => -2,
         Error::Indeterminate => -3,
-        Error::Ended => -4,
+        Error::Ended | Error::Closing => -4,
         Error::Withdrawn => -6,
     }
 }

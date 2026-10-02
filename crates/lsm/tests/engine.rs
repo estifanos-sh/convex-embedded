@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use hegel::generators as gs;
 use hegel::TestCase;
-use lsm::{Batch, Engine, MemoryIo, Order};
+use lsm::{Batch, Engine, Error, MemoryIo, Next, Options, Order, Phase, Pressure, Wake};
 use support::{key, settings, Dir, Files, History, Model, KEYS};
 
 fn bound(kind: u8, at: u8) -> Bound<Vec<u8>> {
@@ -184,4 +184,133 @@ fn a_durable_commit_syncs_its_log_once_and_another_never() {
         syncs.push(io.synced() - before);
     }
     assert_eq!(syncs, [0, 1, 0, 1]);
+}
+
+/// A close captures its target, the log's end when it is called: a commit after it answers
+/// `Closing` and lands nothing, the reads answer every commit up to the target while the close
+/// drains in steps, a second close changes nothing, and a reopen holds exactly those commits.
+#[test]
+fn a_close_drains_to_its_captured_target_and_takes_no_commit_past_it() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let history = History::draw(&tc, 2, 24, false);
+        let memory = Arc::new(MemoryIo::new());
+        let pooled = matches!(history.files, Files::Pool);
+        let options = history.options;
+        let open = || Engine::open_with(support::files(&memory, pooled), "store", options);
+        let mut engine = Arc::new(open().expect("open"));
+        let mut model = Model::new();
+        for step in &history.steps {
+            step.apply(&mut model);
+            engine = support::run(engine, step, &|| open().expect("open"));
+        }
+        let maintenance = engine.maintenance();
+        let target = maintenance.close().expect("close");
+        assert_eq!(
+            maintenance.close(),
+            Ok(target),
+            "a second close moved the target"
+        );
+        let budget = tc.draw(gs::integers::<usize>().min_value(1).max_value(64 * 1024));
+        loop {
+            let mut batch = Batch::new();
+            batch.write(key(0), b"late".to_vec());
+            assert_eq!(engine.commit(batch, true), Err(Error::Closing));
+            agree(&tc, &engine, &model);
+            if maintenance.read().expect("read").phase == Phase::Closed {
+                break;
+            }
+            assert_eq!(
+                maintenance.read().expect("read").phase,
+                Phase::Closing { target }
+            );
+            maintenance.step(budget).expect("step");
+        }
+        engine.close().expect("a closed engine closes again");
+        drop(engine);
+        agree(&tc, &Arc::new(open().expect("reopen")), &model);
+    })
+    .settings(settings(200))
+    .run();
+}
+
+/// The maintenance machine hands out one step at a time: a wake while a step it asked for has
+/// not run answers `None`, so a host that queues each step at its queue's tail runs every job
+/// queued before it first. A commit wakes it under pressure only; an idle host is asked to step
+/// while work is under way or called for, until none is; a closed engine asks for nothing.
+#[test]
+fn maintenance_hands_out_one_step_at_a_time_and_only_for_work() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let sizes: Vec<u16> = tc.draw(
+            gs::vecs(gs::integers::<u16>().min_value(1).max_value(2048))
+                .min_size(1)
+                .max_size(64),
+        );
+        let options = Options {
+            backlog: 16 * 1024,
+            cache: 64 * 1024,
+            files: 12,
+        };
+        let engine = Engine::open_with(Arc::new(MemoryIo::new()), "store", options).expect("open");
+        let maintenance = engine.maintenance();
+        assert_eq!(
+            maintenance.wake(Wake::Idle),
+            Ok(Next::None),
+            "an empty store stepped"
+        );
+        assert_eq!(maintenance.wake(Wake::Commit), Ok(Next::None));
+        for (index, size) in sizes.iter().enumerate() {
+            let mut batch = Batch::new();
+            batch.write(
+                format!("k{index:04}").into_bytes(),
+                vec![7; usize::from(*size)],
+            );
+            engine.commit(batch, false).expect("commit");
+            let load = maintenance.read().expect("read");
+            let next = maintenance.wake(Wake::Commit).expect("wake");
+            assert_eq!(
+                matches!(next, Next::Step { .. }),
+                load.pressure > Pressure::None,
+                "a commit's wake under {load:?} answered {next:?}"
+            );
+            if let Next::Step { budget } = next {
+                assert!((1..=1024).contains(&budget), "a step of {budget}");
+                assert_eq!(maintenance.wake(Wake::Commit), Ok(Next::None));
+                assert_eq!(
+                    maintenance.wake(Wake::Idle),
+                    Ok(Next::None),
+                    "a second step"
+                );
+                maintenance.step(budget).expect("step");
+            }
+        }
+        let mut steps = 0;
+        while let Next::Step { budget } = maintenance.wake(Wake::Idle).expect("wake") {
+            assert_eq!(
+                maintenance.wake(Wake::Idle),
+                Ok(Next::None),
+                "a second step"
+            );
+            maintenance.step(budget).expect("step");
+            steps += 1;
+            assert!(steps < 10_000, "idle steps never caught up");
+        }
+        let load = maintenance.read().expect("read");
+        assert_eq!(
+            load.extent, 0,
+            "idle steps stopped with work left: {load:?}"
+        );
+        assert!(
+            load.log < options.backlog / 8,
+            "an idle store kept a log worth folding"
+        );
+        engine.close().expect("close");
+        assert_eq!(maintenance.read().expect("read").phase, Phase::Closed);
+        assert_eq!(
+            maintenance.wake(Wake::Idle),
+            Ok(Next::None),
+            "a closed engine stepped"
+        );
+    })
+    .settings(settings(100))
+    .run();
 }

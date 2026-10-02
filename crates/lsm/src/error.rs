@@ -16,6 +16,10 @@ pub enum Error {
     /// A durable sync failed on this instance earlier; the owner reopens the same files.
     #[error("the engine ended after a failed durable sync")]
     Ended,
+    /// The engine is closing or closed: its close captured the log's end, and it takes no
+    /// commit past it.
+    #[error("the engine is closing and takes no more commits")]
+    Closing,
 }
 
 impl Error {

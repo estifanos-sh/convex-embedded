@@ -21,6 +21,7 @@ mod frame;
 mod fs;
 mod io;
 mod log;
+mod maintenance;
 mod manifest;
 mod memory;
 mod pages;
@@ -37,5 +38,6 @@ pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;
 pub use io::{File, Io};
+pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::{Cut, MemoryIo};
 pub use pool::PoolIo;

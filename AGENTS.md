@@ -537,10 +537,24 @@ A refused write is never lost, and it is recovered through revisions alone:
 Every collaborative group a refused write authored also stays held on its device as `Rejected`,
 bytes and all.
 
-`flush` fences local durability only. `close` is idempotent and terminal; a store's close fences
-every deferred commit and runs its shutdown checkpoint, and rejects rather than drops a failure. A
-failed durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`,
-every later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
+`flush` fences local durability only. `close` is idempotent and terminal; a store's close
+captures its target, the log's end when close is called, and refuses every later commit
+`EMBEDDED_STORE_ENDED`. It fences every commit up to the target and runs its shutdown checkpoint
+to the target, never past it, in bounded steps, and rejects rather than drops a failure. A failed
+durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
+later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
+
+Maintenance (folding the log, merging segments) is the engine's one state machine
+(`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
+under way or called for) as counters, hands out at most one step at a time, and is counted, never
+timed (`crates/lsm/tests/cost/maintenance.rs`, over the `Meter` and a `StepClock` queue). A commit
+pays a bounded share of fold and merge work in proportion to the bytes it appends (twice that while
+the log is past its backlog or a fold waits on the file bound), and no commit or step folds a whole
+log or runs a merge to its end: every job occupies at most one bounded step of work units (bytes
+read and written, and each sync at its weight), whatever the store's size, and an author waits
+behind at most one step. A fold at the file bound waits on the merges under way; with a bound that
+holds the store's levels twice over, the files stay within it and the logs an open replays within
+three backlogs; and each appended byte is written about once per level of the store.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
 every such cut after every file operation, reopened (`crates/storage/tests/durability/power.rs`,

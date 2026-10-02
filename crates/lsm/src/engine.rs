@@ -6,14 +6,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::cache::Cache;
 use crate::frame::{Held, Item, Op, Place, Source};
 use crate::log::Log;
+use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
 use crate::segment::{Block, Builder, Reach, Segment};
 use crate::{Error, Io};
 
-/// Bytes of merge output a commit writes for each byte it appends, at least: tiering rewrites each
-/// byte about log3(bytes / fold) times, so merges paced at a multiple of the write rate keep up.
-const PACE: usize = 8;
+/// Bytes of fold and merge work a commit pays for each byte it appends: tiering rewrites each
+/// byte about log3(bytes / fold) times, so work paced at a multiple of the write rate keeps up.
+const PACE: u64 = 8;
 
 /// How an engine runs; `Options::default()` is what the store runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +128,8 @@ pub struct Engine {
 struct Job {
     /// Newest first.
     inputs: Vec<u64>,
+    /// Bytes of work the run's segments stand for, so what remains is `total - read`.
+    total: u64,
     /// Whether the run reaches the oldest segment, so its deletions go.
     oldest: bool,
     ranges: Ranges,
@@ -157,18 +160,24 @@ struct Fold {
     exhausted: bool,
 }
 
-struct State {
+pub(crate) struct State {
     /// Where in the current log each key's newest value sits.
     memtable: Layer<Held>,
     frozen: Option<Frozen>,
     /// Newest first.
     segments: Vec<Segment>,
-    log: Log,
+    pub(crate) log: Log,
     slots: Slots,
-    manifest: Manifest,
-    ended: bool,
-    /// Log bytes past which a commit next tries to fold, after a fold failed short of the end.
+    pub(crate) manifest: Manifest,
+    pub(crate) ended: bool,
+    /// Log bytes below which a commit pays no maintenance, after its maintenance failed.
     retry: u64,
+    /// Work commits paid for and maintenance has not yet done: `PACE` units per appended byte,
+    /// less the fold and merge bytes since written.
+    pub(crate) debt: u64,
+    pub(crate) phase: Phase,
+    /// Whether a step the machine asked for has not run yet: at most one is outstanding.
+    pub(crate) stepping: bool,
     /// Merges under way on disjoint runs, newest run first.
     jobs: Vec<Job>,
     /// The id the next segment written takes.
@@ -241,7 +250,10 @@ impl Engine {
                 slots,
                 manifest,
                 ended: false,
-                retry: options.backlog,
+                retry: 0,
+                debt: 0,
+                phase: Phase::Open,
+                stepping: false,
                 jobs: Vec::new(),
                 next,
             }),
@@ -278,7 +290,7 @@ impl Engine {
         }
     }
 
-    fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
+    pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.ended {
             return Err(Error::Ended);
@@ -540,6 +552,9 @@ impl Engine {
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let mut state = self.state()?;
+        if state.phase != Phase::Open {
+            return Err(Error::Closing);
+        }
         let State { log, memtable, .. } = &mut *state;
         let before = log.size();
         if let Err(error) = log.append(batch.ops, memtable, durable) {
@@ -548,24 +563,41 @@ impl Engine {
             }
             return Err(error);
         }
-        let appended = usize::try_from(state.log.size().saturating_sub(before)).unwrap_or(0);
-        // The commit is done once its frame landed: a fold or merge that fails after it never
+        let appended = state.log.size().saturating_sub(before);
+        state.debt = state.debt.saturating_add(appended.saturating_mul(PACE));
+        // The commit is done once its frame landed: maintenance that fails after it never
         // becomes the commit's error. One that leaves durability unknown ends the engine; any
-        // other is retried as the log grows, and surfaces from `checkpoint`.
-        if state.log.size() > state.retry {
-            match self.fold(&mut state) {
-                Ok(()) => state.retry = self.options.backlog,
+        // other is retried once the log grows, and surfaces from `checkpoint`.
+        if state.log.size() >= state.retry {
+            match self.pay(&mut state, appended) {
+                Ok(()) => state.retry = 0,
                 Err(Error::Indeterminate) => state.ended = true,
-                Err(_) => state.retry = state.log.size() + self.options.backlog / 8,
+                Err(_) => {
+                    self.abandon(&mut state);
+                    state.retry = state.log.size() + self.options.backlog / 8;
+                }
             }
         }
-        if !state.ended {
-            match self.advance(&mut state, appended.saturating_mul(PACE)) {
-                Err(Error::Indeterminate) => state.ended = true,
-                Err(_) => self.abandon(&mut state),
-                Ok(_) => {}
-            }
+        Ok(())
+    }
+
+    /// A commit's payment toward the work it adds: `PACE` bytes of fold and merge for each byte
+    /// it appended, twice that while a fold is under way and the log is past its backlog or the
+    /// file bound holds the fold back.
+    /// A log past its backlog freezes, so its fold runs in these payments rather than whole.
+    fn pay(&self, state: &mut State, appended: u64) -> Result<(), Error> {
+        let over = state.log.size() > self.options.backlog;
+        if over && state.frozen.is_none() {
+            self.freeze(state)?;
         }
+        let pace = if state.frozen.is_some() && (over || self.held(state)) {
+            2 * PACE
+        } else {
+            PACE
+        };
+        let budget = usize::try_from(appended.saturating_mul(pace)).unwrap_or(usize::MAX);
+        let work = self.work(state, budget)?;
+        state.debt = state.debt.saturating_sub(work as u64);
         Ok(())
     }
 
@@ -575,57 +607,81 @@ impl Engine {
     /// done and the work still pending, which commits since the freeze do not add to.
     pub fn step(&self, budget: usize) -> Result<Step, Error> {
         let mut state = self.state()?;
-        match self.stepped(&mut state, budget) {
+        self.step_locked(&mut state, budget)
+    }
+
+    pub(crate) fn step_locked(&self, state: &mut State, budget: usize) -> Result<Step, Error> {
+        state.stepping = false;
+        match self.stepped(state, budget) {
             Err(Error::Indeterminate) => {
                 state.ended = true;
                 Err(Error::Indeterminate)
             }
             Err(error) => {
-                self.abandon(&mut state);
+                self.abandon(state);
                 Err(error)
             }
-            Ok(work) => Ok(Step {
-                work,
-                remaining: Self::pending(&state),
-            }),
+            Ok(work) => {
+                state.debt = state.debt.saturating_sub(work as u64);
+                if state.phase != Phase::Open && state.frozen.is_none() && state.memtable.is_empty()
+                {
+                    self.abandon(state);
+                    state.phase = Phase::Closed;
+                }
+                Ok(Step {
+                    work,
+                    remaining: Self::pending(state),
+                })
+            }
         }
     }
 
+    /// A host's step: with nothing pending it freezes the log first. While closing it folds
+    /// the log to the close target and merges only what the file bound holds that fold behind.
     fn stepped(&self, state: &mut State, budget: usize) -> Result<usize, Error> {
-        if state.frozen.is_none() && !state.memtable.is_empty() && Self::pending(state) == 0 {
-            self.freeze(state)?;
+        match state.phase {
+            Phase::Closed => Ok(0),
+            Phase::Closing { .. } => {
+                if state.frozen.is_none() && !state.memtable.is_empty() {
+                    self.freeze(state)?;
+                }
+                let (work, progress) = self.fold_step(state, budget)?;
+                if progress != Progress::Held || work >= budget {
+                    return Ok(work);
+                }
+                Ok(work + self.advance(state, budget - work)?)
+            }
+            Phase::Open => {
+                if state.frozen.is_none() && !state.memtable.is_empty() && Self::pending(state) == 0
+                {
+                    self.freeze(state)?;
+                }
+                self.work(state, budget)
+            }
         }
-        let (work, folded) = self.fold_step(state, budget)?;
-        if !folded || work >= budget {
+    }
+
+    /// Up to about `budget` bytes of maintenance: the frozen log's fold first, then the merges.
+    /// A fold the file bound holds back waits on merges instead of running them all to their end.
+    fn work(&self, state: &mut State, budget: usize) -> Result<usize, Error> {
+        let (work, progress) = self.fold_step(state, budget)?;
+        if progress == Progress::Pending || work >= budget {
             return Ok(work);
         }
         Ok(work + self.advance(state, budget - work)?)
     }
 
-    /// Bytes of fold and merge work under way or called for.
-    fn pending(state: &State) -> u64 {
+    /// Bytes of fold and merge work under way or called for. It reads each merge's own total
+    /// and the newest run, so it costs the merges under way and the file bound, never the store.
+    pub(crate) fn pending(state: &State) -> u64 {
         let folding = state.frozen.as_ref().map_or(0, |frozen| {
             let read = frozen.fold.as_ref().map_or(0, |fold| fold.read);
             frozen.log.size().saturating_sub(read).max(1)
         });
-        let size = |id: &u64| {
-            state
-                .segments
-                .iter()
-                .find(|segment| segment.id == *id)
-                .map_or(0, |segment| segment.work)
-        };
         let merging = state
             .jobs
             .iter()
-            .map(|job| {
-                job.inputs
-                    .iter()
-                    .map(size)
-                    .sum::<u64>()
-                    .saturating_sub(job.read)
-                    .max(1)
-            })
+            .map(|job| job.total.saturating_sub(job.read).max(1))
             .sum::<u64>();
         let planned = Self::tier(Self::free(state)).map_or(0, |run| {
             Self::free(state)[run]
@@ -636,7 +692,15 @@ impl Engine {
         folding + merging + planned
     }
 
-    fn merging(state: &State) -> bool {
+    /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a
+    /// merge under way or called for would bring them back under it. Commits pay twice their
+    /// pace while it does, and the newest merges run first, so the hold ends soon whenever the
+    /// bound holds the store's levels twice over.
+    fn held(&self, state: &State) -> bool {
+        state.segments.len() + state.jobs.len() >= self.options.files && Self::merging(state)
+    }
+
+    pub(crate) fn merging(state: &State) -> bool {
         !state.jobs.is_empty() || Self::tier(Self::free(state)).is_some()
     }
 
@@ -698,15 +762,24 @@ impl Engine {
             }
         }
         let inputs = members.iter().map(|segment| segment.id).collect();
+        let total = members.iter().map(|segment| segment.work).sum();
         let id = state.next;
         state.next += 1;
+        let builder = match Builder::open(self.io.as_ref(), &self.name, id) {
+            Ok(builder) => builder,
+            Err(error) => {
+                self.io.delete(&Segment::name(&self.name, id)).ok();
+                return Err(error);
+            }
+        };
         state.jobs.insert(
             0,
             Job {
                 inputs,
+                total,
                 oldest,
                 ranges,
-                builder: Builder::open(self.io.as_ref(), &self.name, id)?,
+                builder,
                 after: None,
                 read: 0,
                 exhausted: false,
@@ -719,6 +792,22 @@ impl Engine {
     /// wrote; when its run is exhausted, finishes and publishes it. Answers the bytes written and
     /// whether it finished.
     fn slice(
+        &self,
+        state: &mut State,
+        index: usize,
+        budget: usize,
+    ) -> Result<(usize, bool), Error> {
+        let id = state.jobs[index].builder.id();
+        let sliced = self.slice_job(state, index, budget);
+        if sliced.is_err() {
+            self.io.delete(&Segment::name(&self.name, id)).ok();
+        }
+        sliced
+    }
+
+    /// [`Self::slice`], with the merge taken out of those under way: it goes back unless it
+    /// finished or failed.
+    fn slice_job(
         &self,
         state: &mut State,
         index: usize,
@@ -970,7 +1059,8 @@ impl Engine {
             .and_then(|()| self.compact(&mut state));
         match done {
             Ok(()) => {
-                state.retry = self.options.backlog;
+                state.retry = 0;
+                state.debt = 0;
                 Ok(())
             }
             Err(error) => {
@@ -984,15 +1074,25 @@ impl Engine {
         }
     }
 
-    /// Folds every log: the frozen one's fold to its end, then the current one whole.
+    /// Folds every log: the frozen one's fold to its end, then the current one whole, finishing
+    /// the merges under way first when the file bound holds a fold back.
     fn fold(&self, state: &mut State) -> Result<(), Error> {
-        while !self.fold_step(state, usize::MAX)?.1 {}
+        self.folded(state)?;
         if state.memtable.is_empty() {
             return Ok(());
         }
         self.freeze(state)?;
-        while !self.fold_step(state, usize::MAX)?.1 {}
-        Ok(())
+        self.folded(state)
+    }
+
+    fn folded(&self, state: &mut State) -> Result<(), Error> {
+        loop {
+            match self.fold_step(state, usize::MAX)?.1 {
+                Progress::Done => return Ok(()),
+                Progress::Held => self.compact(state)?,
+                Progress::Pending => {}
+            }
+        }
     }
 
     /// A fresh, empty log file: a crash after an earlier fold or freeze wrote this generation but
@@ -1038,12 +1138,16 @@ impl Engine {
 
     /// Writes up to about `budget` bytes of the frozen log's fold, starting one when none is under
     /// way; once the segment is whole, publishes it in the frozen log's place and deletes that
-    /// log. Answers the work done and whether no frozen log remains. A failed fold deletes its
-    /// segment and starts over at the next step.
-    fn fold_step(&self, state: &mut State, budget: usize) -> Result<(usize, bool), Error> {
+    /// log. Answers the work done and where the fold stands. A failed fold deletes its segment
+    /// and starts over at the next step.
+    fn fold_step(&self, state: &mut State, budget: usize) -> Result<(usize, Progress), Error> {
         let Some(mut frozen) = state.frozen.take() else {
-            return Ok((0, true));
+            return Ok((0, Progress::Done));
         };
+        if frozen.fold.is_none() && self.held(state) {
+            state.frozen = Some(frozen);
+            return Ok((0, Progress::Held));
+        }
         let mut sliced = self.fold_slice(state, &mut frozen, budget);
         if let Ok((_, Some(segment))) = &sliced {
             let next = Manifest {
@@ -1068,11 +1172,11 @@ impl Engine {
             Ok((work, Some(segment))) => {
                 state.segments.insert(0, segment);
                 self.io.delete(&Log::name(&self.name, frozen.generation))?;
-                Ok((work, true))
+                Ok((work, Progress::Done))
             }
             Ok((work, None)) => {
                 state.frozen = Some(frozen);
-                Ok((work, false))
+                Ok((work, Progress::Pending))
             }
             Err(error) => {
                 if let Some(fold) = frozen.fold.take() {
@@ -1095,9 +1199,6 @@ impl Engine {
         budget: usize,
     ) -> Result<(usize, Option<Segment>), Error> {
         if frozen.fold.is_none() {
-            if state.segments.len() + state.jobs.len() >= self.options.files {
-                self.compact(state)?;
-            }
             let id = state.next;
             state.next += 1;
             let builder = match Builder::open(self.io.as_ref(), &self.name, id) {
@@ -1187,17 +1288,57 @@ impl Engine {
         (end >= 2).then_some(0..end)
     }
 
-    /// Makes every commit durable and folds the log; the engine is not used after.
+    /// Captures the log's end as the close target, makes every commit to it durable, and
+    /// folds the log to it in bounded steps; the engine takes no commit after, and is not used
+    /// once closed. A close of a closed engine does nothing.
     pub fn close(&self) -> Result<(), Error> {
-        self.flush()?;
-        let mut state = self.state()?;
-        let folded = self.fold(&mut state);
-        if folded == Err(Error::Indeterminate) {
+        let maintenance = self.maintenance();
+        maintenance.close()?;
+        let budget = usize::try_from(self.options.backlog / 16).unwrap_or(usize::MAX);
+        while maintenance.read()?.phase != Phase::Closed {
+            maintenance.step(budget.max(1))?;
+        }
+        Ok(())
+    }
+
+    /// Captures the close target and syncs the log to it: answers the target, or the one an
+    /// earlier close captured.
+    pub(crate) fn close_capture(state: &mut State) -> Result<(u64, u64), Error> {
+        if let Phase::Closing { target } = state.phase {
+            return Ok(target);
+        }
+        let target = (state.manifest.generation, state.log.next());
+        let synced = state.log.sync();
+        if synced.is_err() {
             state.ended = true;
         }
-        self.abandon(&mut state);
-        folded
+        synced?;
+        if state.phase == Phase::Open {
+            state.phase = Phase::Closing { target };
+        }
+        Ok(target)
     }
+
+    /// The engine's maintenance state machine.
+    #[must_use]
+    pub fn maintenance(&self) -> Maintenance<'_> {
+        Maintenance::new(self)
+    }
+
+    pub(crate) fn options(&self) -> Options {
+        self.options
+    }
+}
+
+/// Where a frozen log's fold stands after a slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    /// No frozen log remains.
+    Done,
+    /// The fold is under way.
+    Pending,
+    /// The file bound holds the fold back until the merges under way finish.
+    Held,
 }
 
 /// Entries a batched read steps a memtable walk forward before it seeks instead.

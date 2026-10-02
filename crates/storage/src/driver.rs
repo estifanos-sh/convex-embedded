@@ -200,7 +200,10 @@ impl Driver {
     /// An engine error, ending the instance when the engine ended: a failed sync, not a
     /// withdrawn write.
     fn failed(&self, error: lsm::Error) -> StorageError {
-        if matches!(error, lsm::Error::Indeterminate | lsm::Error::Ended) {
+        if matches!(
+            error,
+            lsm::Error::Indeterminate | lsm::Error::Ended | lsm::Error::Closing
+        ) {
             self.ended.store(true, Ordering::Release);
         }
         engine(error)

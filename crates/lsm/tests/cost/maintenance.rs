@@ -30,6 +30,8 @@ const PACE: u64 = 8;
 const BLOCK: u64 = 4 * KIB;
 /// The largest commit a workload draws: four rows of a kibibyte and their keys.
 const COMMIT: u64 = 4 * (KIB + 16);
+/// Bytes of one segment's table and footer an open reads at most, at these sizes.
+const TABLES: u64 = 64 * KIB;
 /// Syncs one job may wait on: a freeze's log, fresh log and manifest, then a seal and publish
 /// of a fold and of a merge.
 const SYNCS: u64 = 8;
@@ -40,15 +42,21 @@ fn step_bound(files: usize) -> u64 {
     4 * (STEP as u64 + COMMIT) + 2 * BLOCK * files as u64 + SYNCS * SYNC
 }
 
-/// What a commit of `bytes` may occupy: its frame, the merge work it pays for at `PACE`, read
-/// and written, and one step's worth beside.
+/// What a commit of `bytes` paces: the fold and merge work it pays for, read and written, at
+/// twice `PACE` while the log is past its backlog.
+fn paced(bytes: u64) -> u64 {
+    2 * 2 * PACE * bytes
+}
+
+/// What a commit of `bytes` may occupy: its frame, the work it paces, and one step's worth
+/// beside.
 fn commit_bound(bytes: u64, files: usize) -> u64 {
-    bytes + 2 * PACE * bytes + step_bound(files)
+    bytes + paced(bytes) + step_bound(files)
 }
 
 /// A commit's maintenance: what it occupied past its frame and the pacing it owes.
 fn excess(occupancy: Occupancy, bytes: u64) -> u64 {
-    occupancy.units().saturating_sub(bytes + 2 * PACE * bytes)
+    occupancy.units().saturating_sub(bytes + paced(bytes))
 }
 
 #[derive(Debug, Clone)]
@@ -72,7 +80,7 @@ impl Workload {
             .max_size(32),
             gs::vecs(gs::integers::<u16>()).min_size(1).max_size(32),
             gs::integers::<u32>(),
-            gs::sampled_from(vec![6usize, 12])
+            gs::sampled_from(vec![12usize, 16])
         ));
         Self {
             shapes,
@@ -168,6 +176,9 @@ struct Run {
     written: u64,
     /// Whether a job passed its bound, and the first that did.
     over: Option<(Job, u64, u64)>,
+    /// What an open after a crash at the end occupied, and the log it replayed.
+    recovery: Occupancy,
+    replayed: u64,
 }
 
 impl Run {
@@ -188,6 +199,8 @@ impl Run {
             appended: 0,
             written: 0,
             over: None,
+            recovery: Occupancy::default(),
+            replayed: 0,
         };
         let mut draining = false;
         while let Some(job) = clock.pop() {
@@ -199,14 +212,6 @@ impl Run {
                     });
                     run.appended += bytes;
                     run.excess.push(excess(occupancy, bytes));
-                    if host == Host::Paced
-                        && (draining || engine.backlog().expect("backlog") >= DUE)
-                    {
-                        draining = true;
-                        if !clock.queued(Job::Step) {
-                            clock.push(Job::Step);
-                        }
-                    }
                     (
                         occupancy,
                         commit_bound(bytes, workload.files),
@@ -215,11 +220,7 @@ impl Run {
                 }
                 Job::Step => {
                     let (occupancy, step) = meter.job(&engine, || engine.step(STEP).expect("step"));
-                    if step.remaining == 0 {
-                        draining = false;
-                    } else if !clock.queued(Job::Step) {
-                        clock.push(Job::Step);
-                    }
+                    draining = step.remaining > 0;
                     (occupancy, step_bound(workload.files), occupancy.units())
                 }
             };
@@ -229,12 +230,31 @@ impl Run {
                 run.over = Some((job, units, bound));
             }
             clock.ran(job, units, maintenance);
+            // The host decides once the job returns, so authors that arrived while it ran are
+            // queued ahead of the step it queues.
+            if host == Host::Paced {
+                draining = draining || engine.backlog().expect("backlog") >= DUE;
+                if draining && !clock.queued(Job::Step) {
+                    clock.push(Job::Step);
+                }
+            }
             run.logged = run.logged.max(meter.logged());
             run.files = run
                 .files
                 .max(meter.files(".segment.").len() + meter.files(".log.").len());
         }
         run.written = meter.io.written() as u64;
+        run.replayed = meter.logged();
+        drop(engine);
+        let before = (meter.io.read(), meter.io.written(), meter.io.synced());
+        let reopened = Engine::open_with(Arc::clone(&meter.io) as _, "store", workload.options())
+            .expect("reopen");
+        run.recovery = Occupancy {
+            read: (meter.io.read() - before.0) as u64,
+            written: (meter.io.written() - before.1) as u64,
+            syncs: (meter.io.synced() - before.2) as u64,
+            decoded: reopened.decoded() as u64,
+        };
         run.behind = clock.behind;
         run.stepped = clock.stepped;
         run.waits = clock.waits;
@@ -244,6 +264,11 @@ impl Run {
     fn largest(&self) -> u64 {
         self.jobs.iter().copied().max().unwrap_or_default()
     }
+}
+
+/// The levels tiering keeps for `appended` bytes folded half a backlog at a time.
+fn levels(appended: u64) -> u64 {
+    u64::from((appended / (BACKLOG / 2)).max(1).ilog(3)) + 1
 }
 
 fn draw_host(tc: &TestCase) -> Host {
@@ -257,8 +282,6 @@ fn draw_host(tc: &TestCase) -> Host {
 /// L1: no job, commit or step, occupies more than its bound, and the largest job at 10x the
 /// store is no larger than at 1x: no path folds a whole log or runs a merge to its end.
 #[test]
-#[ignore = "red until slice 2: a commit past the backlog folds the whole log, and a fold at the \
-            file bound runs every merge to its end"]
 fn every_job_occupies_one_bounded_step_at_1x_and_10x() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
@@ -276,8 +299,9 @@ fn every_job_occupies_one_bounded_step_at_1x_and_10x() {
             one.over,
             ten.over
         );
+        // Ten times the store adds levels a slice reads from, never a pass over the store.
         assert!(
-            ten.largest() <= one.largest() + one.largest() / 4 + STEP as u64,
+            ten.largest() <= 2 * one.largest() + step_bound(workload.files),
             "the largest job grew with the store: {small:?}, then {large:?}"
         );
     })
@@ -290,8 +314,6 @@ fn every_job_occupies_one_bounded_step_at_1x_and_10x() {
 /// bounded step and the bounded remainders of the commits queued with it, at 1x and 10x. Waits
 /// are counted in the `StepClock`'s units, and their distribution is reported.
 #[test]
-#[ignore = "red until slice 2: a commit past the backlog folds the whole log, and a step at the \
-            file bound runs every merge to its end"]
 fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
     Hegel::new(|tc: TestCase| {
         let workload = Workload::draw(&tc);
@@ -329,9 +351,14 @@ fn an_author_waits_behind_one_bounded_step_at_1x_and_10x() {
     .run();
 }
 
-/// L5 and L9: the engine's segments and logs stay within the file bound and the logs within two
-/// backlogs and a commit, whether or not the host steps, at 1x and 10x: the files a pool holds
-/// and the bytes an open replays do not grow with the store.
+/// L5 and L9: the segments and logs stay within the file bound and three more (the logs and a
+/// fold's segment), and the logs an open replays within three backlogs and two commits, whether
+/// or not the host steps, at 1x and 10x: neither grows with the store. A fold at the file bound
+/// waits on the merges under way while commits pay twice their pace. The bound must hold the
+/// store's levels twice over (the levels below the merges under way, and those the folds landing
+/// meanwhile make): the default of 12 holds five, a store of about 80 folds. A tighter bound
+/// trades the log's for the files': the log then grows with the largest merge a fold waits on.
+/// An open after a crash reads the logs and the segments' tables alone, and decodes no block.
 #[test]
 fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
     Hegel::new(|tc: TestCase| {
@@ -339,23 +366,34 @@ fn the_files_and_the_replayed_log_stay_bounded_at_1x_and_10x() {
         let host = draw_host(&tc);
         for scale in [1, 10] {
             let run = Run::history(&workload, scale, host);
-            eprintln!(
-                "BOUNDS {host:?} files={} scale={scale}x held={} logged={}",
-                workload.files, run.files, run.logged
+            let levels = levels(run.appended);
+            assert!(
+                2 * levels + 2 <= workload.files as u64,
+                "the store outgrew the file bound"
             );
-            // The bound counts segments and merge outputs; a fold's segment, the frozen log and
-            // the current one come beside them.
+            eprintln!(
+                "BOUNDS {host:?} files={} scale={scale}x held={} levels={levels} logged={} \
+                 recovery={:?} replayed={}",
+                workload.files, run.files, run.logged, run.recovery, run.replayed
+            );
             assert!(
                 run.files <= workload.files + 3,
-                "the engine held {} files past its bound of {}",
+                "the engine held {} files past its bound of {} ({levels} levels)",
                 run.files,
                 workload.files
             );
             assert!(
-                run.logged <= 2 * BACKLOG + 2 * COMMIT,
+                run.logged <= 3 * BACKLOG + 2 * COMMIT,
                 "an open would replay {} log bytes",
                 run.logged
             );
+            assert!(
+                run.recovery.read <= run.replayed + TABLES * run.files as u64 + 2 * 4 * KIB,
+                "an open after a crash read {} bytes to replay {}",
+                run.recovery.read,
+                run.replayed
+            );
+            assert_eq!(run.recovery.decoded, 0, "an open decoded a block");
         }
     })
     .settings(settings(4))
@@ -371,8 +409,7 @@ fn writes_amplify_by_the_levels_of_the_store_at_1x_and_10x() {
         let host = draw_host(&tc);
         for scale in [1, 10] {
             let run = Run::history(&workload, scale, host);
-            let folds = (run.appended / (BACKLOG / 2)).max(1);
-            let levels = u64::from(folds.ilog(3)) + 1;
+            let levels = levels(run.appended);
             let percent = run.written * 100 / run.appended.max(1);
             eprintln!(
                 "AMPLIFICATION {host:?} files={} scale={scale}x appended={} written={} \
