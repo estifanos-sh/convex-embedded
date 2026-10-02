@@ -262,6 +262,32 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// The rows whose pending change `commit_seq` last touched.
+    pub(crate) fn dirty_at(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+    ) -> Result<Vec<RowKey>, StorageError> {
+        let prefix = self
+            .key(Table::DirtyHeadsBySeq, &[identity])
+            .int(commit_seq);
+        let mut rows = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                rows.push(RowKey {
+                    table: fields.text()?,
+                    document_id: fields.text()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
+    }
+
     /// The highest commit sequence a pending change of `identity` holds, or 0.
     pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let prefix = self.key(Table::DirtyHeadsBySeq, &[identity]);

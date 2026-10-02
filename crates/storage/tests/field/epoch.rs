@@ -249,6 +249,7 @@ fn settle(store: &EmbeddedStore, row: &str, typed: &Typed, applied: bool) {
         RemoteSettlementOutcome::Applied {
             ids: Vec::new(),
             schedules: Vec::new(),
+            committed_at: None,
             projections: Vec::new(),
             merge: vec![MergeRemoteWrite {
                 table: "issues".into(),

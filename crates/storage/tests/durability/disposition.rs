@@ -115,6 +115,7 @@ fn child(dir: &Path, edge: Edge) -> ! {
                 RemoteSettlementOutcome::Applied {
                     ids: Vec::new(),
                     schedules: Vec::new(),
+                    committed_at: None,
                     projections: Vec::new(),
                     merge: Vec::new(),
                 },
@@ -477,6 +478,7 @@ fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
             RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
                 schedules: Vec::new(),
+                committed_at: None,
                 projections: Vec::new(),
                 merge: written
                     .iter()

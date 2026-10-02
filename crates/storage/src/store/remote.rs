@@ -44,6 +44,7 @@ impl EmbeddedStore {
                 schedules,
                 projections,
                 merge,
+                ..
             } => self.validate_remote_push_applied(ids, schedules, projections, merge)?,
             RemoteSettlementOutcome::Rejected {
                 schedules,
@@ -175,7 +176,7 @@ impl EmbeddedStore {
 
 // Adopting one authoritative row writes its projection and mapping when the server has a row,
 // its deletion when the server has none, and drops the stale local rows either way.
-fn adopt_batch(
+pub(super) fn adopt_batch(
     table: &TableDef,
     record: &AuthoritativeRow,
     local_id: &str,
@@ -350,7 +351,7 @@ fn advance_accepted_cursor(
 }
 
 impl Txn<'_> {
-    fn write_projection_head(
+    pub(super) fn write_projection_head(
         &self,
         record: &AuthoritativeRow,
         local_id: &str,
@@ -870,12 +871,13 @@ impl Txn<'_> {
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         let commit_seq = self.remote_push_commit_seq(settlement)?;
-        let projection = match &settlement.outcome {
+        let mut projection = match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
                 ids,
                 schedules,
                 projections,
                 merge,
+                ..
             } => {
                 self.remote_push_apply(settlement, commit_seq, ids, schedules, projections, merge)?
             }
@@ -910,6 +912,11 @@ impl Txn<'_> {
                 )?
             }
         };
+        projection.committed.extend(self.rev_settle(
+            commit_seq,
+            &settlement.outcome,
+            settlement.now_ms,
+        )?);
         Ok(RemoteSettlementWriteResult { projection })
     }
 
@@ -1407,6 +1414,11 @@ impl Txn<'_> {
                 self.detach_stale_projection_document(record, stale_id, &mut reroots)?;
             }
             let existing = self.remote_doc_read(&record.table, &local_id)?;
+            if record.table == super::revision::REVISIONS
+                && self.rev_beneath(record, &local_id, existing.as_ref())?
+            {
+                continue;
+            }
             let dirty_current = self.read_pending_local_edit(&record.table, &local_id)?;
             let remote_matches_dirty_base = dirty_current.as_ref().is_some_and(|dirty| {
                 dirty.projection_hash.as_deref() == Some(record.plain_hash.as_str())

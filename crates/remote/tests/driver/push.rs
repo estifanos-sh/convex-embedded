@@ -317,6 +317,7 @@ fn an_advanced_consumed_sequence_is_reported_again() {
                 outcome: storage::RemoteSettlementOutcome::Applied {
                     ids: Vec::new(),
                     schedules: Vec::new(),
+                    committed_at: None,
                     projections: Vec::new(),
                     merge: Vec::new(),
                 },

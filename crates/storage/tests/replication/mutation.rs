@@ -302,6 +302,7 @@ fn a_settlement_under_a_later_local_edit_records_the_server_base() {
             outcome: RemoteSettlementOutcome::Applied {
                 ids: Vec::new(),
                 schedules: Vec::new(),
+                committed_at: None,
                 projections: vec![AuthoritativeRow {
                     table: "issues".into(),
                     local_document_id: Some(LOCAL.into()),
@@ -673,6 +674,197 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
         assert_eq!(revision["rowId"], local_row.as_str());
         assert_eq!(revision["status"], *statuses.last().unwrap());
         assert_eq!(revision["value"], serde_json::json!({ "title": title }));
+    })
+    .settings(settings(50))
+    .run();
+}
+
+/// The hosted copy of the revision `conflicted` lists, as a page read at `at` discloses it.
+fn disclosed(store: &EmbeddedStore, rev_id: &str, title: &str, status: &str, at: i64) {
+    let mut revision = serde_json::json!({
+        "_id": "k57restoredrevision0000000000000", "_creationTime": 1, "revId": rev_id,
+        "groupId": "first", "table": "issues", "rowId": "k17hostedrow0000000000000000000",
+        "origin": "conflict", "status": status, "deleted": false, "value": { "title": title },
+        "fingerprint": "f", "createdAt": 5,
+    });
+    if status == "active" {
+        revision["parentRevId"] = "hosted".into();
+    }
+    store
+        .remote()
+        .page()
+        .write(&answered(
+            "__e_revisions",
+            "k57restoredrevision0000000000000",
+            &revision,
+            at,
+        ))
+        .unwrap();
+}
+
+/// Restores the one revision the device lists, as the queued push `restore`: its id, and the
+/// sequence the push holds.
+fn restore_queued(store: &EmbeddedStore, rev_id: &str) -> (String, i64) {
+    let [mut restored] = listed(store)
+        .try_into()
+        .expect("the device lists its conflict");
+    let fields = restored.as_object_mut().expect("a listed row");
+    let id = fields
+        .remove("_id")
+        .and_then(|id| id.as_str().map(str::to_owned))
+        .expect("a listed id");
+    fields.remove("_creationTime");
+    fields.insert("status".into(), "active".into());
+    let call = MutationCall {
+        args: "{}".into(),
+        mutation_id: "restore".into(),
+        name: "rev:restore".into(),
+    };
+    store.mutation().cache().read(&call).unwrap();
+    let seq = store
+        .doc()
+        .commit(
+            doc_writes(vec![DocWrite {
+                table: "__e_revisions".into(),
+                id: id.clone(),
+                data: storage::testkit::data(&restored.to_string()),
+                cols: vec![("revId".into(), ColValue::Text(rev_id.into()))],
+                creation_time: store.clock().read().unwrap(),
+            }]),
+            &terminal_options(
+                call,
+                "null",
+                false,
+                Some((
+                    r#"{"mutationId":"restore","commitSeq":0,"merge":[]}"#.into(),
+                    5,
+                )),
+            ),
+        )
+        .unwrap()
+        .commit_seq;
+    (id, seq)
+}
+
+/// Settles the queued push `restore`: applied at `committed`, else refused.
+fn settle_restore(store: &EmbeddedStore, seq: i64, committed: Option<i64>) {
+    let outcome = match committed {
+        Some(at) => RemoteSettlementOutcome::Applied {
+            ids: Vec::new(),
+            schedules: Vec::new(),
+            committed_at: Some(f64::from(u32::try_from(at).unwrap_or(0))),
+            projections: Vec::new(),
+            merge: Vec::new(),
+        },
+        None => RemoteSettlementOutcome::Rejected {
+            rejection: Rejection::Rejected,
+            schedules: Vec::new(),
+            targets: Vec::new(),
+            projections: Vec::new(),
+        },
+    };
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "restore".into(),
+            expected_commit_seq: seq,
+            now_ms: 9,
+            outcome,
+        })
+        .unwrap();
+}
+
+/// A device's restore of a revision stands on its device while the push that wrote it is queued,
+/// whatever pages disclose the revision meanwhile, as every other local write does. Once that push
+/// settles, a page read before the deployment committed it never takes the restore back, the
+/// deployment's copy read at or after the commit stands, and a refused restore leaves the copy the
+/// deployment last disclosed.
+#[test]
+fn a_restored_revision_stands_on_its_device_until_its_push_settles() {
+    const COMMITTED: i64 = 100;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let applied = tc.draw(hegel::generators::booleans());
+        let held_first = tc.draw(hegel::generators::booleans());
+        let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
+        let count = || {
+            hegel::generators::integers::<i64>()
+                .min_value(0)
+                .max_value(2)
+        };
+        let (stale_before, fresh_before) = (tc.draw(count()), tc.draw(count()));
+        let (stale_after, fresh_after) = (tc.draw(count()), tc.draw(count()));
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_restored_revision.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        store.setup(&listed_schema()).unwrap();
+        let rev_id = "rev:restored";
+        conflicted(&store, &title, rev_id);
+        if held_first {
+            disclosed(&store, rev_id, &title, "retained", 10);
+        }
+        let (id, seq) = restore_queued(&store, rev_id);
+        let status = |store: &EmbeddedStore| {
+            read_doc(store, "__e_revisions", &id).expect("the revision is held")["status"].clone()
+        };
+        // A page read before the commit holds the revision as it was; one read at or after it
+        // holds what the restore committed, unless the deployment refused it.
+        let pages = |store: &EmbeddedStore, stale: i64, fresh: i64, from: i64| {
+            for at in from..from + stale {
+                disclosed(store, rev_id, &title, "retained", 20 + at);
+                assert_eq!(
+                    status(store),
+                    "active",
+                    "a stale page took the restore back"
+                );
+            }
+            for at in from..from + fresh {
+                let current = if applied { "active" } else { "retained" };
+                disclosed(store, rev_id, &title, current, COMMITTED + at);
+            }
+        };
+        pages(&store, stale_before, fresh_before, 0);
+        assert_eq!(
+            status(&store),
+            "active",
+            "the restore stands while it is queued"
+        );
+        settle_restore(&store, seq, applied.then_some(COMMITTED));
+        // A refused restore leaves the copy the deployment last disclosed, and the device's own
+        // where it disclosed none.
+        let disclosed_any = held_first || stale_before + fresh_before > 0;
+        let settled = if applied || !disclosed_any {
+            "active"
+        } else {
+            "retained"
+        };
+        assert_eq!(status(&store), settled, "the settled restore");
+        for at in 0..stale_after {
+            disclosed(&store, rev_id, &title, "retained", 20 + stale_before + at);
+            let expected = if applied { "active" } else { "retained" };
+            assert_eq!(status(&store), expected, "a page read before the commit");
+        }
+        pages(&store, 0, fresh_after, fresh_before);
+        let held = read_doc(&store, "__e_revisions", &id).expect("the revision is held");
+        let last = stale_after + fresh_after > 0 || disclosed_any;
+        let expected = if applied || !last {
+            "active"
+        } else {
+            "retained"
+        };
+        assert_eq!(held["status"], expected);
+        if applied && fresh_before + fresh_after > 0 {
+            assert_eq!(
+                held["parentRevId"], "hosted",
+                "the deployment's copy stands"
+            );
+        }
+        assert_eq!(listed(&store).len(), 1, "one row per revision");
     })
     .settings(settings(50))
     .run();

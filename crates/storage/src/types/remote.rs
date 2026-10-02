@@ -255,6 +255,9 @@ pub enum RemoteSettlementOutcome {
         schedules: Vec<RemoteScheduleMapping>,
         projections: Vec<AuthoritativeRow>,
         merge: Vec<super::mutation::MergeRemoteWrite>,
+        /// The deployment's commit timestamp, the clock its rows carry: a page read before it
+        /// never takes back what the push wrote.
+        committed_at: Option<f64>,
     },
     Rejected {
         rejection: Rejection,

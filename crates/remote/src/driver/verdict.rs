@@ -124,6 +124,7 @@ impl PushLane {
                 schedules,
                 projections,
                 merge: applied_merge_writes(&queued, &envelope, &response)?,
+                committed_at,
             },
             PushOutcome::Conflict | PushOutcome::Rejected => {
                 if !response.merge.is_empty() {

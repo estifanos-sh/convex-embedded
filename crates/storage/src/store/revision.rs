@@ -9,6 +9,9 @@ use serde_json::{json, Map, Value};
 /// The component's revisions table as the device store holds it; `revisions(table)` reads it.
 pub(super) const REVISIONS: &str = "__e_revisions";
 
+/// The sequence a revision's settled write waits under: below every commit, so no push holds it.
+const SETTLED: i64 = 0;
+
 impl Txn<'_> {
     /// Lists every revision a refused push retained in the component's revisions table, in the
     /// settlement's own transaction: the row's after-image from the push, and the bytes of each
@@ -90,8 +93,7 @@ impl Txn<'_> {
     }
 
     /// A revision a page disclosed, as this replica holds it: under the id its own copy of the
-    /// revision has, naming its row by the id this replica gives that row. A revision is never an
-    /// edit awaiting its verdict here, so a pulled copy settles any local one.
+    /// revision has, naming its row by the id this replica gives that row.
     #[cold]
     #[inline(never)]
     pub(super) fn rev_pulled(
@@ -114,12 +116,117 @@ impl Txn<'_> {
             fields.insert("rowId".to_owned(), row_id.into());
         }
         let id = self.rev_local_id(&rev_id)?;
-        self.clear_pending_row(REVISIONS, &id)?;
         Ok(AuthoritativeRow {
             local_document_id: Some(id),
             row: Some(value.to_string()),
             ..record.clone()
         })
+    }
+
+    /// Settles this device's own writes of revisions that the push at `commit_seq` carried. A
+    /// pulled copy waits beneath such a write while the push is queued. Once it settles, a refused
+    /// push leaves the deployment's last copy; an applied one leaves the copy read at or after its
+    /// commit, and until a page delivers one the device's own write stands, so a page read before
+    /// the commit never takes it back.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rev_settle(
+        &self,
+        commit_seq: i64,
+        outcome: &crate::types::RemoteSettlementOutcome,
+        now_ms: i64,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let identity = self.identity_key.read();
+        let rows = self
+            .driver
+            .keys(&mut |keys| keys.dirty_at(&identity, commit_seq))?;
+        let mut committed = Vec::new();
+        for row in rows.iter().filter(|row| row.table == REVISIONS) {
+            let head = self.remote_doc_read(REVISIONS, &row.document_id)?;
+            if let crate::types::RemoteSettlementOutcome::Applied { committed_at, .. } = outcome {
+                let fresh = head.as_ref().zip(*committed_at);
+                match committed_at {
+                    Some(at) if fresh.is_none_or(|(head, at)| head.logical_clock < at) => {
+                        self.rev_await(row, *at, now_ms)?;
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.clear_pending_row(REVISIONS, &row.document_id)?;
+                        continue;
+                    }
+                }
+            }
+            self.clear_pending_row(REVISIONS, &row.document_id)?;
+            let Some(head) = head.filter(|head| head.server_base.is_some()) else {
+                continue;
+            };
+            let record = AuthoritativeRow {
+                table: REVISIONS.to_owned(),
+                local_document_id: Some(row.document_id.clone()),
+                server_document_id: head.server_document_id.clone(),
+                plain_hash: head.server_base.clone().unwrap_or_default(),
+                projection_hash: head.projection_hash.clone(),
+                current_root_id: head.current_root_id.clone(),
+                current_node_id: head.current_node_id.clone(),
+                row: head.server_row.clone(),
+                logical_clock: Some(head.logical_clock),
+                received_time: now_ms,
+            };
+            let table = self.store().def(REVISIONS)?;
+            committed.push(self.commit(
+                &super::remote::adopt_batch(
+                    &table,
+                    &record,
+                    &row.document_id,
+                    &FxHashSet::default(),
+                )?,
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    ..CommitOptions::default()
+                },
+            )?);
+        }
+        Ok(committed)
+    }
+
+    /// Keeps a settled write of a revision pending until a page read at or after `committed_at`
+    /// discloses the deployment's copy: its head moves off every queued sequence, to `SETTLED`.
+    fn rev_await(&self, row: &RowKey, committed_at: f64, now_ms: i64) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let Some(held) = keys.dirty_read(&identity, row)? else {
+                return Ok(());
+            };
+            keys.dirty_write(&identity, row, held.op, SETTLED, now_ms, committed_at, None)
+        })
+    }
+
+    /// Lands a pulled copy of a revision beneath this device's own write of it, and answers
+    /// whether that write still stands: until the push carrying it settles, and once it settled
+    /// applied, until a page read at or after its commit lands.
+    pub(super) fn rev_beneath(
+        &self,
+        record: &AuthoritativeRow,
+        local_id: &str,
+        existing: Option<&super::RowHead>,
+    ) -> Result<bool, StorageError> {
+        let Some(dirty) = self.read_dirty_head(REVISIONS, local_id)? else {
+            return Ok(false);
+        };
+        let read_at = record.logical_clock.filter(|clock| clock.is_finite());
+        if dirty.updated_commit_seq == SETTLED
+            && read_at.is_some_and(|at| at >= dirty.logical_clock)
+        {
+            self.clear_pending_row(REVISIONS, local_id)?;
+            return Ok(false);
+        }
+        if !matches!(record.order(existing), crate::types::RecordOrder::Stale) {
+            let current_rev_id =
+                existing.map_or_else(|| "main".to_owned(), |head| head.current_rev_id.clone());
+            self.write_projection_head(record, local_id, existing, current_rev_id)?;
+        }
+        Ok(true)
     }
 
     #[inline(never)]
