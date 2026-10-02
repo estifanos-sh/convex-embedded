@@ -47,6 +47,7 @@ export class FakeRunner implements Runner {
   invalidate: Runner["invalidate"];
   rerun: Runner["rerun"];
   watch: Runner["watch"];
+  fresh: Runner["fresh"];
   close: () => void;
 
   constructor(drawn: RunnerDrawn = {}) {
@@ -89,6 +90,7 @@ export class FakeRunner implements Runner {
     this.invalidate = drawn.invalidate ?? (() => undefined);
     this.rerun = drawn.rerun ?? (() => undefined);
     this.watch = drawn.watch ?? (() => () => undefined);
+    this.fresh = drawn.fresh;
     this.close = drawn.close ?? (() => undefined);
   }
 }

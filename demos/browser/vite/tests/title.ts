@@ -101,10 +101,16 @@ test("a typed title is shown and stored exactly as typed, whatever order its sav
         await title.settled;
         await Promise.all(touches);
         const written = typed.join("");
-        for (let index = 0; index < 200; index += 1) {
-          if (watch.localQueryResult()?.[0]?.title === written) break;
-          await turn();
-        }
+        // The watch answers once the store holds every write; the test's timeout is the hang guard.
+        await new Promise<void>((resolve) => {
+          const caught = () => watch.localQueryResult()?.[0]?.title === written;
+          if (caught()) return resolve();
+          const off = watch.onUpdate(() => {
+            if (!caught()) return;
+            off();
+            resolve();
+          });
+        });
         expect(failures).toEqual([]);
         expect(shown).toEqual([]);
         expect(title.draft).toBe(written);

@@ -1,4 +1,5 @@
 import { Value } from "./value";
+import { randomId } from "../lib/random";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
@@ -20,8 +21,18 @@ import { functionName } from "./service";
 import { hostedPullArgs } from "./subscription";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
+/**
+ * A point in one runtime's commit sequence: `seq` counts the changes that reached its watchers,
+ * and `run` names the runtime, since another runtime over the same store counts afresh.
+ */
+export interface Committed {
+  run: string;
+  seq: number;
+}
 export interface WatchUpdateInfo {
   changedDocIds?: Set<string>;
+  /** Where the answer was read: it reflects every commit up to it. */
+  at?: Committed;
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
 export type StopOnUpdate = Stop;
@@ -58,6 +69,8 @@ class Watcher {
   readonly subscribers: Set<Subscriber>;
   reads = new Reads();
   inflight: Reads | null = null;
+  /** The commit sequence the run in flight reads at. */
+  reading = 0;
   dirty = false;
   missed = false;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
@@ -143,6 +156,11 @@ export class Watch {
   private remoteScopeVersion = 0;
   private remoteScopePublish: Promise<void> | null = null;
   private remoteScopeQueued = false;
+  /** How many changes have reached the watchers: the commit sequence an answer is read at. */
+  private sequence = 0;
+  private readonly run = randomId("watch");
+  /** Each `fresh` caller, waiting for every answer read before its sequence to be delivered. */
+  private readonly waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
 
   constructor(
     private readonly core: Core,
@@ -198,6 +216,10 @@ export class Watch {
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
     if (source === "remote") for (const watcher of this.mapped) this.keep(watcher, undefined);
+    this.sequence += 1;
+    // Judged at the commit, before its write resolves: a run in flight that read what the commit
+    // changed must never answer, however late the notification below runs.
+    for (const watcher of this.running) if (watcher.hit(change)) watcher.dirty = true;
     this.changes.write({ change, source });
     this.queued.add(change);
     if (this.notifyQueued) return;
@@ -206,6 +228,32 @@ export class Watch {
       this.core.defer(() => this.flush());
     } catch {
       queueMicrotask(() => this.flush());
+    }
+  }
+
+  /**
+   * Resolves with the commit sequence as it stands now, once every watcher a commit up to it hit
+   * has delivered an answer read at or after it: a write resolved now, then this, is never
+   * followed by an answer read before the write.
+   */
+  fresh(): Promise<Committed> {
+    const seq = this.sequence;
+    return new Promise((resolve) => {
+      this.waiting.push({ seq, resolve });
+      this.answered();
+    });
+  }
+
+  private answered(): void {
+    if (this.waiting.length === 0) return;
+    const waiting = this.waiting.splice(0);
+    for (const waiter of waiting) {
+      let behind = this.notifyQueued;
+      for (const watcher of this.running) {
+        if (watcher.dirty && watcher.reading < waiter.seq) behind = true;
+      }
+      if (behind) this.waiting.push(waiter);
+      else waiter.resolve({ run: this.run, seq: waiter.seq });
     }
   }
 
@@ -247,6 +295,7 @@ export class Watch {
           reads = new Reads();
           reads.ends = watcher.ends;
           watcher.inflight = reads;
+          watcher.reading = this.sequence;
           this.running.add(watcher);
           if (core.store.remote !== undefined && this.rescope(watcher)) {
             reads.authority = new ReadAuthority();
@@ -268,15 +317,25 @@ export class Watch {
             this.track(watcher, reads);
             void this.publish();
             if (served.cache) core.trace.change("cache", [...reads.tables]);
+            // A commit made this run stale while it read: the run again answers in its place.
+            if (watcher.dirty) continue;
             if (watcher.last?.kind !== "value" || !Value.equal(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
               for (const subscriber of watcher.subscribers) {
-                callSafely(() => subscriber.callback(served.value, { changedDocIds }));
+                callSafely(() =>
+                  subscriber.callback(served.value, {
+                    changedDocIds,
+                    // No commit since the run began changed what it read, or it would not
+                    // answer, so the answer stands at every commit so far.
+                    at: { run: this.run, seq: this.sequence },
+                  }),
+                );
               }
             }
           } finally {
             watcher.inflight = null;
             this.running.delete(watcher);
+            queueMicrotask(() => this.answered());
           }
         } while (watcher.dirty && watchers.has(watcher.key));
       } catch (error) {
@@ -296,7 +355,10 @@ export class Watch {
     this.notifyQueued = false;
     const change = this.queued;
     this.queued = new Change();
-    if (!this.watchers.size || change.empty) return;
+    if (!this.watchers.size || change.empty) {
+      this.answered();
+      return;
+    }
     void this.core.trace.span("watch.notify", {}, async () => {
       const reached = new Set(this.running);
       this.readers.reach(change, reached);
@@ -304,6 +366,7 @@ export class Watch {
         if (watcher.hit(change)) this.rerun(watcher, change);
         else if (watcher.inflight) watcher.missed = true;
       }
+      this.answered();
     });
   }
 

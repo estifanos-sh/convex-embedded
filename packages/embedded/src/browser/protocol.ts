@@ -25,6 +25,7 @@ export interface WorkerFrame extends ConnectionFrame {
   };
 }
 import type { RunnerPath } from "../runtime/runner";
+import type { Committed } from "../runtime/watch";
 import type { Span } from "../runtime/trace";
 
 /** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
@@ -114,10 +115,12 @@ export type WorkerRequest =
   | { id: number; op: "reset"; runnerId: string };
 
 export type WorkerResponse =
-  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  /** `at`: a mutation's commit; no watch answer read before it follows the result. */
+  | { at?: Committed; error?: SerializedError; id: number; op: "result"; result?: unknown }
   | { id: number; mutationId: string; op: "accepted" }
-  | { op: "watch.value"; value: unknown; watchId: number }
-  | { op: "watch.patch"; patch: WatchPatch; watchId: number }
+  /** `at`: the commit the answer was read at. */
+  | { at?: Committed; op: "watch.value"; value: unknown; watchId: number }
+  | { at?: Committed; op: "watch.patch"; patch: WatchPatch; watchId: number }
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }

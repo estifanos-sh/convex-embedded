@@ -30,6 +30,7 @@ import type { RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
 import {
   Watch,
+  type Committed,
   type OnUpdateCallback,
   type OnUpdateErrorCallback,
   type StopOnUpdate,
@@ -107,6 +108,11 @@ export interface Runner {
     onError?: OnUpdateErrorCallback,
     options?: RunOptions,
   ): StopOnUpdate;
+  /**
+   * The commit sequence now, once every watch a commit up to it changed has answered at or after
+   * it; a runtime that answers its watches in the caller's own process needs none.
+   */
+  fresh?(): Promise<Committed>;
 }
 
 type Leaf = Promise<unknown>;
@@ -366,6 +372,10 @@ export class LocalRunner implements Runner {
     options?: RunOptions,
   ): StopOnUpdate {
     return this.watches.open(ref, args, callback, onError, options);
+  }
+
+  fresh(): Promise<Committed> {
+    return this.watches.fresh();
   }
 
   private partition(): NonNullable<RuntimeStorageWriter["identity"]> {

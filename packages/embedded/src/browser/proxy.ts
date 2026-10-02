@@ -1,7 +1,7 @@
 import type { Runner, RunnerCall, RunnerPath } from "../runtime/runner";
 import type { RunMutationOptions } from "../runtime/mutation";
 import type { RunOptions } from "../runtime/execute";
-import type { StopOnUpdate } from "../runtime/watch";
+import type { Committed, StopOnUpdate } from "../runtime/watch";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import type {
@@ -101,6 +101,8 @@ interface Watch {
   args: Record<string, unknown>;
   callback(value: unknown): void;
   lastValue: unknown;
+  /** Whether the watch has answered: its first answer stands whatever sequence it was read at. */
+  answered?: boolean;
   name: string;
   onError(error: unknown): void;
   options: RunOptions;
@@ -157,6 +159,8 @@ export class WorkerRunner implements EmbeddedRunner {
    */
   private watchdog: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
   private readonly watches = new Map<number, Watch>();
+  /** The commit of the newest mutation resolved here: no later answer is read before it. */
+  private written: Committed | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /** The worker started at construction, until the first generation takes it. */
   private started: EmbeddedWorker | undefined;
@@ -848,12 +852,15 @@ export class WorkerRunner implements EmbeddedRunner {
   private receive(link: Link, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
+        if (message.at !== undefined) this.write(message.at);
         return this.settle(message.id, message.error, message.result);
       case "accepted":
         return this.accept(message.id, message.mutationId);
       case "watch.value":
+        if (this.stale(message.watchId, message.at)) return;
         return this.deliver(message.watchId, message.value);
       case "watch.patch":
+        if (this.stale(message.watchId, message.at)) return;
         return this.patch(message.watchId, message.patch);
       case "watch.error": {
         const watch = this.watches.get(message.watchId);
@@ -905,9 +912,36 @@ export class WorkerRunner implements EmbeddedRunner {
     this.expireAfter(pending, ACCEPTED_RESULT_TIMEOUT_MS);
   }
 
+  /**
+   * Whether an answer was read before a write this page already saw resolve. The worker posts every
+   * answer a write changed before that write's result, so one arriving after it is a broken
+   * ordering: the watch fails rather than show what the write replaced.
+   */
+  private stale(watchId: number, at: Committed | undefined): boolean {
+    const watch = this.watches.get(watchId);
+    const written = this.written;
+    if (!watch?.answered || at === undefined || written === undefined) return false;
+    // Another runtime over the store counts its own sequence; its answers follow what it read.
+    if (at.run !== written.run || at.seq >= written.seq) return false;
+    if (!watch.stopped) {
+      watch.onError(
+        new EmbeddedInvariantError(
+          `A watch answer read at commit ${at.seq} arrived after a write committed at ${written.seq}.`,
+        ),
+      );
+    }
+    return true;
+  }
+
+  private write(at: Committed): void {
+    const written = this.written;
+    if (written === undefined || written.run !== at.run || written.seq < at.seq) this.written = at;
+  }
+
   private deliver(watchId: number, value: unknown): void {
     const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
+    watch.answered = true;
     watch.lastValue = value;
     watch.callback(value);
   }

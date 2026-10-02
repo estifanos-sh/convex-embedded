@@ -17,7 +17,7 @@ import {
   type WorkerResponse,
 } from "../protocol";
 import type { RunnerPath } from "../../runtime/runner";
-import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/watch";
+import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../../runtime/watch";
 import type { Worker } from "../runtime";
 import type { Peer } from "./peer";
 import type { Message, Term } from "./protocol";
@@ -51,6 +51,8 @@ interface SharedWatch {
   hasValue: boolean;
   name: string;
   retiring?: boolean;
+  /** The commit `value` was read at. */
+  at?: Committed;
   stop: StopOnUpdate;
   subscribers: Map<string, WatchSubscriber>;
   value: unknown;
@@ -170,6 +172,16 @@ export class Leader {
     try {
       switch (request.op) {
         case "call": {
+          if (request.path === "mutation" && !this.runtime.abandoned) {
+            const { result, at } = await this.mutation(runner, request.id, request.args);
+            runner.post({
+              id: request.id,
+              op: "result",
+              result,
+              ...(at === undefined ? {} : { at }),
+            });
+            return;
+          }
           const result = await this.call(runner, request);
           runner.post({ id: request.id, op: "result", result });
           return;
@@ -276,7 +288,7 @@ export class Leader {
         )
       );
     }
-    if (path === "mutation") return this.mutation(runner, id, args);
+    if (path === "mutation") return (await this.mutation(runner, id, args)).result;
     try {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
@@ -303,7 +315,7 @@ export class Leader {
     runner: RunnerState,
     id: number,
     [name, args, options]: unknown[],
-  ): Promise<unknown> {
+  ): Promise<{ result: unknown; at: Committed | undefined }> {
     const mutationId = record(options)?.mutationId;
     if (typeof mutationId !== "string") {
       throw new EmbeddedInvariantError("A mutation crosses the worker under its own id.");
@@ -341,11 +353,23 @@ export class Leader {
         running = entry;
         this.mutations.set(mutationId, running);
       }
-      return await running.promise;
+      const result = await running.promise;
+      return { result, at: await this.fresh() };
+    } catch (error) {
+      await this.fresh();
+      throw error;
     } finally {
       runner.activeMutations -= 1;
       this.flushRunnerWatchUpdates(runner);
     }
+  }
+
+  /**
+   * The commit sequence once every watch the runtime's commits changed has answered at or after
+   * it: the answers held while a mutation ran are posted before its result, never after it.
+   */
+  private async fresh(): Promise<Committed | undefined> {
+    return await this.runtime.runner.fresh?.();
   }
 
   private openWatch(
@@ -381,7 +405,7 @@ export class Leader {
     runner.watches.set(request.watchId, key);
     runner.post({ id: request.id, op: "result" });
     if (watch.hasValue) {
-      queueWatchValue(subscriber, watch.value);
+      queueWatchValue(subscriber, watch.value, { at: watch.at });
     } else if (watch.error) {
       runner.post({ error: watch.error, op: "watch.error", watchId: request.watchId });
     }
@@ -412,6 +436,7 @@ export class Leader {
         watch.error = undefined;
         watch.hasValue = true;
         watch.value = value;
+        watch.at = info?.at;
         fanoutWatchValue(watch.subscribers, value, info);
       },
       (error) => {
@@ -438,8 +463,8 @@ export class Leader {
     if (runner.activeMutations > 0) return;
     for (const [watchId, key] of runner.watches) {
       const subscriber = this.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
-      if (!subscriber?.pendingUpdate || subscriber.pendingTimer !== undefined) continue;
-      queueWatchValue(subscriber, subscriber.pendingValue);
+      if (!subscriber?.pendingUpdate) continue;
+      postWatchUpdate(subscriber);
     }
   }
 
@@ -516,7 +541,7 @@ function fanoutWatchValue(
         patches.set(subscriber.deliveredValue, patch);
       }
     }
-    enqueueWatchUpdate(subscriber, value, patch);
+    enqueueWatchUpdate(subscriber, value, patch, info?.at);
   }
 }
 
@@ -529,36 +554,42 @@ function queueWatchValue(
     subscriber.pendingUpdate === undefined && subscriber.hasDeliveredValue
       ? arrayRowsPatch(subscriber.deliveredValue, value, info?.changedDocIds)
       : undefined;
-  enqueueWatchUpdate(subscriber, value, patch);
+  enqueueWatchUpdate(subscriber, value, patch, info?.at);
 }
 
 function enqueueWatchUpdate(
   subscriber: WatchSubscriber,
   value: unknown,
   patch: WatchPatch | undefined,
+  committed: Committed | undefined,
 ): void {
   subscriber.pendingValue = value;
+  const at = committed === undefined ? {} : { at: committed };
   subscriber.pendingUpdate =
     patch === undefined
-      ? { op: "watch.value", value, watchId: subscriber.watchId }
-      : { op: "watch.patch", patch, watchId: subscriber.watchId };
+      ? { op: "watch.value", value, watchId: subscriber.watchId, ...at }
+      : { op: "watch.patch", patch, watchId: subscriber.watchId, ...at };
   if (subscriber.pendingTimer !== undefined) return;
   subscriber.pendingTimer = setTimeout(() => {
-    if (subscriber.runner.activeMutations > 0) {
-      subscriber.pendingTimer = undefined;
-      return;
-    }
-    const update = subscriber.pendingUpdate;
-    const deliveredValue = subscriber.pendingValue;
     subscriber.pendingTimer = undefined;
-    subscriber.pendingUpdate = undefined;
-    subscriber.pendingValue = undefined;
-    if (update) {
-      subscriber.runner.post(update);
-      subscriber.deliveredValue = deliveredValue;
-      subscriber.hasDeliveredValue = true;
-    }
+    if (subscriber.runner.activeMutations > 0) return;
+    postWatchUpdate(subscriber);
   }, 0);
+}
+
+/** Posts the subscriber's held answer now, in place of its timer. */
+function postWatchUpdate(subscriber: WatchSubscriber): void {
+  if (subscriber.pendingTimer !== undefined) clearTimeout(subscriber.pendingTimer);
+  const update = subscriber.pendingUpdate;
+  const deliveredValue = subscriber.pendingValue;
+  subscriber.pendingTimer = undefined;
+  subscriber.pendingUpdate = undefined;
+  subscriber.pendingValue = undefined;
+  if (update) {
+    subscriber.runner.post(update);
+    subscriber.deliveredValue = deliveredValue;
+    subscriber.hasDeliveredValue = true;
+  }
 }
 
 function arrayRowsPatch(

@@ -3322,6 +3322,8 @@ describe("runtime", () => {
     off();
   });
 
+  // A run a commit made stale while it read never answers: its rerun answers in its place, so
+  // no answer follows a write that replaced it.
   test("onUpdate reads a table written mid-run after the write, and reruns for one already read", async () => {
     const r = await runner("rt_on_update_midrun_write.db");
     const updates: unknown[] = [];
@@ -3352,8 +3354,8 @@ describe("runtime", () => {
     await parked;
     await r.mutation("messages:tag", { name: "t2" });
     release();
-    expect(await nextUpdate(updates, 2)).toEqual({ bodies: ["a", "b"], tags: ["t1"] });
-    expect(await nextUpdate(updates, 3)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
+    expect(await nextUpdate(updates, 2)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
+    expect(updates).toHaveLength(3);
 
     off();
     gatedRelease = undefined;
@@ -3399,11 +3401,8 @@ describe("runtime", () => {
     await r.mutation("messages:rename", { id: second, body: "b1" });
     release();
 
-    await nextUpdate(updates, 2);
-    expect(updates.slice(1)).toEqual([
-      { bodies: ["a1", "b"], changed: undefined },
-      { bodies: ["a1", "b1"], changed: undefined },
-    ]);
+    await nextUpdate(updates, 1);
+    expect(updates.slice(1)).toEqual([{ bodies: ["a1", "b1"], changed: undefined }]);
 
     off();
     gatedRelease = undefined;
