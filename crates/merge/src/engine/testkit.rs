@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub use super::clock_tree::ClockTree;
@@ -8,7 +9,8 @@ pub use super::context::{ContextClock, Work as ClosureWork};
 pub use super::text::TextState;
 pub use super::tree::{CycleWork, TreeState};
 pub use super::{Closure, GroupRecord, OpRef};
-use super::{Engine, KindState, Operation, SlotName};
+use super::{Engine, KindState, MaterializedPositionAnchor, Operation, SlotName};
+use crate::token::{PositionAffinity, PositionKind};
 
 impl Engine {
     /// Children container activation has examined: the work the activation gate bounds.
@@ -169,5 +171,106 @@ impl Engine {
             }))
         });
         Value::Array(listed.collect())
+    }
+}
+
+/// One sequence or text container's rank reads, as the cross-engine parity asks them: pages of
+/// `(offset, count)` and the index of each held anchor (a placement, or a scalar `op/offset`).
+#[derive(Deserialize)]
+pub struct RankQuery {
+    pub container: String,
+    pub text: bool,
+    pub pages: Vec<(usize, usize)>,
+    pub anchors: Vec<String>,
+}
+
+impl Engine {
+    /// Each query answered as this engine reads it: the rendered length, each page (element ids
+    /// for a sequence, `{ text, scalars }` for a text), and each anchor's index with right and
+    /// left affinity, `null` for an anchor the order does not hold; `null` for a container that
+    /// is not an active one of the asked kind.
+    #[must_use]
+    pub fn ranks(&self, queries: &[RankQuery]) -> Value {
+        let materialized = self.materialized();
+        let answer = |query: &RankQuery| -> Option<Value> {
+            let container = query.container.as_str();
+            let (length, pages) = if query.text {
+                let length = materialized.text_length(container)?;
+                let pages = query
+                    .pages
+                    .iter()
+                    .map(|&(offset, count)| {
+                        let scalars = materialized
+                            .text_scalars(container, offset)
+                            .into_iter()
+                            .flatten()
+                            .take(count)
+                            .collect::<Vec<_>>();
+                        json!({
+                            "text": scalars.iter().map(|scalar| scalar.value).collect::<String>(),
+                            "scalars": scalars
+                                .iter()
+                                .map(|scalar| scalar.scalar_id.as_str())
+                                .collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (length, pages)
+            } else {
+                let (length, _) = materialized.sequence_page(container, 0, 0)?;
+                let pages = query
+                    .pages
+                    .iter()
+                    .map(|&(offset, count)| {
+                        let (_, page) = materialized
+                            .sequence_page(container, offset, count)
+                            .unwrap_or_default();
+                        json!(page
+                            .iter()
+                            .map(|entry| entry.element_id.as_str())
+                            .collect::<Vec<_>>())
+                    })
+                    .collect::<Vec<_>>();
+                (length, pages)
+            };
+            let kind = if query.text {
+                PositionKind::Text
+            } else {
+                PositionKind::Sequence
+            };
+            let anchor = |held| {
+                if query.text {
+                    MaterializedPositionAnchor::Scalar(held)
+                } else {
+                    MaterializedPositionAnchor::Position(held)
+                }
+            };
+            let positions = query
+                .anchors
+                .iter()
+                .map(|held| {
+                    let index = |affinity| {
+                        materialized
+                            .position_index(container, None, kind, affinity, anchor(held))
+                            .ok()
+                            .flatten()
+                    };
+                    match (
+                        index(PositionAffinity::Right),
+                        index(PositionAffinity::Left),
+                    ) {
+                        (Some(right), Some(left)) => json!([right, left]),
+                        _ => Value::Null,
+                    }
+                })
+                .collect::<Vec<_>>();
+            Some(json!({ "length": length, "pages": pages, "positions": positions }))
+        };
+        Value::Array(
+            queries
+                .iter()
+                .map(|query| answer(query).unwrap_or(Value::Null))
+                .collect(),
+        )
     }
 }

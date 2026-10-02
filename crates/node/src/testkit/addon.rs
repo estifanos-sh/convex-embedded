@@ -168,6 +168,45 @@ pub fn testkit_merge_list(kind: String, frames: Vec<String>) -> napi::Result<Str
     Ok(engine.listings().to_string())
 }
 
+/// Deliver frames (hex) in order to one Rust merge engine of `kind` at epoch 0, then answer the
+/// rank reads `queries` names (JSON `merge::testkit::RankQuery`s) as `merge::Engine::ranks` does.
+/// A frame the decoder refuses is skipped.
+#[napi(js_name = "testkitMergeRanks")]
+pub fn testkit_merge_ranks(
+    kind: String,
+    frames: Vec<String>,
+    queries: String,
+) -> napi::Result<String> {
+    use merge::protocol::{Container, ContainerKind};
+    let kind = match kind.as_str() {
+        "text" => ContainerKind::Text,
+        "count" => ContainerKind::Count,
+        "set" => ContainerKind::Set,
+        "doc" => ContainerKind::Map,
+        _ => return Err(napi::Error::from_reason("unknown field kind")),
+    };
+    let queries: Vec<merge::testkit::RankQuery> = serde_json::from_str(&queries)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    let mut engine = merge::Engine::new(
+        "0",
+        &[Container {
+            id: String::new(),
+            kind,
+        }],
+    )
+    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    for frame in &frames {
+        let bytes = merge::bytes::decode_hex(frame)
+            .map_err(|_| napi::Error::from_reason("frames must be hex"))?;
+        if let Ok(group) = merge::decode_group(&bytes) {
+            engine
+                .deliver(&group)
+                .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        }
+    }
+    Ok(engine.ranks(&queries).to_string())
+}
+
 /// Author a drawn history (`merge::testkit::Step`s as JSON) into a field of `kind` at epoch 0,
 /// answered per step as its frame (hex), or `None` for a step that authored nothing.
 #[napi(js_name = "testkitMergeAuthor")]
