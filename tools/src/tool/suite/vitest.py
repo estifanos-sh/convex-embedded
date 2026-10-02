@@ -58,7 +58,7 @@ class Vitest:
         ("packages/embedded/src/bundler/", ("unit", "surface")),
         ("packages/embedded/", NODE),
         ("demos/browser/", ("demo-unit", "demo")),
-        ("demos/app/", ("demo",)),
+        ("demos/app/", ("demo-unit", "demo")),
         ("crates/node/", ("storage", "runtime", "unit")),
         ("crates/binding/", ("storage", "runtime", "unit", *BROWSER)),
         ("crates/storage/src/", BROWSER),
