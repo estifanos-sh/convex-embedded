@@ -4,17 +4,21 @@ export type TitleEdit = { readonly base?: string; readonly next: string };
 /**
  * A title edited as a whole string: each write is one mutation that patches the collaborative
  * title with the edit rebased onto the title it finds, so concurrent edits to the same title
- * merge rather than overwrite.
+ * merge rather than overwrite. It holds the draft an input shows: what was typed, and each read
+ * of the title once no typed value is still to be authored.
  */
 export class Title {
   #desired: { next: string; base: string | undefined } | undefined;
   #writing: Promise<void> | undefined;
-  // A plain field, not a parameter property: the deployment bundler evaluates this module, which
+  #draft: string;
+  readonly #listeners = new Set<() => void>();
+  // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
   // `documents.ts` imports, with Node's strip-only TypeScript.
   readonly #edit: (edit: TitleEdit) => Promise<unknown>;
 
-  constructor(edit: (edit: TitleEdit) => Promise<unknown>) {
+  constructor(edit: (edit: TitleEdit) => Promise<unknown>, draft = "") {
     this.#edit = edit;
+    this.#draft = draft;
   }
 
   /** Whether a written value is still to be authored. */
@@ -25,6 +29,32 @@ export class Title {
   /** Settles once every value written so far is authored, or with the failure that stopped it. */
   get settled(): Promise<void> {
     return this.#writing ?? Promise.resolve();
+  }
+
+  /** The title the input shows. */
+  get draft(): string {
+    return this.#draft;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** A keystroke: the input now shows `next`, written as the edit from what it showed before. */
+  type(next: string): Promise<void> {
+    const base = this.#draft;
+    this.#show(next);
+    return this.write(next, base);
+  }
+
+  /**
+   * A read of the title, taken as the draft unless a typed value is still to be authored. It must
+   * be called as the read arrives, never later: a read that arrived while a write was pending can
+   * predate that write, and taking it once the write is authored would drop what was typed.
+   */
+  read(title: string): void {
+    if (!this.pending) this.#show(title);
   }
 
   /**
@@ -38,6 +68,12 @@ export class Title {
       this.#writing = undefined;
     });
     return this.#writing;
+  }
+
+  #show(draft: string): void {
+    if (draft === this.#draft) return;
+    this.#draft = draft;
+    for (const listener of this.#listeners) listener();
   }
 
   async #drain(): Promise<void> {

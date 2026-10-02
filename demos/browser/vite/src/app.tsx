@@ -238,9 +238,8 @@ export function App(): ReactElement {
   const [preview, setPreview] = useState<HistoryPreview | null>(null);
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [titleDraft, setTitleDraft] = useState("");
-  const titleRef = useRef<{ title: Title } | null>(null);
-  const titleDocIdRef = useRef<Id<"documents"> | null>(null);
+  const titlesRef = useRef(new Map<Id<"documents">, Title>());
+  const titleRef = useRef<Title | null>(null);
   const previewCacheRef = useRef(new Map<string, HistoryPreview>());
   const selectedHistoryRevIdRef = useRef<string | null>(null);
   const snapshotPendingRef = useRef(false);
@@ -336,28 +335,49 @@ export function App(): ReactElement {
     return () => window.clearTimeout(reselect);
   }, [documents, selectedDocumentId, selectedMissing]);
 
+  // One binding per document, kept across switches, so a document switched back to while its
+  // saves drain is still edited through the binding that holds them. The seed is read only when
+  // the binding is made; every later read arrives through the watch.
+  const seedTitle = selectedDocument?.title ?? "";
+  const title = useMemo(() => {
+    if (selectedDocumentId === null) return null;
+    const id = selectedDocumentId;
+    const held = titlesRef.current.get(id);
+    if (held !== undefined) return held;
+    const created = new Title(
+      (edit) => client.mutation(api.documents.editTitle, { id, ...edit }),
+      seedTitle,
+    );
+    titlesRef.current.set(id, created);
+    return created;
+  }, [seedTitle, selectedDocumentId]);
   useEffect(() => {
-    if (selectedDocumentId === null) return;
-    titleRef.current = {
-      title: new Title((edit) =>
-        client.mutation(api.documents.editTitle, { id: selectedDocumentId, ...edit }),
-      ),
-    };
-    return () => {
-      titleRef.current = null;
-    };
-  }, [selectedDocumentId]);
+    titleRef.current = title;
+  }, [title]);
+  const subscribeTitle = useCallback(
+    (notify: () => void) => title?.subscribe(notify) ?? noSubscription,
+    [title],
+  );
+  const readTitleDraft = useCallback(() => title?.draft ?? "", [title]);
+  const titleDraft = useSyncExternalStore(subscribeTitle, readTitleDraft, readTitleDraft);
 
+  // A read reaches the binding as the watch delivers it, never from a render's effect: an effect
+  // runs later, and a read delivered while a save was pending, taken once the save resolved,
+  // would undo the keystrokes the save authored.
   useEffect(() => {
-    if (!selectedDocument) return;
-    const switching = titleDocIdRef.current !== selectedDocument._id;
-    titleDocIdRef.current = selectedDocument._id;
-    // The fallback is the row as it was created; a query re-read that reports loading for a
-    // frame hands it back with the title a person has since typed over. Only a query row is
-    // authoritative for the draft.
-    if (selectedDocument === createdFallback && !switching) return;
-    if (switching || !titleRef.current?.title.pending) setTitleDraft(selectedDocument.title);
-  }, [createdFallback, selectedDocument]);
+    if (title === null || selectedDocumentWatch === null) return;
+    const read = (): void => {
+      let row: DocumentSummary | undefined;
+      try {
+        row = selectedDocumentWatch.localQueryResult()?.[0];
+      } catch {
+        return;
+      }
+      if (row !== undefined) title.read(row.title);
+    };
+    read();
+    return selectedDocumentWatch.onUpdate(read);
+  }, [selectedDocumentWatch, title]);
 
   useEffect(() => {
     if (!selectedDocument) return;
@@ -402,13 +422,13 @@ export function App(): ReactElement {
   }, [historyConnected, historyOpen, selectedDocument]);
 
   const settleTitle = useCallback(async () => {
-    await titleRef.current?.title.settled;
+    await titleRef.current?.settled;
   }, []);
 
   const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flushCommits(), []);
   useEffect(() => {
     const flush = (): void => {
-      void titleRef.current?.title.settled;
+      void titleRef.current?.settled;
       void flushBodyCommits();
     };
     const onVisibility = (): void => {
@@ -677,10 +697,8 @@ export function App(): ReactElement {
                     title={currentTitle}
                     value={titleDraft}
                     onChange={(event) => {
-                      const next = event.currentTarget.value;
-                      setTitleDraft(next);
-                      void titleRef.current?.title
-                        .write(next, titleDraft)
+                      void title
+                        ?.type(event.currentTarget.value)
                         .catch((error: unknown) => setAppError(errorMessage(error)));
                     }}
                     onKeyDown={(event) => {
