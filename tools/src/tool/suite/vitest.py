@@ -31,6 +31,17 @@ class Vitest:
     # selects them.
     HOSTED = ("remote", "demo", *BROWSER)
     ORDER = (*NODE, "demo-unit", *HOSTED)
+    # What the deployed component, a device's sync path or its store engine runs: the hosted demo
+    # and remote lanes are the only tests of it against a real deployment, so a change here
+    # selects every hosted lane on top of its row's.
+    SYNC = (
+        "packages/embedded/src/",
+        "crates/merge/src/",
+        "crates/storage/src/",
+        "crates/remote/src/",
+        "crates/lsm/src/",
+        "crates/binding/",
+    )
     AFFECTS: ClassVar[tuple[tuple[str, tuple[str, ...]], ...]] = (
         ("packages/embedded/tests/unit/", ("unit",)),
         ("packages/embedded/tests/storage/", ("storage",)),
@@ -81,7 +92,8 @@ class Vitest:
 
     @classmethod
     def lanes(cls, path: str) -> tuple[str, ...]:
-        return next((lanes for prefix, lanes in cls.AFFECTS if path.startswith(prefix)), ())
+        lanes = next((lanes for prefix, lanes in cls.AFFECTS if path.startswith(prefix)), ())
+        return (*lanes, *cls.HOSTED) if path.startswith(cls.SYNC) else lanes
 
     def run(
         self,

@@ -162,10 +162,43 @@ def test_a_browser_test_landing_runs_its_browser_projects_and_no_node_lane(
 
 
 def test_a_crate_source_landing_runs_its_rust_tests_and_no_size_step(tmp_path: Path) -> None:
-    steps = _landing(tmp_path, "crates/merge/src/field.rs")
+    steps = _landing(tmp_path, "crates/testkit/src/heap.rs")
 
     assert {"contract", "fmt", "clippy", "affected"} <= steps
     assert not steps & {*Validate.LANES, *Validate.BROWSER, "deploy", "mutants", "size", "wasm"}
+
+
+@given(
+    root=st.sampled_from(
+        (
+            "packages/embedded/src/component",
+            "packages/embedded/src/server",
+            "packages/embedded/src/merge",
+            "packages/embedded/src/contract",
+            "crates/merge/src",
+            "crates/storage/src",
+            "crates/remote/src",
+            "crates/lsm/src",
+            "crates/binding",
+        ),
+    ),
+    words=st.lists(st.from_regex(r"[a-z]{1,8}", fullmatch=True), min_size=1, max_size=3),
+    others=st.lists(
+        st.sampled_from(("tools/src/tool/cli.py", "docs/content/a.md", "crates/value/src/a.rs")),
+    ),
+)
+@settings(max_examples=40, derandomize=True, database=None, deadline=None)
+def test_a_landing_touching_the_deployed_component_or_sync_path_runs_every_hosted_lane(
+    tmp_path_factory: pytest.TempPathFactory,
+    root: str,
+    words: list[str],
+    others: list[str],
+) -> None:
+    extension = ".rs" if root.startswith("crates/") else ".ts"
+    touched = "/".join((root, *words)) + extension
+    steps = _landing(tmp_path_factory.mktemp("sync"), *others, touched)
+
+    assert {"remote", "demo", *Validate.BROWSER, "deploy", "wasm"} <= steps
 
 
 def test_a_runtime_landing_runs_the_hosted_lanes_it_can_break(tmp_path: Path) -> None:
