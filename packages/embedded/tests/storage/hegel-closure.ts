@@ -9,7 +9,7 @@ import { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
 import { settings } from "../testkit/merge/history";
-import { frame } from "../testkit/merge/requirement";
+import { frame } from "../testkit/merge/group";
 import { nativeModule } from "../testkit/native";
 
 /**

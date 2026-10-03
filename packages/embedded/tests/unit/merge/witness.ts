@@ -59,7 +59,6 @@ test("re-basing every witness changes no verdict, value or identity", () => {
           authorContextRoot: Uint8Array.from(Buffer.from(frame.root, "hex")),
           lineage: frame.lineage,
           witness: Witness.full(context.leaves),
-          requirements: frame.requirements,
         },
         frame.operations,
       ).bytes;

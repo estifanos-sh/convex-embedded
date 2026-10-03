@@ -44,7 +44,6 @@ export class Edit {
   readonly #operations: AuthoredOperation[] = [];
   /** The last unit of each container and parent this plan wrote into, once known. */
   readonly #ends = new Map<string, Uint8Array | null>();
-  #requirements = 0;
 
   private constructor(
     private readonly group: Uint8Array,
@@ -61,8 +60,8 @@ export class Edit {
 
   /**
    * Whether `frame` is the group `plan` authors: every operation the deployment can compile is
-   * compiled from the plan and must be the carried one byte for byte, in order, and the plan's
-   * requirements are the frame's in number. What the device read from its own order (a
+   * compiled from the plan and must be the carried one byte for byte, in order. What the device
+   * read from its own order (a
    * container's end, the unit before another) and the marks and moves it placed are taken as
    * carried; everything else a verb names — targets, values, keys, texts, explicit anchors,
    * retractions — is the plan's.
@@ -84,7 +83,6 @@ export class Edit {
       throw error;
     }
     return (
-      edit.#requirements === frame.requirements.length &&
       edit.#operations.length === carried.length &&
       edit.#operations.every((operation, index) => {
         const arrived = carried[index];
@@ -103,7 +101,6 @@ export class Edit {
   ): Promise<AuthoredOperation[]> {
     const edit = new Edit(group, root, scope, anchors);
     await edit.#run(plan);
-    if (edit.#requirements > 0) throw unsupported("a requirement");
     return edit.#operations;
   }
 
@@ -127,14 +124,6 @@ export class Edit {
     return next.after;
   }
 
-  /** A mark or a move as the device placed it: the deployment cannot compile one. */
-  #stood(type: AuthoredOperation["type"], what: string): Uint8Array {
-    const next = this.#next();
-    if (this.carried === undefined) throw unsupported(what);
-    if (next?.type !== type) throw invalid("The carried group places another operation here.");
-    return this.#push(next);
-  }
-
   async #command(command: Wire): Promise<void> {
     switch (command.type) {
       case "containerCreate": {
@@ -147,8 +136,6 @@ export class Edit {
       }
       case "cellAssign":
       case "mapAssign": {
-        if (command.basis !== undefined && this.carried === undefined)
-          throw unsupported("a resolution naming a basis");
         const cell = command.type === "cellAssign";
         const address = this.#target(command.target, cell ? "cell" : "map");
         const value = this.#value(command.value);
@@ -252,11 +239,6 @@ export class Edit {
         return;
       case "textMarkAssign":
       case "textMarkRetract": {
-        if (command.basis !== undefined) {
-          this.#stood(command.type, "a mark naming a basis");
-          this.#slots.push({ type: "operation" });
-          return;
-        }
         const address = this.#target(command.target, "text");
         const scalarIds = this.#runs(command.scalars).sort(compareBytes);
         const markKey = encoder.encode(this.#text(command.key));
@@ -306,11 +288,6 @@ export class Edit {
         return;
       }
       default:
-        if (typeof command.type === "string" && command.type.endsWith("Require")) {
-          this.#requirements += 1;
-          this.#slots.push({ type: "operation" });
-          return;
-        }
         throw invalid(`An edit's plan names no command ${String(command.type)}.`);
     }
   }

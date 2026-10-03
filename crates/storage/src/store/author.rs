@@ -439,10 +439,6 @@ impl Txn<'_> {
         let before = change_baseline_active
             .then(|| change_before(&doc, request))
             .transpose()?;
-        let plan = plan_of(request);
-        if let Some(plan) = plan {
-            self.merge_plan_bases_hold(&manifest, &doc, request, plan)?;
-        }
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
         let effect_actor_id = self.merge_effect_actor(request, manifest.epoch)?;
@@ -466,7 +462,7 @@ impl Txn<'_> {
             ));
         }
         let hash = hex(&Sha256::digest(&payload));
-        let intent = if plan.is_some() {
+        let intent = if plan_of(request).is_some() {
             // Once authored, a plan's group travels as the bytes it is: the deployment admits it
             // as it stands and never authors it again.
             self.merge_member_check(&request.at(), &payload)?;
@@ -493,31 +489,6 @@ impl Txn<'_> {
             self.merge_intent_publish(request, manifest, &doc, before.as_ref(), &effect)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
-    }
-
-    /// Every conflict a plan resolves still has the maximal contributions it read.
-    fn merge_plan_bases_hold(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-        doc: &MergeField,
-        request: &crate::types::MergeRepositoryIntent,
-        plan: &str,
-    ) -> Result<(), StorageError> {
-        let bases = crate::field::MergeAuthorPlan::from_json(plan)?.bases(request.kind.root())?;
-        if bases.is_empty() {
-            return Ok(());
-        }
-        let scope = self.merge_lineage_ensure(&request.at())?;
-        let reader = crate::field::MergeMaterializedReader::new(
-            doc,
-            request.kind,
-            scope,
-            manifest.version,
-            self.merge_materialized_cursor_key()?,
-        );
-        bases.iter().try_for_each(|basis| {
-            reader.basis_holds(&basis.address, basis.kind, &basis.slot, &basis.basis)
-        })
     }
 
     fn merge_intent_manifest(

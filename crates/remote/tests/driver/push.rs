@@ -507,7 +507,7 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
                 ),
                 (
                     "refusal".to_owned(),
-                    Value::String("requirementNotHeld".to_owned()),
+                    Value::String("limitExceeded".to_owned()),
                 ),
             ])),
         ),
@@ -537,10 +537,10 @@ fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
     assert_eq!(settlement.outcome.code(), Some("EMBEDDED_INADMISSIBLE"));
     assert_eq!(
         settlement.outcome.refusal(),
-        Some(storage::Refusal::RequirementNotHeld)
+        Some(storage::Refusal::LimitExceeded)
     );
     let host = serde_json::to_value(&tick).unwrap();
-    assert_eq!(host["settlements"][0]["refusal"], "requirementNotHeld");
+    assert_eq!(host["settlements"][0]["refusal"], "limitExceeded");
     assert_eq!(
         store.remote().envelope().list(1).unwrap(),
         Vec::<String>::new()

@@ -146,12 +146,10 @@ impl From<merge::EncodeError> for StorageError {
             EncodeError::ScalarOffsetOverflow => Refusal::ScalarOffsetOverflow,
             EncodeError::InvalidOwnership => Refusal::OwnerNotUnique,
             EncodeError::OwnershipCycle => Refusal::OwnershipCycle,
-            EncodeError::RequirementNotHeld => Refusal::RequirementNotHeld,
             EncodeError::TooManyOperations
             | EncodeError::EmptyText
             | EncodeError::NonCanonicalScalars
             | EncodeError::InvalidReference
-            | EncodeError::NonCanonicalRequirements
             | EncodeError::TreeCycle => {
                 return Self::InvalidArgument(format!(
                     "merge group cannot be authored: {source:?}"
@@ -210,15 +208,10 @@ mod tests {
             ),
             (EncodeError::InvalidOwnership, Some(Refusal::OwnerNotUnique)),
             (EncodeError::OwnershipCycle, Some(Refusal::OwnershipCycle)),
-            (
-                EncodeError::RequirementNotHeld,
-                Some(Refusal::RequirementNotHeld),
-            ),
             (EncodeError::TooManyOperations, None),
             (EncodeError::EmptyText, None),
             (EncodeError::NonCanonicalScalars, None),
             (EncodeError::InvalidReference, None),
-            (EncodeError::NonCanonicalRequirements, None),
             (EncodeError::TreeCycle, None),
         ] {
             let error = StorageError::from(source.clone());

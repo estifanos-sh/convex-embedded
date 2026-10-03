@@ -18,7 +18,7 @@ import type { AuthoredOperation } from "../../../src/merge/operation";
 import { commitContext, commitRequest, type CommitEffect } from "../../testkit/commit";
 import { database } from "../../testkit/database";
 import { Carrier, finalLineage } from "../../testkit/merge/lineage";
-import { frame, operationId } from "../../testkit/merge/requirement";
+import { frame, operationId } from "../../testkit/merge/group";
 import * as fn from "../../testkit/registered";
 import { forged } from "../../testkit/value";
 

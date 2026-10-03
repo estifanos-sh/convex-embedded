@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { concat } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
-import { ACTOR, OTHER, engineOf, frame, operationId } from "../../testkit/merge/requirement";
+import { ACTOR, OTHER, engineOf, frame, operationId } from "../../testkit/merge/group";
 
 const encoder = new TextEncoder();
 const SEQUENCE = 4;

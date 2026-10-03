@@ -24,11 +24,9 @@ use crate::{
     },
     token::PositionAffinity,
     Author, AuthorHistory, ContainerId, ElementId, EncodeError, Engine, GroupHeader, NodeId,
-    OperationId, PositionId, ScalarId,
+    ScalarId,
 };
 
-/// Edits whose action is at least this are requirements on their target instead.
-const REQUIRE: u8 = 224;
 const ACTORS: [[u8; 16]; 3] = [[0xaa; 16], [0x99; 16], [0x55; 16]];
 const KEYS: [&str; 3] = ["a", "b", "c"];
 const MARKS: [&str; 2] = ["bold", "link"];
@@ -51,8 +49,7 @@ const KINDS: [ContainerKind; 7] = [
 ];
 
 /// One edit: which container it targets (0 is the root, then every container the author has
-/// seen created, the latest first), what it does there (a requirement on it from `REQUIRE` up),
-/// two anchors, and a value.
+/// seen created, the latest first), what it does there, two anchors, and a value.
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Edit(pub u8, pub u8, pub u8, pub u8, pub u8);
 
@@ -66,8 +63,6 @@ enum Made {
     Element(Option<ContainerId>, ElementId),
     Node(Option<ContainerId>, NodeId),
     Run(Option<ContainerId>, Vec<ScalarId>),
-    /// A cell, map-key or set contribution a requirement can name as its evidence.
-    Contribution(OperationId),
 }
 
 struct Writer {
@@ -304,21 +299,18 @@ impl History {
     ) -> Result<(), EncodeError> {
         let containers = self.containers(who, made);
         let (at, kind) = containers[usize::from(target) % containers.len()];
-        if action >= REQUIRE {
-            return self.require(who, group, (at, kind), (a, b, byte), made);
-        }
         let scope = at.as_ref();
         match kind {
             ContainerKind::Cell => {
                 let value = Self::content(group, byte, made)?;
-                made.push(Made::Contribution(group.cell_assign(scope, value)?));
+                group.cell_assign(scope, value)?;
             }
             ContainerKind::Count => {
                 group.count_add(scope, (i64::from(byte % 7) - 3).to_string())?;
             }
             ContainerKind::Set => {
                 if action % 2 == 0 {
-                    made.push(Made::Contribution(group.set_add(scope, value(byte))?));
+                    group.set_add(scope, value(byte))?;
                 } else {
                     group.set_retract(scope, value(byte))?;
                 }
@@ -327,7 +319,7 @@ impl History {
                 let key = KEYS[usize::from(a) % KEYS.len()];
                 if action % 2 == 0 {
                     let value = Self::content(group, byte, made)?;
-                    made.push(Made::Contribution(group.map_assign(scope, key, value)?));
+                    group.map_assign(scope, key, value)?;
                 } else {
                     group.map_retract(scope, key)?;
                 }
@@ -337,53 +329,6 @@ impl History {
             ContainerKind::Tree => self.tree(who, group, at, (action, a, b, byte), made)?,
         }
         Ok(())
-    }
-
-    /// A requirement on the target: its slot must hold the drawn evidence, or nothing, when the
-    /// group is admitted.
-    fn require(
-        &self,
-        who: usize,
-        group: &mut Author,
-        (at, kind): (Option<ContainerId>, ContainerKind),
-        (a, b, byte): (u8, u8, u8),
-        made: &[Made],
-    ) -> Result<(), EncodeError> {
-        let scope = at.as_ref();
-        let pick = |count: usize| (count > 0 && b % 2 == 1).then(|| usize::from(b / 2) % count);
-        let contributions: Vec<OperationId> = self
-            .reachable(who, made)
-            .filter_map(|made| match made {
-                Made::Contribution(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let evidence = pick(contributions.len()).map(|index| &contributions[index]);
-        match kind {
-            ContainerKind::Cell => group.cell_require(scope, evidence),
-            ContainerKind::Map => {
-                group.map_require(scope, KEYS[usize::from(a) % KEYS.len()], evidence)
-            }
-            ContainerKind::Set => group.set_require(scope, value(byte), evidence),
-            ContainerKind::Sequence => {
-                let elements = self.elements(who, made, at);
-                let element = elements
-                    .get(usize::from(a) % elements.len().max(1))
-                    .ok_or(EncodeError::InvalidReference)?;
-                let evidence =
-                    (b % 2 == 1).then(|| PositionId::from_operation(*element.operation()));
-                group.sequence_require(scope, element, evidence.as_ref())
-            }
-            ContainerKind::Tree => {
-                let nodes = self.nodes(who, made, at);
-                let node = nodes
-                    .get(usize::from(a) % nodes.len().max(1))
-                    .ok_or(EncodeError::InvalidReference)?;
-                let evidence = (b % 2 == 1).then(|| PositionId::from_operation(*node.operation()));
-                group.tree_require(scope, node, evidence.as_ref())
-            }
-            ContainerKind::Count | ContainerKind::Text => Err(EncodeError::InvalidReference),
-        }
     }
 
     fn sequence(

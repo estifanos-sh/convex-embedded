@@ -292,8 +292,7 @@ protocols, and tool configuration keep their native spelling.
   functions.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
   throws a typed refusal instead. It is `X.decode` when `X` is a class (`PageCursor.decode`,
-  `Update.decode`), and `decodeX` when `X` is a record or union (`decodeCapability`,
-  `decodeRequirement`).
+  `Update.decode`), and `decodeX` when `X` is a record or union (`decodeCapability`).
 
 ### Fields
 
@@ -538,8 +537,6 @@ path it arrives by; every ingest path in both languages gives it the same code.
   a checkpoint's placement still checks each root against its witness; hydration replays only
   frames the store verified when it first held them and hashes nothing.
 - Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
-- Requirements: a requirement is judged against the field before its own group lands, so evidence
-  the group itself contributes never holds; authoring refuses it as `requirementNotHeld`.
 
 ### Search
 
@@ -923,10 +920,7 @@ each child's digest, items, rendered items and lowest priority. The values entry
 operation that places an item keeps the leaf it sits in (and an insert's, its element's winning
 placement once a move or retraction touches it), and each container's top page is an `o` entry,
 so the values root names the order and a fold rewrites those entries in the leaves it touches
-anyway. An element, sequence-range or text-range requirement is judged from the order, the
-bounded tail and the update's earlier frames: it reads a values leaf per identity it locates and
-one page per level, never the container's size or history. A field whose checkpoint is smaller
-than a walk reads is judged by folding it.
+anyway.
 
 A text run keeps the text of its rendered scalars and, for each retracted offset, the
 retractions that named it, and an insertion is cut into runs of at most `CHUNK` scalars at fixed

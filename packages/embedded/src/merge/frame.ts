@@ -9,13 +9,6 @@ import {
   encodeAuthored,
 } from "./operation.js";
 import { refuse } from "./refusal.js";
-import {
-  REQUIREMENT_TAG,
-  type Requirement,
-  decodeRequirement,
-  encodeRequirement,
-  requirementTarget,
-} from "./requirement.js";
 import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
 import { EmbeddedInvariantError } from "../lib/error";
@@ -487,8 +480,6 @@ export type GroupHeader = {
    * travels as the self-contained witness of those leaves.
    */
   readonly authorContext?: readonly ContextLeaf[];
-  /** What admission must confirm before the group lands; on the wire they trail the operations. */
-  readonly requirements?: readonly Requirement[];
 };
 
 /**
@@ -518,22 +509,15 @@ export class Frame {
   readonly lineage: Uint8Array;
   readonly witness: Witness;
   readonly operations: readonly AuthoredOperation[];
-  readonly requirements: readonly Requirement[];
   readonly group: Group;
 
   /** `bytes`, when given, are the canonical encoding of exactly this header and these operations. */
   constructor(header: GroupHeader, operations: readonly AuthoredOperation[], bytes?: Uint8Array) {
-    const requirements = header.requirements ?? [];
-    if (operations.length === 0 || operations.length + requirements.length > MAX_OPERATIONS) {
-      refuse("limitExceeded");
-    }
-    const targets = new Set(requirements.map((each) => requirementTarget(each)));
-    if (targets.size !== requirements.length) refuse("nonCanonical");
+    if (operations.length === 0 || operations.length > MAX_OPERATIONS) refuse("limitExceeded");
     this.witness =
       header.witness ??
       (header.authorContext === undefined ? Witness.EMPTY : Witness.full(header.authorContext));
-    this.requirements = requirements;
-    this.bytes = bytes ?? Frame.#encode(header, this.witness, operations, requirements);
+    this.bytes = bytes ?? Frame.#encode(header, this.witness, operations);
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
@@ -578,22 +562,8 @@ export class Frame {
     if (prelude.operationCount > body.length) refuse("truncated");
     const reader = new ByteReader(body);
     const operations: AuthoredOperation[] = [];
-    const requirements: Requirement[] = [];
-    const targets = new Set<string>();
     for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) {
-      if (reader.rest[0] === REQUIREMENT_TAG) {
-        if (operations.length === 0) refuse("nonCanonical");
-        reader.byte();
-        const requirement = decodeRequirement(reader);
-        const target = requirementTarget(requirement);
-        if (targets.has(target)) refuse("nonCanonical");
-        targets.add(target);
-        requirements.push(requirement);
-      } else if (requirements.length > 0) {
-        refuse("nonCanonical");
-      } else {
-        operations.push(decodeAuthored(reader));
-      }
+      operations.push(decodeAuthored(reader));
     }
     const witness = Witness.decode(reader.rest);
     return new Frame(
@@ -603,7 +573,6 @@ export class Frame {
         authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
         lineage: bytes.subarray(LINEAGE_AT, LINEAGE_AT + 32),
         witness,
-        requirements,
       },
       operations,
       bytes,
@@ -615,12 +584,8 @@ export class Frame {
     header: GroupHeader,
     witness: Witness,
     operations: readonly AuthoredOperation[],
-    requirements: readonly Requirement[],
   ): Uint8Array {
-    const body = concat(
-      ...operations.map(encodeAuthored),
-      ...requirements.map((each) => encodeRequirement(each)),
-    );
+    const body = concat(...operations.map(encodeAuthored));
     const leaves = witness.encode();
     return concat(
       encodePrelude({
@@ -629,7 +594,7 @@ export class Frame {
         epoch: header.epoch,
         authorContextRoot: header.authorContextRoot,
         fieldLineage: header.lineage ?? UNSCOPED_LINEAGE,
-        operationCount: operations.length + requirements.length,
+        operationCount: operations.length,
       }),
       body,
       leaves,
@@ -658,7 +623,6 @@ export class Frame {
         authorContextRoot: root,
         lineage: this.lineage,
         witness: this.witness,
-        requirements: this.requirements,
       },
       this.operations,
       out,

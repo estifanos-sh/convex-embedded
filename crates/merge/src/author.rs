@@ -6,9 +6,7 @@ use crate::author_sequence::AuthorSequence;
 use crate::author_text::AuthorText;
 use crate::author_tree::AuthorTree;
 use crate::bytes::{decode_hex_array, hex};
-use crate::encode::{
-    encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Selector,
-};
+use crate::encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
 use crate::identity::{ActorId, EncodedScalarId};
 use crate::protocol::{canonical_integer, CanonicalValue, ContainerKind, TextMarkAffinity};
 use crate::token::{
@@ -206,7 +204,6 @@ pub struct Author {
     root_kind: ContainerKind,
     operations: Vec<AuthoredOperation>,
     operation_ids: Vec<OperationId>,
-    requirements: Vec<AuthoredOperation>,
     /// Every container the group has touched, read from the source the first time.
     containers: HashMap<Scope, Container>,
     /// Containers this group created, with how many values have published each.
@@ -229,7 +226,6 @@ impl Author {
             root_kind,
             operations: Vec::new(),
             operation_ids: Vec::new(),
-            requirements: Vec::new(),
             containers: HashMap::new(),
             publications: HashMap::new(),
             owners: HashMap::new(),
@@ -311,168 +307,6 @@ impl Author {
         })?;
         self.record_publications(&publications, owner.as_ref());
         Ok(operation)
-    }
-
-    /// Admit this group only while the cell's current contribution is `evidence`, or while it
-    /// has none when `evidence` is `None`.
-    pub fn cell_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        evidence: Option<&OperationId>,
-    ) -> Result<(), EncodeError> {
-        self.require(container, ContainerKind::Cell)?;
-        self.requirement(container, Selector::Cell, evidence)
-    }
-
-    /// Admit this group only while `key`'s current contribution is `evidence`, or while the key
-    /// has none when `evidence` is `None`.
-    pub fn map_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        key: impl Into<String>,
-        evidence: Option<&OperationId>,
-    ) -> Result<(), EncodeError> {
-        self.require(container, ContainerKind::Map)?;
-        self.requirement(container, Selector::Key(key.into()), evidence)
-    }
-
-    /// Admit this group only while `evidence` is a live add of `member`, or while the member has
-    /// no live add when `evidence` is `None`.
-    pub fn set_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        member: CanonicalValue,
-        evidence: Option<&OperationId>,
-    ) -> Result<(), EncodeError> {
-        self.require(container, ContainerKind::Set)?;
-        self.requirement(container, Selector::Member(member), evidence)
-    }
-
-    /// Admit this group only while `node` is placed by exactly the placement `evidence` names,
-    /// or is not present when `evidence` is `None`.
-    pub fn tree_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        node: &NodeId,
-        evidence: Option<&PositionId>,
-    ) -> Result<(), EncodeError> {
-        self.require(container, ContainerKind::Tree)?;
-        self.requirement(
-            container,
-            Selector::Node(node_bytes(node)),
-            evidence.map(PositionId::operation),
-        )
-    }
-
-    /// Admit this group only while `element` is placed by `evidence`, or while the element is not
-    /// present when `evidence` is `None`.
-    pub fn sequence_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        element: &ElementId,
-        evidence: Option<&PositionId>,
-    ) -> Result<(), EncodeError> {
-        let held = self.require(container, ContainerKind::Sequence)?;
-        let element_bytes = *element.operation().as_bytes();
-        // Evidence claims the element is placed here; an element this container never received
-        // belongs to another. Absent evidence cannot tell that from undelivered, so admission does.
-        if evidence.is_some()
-            && !matches!(held, Container::Sequence(sequence)
-                if sequence.places(&element_bytes))
-        {
-            return Err(EncodeError::InvalidReference);
-        }
-        self.requirement(
-            container,
-            Selector::Element(element_bytes),
-            evidence.map(PositionId::operation),
-        )
-    }
-
-    /// Admit this group only while exactly `members`, in order, are the elements placed between
-    /// the two gaps. Every anchor and member must be a placement this container holds.
-    pub fn sequence_range_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        from: Boundary,
-        to: Boundary,
-        members: &[PositionId],
-    ) -> Result<(), EncodeError> {
-        let Container::Sequence(sequence) = self.require(container, ContainerKind::Sequence)?
-        else {
-            unreachable!("the container kind was checked")
-        };
-        let gap = |raw: &RawPosition| sequence.order().holds(raw);
-        let placed = |raw: &RawPosition| sequence.holding(raw);
-        let anchored = |boundary: Boundary| match boundary.anchor {
-            PositionAnchor::Position(raw) => gap(&raw),
-            PositionAnchor::Scalar(_) => false,
-            PositionAnchor::Start | PositionAnchor::End => true,
-        };
-        let members: Vec<RawPosition> = members
-            .iter()
-            .map(|member| *member.operation().as_bytes())
-            .collect();
-        if !anchored(from) || !anchored(to) || !members.iter().all(placed) {
-            return Err(EncodeError::InvalidReference);
-        }
-        self.requirements.push(AuthoredOperation::Require {
-            container: container.map(operation_bytes),
-            selector: Selector::SequenceRange { from, to },
-            holds: Holds::Placements(members),
-        });
-        Ok(())
-    }
-
-    /// Admit this group only while exactly `members`, in order, are the scalars shown between
-    /// the two gaps. Every anchor and member must be a scalar this container holds.
-    pub fn text_range_require(
-        &mut self,
-        container: Option<&ContainerId>,
-        from: Boundary,
-        to: Boundary,
-        members: &[ScalarId],
-    ) -> Result<(), EncodeError> {
-        let held = self.require(container, ContainerKind::Text)?;
-        let order = held.scalars()?;
-        let written = |raw: &RawScalar| order.holds(raw);
-        let anchored = |boundary: Boundary| match boundary.anchor {
-            PositionAnchor::Scalar(raw) => written(&raw),
-            PositionAnchor::Position(_) => false,
-            PositionAnchor::Start | PositionAnchor::End => true,
-        };
-        let members = members
-            .iter()
-            .map(scalar_bytes)
-            .collect::<Result<Vec<RawScalar>, _>>()?;
-        if !anchored(from) || !anchored(to) || !members.iter().all(written) {
-            return Err(EncodeError::InvalidReference);
-        }
-        self.requirements.push(AuthoredOperation::Require {
-            container: container.map(operation_bytes),
-            selector: Selector::TextRange { from, to },
-            holds: Holds::Scalars(members),
-        });
-        Ok(())
-    }
-
-    /// A requirement speaks about what its group stood on, and admission judges it against the
-    /// field before any of the group lands, so evidence this group contributes is never held.
-    fn requirement(
-        &mut self,
-        container: Option<&ContainerId>,
-        selector: Selector,
-        evidence: Option<&OperationId>,
-    ) -> Result<(), EncodeError> {
-        if evidence.is_some_and(|operation| operation.group() == self.group_id) {
-            return Err(EncodeError::RequirementNotHeld);
-        }
-        self.requirements.push(AuthoredOperation::Require {
-            container: container.map(operation_bytes),
-            selector,
-            holds: Holds::Operation(evidence.map(|operation| *operation.as_bytes())),
-        });
-        Ok(())
     }
 
     pub fn cell_assign(
@@ -899,9 +733,7 @@ impl Author {
                 at = self.owners.get(current).and_then(Option::as_ref);
             }
         }
-        let mut operations = self.operations;
-        operations.extend(self.requirements);
-        let frame = encode_group(&self.header, &operations)?;
+        let frame = encode_group(&self.header, &self.operations)?;
         Ok(AuthoredGroup {
             group_id: self.group_id,
             operation_ids: self.operation_ids,

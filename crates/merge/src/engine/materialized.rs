@@ -665,7 +665,7 @@ impl<'a> Materialized<'a> {
         Some((length, page))
     }
 
-    /// The maximal contributions of one slot by descending priority: what a basis seals. Costs
+    /// The maximal contributions of one slot by descending priority: its conflict. Costs
     /// the conflict's width, or for a mark slot the marks covering its scalar.
     #[must_use]
     pub fn maximal(

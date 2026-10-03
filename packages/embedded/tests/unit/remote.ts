@@ -725,7 +725,7 @@ describe("a settlement's three decisions", () => {
             mutationId: "refused",
             outcome: "rejected",
             code: "EMBEDDED_INADMISSIBLE",
-            refusal: "requirementNotHeld",
+            refusal: "limitExceeded",
             retainedRevisions: [],
           },
           {
@@ -747,7 +747,7 @@ describe("a settlement's three decisions", () => {
           mutation: "refused",
           outcome: "rejected",
           code: "EMBEDDED_INADMISSIBLE",
-          refusal: "requirementNotHeld",
+          refusal: "limitExceeded",
         },
         name: "settled",
       },

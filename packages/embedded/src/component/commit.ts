@@ -545,22 +545,11 @@ export class Commit {
     targets: readonly Target[],
     following: ReadonlySet<string>,
   ): Promise<readonly Placed[]> {
-    // An update is judged from the rows it names and never reads history: its structure from the
-    // group rows, and a map or cell requirement from the slot rows. What rows cannot answer — a
-    // requirement they do not index, or a group a restore placed — is judged on the folded field.
-    const required = frames.some((frame) => frame.requirements.length > 0);
-    const slots = new Slots(this.ctx, field);
-    const quick =
-      required && !slots.answerable
-        ? { unknown: true as const }
-        : await this.#quick(field, kind, frames, following);
-    if (required && "placed" in quick) {
-      const verdict = await slots.judge(rootKind(kind), frames, quick.placed);
-      if (verdict === "notHeld") throw inadmissible("requirementNotHeld");
-      if (verdict === "held") return quick.placed;
-    }
+    // An update is judged from the group rows it names and never reads history. What rows cannot
+    // answer — a group a restore placed — is judged on the folded field.
+    const quick = await this.#quick(field, kind, frames, following);
     const admitted =
-      "unknown" in quick || required
+      "unknown" in quick
         ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
         : quick;
     if ("deferred" in admitted) throw this.#deferred(targets);

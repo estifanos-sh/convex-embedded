@@ -7,7 +7,7 @@ import { Frame } from "../../../src/merge/frame";
 import type { AuthoredOperation } from "../../../src/merge/operation";
 import type { MergeValue } from "../../../src/merge/value";
 import { settings } from "../../testkit/merge/history";
-import { ACTOR, frame, operationId } from "../../testkit/merge/requirement";
+import { ACTOR, frame, operationId } from "../../testkit/merge/group";
 
 const encoder = new TextEncoder();
 const iterator = Object.getPrototypeOf([][Symbol.iterator]()) as { next(): unknown };

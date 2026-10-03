@@ -7,7 +7,7 @@ use crate::{MergeFieldKind, StorageError};
 use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
-    engine::{Engine, SlotName},
+    engine::Engine,
     protocol::{CanonicalValue, ContainerKind},
     token::{
         IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionContainer,
@@ -17,12 +17,14 @@ use merge::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A range is read like a page: at most this many members.
+const RANGE_MEMBERS: usize = 64;
+
 const MAX_PAGE_ITEMS: usize = 64;
 pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
 const MAX_VALUE_BYTES: usize = 196_608;
 const MAX_CURSOR_BYTES: usize = 256;
 const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0";
-const BASIS_DOMAIN: &[u8] = b"convex-embedded/merge/contribution-basis\0";
 
 #[derive(Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
@@ -177,17 +179,6 @@ struct ValueArgs {
 struct ListArgs {
     pagination_opts: MergeReadPagination,
     position: Option<MergeToken>,
-}
-
-/// The slot a resolving assignment's basis observes: a cell's own, a map key, or one key's marks
-/// on every scalar a mark names.
-pub(crate) enum BasisSlot {
-    Cell,
-    Key(String),
-    Marks {
-        key: String,
-        scalars: Vec<MergeScalarSelector>,
-    },
 }
 
 struct IdentityArgs {
@@ -600,7 +591,7 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    /// The member with the live add a requirement names it by, or `None` when no add is live.
+    /// The member with its least live add, or `None` when no add is live.
     pub(crate) fn set_get(
         &self,
         address: &MergeReadContainer,
@@ -760,8 +751,8 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    /// The placements of the elements between two captured positions, in order: what a range
-    /// requirement observes. More than a page of members is refused rather than cut short.
+    /// The placements of the elements between two captured positions, in order. More than a page
+    /// of members is refused rather than cut short.
     fn sequence_range(
         &self,
         address: &MergeReadContainer,
@@ -824,7 +815,7 @@ impl<'a> MergeMaterializedReader<'a> {
         if start > end {
             return Err(read_error("range boundaries are reversed"));
         }
-        if end - start > merge::MAX_RANGE_MEMBERS {
+        if end - start > RANGE_MEMBERS {
             return Err(read_error("range exceeds its member bound"));
         }
         Ok((start, end))
@@ -1717,88 +1708,6 @@ impl<'a> MergeMaterializedReader<'a> {
             key: self.cursor_key,
             scope: &self.scope,
             version: self.version,
-            max_encoded_bytes: MAX_CURSOR_BYTES,
-        }
-    }
-
-    /// Whether `basis` still names the slot's maximal set: the same contributions, in order. A
-    /// mark basis seals no scalar, so it holds for a run only when it holds on every scalar of it.
-    pub(crate) fn basis_holds(
-        &self,
-        address: &MergeReadContainer,
-        kind: ContainerKind,
-        slot: &BasisSlot,
-        basis: &str,
-    ) -> Result<(), StorageError> {
-        let stale = || read_error("basis no longer names the slot's maximal contributions");
-        let scalars = match slot {
-            BasisSlot::Marks { scalars, .. } => scalars
-                .iter()
-                .map(|scalar| scalar_name(&self.checked_scalar_selector(scalar)?))
-                .collect::<Result<Vec<_>, _>>()?,
-            BasisSlot::Cell | BasisSlot::Key(_) => Vec::new(),
-        };
-        self.with_engine(|engine| {
-            let (container, selector) = self.resolve_kind(engine, address, kind)?;
-            let slots: Vec<SlotName<'_>> = match slot {
-                BasisSlot::Cell => vec![SlotName::Cell],
-                BasisSlot::Key(key) => vec![SlotName::Key(key)],
-                BasisSlot::Marks { key, .. } => scalars
-                    .iter()
-                    .map(|scalar| SlotName::Mark { scalar, key })
-                    .collect(),
-            };
-            if slots.is_empty() {
-                return Err(stale());
-            }
-            slots.into_iter().try_for_each(|slot| {
-                let (sealed, count) = Self::basis_parts(engine, container, &selector, slot)?;
-                let held = self
-                    .basis_codec()
-                    .decode(&sealed, basis)
-                    .map_err(|_| stale())?;
-                if held != count {
-                    return Err(stale());
-                }
-                Ok(())
-            })
-        })
-    }
-
-    /// What a basis seals: the slot, and its maximal contributions in order. A mark slot's seals
-    /// its key and not its scalar, so every scalar with the same conflict shares one basis.
-    fn basis_parts(
-        engine: &Engine,
-        container: &str,
-        selector: &str,
-        slot: SlotName<'_>,
-    ) -> Result<(Vec<u8>, u64), StorageError> {
-        let maximal = engine
-            .materialized()
-            .maximal(container, slot)
-            .ok_or_else(|| read_error("container is not active"))?;
-        let count = u64::try_from(maximal.len()).map_err(read_error)?;
-        let mut sealed = match slot {
-            SlotName::Cell => format!("{selector}:false:0:"),
-            SlotName::Key(key) => format!("{selector}:true:{}:{key}", key.len()),
-            SlotName::Mark { key, .. } => format!("{selector}:mark:{}:{key}", key.len()),
-        }
-        .into_bytes();
-        for operation in maximal {
-            let operation =
-                operation.ok_or_else(|| read_error("a contribution has no production identity"))?;
-            sealed.extend_from_slice(operation.as_bytes());
-        }
-        Ok((sealed, count))
-    }
-
-    /// A basis outlives writes to other slots, so it binds no materialized version.
-    fn basis_codec(&self) -> ScopedCursor<'_> {
-        ScopedCursor {
-            domain: BASIS_DOMAIN,
-            key: self.cursor_key,
-            scope: &self.scope,
-            version: 0,
             max_encoded_bytes: MAX_CURSOR_BYTES,
         }
     }

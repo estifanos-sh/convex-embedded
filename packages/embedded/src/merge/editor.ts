@@ -6,14 +6,12 @@ import type {
   Identity,
   NodeId,
   OperationId,
-  PointObservation,
-  RangeObservation,
   ScalarRun,
   ScalarSelector,
   SequenceEntry,
 } from "./binding";
 import type { ContainerKind } from "./operation";
-import { Plan, PlanSymbol, type PlanGroup, type PlanToken } from "./plan";
+import { Plan, PlanSymbol, type PlanToken } from "./plan";
 import { Token, type Scope, type TokenKind } from "./token";
 import type * as wire from "./wire";
 
@@ -53,17 +51,6 @@ type Op = Promise<OperationId<unknown>>;
 type Value = FieldValue<unknown>;
 type Runs = readonly ScalarRun<unknown>[];
 
-/** What every editor states: requirements, and whether its writer's earlier groups render. */
-interface Common {
-  /**
-   * Admits the edit only while the observed slot is still held by the observed contribution, or
-   * still held by none.
-   */
-  require(observation: PointObservation<unknown>, holds: "operation"): Promise<void>;
-  /** Admits the edit only while exactly the observed members sit between the range's gaps. */
-  require(observation: RangeObservation<unknown>, holds: "members"): Promise<void>;
-}
-
 interface TextVerbs {
   /** Inserts text at an anchor; its scalars are `{ operationId: id, scalarOffset }`. */
   insert(args: { target: Target<"text">; at: TextAnchor; text: string }): Promise<Written>;
@@ -75,7 +62,6 @@ interface TextVerbs {
       key: string;
       value: Value;
       affinity: Affinity;
-      basis?: string;
     }): Op;
     retract(args: { target: Target<"text">; scalars: Runs; key: string; affinity: Affinity }): Op;
   };
@@ -84,17 +70,11 @@ interface TextVerbs {
 }
 
 /** The edits one mutation makes to a text field: its root's verbs. */
-export interface TextEditor extends Common {
+export interface TextEditor {
   insert(args: { at: TextAnchor; text: string }): Promise<Written>;
   retract(args: { scalars: Runs }): Op;
   readonly mark: {
-    assign(args: {
-      scalars: Runs;
-      key: string;
-      value: Value;
-      affinity: Affinity;
-      basis?: string;
-    }): Op;
+    assign(args: { scalars: Runs; key: string; value: Value; affinity: Affinity }): Op;
     retract(args: { scalars: Runs; key: string; affinity: Affinity }): Op;
   };
   locate(args: { index: number | bigint }): Promise<LocatedScalar | null>;
@@ -112,12 +92,12 @@ export interface TextEditor extends Common {
  * The edits one mutation makes to a document field: its root map's verbs, and a noun per
  * container kind that creates one (`cell()`, `text()`, ...) and edits one it targets.
  */
-export interface DocEditor extends Common {
+export interface DocEditor {
   readonly root: EditorRoot;
-  assign(args: { key: string; value: Value; basis?: string }): Op;
+  assign(args: { key: string; value: Value }): Op;
   retract(args: { key: string }): Op;
   readonly cell: (() => Promise<ContainerRef<unknown, "cell">>) & {
-    assign(args: { target: Target<"cell">; value: Value; basis?: string }): Op;
+    assign(args: { target: Target<"cell">; value: Value }): Op;
   };
   readonly count: (() => Promise<ContainerRef<unknown, "count">>) & {
     add(args: { target: Target<"count">; delta: bigint }): Op;
@@ -127,7 +107,7 @@ export interface DocEditor extends Common {
     retract(args: { target: Target<"set">; value: Value }): Op;
   };
   readonly map: (() => Promise<ContainerRef<unknown, "map">>) & {
-    assign(args: { target: Target<"map">; key: string; value: Value; basis?: string }): Op;
+    assign(args: { target: Target<"map">; key: string; value: Value }): Op;
     retract(args: { target: Target<"map">; key: string }): Op;
   };
   readonly text: (() => Promise<ContainerRef<unknown, "text">>) & TextVerbs;
@@ -211,7 +191,6 @@ const plain = (value: unknown): value is Record<string, unknown> => {
  */
 export class Editor {
   readonly #plan: Plan<ContainerKind, Value>;
-  readonly #group: PlanGroup<ContainerKind, Value>;
   /** Each identity a verb returned, by key, as the plan symbol it stands for. */
   readonly #symbols = new Map<string, PlanSymbol<string>>();
   #opened: Promise<{ readonly group: Uint8Array; readonly scope: Scope }> | undefined;
@@ -232,7 +211,6 @@ export class Editor {
   ) {
     this.#plan = new Plan(ROOT_KINDS[kind]);
     const group = this.#plan.group;
-    this.#group = group;
     const create =
       <K extends ContainerKind>(make: () => PlanSymbol<`container:${K}`>) =>
       (): Promise<ContainerRef<unknown, K>> =>
@@ -341,24 +319,6 @@ export class Editor {
     return this.port.read(request);
   }
 
-  require(observation: PointObservation<unknown>, holds: "operation"): Promise<void>;
-  require(observation: RangeObservation<unknown>, holds: "members"): Promise<void>;
-  async require(
-    observation: PointObservation<unknown> | RangeObservation<unknown>,
-    holds: "operation" | "members",
-  ): Promise<void> {
-    const ranged = observation.kind === "sequenceRange" || observation.kind === "textRange";
-    if (holds !== (ranged ? "members" : "operation"))
-      throw new EmbeddedInvalidArgumentError(
-        "A range requirement holds by members; any other holds by operation",
-      );
-    await this.#edit(() => {
-      if (ranged) this.#group.require(observation, "members");
-      else this.#group.require(observation, "operation");
-      return null;
-    });
-  }
-
   insert(args: { at: TextAnchor; text: string }): Promise<Written> {
     return this.text.insert({ ...args, target: this.root });
   }
@@ -385,7 +345,7 @@ export class Editor {
     return Promise.reject(unsupported("add", this.kind));
   }
 
-  assign(args: { key: string; value: Value; basis?: string }): Op {
+  assign(args: { key: string; value: Value }): Op {
     return this.map.assign({ ...args, target: this.root });
   }
 

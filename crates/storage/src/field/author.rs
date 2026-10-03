@@ -136,112 +136,7 @@ pub struct MergeAuthorPlan {
     result: MergeAuthorProjection,
 }
 
-/// A resolving assignment's basis, checked against the field before the group is authored.
-pub(crate) struct MergeAuthorBasis {
-    pub(crate) address: super::read::MergeReadContainer,
-    pub(crate) kind: ContainerKind,
-    pub(crate) slot: super::read::BasisSlot,
-    pub(crate) basis: String,
-}
-
 impl MergeAuthorPlan {
-    /// Every basis the plan's assignments name. A basis observes an existing slot, so one naming
-    /// a container this plan creates, or a scalar it inserts, is refused.
-    pub(crate) fn bases(&self, root: ContainerKind) -> Result<Vec<MergeAuthorBasis>, StorageError> {
-        use super::read::BasisSlot;
-        self.commands
-            .iter()
-            .filter_map(|command| match command {
-                MergeAuthorCommand::CellAssign {
-                    target,
-                    basis: Some(basis),
-                    ..
-                } => Some(Ok((target, ContainerKind::Cell, BasisSlot::Cell, basis))),
-                MergeAuthorCommand::MapAssign {
-                    target,
-                    key,
-                    basis: Some(basis),
-                    ..
-                } => Some(Ok((
-                    target,
-                    ContainerKind::Map,
-                    BasisSlot::Key(key.clone()),
-                    basis,
-                ))),
-                MergeAuthorCommand::TextMarkAssign {
-                    target,
-                    scalars,
-                    key,
-                    basis: Some(basis),
-                    ..
-                } => Some(Self::observed(scalars).map(|scalars| {
-                    (
-                        target,
-                        ContainerKind::Text,
-                        BasisSlot::Marks {
-                            key: key.clone(),
-                            scalars,
-                        },
-                        basis,
-                    )
-                })),
-                _ => None,
-            })
-            .map(|observed| {
-                let (target, kind, slot, basis) = observed?;
-                let address = match target {
-                    MergeAuthorTarget::Root if kind == root => {
-                        super::read::MergeReadContainer::Root { kind }
-                    }
-                    MergeAuthorTarget::External { token } => {
-                        super::read::MergeReadContainer::Dynamic {
-                            id: token.clone(),
-                            kind,
-                        }
-                    }
-                    MergeAuthorTarget::Root | MergeAuthorTarget::Slot { .. } => {
-                        return Err(author_error(
-                            "a basis observes an existing cell, map key, or mark",
-                        ))
-                    }
-                };
-                Ok(MergeAuthorBasis {
-                    address,
-                    kind,
-                    slot,
-                    basis: basis.clone(),
-                })
-            })
-            .collect()
-    }
-
-    /// Every scalar a mark's runs name, each an existing one: a basis read no scalar this plan
-    /// inserts.
-    fn observed(runs: &[MergeAuthorScalarRun]) -> Result<Vec<MergeScalarSelector>, StorageError> {
-        let leaves = || author_error("scalar run leaves its insert");
-        let mut scalars = Vec::new();
-        for run in runs {
-            let MergeAuthorReference::ExternalScalar { selector } = &run.reference else {
-                return Err(author_error(
-                    "a basis observes existing scalars, never ones this plan inserts",
-                ));
-            };
-            let end = usize::from(selector.scalar_offset)
-                .checked_add(usize::try_from(run.count).map_err(|_| leaves())?)
-                .filter(|end| run.count > 0 && *end <= MAX_RUN_SCALARS)
-                .ok_or_else(leaves)?;
-            scalars.extend(
-                (selector.scalar_offset..)
-                    .take(end - usize::from(selector.scalar_offset))
-                    .map(|offset| MergeScalarSelector {
-                        operation_id: selector.operation_id.clone(),
-                        scalar_offset: offset,
-                    }),
-            );
-        }
-        Ok(scalars)
-    }
-
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
         if json.len() > AUTHOR_PLAN_MAX_BYTES {
             return Err(author_error("plan exceeds its byte limit"));
@@ -281,9 +176,7 @@ impl MergeAuthorCommand {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let command = if kind.ends_with("Require") {
-            Self::requirements(&kind, map)?
-        } else if kind.starts_with("text") {
+        let command = if kind.starts_with("text") {
             Self::texts(&kind, map)?
         } else if kind.starts_with("sequence") || kind.starts_with("tree") {
             Self::orders(&kind, map)?
@@ -312,12 +205,11 @@ impl MergeAuthorCommand {
                 }
             }
             "cellAssign" => {
-                let mut fields = Fields::open(map, &["type", "slot", "target", "value", "basis"])?;
+                let mut fields = Fields::open(map, &["type", "slot", "target", "value"])?;
                 Self::CellAssign {
                     slot: fields.take("slot")?,
                     target: fields.take("target")?,
                     value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
-                    basis: fields.maybe("basis")?,
                 }
             }
             "countAdd" => {
@@ -345,14 +237,12 @@ impl MergeAuthorCommand {
                 }
             }
             "mapAssign" => {
-                let mut fields =
-                    Fields::open(map, &["type", "slot", "target", "key", "value", "basis"])?;
+                let mut fields = Fields::open(map, &["type", "slot", "target", "key", "value"])?;
                 Self::MapAssign {
                     slot: fields.take("slot")?,
                     target: fields.take("target")?,
                     key: fields.take("key")?,
                     value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
-                    basis: fields.maybe("basis")?,
                 }
             }
             "mapRetract" => {
@@ -361,105 +251,6 @@ impl MergeAuthorCommand {
                     slot: fields.take("slot")?,
                     target: fields.take("target")?,
                     key: fields.take("key")?,
-                }
-            }
-            _ => return Ok(None),
-        }))
-    }
-
-    /// A command requiring what a container holds.
-    #[inline(never)]
-    fn requirements(
-        kind: &str,
-        map: serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Option<Self>, StorageError> {
-        Ok(Some(match kind {
-            "cellRequire" => {
-                let mut fields =
-                    Fields::open(map, &["type", "slot", "target", "holds", "evidence"])?;
-                Self::CellRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    holds: fields.take("holds")?,
-                    evidence: fields.maybe("evidence")?,
-                }
-            }
-            "mapRequire" => {
-                let mut fields =
-                    Fields::open(map, &["type", "slot", "target", "key", "holds", "evidence"])?;
-                Self::MapRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    key: fields.take("key")?,
-                    holds: fields.take("holds")?,
-                    evidence: fields.maybe("evidence")?,
-                }
-            }
-            "setRequire" => {
-                let mut fields = Fields::open(
-                    map,
-                    &["type", "slot", "target", "value", "holds", "evidence"],
-                )?;
-                Self::SetRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
-                    holds: fields.take("holds")?,
-                    evidence: fields.maybe("evidence")?,
-                }
-            }
-            "treeRequire" => {
-                let mut fields = Fields::open(
-                    map,
-                    &["type", "slot", "target", "node", "holds", "evidence"],
-                )?;
-                Self::TreeRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    node: fields.take("node")?,
-                    holds: fields.take("holds")?,
-                    evidence: fields.maybe("evidence")?,
-                }
-            }
-            "sequenceRequire" => {
-                let mut fields = Fields::open(
-                    map,
-                    &["type", "slot", "target", "element", "holds", "evidence"],
-                )?;
-                Self::SequenceRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    element: fields.take("element")?,
-                    holds: fields.take("holds")?,
-                    evidence: fields.maybe("evidence")?,
-                }
-            }
-            "sequenceRangeRequire" => {
-                let mut fields = Fields::open(
-                    map,
-                    &["type", "slot", "target", "from", "to", "holds", "members"],
-                )?;
-                Self::SequenceRangeRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    from: fields.take("from")?,
-                    to: fields.take("to")?,
-                    holds: fields.take("holds")?,
-                    members: fields.take("members")?,
-                }
-            }
-            "textRangeRequire" => {
-                let mut fields = Fields::open(
-                    map,
-                    &["type", "slot", "target", "from", "to", "holds", "members"],
-                )?;
-                Self::TextRangeRequire {
-                    slot: fields.take("slot")?,
-                    target: fields.take("target")?,
-                    from: fields.take("from")?,
-                    to: fields.take("to")?,
-                    holds: fields.take("holds")?,
-                    members: fields.take("members")?,
                 }
             }
             _ => return Ok(None),
@@ -556,7 +347,7 @@ impl MergeAuthorCommand {
                 let mut fields = Fields::open(
                     map,
                     &[
-                        "type", "slot", "target", "scalars", "key", "value", "affinity", "basis",
+                        "type", "slot", "target", "scalars", "key", "value", "affinity",
                     ],
                 )?;
                 Self::TextMarkAssign {
@@ -566,7 +357,6 @@ impl MergeAuthorCommand {
                     key: fields.take("key")?,
                     value: MergeAuthorPlanValue::decode(fields.take("value")?)?,
                     affinity: fields.take("affinity")?,
-                    basis: fields.maybe("basis")?,
                 }
             }
             "textRetract" => {
@@ -716,7 +506,6 @@ enum MergeAuthorCommand {
         slot: u32,
         target: MergeAuthorTarget,
         value: MergeAuthorPlanValue,
-        basis: Option<String>,
     },
     CountAdd {
         slot: u32,
@@ -738,62 +527,11 @@ enum MergeAuthorCommand {
         target: MergeAuthorTarget,
         key: String,
         value: MergeAuthorPlanValue,
-        basis: Option<String>,
     },
     MapRetract {
         slot: u32,
         target: MergeAuthorTarget,
         key: String,
-    },
-    CellRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        holds: MergeAuthorHolds,
-        evidence: Option<MergeToken>,
-    },
-    MapRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        key: String,
-        holds: MergeAuthorHolds,
-        evidence: Option<MergeToken>,
-    },
-    SetRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        value: MergeAuthorPlanValue,
-        holds: MergeAuthorHolds,
-        evidence: Option<MergeToken>,
-    },
-    TreeRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        node: MergeToken,
-        holds: MergeAuthorHolds,
-        evidence: Option<MergeToken>,
-    },
-    SequenceRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        element: MergeToken,
-        holds: MergeAuthorHolds,
-        evidence: Option<MergeToken>,
-    },
-    SequenceRangeRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        from: MergeToken,
-        to: MergeToken,
-        holds: MergeAuthorRangeHolds,
-        members: Vec<MergeToken>,
-    },
-    TextRangeRequire {
-        slot: u32,
-        target: MergeAuthorTarget,
-        from: MergeToken,
-        to: MergeToken,
-        holds: MergeAuthorRangeHolds,
-        members: Vec<MergeScalarSelector>,
     },
     SequenceInsert {
         slot: u32,
@@ -844,7 +582,6 @@ enum MergeAuthorCommand {
         key: String,
         value: MergeAuthorPlanValue,
         affinity: TextMarkAffinity,
-        basis: Option<String>,
     },
     TextRetract {
         slot: u32,
@@ -858,18 +595,6 @@ enum MergeAuthorCommand {
         key: String,
         affinity: TextMarkAffinity,
     },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum MergeAuthorHolds {
-    Operation,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum MergeAuthorRangeHolds {
-    Members,
 }
 
 /// `count` scalars from one insert, starting at the scalar `reference` names.
@@ -1017,8 +742,6 @@ enum MergeAuthorSlot {
     Operation(MergeToken),
     Text(MergeTextInsertion),
     Placement(MergePlacement),
-    /// A requirement names nothing a later command or the result can refer to.
-    Requirement,
 }
 
 pub struct MergeAuthorExecution {
@@ -1109,146 +832,6 @@ impl MergeFieldDraft {
         let value = self.value(value)?;
         let operation = self.inner.author.cell_assign(container.as_ref(), value)?;
         self.operation_token(&operation)
-    }
-
-    pub(crate) fn cell_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        evidence: Option<&MergeToken>,
-    ) -> Result<(), StorageError> {
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        let evidence = evidence.map(|token| self.operation_id(token)).transpose()?;
-        Ok(self
-            .inner
-            .author
-            .cell_require(container.as_ref(), evidence.as_ref())?)
-    }
-
-    pub(crate) fn map_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        key: String,
-        evidence: Option<&MergeToken>,
-    ) -> Result<(), StorageError> {
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        let evidence = evidence.map(|token| self.operation_id(token)).transpose()?;
-        Ok(self
-            .inner
-            .author
-            .map_require(container.as_ref(), key, evidence.as_ref())?)
-    }
-
-    pub(crate) fn set_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        value: MergeValue,
-        evidence: Option<&MergeToken>,
-    ) -> Result<(), StorageError> {
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        let value = self.value(value)?;
-        let evidence = evidence.map(|token| self.operation_id(token)).transpose()?;
-        Ok(self
-            .inner
-            .author
-            .set_require(container.as_ref(), value, evidence.as_ref())?)
-    }
-
-    pub(crate) fn tree_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        node: &MergeToken,
-        evidence: Option<&MergeToken>,
-    ) -> Result<(), StorageError> {
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        let node = self.node_id(node)?;
-        let evidence = evidence.map(|token| self.position_id(token)).transpose()?;
-        Ok(self
-            .inner
-            .author
-            .tree_require(container.as_ref(), &node, evidence.as_ref())?)
-    }
-
-    pub(crate) fn sequence_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        element: &MergeToken,
-        evidence: Option<&MergeToken>,
-    ) -> Result<(), StorageError> {
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        let element = self.element_id(element)?;
-        let evidence = evidence.map(|token| self.position_id(token)).transpose()?;
-        Ok(self
-            .inner
-            .author
-            .sequence_require(container.as_ref(), &element, evidence.as_ref())?)
-    }
-
-    pub(crate) fn sequence_range_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        (from, to): (&MergeToken, &MergeToken),
-        members: &[MergeToken],
-    ) -> Result<(), StorageError> {
-        let from = self.boundary(container, from, PositionKind::Sequence)?;
-        let to = self.boundary(container, to, PositionKind::Sequence)?;
-        let members = members
-            .iter()
-            .map(|token| self.position_id(token))
-            .collect::<Result<Vec<_>, _>>()?;
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        Ok(self
-            .inner
-            .author
-            .sequence_range_require(container.as_ref(), from, to, &members)?)
-    }
-
-    pub(crate) fn text_range_require(
-        &mut self,
-        container: Option<&MergeToken>,
-        (from, to): (&MergeToken, &MergeToken),
-        members: &[MergeScalarSelector],
-    ) -> Result<(), StorageError> {
-        let from = self.boundary(container, from, PositionKind::Text)?;
-        let to = self.boundary(container, to, PositionKind::Text)?;
-        let members = members
-            .iter()
-            .map(|selector| self.scalar(selector))
-            .collect::<Result<Vec<_>, _>>()?;
-        let container = container
-            .map(|token| self.container_id(token))
-            .transpose()?;
-        Ok(self
-            .inner
-            .author
-            .text_range_require(container.as_ref(), from, to, &members)?)
-    }
-
-    /// A captured position of `container`, checked for this field, epoch, container, and kind.
-    fn boundary(
-        &self,
-        container: Option<&MergeToken>,
-        token: &MergeToken,
-        kind: PositionKind,
-    ) -> Result<merge::Boundary, StorageError> {
-        let value = token
-            .position(self.scope, &self.position_container(container)?, kind)
-            .map_err(author_error)?;
-        Ok(merge::Boundary {
-            affinity: value.affinity,
-            anchor: value.anchor,
-        })
     }
 
     pub(crate) fn count_add(
@@ -1628,7 +1211,6 @@ impl MergeFieldDraft {
                 slot,
                 target,
                 value,
-                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let operation =
@@ -1668,7 +1250,6 @@ impl MergeFieldDraft {
                 target,
                 key,
                 value,
-                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let operation =
@@ -1679,85 +1260,6 @@ impl MergeFieldDraft {
                 let target = Self::target(slots, &target)?;
                 let operation = self.map_retract(target.as_ref(), key)?;
                 Self::operation_slot(slots, slot, operation)
-            }
-            MergeAuthorCommand::CellRequire {
-                slot,
-                target,
-                holds: MergeAuthorHolds::Operation,
-                evidence,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.cell_require(target.as_ref(), evidence.as_ref())?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::MapRequire {
-                slot,
-                target,
-                key,
-                holds: MergeAuthorHolds::Operation,
-                evidence,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.map_require(target.as_ref(), key, evidence.as_ref())?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::SetRequire {
-                slot,
-                target,
-                value,
-                holds: MergeAuthorHolds::Operation,
-                evidence,
-            } => {
-                let target = Self::target(slots, &target)?;
-                let value = Self::plan_value(slots, value)?;
-                self.set_require(target.as_ref(), value, evidence.as_ref())?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::TreeRequire {
-                slot,
-                target,
-                node,
-                holds: MergeAuthorHolds::Operation,
-                evidence,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.tree_require(target.as_ref(), &node, evidence.as_ref())?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::SequenceRequire {
-                slot,
-                target,
-                element,
-                holds: MergeAuthorHolds::Operation,
-                evidence,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.sequence_require(target.as_ref(), &element, evidence.as_ref())?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::SequenceRangeRequire {
-                slot,
-                target,
-                from,
-                to,
-                holds: MergeAuthorRangeHolds::Members,
-                members,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.sequence_range_require(target.as_ref(), (&from, &to), &members)?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
-            }
-            MergeAuthorCommand::TextRangeRequire {
-                slot,
-                target,
-                from,
-                to,
-                holds: MergeAuthorRangeHolds::Members,
-                members,
-            } => {
-                let target = Self::target(slots, &target)?;
-                self.text_range_require(target.as_ref(), (&from, &to), &members)?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Requirement)
             }
             MergeAuthorCommand::TextInsert {
                 slot,
@@ -1881,7 +1383,6 @@ impl MergeFieldDraft {
                 key,
                 value,
                 affinity,
-                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let scalars = self.scalar_runs(slots, &scalars)?;
@@ -2337,12 +1838,6 @@ impl MergeFieldDraft {
     fn container_id(&self, token: &MergeToken) -> Result<merge::ContainerId, StorageError> {
         self.checked_identity(token, IdentityKind::Container)?
             .container_id()
-            .map_err(author_error)
-    }
-
-    fn operation_id(&self, token: &MergeToken) -> Result<merge::OperationId, StorageError> {
-        self.checked_identity(token, IdentityKind::Operation)?
-            .operation_id()
             .map_err(author_error)
     }
 

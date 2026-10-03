@@ -8,7 +8,7 @@ import { bytesHash } from "../../src/lib/hash";
 import type { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
-import { ACTOR, frame } from "../testkit/merge/requirement";
+import { ACTOR, frame } from "../testkit/merge/group";
 
 /**
  * The multi-row graph as the deployment holds it: every node is a row with its own `links` map,

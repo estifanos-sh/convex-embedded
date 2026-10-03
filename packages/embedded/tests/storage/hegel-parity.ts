@@ -53,7 +53,6 @@ const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
         epoch: decoded.epoch,
         authorContextRoot: unhex(decoded.root),
         witness: decoded.witness,
-        requirements: decoded.requirements,
       },
       decoded.operations,
     ).bytes;
@@ -278,24 +277,15 @@ class Index {
     const materialized = state.materialize(frames.map(({ group }) => group.id));
     const out: { container: string; index: unknown; state: unknown }[] = [];
     for (const [container, range] of containers) {
-      const slot = {
-        kind: range,
-        from: { affinity: "left" as const, anchor: "start" },
-        to: { affinity: "right" as const, anchor: "end" },
-      };
-      const located = frames.flatMap((frame) =>
-        frame.group.operations.flatMap((operation) =>
-          "containerId" in operation && operation.containerId === container
-            ? [{ group: frame.group, operation, priority: state.priority(frame.group, operation) }]
-            : [],
-        ),
-      );
-      const walked = State.ordered(slot, located, located);
-      out.push({
-        container,
-        index: await index.holders(container, slot, walked?.length ?? 0),
-        state: walked,
-      });
+      const observed = materialized.table[container];
+      if (range === "sequenceRange" && observed?.kind === "sequence") {
+        const length = await index.length(container);
+        out.push({
+          container,
+          index: (await index.elements(container, 0, length)).map(({ element }) => element),
+          state: observed.elements.map(({ id }) => id),
+        });
+      }
       // An active text's rendered text and scalars, whole and in a window, as the projection
       // reads them.
       const text = materialized.text(container);

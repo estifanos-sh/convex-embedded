@@ -1,16 +1,12 @@
-import { FieldEngine, type MergeKind } from "../../../src/component/merge/engine";
+import { FieldEngine } from "../../../src/component/merge/engine";
 import { ClockTrie, type ContextLeaf } from "../../../src/merge/clock";
 import { Frame } from "../../../src/merge/frame";
 import { compareBytes, concat, unhex } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
-import { Refusal } from "../../../src/merge/refusal";
-import type { Requirement } from "../../../src/merge/requirement";
 
 export const ACTOR = unhex("aabbccddeeff00112233445566778899");
 export const OTHER = unhex("99887766554433221100ffeeddccbbaa");
 export const THIRD = unhex("11223344556677889900aabbccddeeff");
-export const LOW = unhex("01010101010101010101010101010101");
-export const HIGH = unhex("fefefefefefefefefefefefefefefefe");
 
 export const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);
@@ -28,7 +24,6 @@ export const frame = (
   counter: bigint,
   seen: readonly ContextLeaf[],
   operations: readonly AuthoredOperation[],
-  requirements: readonly Requirement[] = [],
 ): Frame => {
   const leaves = seen.toSorted((left, right) => compareBytes(left.actor, right.actor));
   return new Frame(
@@ -37,7 +32,6 @@ export const frame = (
       epoch: 0n,
       authorContextRoot: unhex(ClockTrie.of(leaves).root(new Uint8Array(32), 0n).slice(3)),
       authorContext: leaves,
-      requirements,
     },
     operations,
   );
@@ -48,20 +42,6 @@ export const engineOf = (...frames: readonly Frame[]): FieldEngine => {
   const engine = new FieldEngine(0n);
   for (const each of frames) engine.replay(each.bytes.slice().buffer);
   return engine;
-};
-
-/** Whether admission places every frame of one update on `engine`. */
-export const holds = (engine: FieldEngine, kind: MergeKind, frames: readonly Frame[]): boolean =>
-  "placed" in engine.admit(kind, frames);
-
-/** The refusal code a read throws, or `undefined` when it does not throw. */
-export const refusal = (read: () => unknown): string | undefined => {
-  try {
-    read();
-    return undefined;
-  } catch (error) {
-    return error instanceof Refusal ? error.code : String(error);
-  }
 };
 
 /** One group nesting `levels` maps below the doc root: the root is level 1, so it reaches `levels + 1`. */

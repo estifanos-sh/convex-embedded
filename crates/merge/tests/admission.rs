@@ -9,5 +9,3 @@ mod history;
 mod hostile;
 #[path = "admission/laws.rs"]
 mod laws;
-#[path = "admission/requirement.rs"]
-mod requirement;

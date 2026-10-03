@@ -58,49 +58,8 @@ export type Scalar = {
   readonly operation: string;
 };
 
-/**
- * The identities a slot names that must belong to its own container: a node, an element, or the
- * placements and scalars anchoring a range's boundaries. A scalar belongs to its insert.
- */
-const anchors = (slot: Slot): string[] => {
-  switch (slot.kind) {
-    case "node":
-      return [slot.node];
-    case "element":
-      return [slot.element];
-    case "sequenceRange":
-    case "textRange":
-      return [slot.from.anchor, slot.to.anchor].flatMap((anchor) =>
-        anchor === "start" || anchor === "end" ? [] : [anchor.split("/")[0] ?? anchor],
-      );
-    default:
-      return [];
-  }
-};
-
 type Coverage = ReadonlyMap<string, ReadonlySet<string>>;
 
-/**
- * One end of a range: a stable gap beside a placement or scalar, named by its spelling, or the
- * container's `start` or `end`.
- */
-export interface SlotBoundary {
-  readonly affinity: "left" | "right";
-  readonly anchor: string;
-}
-
-/** One slot of a container a requirement names. */
-export type Slot =
-  | { readonly kind: "cell" }
-  | { readonly kind: "map"; readonly key: string }
-  | { readonly kind: "set"; readonly member: MergeScalar }
-  | { readonly kind: "node"; readonly node: string }
-  | { readonly kind: "element"; readonly element: string }
-  | {
-      readonly kind: "sequenceRange" | "textRange";
-      readonly from: SlotBoundary;
-      readonly to: SlotBoundary;
-    };
 type TextMark = Located<OperationOf<"textMarkAssign" | "textMarkRetract">>;
 type Placement = Located<OperationOf<"sequenceInsert" | "sequenceMove">> & {
   readonly anchor: string | null;
@@ -284,30 +243,6 @@ const sequenceOrder = (operations: readonly Located[]) => {
 };
 
 /**
- * The members between two boundaries of one ordering, in order; `undefined` when a boundary's
- * anchor is not in the ordering or the range is inverted. `order` holds every gap-bearing member,
- * shown or not, so a boundary beside a retracted or superseded member stays where it was.
- */
-const between = (
-  order: readonly string[],
-  shown: ReadonlySet<string>,
-  from: SlotBoundary,
-  to: SlotBoundary,
-): string[] | undefined => {
-  const cut = ({ affinity, anchor }: SlotBoundary): number | undefined => {
-    if (anchor === "start") return 0;
-    if (anchor === "end") return order.length;
-    const at = order.indexOf(anchor);
-    if (at < 0) return undefined;
-    return affinity === "left" ? at + 1 : at;
-  };
-  const start = cut(from);
-  const end = cut(to);
-  if (start === undefined || end === undefined || start > end) return undefined;
-  return order.slice(start, end).filter((id) => shown.has(id));
-};
-
-/**
  * A tree, with cycles broken by demoting the lowest-priority placement in the cycle.
  *
  * Concurrent moves can each be individually legal and jointly form a cycle, so one has to give
@@ -437,19 +372,6 @@ const treeLayout = (operations: readonly Located[]) => {
   }
   return { roots, placements, discarded };
 };
-
-/**
- * Whether the insert that `identity` names was delivered into a container other than
- * `containerId`. An element or node is its insert's identity, so one that belongs to another
- * container can never be present in this one.
- */
-const elsewhere = (operations: readonly Located[], identity: string, containerId: string) =>
-  operations.some(
-    ({ operation }) =>
-      operation.id === identity &&
-      "containerId" in operation &&
-      operation.containerId !== containerId,
-  );
 
 const valueReferencesAreActive = (value: MergeScalar, active: ReadonlySet<string>): boolean => {
   if (value.type === "container") return active.has(value.containerId);
@@ -894,90 +816,44 @@ export class State {
     return discarded.toSorted((left, right) => byIdentity(left.operationId, right.operationId));
   }
 
-  holders(
-    delivery: readonly string[],
-    containerId: string,
-    slot: Slot,
-  ): readonly string[] | undefined {
-    const reached = this.reachable(delivery);
-    const all = this.reachedFrom(reached);
-    if (anchors(slot).some((identity) => elsewhere(all, identity, containerId))) return undefined;
-    const delivered = this.visibleFrom(reached);
+  /**
+   * The contribution each slot of `containerId` holds as `delivery` holds it: a cell's winning
+   * assignment under `""`, a map key's under the key, and the placement each element of a
+   * sequence or node of a tree renders at under its identity; empty when the container is not
+   * active.
+   */
+  current(delivery: readonly string[], containerId: string): ReadonlyMap<string, string> {
+    const delivered = this.visibleFrom(this.reachable(delivery));
     const active = this.active(delivered);
-    if (!active.has(containerId)) return undefined;
-    const kind = this.#kinds(delivered).get(containerId);
+    if (!active.has(containerId)) return new Map();
     const own = scoped(
       delivered.filter((item) => referencesAreActive(item.operation, active)),
       containerId,
     );
-    switch (slot.kind) {
+    switch (this.#kinds(delivered).get(containerId)) {
       case "cell": {
-        if (kind !== "cell") return undefined;
         const winner = cellWinner(own);
-        return winner === undefined ? [] : [winner.id];
+        return new Map(winner === undefined ? [] : [["", winner.id]]);
       }
-      case "map": {
-        if (kind !== "map") return undefined;
-        const winner = mapWinners(own, this.coverage).find(({ key }) => key === slot.key);
-        return winner === undefined ? [] : [winner.id];
-      }
-      case "set": {
-        if (kind !== "set") return undefined;
-        const retracted = retractedIds(own, this.coverage);
-        const member = scalarKey(slot.member);
-        return ofType(own, "setAdd")
-          .filter(
-            ({ operation }) =>
-              !retracted.has(operation.id) && scalarKey(operation.value) === member,
-          )
-          .map(({ operation }) => operation.id);
-      }
-      case "node": {
-        if (kind !== "tree") return undefined;
-        const { placements } = treeLayout(own);
-        if (!placements.has(slot.node)) return [];
-        const placement = placements.get(slot.node);
-        return placement === undefined ? undefined : [placement];
-      }
-      case "element":
-      case "sequenceRange":
-        return kind === "sequence" ? State.ordered(slot, own, own) : undefined;
-      case "textRange":
-        return kind === "text" ? State.ordered(slot, own, scoped(all, containerId)) : undefined;
-    }
-  }
-
-  /**
-   * The holders of an element or range slot, from one active container's operations alone: `own`
-   * those that render, `all` every one delivered, visible or not, which a text's topology keeps.
-   */
-  static ordered(
-    slot: Extract<Slot, { kind: "element" | "sequenceRange" | "textRange" }>,
-    own: readonly Located[],
-    all: readonly Located[],
-  ): readonly string[] | undefined {
-    switch (slot.kind) {
-      case "element": {
+      case "map":
+        return new Map(mapWinners(own, this.coverage).map(({ key, id }) => [key, id]));
+      case "tree":
+        return new Map(
+          [...treeLayout(own).placements].flatMap(([node, placement]) =>
+            placement === undefined ? [] : [[node, placement] as const],
+          ),
+        );
+      case "sequence": {
         const { elements, winners } = sequenceOrder(own);
-        const winner = winners.get(slot.element);
-        return winner !== undefined && elements.some(({ id }) => id === slot.element)
-          ? [winner.operation.id]
-          : [];
-      }
-      case "sequenceRange": {
-        const { order, shown } = sequenceOrder(own);
-        return between(order, shown, slot.from, slot.to);
-      }
-      case "textRange": {
-        const topology = State.topology(all);
-        const shown = State.#shown(topology, own);
-        return between(
-          topology.map(({ id }) => id),
-          new Set(shown.map(({ id }) => id)),
-          slot.from,
-          slot.to,
+        return new Map(
+          elements.flatMap(({ id }) => {
+            const winner = winners.get(id);
+            return winner === undefined ? [] : [[id, winner.operation.id] as const];
+          }),
         );
       }
+      default:
+        return new Map();
     }
   }
 

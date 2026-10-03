@@ -142,11 +142,11 @@ fn a_plan_decodes_up_to_its_command_and_byte_bounds_and_refuses_past_them() {
 }
 
 /// One command of each type with its required fields, and the optional fields it may carry.
-const COMMANDS: [(&str, &[&str]); 24] = [
+const COMMANDS: [(&str, &[&str]); 17] = [
     (r#"{"type":"containerCreate","kind":"map"}"#, &[]),
     (
         r#"{"type":"cellAssign","target":{"type":"root"},"value":{"type":"string","value":"v"}}"#,
-        &["basis"],
+        &[],
     ),
     (
         r#"{"type":"countAdd","target":{"type":"root"},"delta":"1"}"#,
@@ -162,38 +162,10 @@ const COMMANDS: [(&str, &[&str]); 24] = [
     ),
     (
         r#"{"type":"mapAssign","target":{"type":"root"},"key":"a","value":{"type":"string","value":"v"}}"#,
-        &["basis"],
+        &[],
     ),
     (
         r#"{"type":"mapRetract","target":{"type":"root"},"key":"a"}"#,
-        &[],
-    ),
-    (
-        r#"{"type":"cellRequire","target":{"type":"root"},"holds":"operation"}"#,
-        &["evidence"],
-    ),
-    (
-        r#"{"type":"mapRequire","target":{"type":"root"},"key":"a","holds":"operation"}"#,
-        &["evidence"],
-    ),
-    (
-        r#"{"type":"setRequire","target":{"type":"root"},"value":{"type":"string","value":"v"},"holds":"operation"}"#,
-        &["evidence"],
-    ),
-    (
-        r#"{"type":"treeRequire","target":{"type":"root"},"node":{"bytes":"AAECAw==","key":"k"},"holds":"operation"}"#,
-        &["evidence"],
-    ),
-    (
-        r#"{"type":"sequenceRequire","target":{"type":"root"},"element":{"bytes":"AAECAw==","key":"k"},"holds":"operation"}"#,
-        &["evidence"],
-    ),
-    (
-        r#"{"type":"sequenceRangeRequire","target":{"type":"root"},"from":{"bytes":"AAECAw==","key":"k"},"to":{"bytes":"AAECAw==","key":"k"},"holds":"members","members":[{"bytes":"AAECAw==","key":"k"}]}"#,
-        &[],
-    ),
-    (
-        r#"{"type":"textRangeRequire","target":{"type":"root"},"from":{"bytes":"AAECAw==","key":"k"},"to":{"bytes":"AAECAw==","key":"k"},"holds":"members","members":[{"operationId":{"bytes":"AAECAw==","key":"k"},"scalarOffset":0}]}"#,
         &[],
     ),
     (
@@ -226,7 +198,7 @@ const COMMANDS: [(&str, &[&str]); 24] = [
     ),
     (
         r#"{"type":"textMarkAssign","target":{"type":"root"},"scalars":[{"ref":{"type":"slot","slot":0},"count":1}],"key":"bold","value":{"type":"string","value":"v"},"affinity":{"start":"fixed","end":"fixed"}}"#,
-        &["basis"],
+        &[],
     ),
     (
         r#"{"type":"textRetract","target":{"type":"root"},"scalars":[{"ref":{"type":"slot","slot":0},"count":1}]}"#,
@@ -268,7 +240,6 @@ fn every_command_decodes_by_its_type_and_refuses_a_field_it_does_not_name() {
         for field in *optional {
             if tc.draw(gs::booleans()) {
                 command[*field] = match *field {
-                    "basis" => json!("basis"),
                     "parent" => json!({"type": "slot", "slot": 0}),
                     _ => json!({"bytes": "AAECAw==", "key": "k"}),
                 };

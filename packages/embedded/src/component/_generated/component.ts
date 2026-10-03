@@ -128,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
+                  contractId: "sha256:341760b160274ca68a139584bca461777f0b0649e15d12d7494952888a2e4bfd";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -205,7 +205,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
+                  contractId: "sha256:341760b160274ca68a139584bca461777f0b0649e15d12d7494952888a2e4bfd";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -257,7 +257,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "ownerNotUnique"
                               | "ownershipCycle"
                               | "referenceKindMismatch"
-                              | "requirementNotHeld"
                               | "scalarOffsetOverflow"
                               | "scalarOutOfRange"
                               | "selfDependency"
@@ -403,7 +402,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "ownerNotUnique"
                     | "ownershipCycle"
                     | "referenceKindMismatch"
-                    | "requirementNotHeld"
                     | "scalarOffsetOverflow"
                     | "scalarOutOfRange"
                     | "selfDependency"
@@ -585,7 +583,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:cb12f33cd30428728f2cb89f1f4f757529fda5c59b16829111ae82976080090f";
+            contractId: "sha256:341760b160274ca68a139584bca461777f0b0649e15d12d7494952888a2e4bfd";
             moduleGraphHash: string;
             schemaHash: string;
           };

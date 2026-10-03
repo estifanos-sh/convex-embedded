@@ -10,7 +10,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { component as componentApi, protocol } from "../testkit/component";
 import { settings } from "../testkit/merge/history";
-import { ACTOR, frame } from "../testkit/merge/requirement";
+import { ACTOR, frame } from "../testkit/merge/group";
 import * as fn from "../testkit/registered";
 import { at, fields } from "../testkit/value";
 

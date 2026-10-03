@@ -758,14 +758,8 @@ impl MergeField {
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
-        let requirements = merge::decode_requirements(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-        })?;
         let judge = |mut candidate: Engine| {
             authorable(&candidate, &group)?;
-            candidate
-                .require(&requirements)
-                .map_err(StorageError::Inadmissible)?;
             candidate
                 .deliver(&group)
                 .map_err(|error| engine_error(&error))?;
@@ -1323,74 +1317,6 @@ mod tests {
             "{error}"
         );
         assert!(target.is_empty());
-    }
-
-    /// A device lands its own group only while every requirement it states still holds here: a
-    /// status move standing on an assignment another actor has since replaced is refused
-    /// `requirementNotHeld` and lands nothing, while one naming the current holder lands.
-    #[test]
-    fn a_stale_requirement_lands_nothing_on_the_device() {
-        use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-        use merge::protocol::CanonicalValue;
-        use merge::{Holds, Selector};
-
-        let status = |value: &str| AuthoredOperation::MapAssign {
-            container: None,
-            key: "status".to_owned(),
-            value: CanonicalValue::String {
-                value: value.to_owned(),
-            },
-        };
-        let operation = |actor: [u8; 16], counter: u64| {
-            let mut id = [0u8; 25];
-            id[..16].copy_from_slice(&actor);
-            id[16..24].copy_from_slice(&counter.to_be_bytes());
-            id
-        };
-        let (a, b) = ([0xa1; 16], [0xb2; 16]);
-        let mut field = MergeField::default();
-        field
-            .author(MergeFieldKind::Doc, a, 0, &[status("blocked")])
-            .expect("blocked");
-        field
-            .author(MergeFieldKind::Doc, b, 0, &[status("review")])
-            .expect("review");
-        let moved = |evidence: [u8; 25]| {
-            let context = vec![ActorClockLeaf {
-                actor: a,
-                through_counter: 0,
-                terminal_height: 1,
-            }];
-            let scope = CausalScope {
-                lineage_key: [0; 32],
-                epoch: 0,
-            };
-            let header = GroupHeader {
-                lineage: [0; 32],
-                actor: a,
-                counter: 1,
-                epoch: 0,
-                context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
-                witness: merge::witness::Witness::full(&context),
-            };
-            let require = AuthoredOperation::Require {
-                container: None,
-                selector: Selector::Key("status".to_owned()),
-                holds: Holds::Operation(Some(evidence)),
-            };
-            encode_group(&header, &[status("done"), require]).expect("encodes")
-        };
-        let error = field
-            .validate_group(MergeFieldKind::Doc, &moved(operation(a, 0)))
-            .expect_err("a move standing on the replaced status is refused");
-        assert!(error.to_string().contains("requirementNotHeld"), "{error}");
-        assert_eq!(
-            field.value_json(MergeFieldKind::Doc).expect("reads"),
-            serde_json::json!({ "status": "review" })
-        );
-        field
-            .validate_group(MergeFieldKind::Doc, &moved(operation(b, 0)))
-            .expect("a move standing on the current status lands");
     }
 
     #[test]

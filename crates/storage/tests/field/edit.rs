@@ -1,6 +1,6 @@
 //! A mutation's edits to a field commit as one plan the commit authors: one group under the
 //! field's writer, byte for byte the group the field's author drafts from the same plan, carried
-//! as the authored bytes it is, and judged by the plan's bases, requirements and member schema.
+//! as the authored bytes it is, and judged by the plan's member schema.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

@@ -13,9 +13,9 @@
 //! - offline tree branches converge: drawn inserts, moves and retractions, with every device
 //!   moving a shared node under the next one's (a cycle no author can see) and all of them moving
 //!   one shared node at once;
-//! - a group requiring a shared node's placement, which a concurrent branch moves or retracts while
-//!   its author is offline, is refused `requirementNotHeld` when the deployment orders it after
-//!   that branch, and stays on its author as a rejected group, bytes and all, with its descendants.
+//! - a document group the deployment's handler rejects, inserted under a shared node a concurrent
+//!   branch moves or retracts while its author is offline, stays on its author as a rejected group,
+//!   bytes and all, with its descendants.
 //!
 //! Its cost is reported as counted work: groups, bytes held and exchanged, and allocations.
 
@@ -593,8 +593,8 @@ impl Branch {
     }
 
     /// A drawn command over the map, the list or the tree, and whether it edits the tree. No drawn
-    /// command moves `spared`, the shared node the requirement stands on: only the workload's
-    /// fixed commands move or retract it.
+    /// command moves `spared`, the shared node the rejected group inserts under: only the
+    /// workload's fixed commands move or retract it.
     fn command(
         &self,
         draw: &mut dyn Draw,
@@ -683,9 +683,9 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
 
     // Commit 0 moves shared node `d % cycle` under the next one on every device `d`, a cycle no
     // device can see; commit 1 moves the last shared node on every device at once. The last
-    // device requires the placement of a shared node neither of its own moves touches, and an
-    // earlier device moves or retracts that node at a drawn commit, so the deployment, which
-    // orders device by device, judges the requirement stale.
+    // device inserts under a shared node neither of its own moves touches, a group the
+    // deployment's handler rejects, while an earlier device moves or retracts that node at a drawn
+    // commit.
     let cycle = devices.min(SHARED - 1);
     let requirer = devices - 1;
     let spared = (0..SHARED - 1)
@@ -783,12 +783,9 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
                     CommitOptions::default(),
                 )
             } else if device == requirer && commit == stale_at {
-                let held = tree_read(store, &row, &branch.tree, "get", &json!({"id": spared}));
                 (
                     json!([
-                        {"type": "treeRequire", "slot": 0, "target": external(&branch.tree),
-                         "node": spared, "holds": "operation", "evidence": held["positionId"]},
-                        {"type": "treeInsert", "slot": 1, "target": external(&branch.tree),
+                        {"type": "treeInsert", "slot": 0, "target": external(&branch.tree),
                          "parent": external(&spared), "anchor": {"type": "end"},
                          "value": {"type": "string", "value": label}},
                     ]),
@@ -850,8 +847,8 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     reject(&stores[0], "refused", refused_seq, Rejection::Rejected);
 
     // The deployment judges each document group against what it ordered before it, device by
-    // device. The requiring group is refused there, and with it every later group of its
-    // author's branch, each of which names it in its causal past.
+    // device, and admits every one; its handler rejects the requirer's group at `stale_at`, and
+    // with it every later group of its author's branch, each of which names it in its causal past.
     let mut deployment = storage::testkit::field::MergeField::default().scoped([0x1c; 32]);
     deployment
         .admit(MergeFieldKind::Doc, &base.1.bytes)
@@ -860,6 +857,9 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     let mut refusals = Vec::new();
     for (device, ops) in doc.iter().enumerate() {
         for (at, op) in ops.iter().enumerate() {
+            if device == requirer && at == stale_at {
+                break;
+            }
             if let Err(error) = deployment.validate(MergeFieldKind::Doc, &op.payload) {
                 refusals.push((device, at, error.to_string()));
                 break;
@@ -870,19 +870,10 @@ fn diverge(draw: &mut dyn Draw, devices: usize, commits: usize) -> Report {
     }
     assert_eq!(
         refusals,
-        vec![(
-            requirer,
-            stale_at,
-            StorageError::Inadmissible(storage::Refusal::RequirementNotHeld).to_string()
-        )],
-        "the deployment refuses the stale requirement alone"
+        Vec::new(),
+        "the deployment admits every group its handler keeps"
     );
-    reject(
-        &stores[requirer],
-        "stale",
-        stale_seq,
-        Rejection::Inadmissible(Refusal::RequirementNotHeld),
-    );
+    reject(&stores[requirer], "stale", stale_seq, Rejection::Rejected);
     let stale = &doc[requirer][stale_at];
 
     // Reconnect: the deployment orders what it acknowledged. Device 0's refused group and every

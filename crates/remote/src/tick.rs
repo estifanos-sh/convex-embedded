@@ -587,12 +587,12 @@ mod tests {
             hosted_ms: 0,
         };
         let refused = serde_json::to_value(settlement(RemoteMutationOutcome::Rejected(
-            crate::push::RejectionCode::Inadmissible(storage::Refusal::RequirementNotHeld),
+            crate::push::RejectionCode::Inadmissible(storage::Refusal::LimitExceeded),
         )))
         .expect("settlement serializes");
         assert_eq!(refused["outcome"], "rejected");
         assert_eq!(refused["code"], "EMBEDDED_INADMISSIBLE");
-        assert_eq!(refused["refusal"], "requirementNotHeld");
+        assert_eq!(refused["refusal"], "limitExceeded");
         let denied = serde_json::to_value(settlement(RemoteMutationOutcome::Rejected(
             crate::push::RejectionCode::Rejected,
         )))

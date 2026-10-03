@@ -213,7 +213,6 @@ export function forge(
     authorContextRoot: unhex(decoded.root),
     lineage: decoded.lineage,
     witness: decoded.witness,
-    requirements: decoded.requirements,
   };
   const groupId = (actor: Uint8Array, counter: bigint) => {
     const out = new Uint8Array(24);

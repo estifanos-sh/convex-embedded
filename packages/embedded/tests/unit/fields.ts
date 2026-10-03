@@ -133,7 +133,6 @@ import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
 import { at, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
-import type { Requirement } from "../../src/merge/requirement";
 import {
   SEED_ACTOR,
   identityKey,
@@ -1098,7 +1097,6 @@ async function structuralEffect(input: {
   epoch?: bigint;
   context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
   field?: string;
-  requirements?: readonly Requirement[];
 }): Promise<CommitEffect> {
   const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
@@ -1117,7 +1115,6 @@ async function structuralEffect(input: {
       authorContextRoot: unhex(new Context(context).root(epoch, lineage)),
       lineage,
       authorContext: context,
-      requirements: input.requirements,
     },
     "map",
   );
@@ -1351,56 +1348,7 @@ describe("merge verification engine", () => {
     ]);
   });
 
-  test.each([
-    ["places", true],
-    ["refuses", false],
-  ] as const)(
-    "%s a structural update by its map requirement, judged from slot rows and never the folded field",
-    async (_verdict, holding) => {
-      const store = database({});
-      const ctx = commitContext(store);
-      const writer = "00000000000000000000000000000042";
-      await fn.invoke(commit, ctx, {
-        request: commitRequest([
-          await structuralEffect({ effectId: "effect:k0", actorId: writer, counter: 0n }),
-        ]),
-      });
-      store.beginCommit();
-      engines.created.length = 0;
-      const assigned = new Uint8Array(25);
-      assigned.set(unhex(writer));
-      const effect = await structuralEffect({
-        effectId: "effect:required",
-        actorId: "00000000000000000000000000000043",
-        counter: 0n,
-        context: [{ actorId: writer, counter: 0n, height: 1n }],
-        requirements: [
-          {
-            address: null,
-            selector: { kind: "map", key: "k0" },
-            holds: "operation",
-            operation: holding ? assigned : null,
-          },
-        ],
-      });
-      const committed = fn.invoke(commit, ctx, { request: commitRequest([effect], [], 2) });
-      if (holding) {
-        await committed;
-        expect(store.table("groups")).toHaveLength(2);
-      } else {
-        await expect(committed).rejects.toSatisfy(
-          (error: unknown) =>
-            error instanceof ConvexError &&
-            at(error.data, "code") === "EMBEDDED_INADMISSIBLE" &&
-            at(error.data, "refusal") === "requirementNotHeld",
-        );
-        expect(store.table("groups")).toHaveLength(1);
-      }
-      expect(engines.created).toEqual([]);
-    },
-  );
-
-  test("replays an accepted push by its settlement after its requirement stops holding", async () => {
+  test("replays an accepted push by its settlement after later groups land", async () => {
     const store = database({});
     const ctx = commitContext(store);
     const request = commitRequest([
@@ -1408,14 +1356,6 @@ describe("merge verification engine", () => {
         effectId: "effect:replayed",
         actorId: "00000000000000000000000000000043",
         counter: 0n,
-        requirements: [
-          {
-            address: null,
-            selector: { kind: "map", key: "k0" },
-            holds: "operation",
-            operation: null,
-          },
-        ],
       }),
     ]);
     await fn.invoke(commit, ctx, { request });

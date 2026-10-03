@@ -43,7 +43,6 @@ pub enum Refusal {
     OwnerNotUnique,
     OwnershipCycle,
     ReferenceKindMismatch,
-    RequirementNotHeld,
     ScalarOffsetOverflow,
     ScalarOutOfRange,
     SelfDependency,
@@ -59,7 +58,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 34] = [
+    const ALL: [Self; 33] = [
         Self::ActorChain,
         Self::ActorMismatch,
         Self::ContainerKindMismatch,
@@ -81,7 +80,6 @@ impl Refusal {
         Self::OwnerNotUnique,
         Self::OwnershipCycle,
         Self::ReferenceKindMismatch,
-        Self::RequirementNotHeld,
         Self::ScalarOffsetOverflow,
         Self::ScalarOutOfRange,
         Self::SelfDependency,
@@ -127,7 +125,6 @@ impl Refusal {
             Self::OwnerNotUnique => "ownerNotUnique",
             Self::OwnershipCycle => "ownershipCycle",
             Self::ReferenceKindMismatch => "referenceKindMismatch",
-            Self::RequirementNotHeld => "requirementNotHeld",
             Self::ScalarOffsetOverflow => "scalarOffsetOverflow",
             Self::ScalarOutOfRange => "scalarOutOfRange",
             Self::SelfDependency => "selfDependency",
@@ -211,115 +208,6 @@ impl Engine {
             return Err(Refusal::ActorChain);
         }
         Ok(())
-    }
-
-    /// Whether every requirement holds on this field as it stands, as
-    /// `packages/embedded/src/component/merge/engine.ts` judges a push, so device and host share
-    /// one law. A point slot is held by exactly the named operation, or by none when it must be
-    /// empty: a cell or key by its winning assignment, a set member by its live adds, an element or
-    /// node by the placement that positions it. A range holds when its visible members between the
-    /// two stable gaps are exactly the listed ones, in order; a gap whose anchor is not a
-    /// placement or scalar of the container, or gaps out of order, hold nothing. A slot in a
-    /// container that is not active, or not of the kind the selector reads, holds nothing it could
-    /// name.
-    ///
-    /// A device asks this of its own group before landing it, so a stale requirement lands nothing
-    /// and is refused early.
-    pub fn require(&self, requirements: &[crate::Requirement]) -> Result<(), Refusal> {
-        let held = |requirement: &crate::Requirement| {
-            let state = self
-                .active
-                .contains(&requirement.container)
-                .then(|| self.slots.get(&requirement.container))
-                .flatten()
-                .map(|slot| &slot.out)?;
-            let holders = match (&requirement.slot, state) {
-                (crate::Slot::Cell, super::KindState::Cell(cell)) => cell
-                    .entry()
-                    .map(|entry| entry.operation_id)
-                    .into_iter()
-                    .collect(),
-                (crate::Slot::Map(key), super::KindState::Map(map)) => map
-                    .entry(key)
-                    .map(|entry| entry.operation_id)
-                    .into_iter()
-                    .collect(),
-                (crate::Slot::Set(member), super::KindState::Set(set)) => {
-                    set.holders(member).into_iter().map(str::to_owned).collect()
-                }
-                (crate::Slot::Element(element), super::KindState::Sequence(sequence)) => sequence
-                    .entry(element)
-                    .map(|entry| entry.position_id)
-                    .into_iter()
-                    .collect(),
-                (crate::Slot::Node(node), super::KindState::Tree(tree)) => {
-                    crate::author::parse_operation_text(node)
-                        .ok()
-                        .and_then(|raw| crate::OperationId::decode(&raw).ok())
-                        .map(crate::NodeId::from_operation)
-                        .and_then(|id| tree.view().get(&id))
-                        .filter(|entry| entry.node_id == *node)
-                        .map(|entry| entry.position_id.clone())
-                        .into_iter()
-                        .collect()
-                }
-                (
-                    crate::Slot::Range {
-                        text: false,
-                        from,
-                        to,
-                    },
-                    super::KindState::Sequence(sequence),
-                ) => {
-                    let (start, end) = span(sequence.length(), from, to, |anchor, affinity| {
-                        sequence.position_index(anchor, affinity)
-                    })?;
-                    if end - start != requirement.members.len() {
-                        return Some(false);
-                    }
-                    let (_, entries) = sequence.page(start, end - start);
-                    return Some(
-                        entries
-                            .into_iter()
-                            .map(|entry| entry.position_id)
-                            .eq(requirement.members.iter().cloned()),
-                    );
-                }
-                (
-                    crate::Slot::Range {
-                        text: true,
-                        from,
-                        to,
-                    },
-                    super::KindState::Text(text),
-                ) => {
-                    let (start, end) = span(text.length(), from, to, |anchor, affinity| {
-                        text.position_index(anchor, affinity)
-                    })?;
-                    if end - start != requirement.members.len() {
-                        return Some(false);
-                    }
-                    let scalars: Option<Vec<String>> = (start..end)
-                        .map(|index| text.scalar_at(index).map(|scalar| scalar.scalar_id))
-                        .collect();
-                    return Some(scalars? == requirement.members);
-                }
-                _ => return None,
-            };
-            let holders: Vec<String> = holders;
-            Some(match &requirement.operation {
-                None => holders.is_empty(),
-                Some(operation) => holders.contains(operation),
-            })
-        };
-        if requirements
-            .iter()
-            .all(|requirement| held(requirement) == Some(true))
-        {
-            Ok(())
-        } else {
-            Err(Refusal::RequirementNotHeld)
-        }
     }
 
     /// Every law a group must meet against its author's view, judged before any of it folds.
@@ -821,27 +709,4 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
         }
     }
     Ok(())
-}
-
-/// The visible indexes a range's two gaps bound, or `None` when either names no gap of the
-/// container or they are out of order.
-fn span(
-    length: usize,
-    from: &crate::wire::Boundary,
-    to: &crate::wire::Boundary,
-    index: impl Fn(&str, crate::token::PositionAffinity) -> Option<usize>,
-) -> Option<(usize, usize)> {
-    let cut = |boundary: &crate::wire::Boundary| match &boundary.anchor {
-        None => Some(if boundary.left { 0 } else { length }),
-        Some(anchor) => index(
-            anchor,
-            if boundary.left {
-                crate::token::PositionAffinity::Left
-            } else {
-                crate::token::PositionAffinity::Right
-            },
-        ),
-    };
-    let (start, end) = (cut(from)?, cut(to)?);
-    (start <= end).then_some((start, end))
 }

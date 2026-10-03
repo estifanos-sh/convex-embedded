@@ -1,4 +1,3 @@
-import type { Observation, PointObservation, RangeObservation } from "./binding";
 import { type ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
@@ -168,28 +167,9 @@ export interface PlanGroup<
 > {
   /** The declared root container, represented as an ordinary plan target. */
   readonly root: RootContainer<RootKind, RootSetMember>;
-  /**
-   * Admits the group only while the observed slot is still held by the observed contribution, or
-   * still held by none. A value retracted and assigned again is a different contribution, so the
-   * requirement does not hold for it; an edit to any other slot leaves it holding.
-   */
-  require(observation: PointObservation<unknown>, holds: "operation"): void;
-  /**
-   * Admits the group only while exactly the observed members, in order, sit between the range's
-   * two gaps: nothing inserted between them, and none retracted, moved, or reordered.
-   */
-  require(observation: RangeObservation<unknown>, holds: "members"): void;
   readonly cell: (() => PlanContainer<"cell">) & {
-    /**
-     * Assigns the explicit cell target. With `basis`, the assignment resolves the conflict that
-     * basis was read from, and the group is refused unless the cell's maximal contributions are
-     * still exactly the ones it names.
-     */
-    assign(args: {
-      target: PlanTarget<"cell">;
-      value: PlanValue;
-      basis?: string;
-    }): PlanSymbol<"operation">;
+    /** Assigns the explicit cell target. */
+    assign(args: { target: PlanTarget<"cell">; value: PlanValue }): PlanSymbol<"operation">;
   };
   readonly count: (() => PlanContainer<"count">) & {
     add(args: { target: PlanTarget<"count">; delta: bigint }): PlanSymbol<"operation">;
@@ -211,15 +191,12 @@ export interface PlanGroup<
      * Assigns a key on the explicit map target.
      *
      * The assignment is ordered with every other operation in this group and becomes visible only
-     * when the whole group is accepted. With `basis`, it resolves the key's conflict that basis was
-     * read from, and the group is refused unless the key's maximal contributions are still
-     * exactly the ones it names.
+     * when the whole group is accepted.
      */
     assign(args: {
       target: PlanTarget<"map">;
       key: string;
       value: PlanValue;
-      basis?: string;
     }): PlanSymbol<"operation">;
     /** Removes the value currently associated with `key` on the explicit map target. */
     retract(args: { target: PlanTarget<"map">; key: string }): PlanSymbol<"operation">;
@@ -247,17 +224,12 @@ export interface PlanGroup<
      * `fixed` keeps an endpoint outside concurrent adjacent insertion; `expand` includes it.
      */
     readonly mark: {
-      /**
-       * With `basis`, the assignment resolves the mark conflict that basis was read from, and the
-       * group is refused unless every scalar it names still has exactly that maximal set.
-       */
       assign(args: {
         target: PlanTarget<"text">;
         scalars: readonly PlanScalarRun[];
         key: string;
         value: PlanValue;
         affinity: Affinity;
-        basis?: string;
       }): PlanSymbol<"operation">;
       retract(args: {
         target: PlanTarget<"text">;
@@ -373,16 +345,6 @@ const external = (input: unknown): Wire => {
   };
 };
 
-const basis = (input: unknown): { basis?: string } => {
-  if (input === undefined) return {};
-  if (typeof input !== "string" || input.length === 0)
-    throw new EmbeddedInvalidArgumentError("A basis is a read's sealed basis");
-  return { basis: input };
-};
-
-/** The token a requirement names as evidence, or `null` when the slot was observed empty. */
-const evidence = (identity: unknown) => (identity === null ? null : external(identity).token);
-
 const output = (kind: string): string => {
   if (kind.startsWith("container:")) return "container";
   if (kind === "text-write" || kind === "operation") return "operation";
@@ -429,9 +391,6 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   readonly group: PlanGroup<RootKind, RootSetMember>;
   readonly #commands: Wire[] = [];
   readonly #root: PlanSymbol<string>;
-  /** Each slot's ordinal among the group's operations; a requirement is none. */
-  readonly #ordinals: (number | undefined)[] = [];
-  #operations = 0;
 
   constructor(readonly rootKind: ContainerKind) {
     // Plan symbols carry their kind only as a phantom type; the casts on the root and the group
@@ -456,21 +415,12 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     };
     const group = {
       root,
-      require: (observation: Observation<unknown>, holds: "operation" | "members") => {
-        const ranged = observation.kind === "sequenceRange" || observation.kind === "textRange";
-        if (holds !== (ranged ? "members" : "operation"))
-          throw new EmbeddedInvalidArgumentError(
-            "A range requirement holds by members; any other holds by operation",
-          );
-        this.#push(this.#requirement(observation), false);
-      },
       cell: Object.assign(() => create("cell"), {
         assign: (args: Args<PlanGroup["cell"]["assign"]>) =>
           this.#operation({
             type: "cellAssign",
             target: this.#target(args.target, "container:cell"),
             value: this.#value(args.value),
-            ...basis(args.basis),
           }),
       }),
       count: Object.assign(() => create("count"), {
@@ -508,7 +458,6 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
             target: this.#target(args.target, "container:map"),
             key: this.#key(args.key),
             value: this.#value(args.value),
-            ...basis(args.basis),
           }),
         retract: (args: Args<PlanGroup["map"]["retract"]>) =>
           this.#operation({
@@ -534,7 +483,6 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
               key: this.#key(args.key),
               value: this.#value(args.value),
               affinity: this.#affinity(args.affinity),
-              ...basis(args.basis),
             }),
           retract: (args: Args<PlanGroup["text"]["mark"]["retract"]>) =>
             this.#operation({
@@ -610,9 +558,9 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return this.#root as PlanContainer<Kind>;
   }
 
-  /** The operations the plan authors so far: its commands less its requirements. */
+  /** The operations the plan authors so far. */
   get operations(): number {
-    return this.#operations;
+    return this.#commands.length;
   }
 
   /** The staged commands and projected result, as the worker executes them. */
@@ -646,12 +594,11 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return resolved(template, execution.result) as ResolvePlanResult<Result>;
   }
 
-  #push(command: Wire, operation = true): number {
+  #push(command: Wire): number {
     if (this.#commands.length >= PLAN_COMMANDS)
       throw new EmbeddedInvalidArgumentError(
         `A mutation edits one field with at most ${PLAN_COMMANDS} commands`,
       );
-    this.#ordinals.push(operation ? this.#operations++ : undefined);
     this.#commands.push(Object.freeze({ ...command, slot: this.#commands.length }));
     return this.#commands.length - 1;
   }
@@ -661,11 +608,10 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
    * and the operation's ordinal among the group's operations, as the device engine numbers them.
    */
   raw(symbol: PlanSymbol<string>, group: Uint8Array): Uint8Array {
-    const ordinal = symbol.plan === this ? this.#ordinals[symbol.slot] : undefined;
-    if (ordinal === undefined) throw new EmbeddedInvariantError("A plan symbol names no operation");
+    if (symbol.plan !== this) throw new EmbeddedInvariantError("A plan symbol names no operation");
     const raw = new Uint8Array(group.length + 1);
     raw.set(group);
-    raw[group.length] = ordinal;
+    raw[group.length] = symbol.slot;
     return raw;
   }
 
@@ -693,76 +639,6 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     if (kinds.length > 0 && !kinds.includes(value.kind))
       throw new EmbeddedInvalidArgumentError("Plan symbol has the wrong kind");
     return value;
-  }
-
-  #requirement(observation: Observation<unknown>): Wire {
-    const target = observation.target === null ? { type: "root" } : external(observation.target.id);
-    switch (observation.kind) {
-      case "cell":
-        return {
-          type: "cellRequire",
-          target,
-          holds: "operation",
-          evidence: evidence(observation.operationId),
-        };
-      case "map":
-        return {
-          type: "mapRequire",
-          target,
-          key: this.#key(observation.key),
-          holds: "operation",
-          evidence: evidence(observation.operationId),
-        };
-      case "set":
-        return {
-          type: "setRequire",
-          target,
-          value: this.#value(observation.member),
-          holds: "operation",
-          evidence: evidence(observation.operationId),
-        };
-      case "tree":
-        return {
-          type: "treeRequire",
-          target,
-          node: external(observation.node).token,
-          holds: "operation",
-          evidence: evidence(observation.positionId),
-        };
-      case "sequence":
-        return {
-          type: "sequenceRequire",
-          target,
-          element: external(observation.element).token,
-          holds: "operation",
-          evidence: evidence(observation.positionId),
-        };
-      case "sequenceRange":
-        return {
-          type: "sequenceRangeRequire",
-          target,
-          from: external(observation.from).token,
-          to: external(observation.to).token,
-          holds: "members",
-          members: observation.members.map((member) => external(member).token),
-        };
-      case "textRange":
-        return {
-          type: "textRangeRequire",
-          target,
-          from: external(observation.from).token,
-          to: external(observation.to).token,
-          holds: "members",
-          members: observation.members.map(({ operationId, scalarOffset }) => ({
-            operationId: external(operationId).token,
-            scalarOffset,
-          })),
-        };
-      default:
-        throw new EmbeddedInvalidArgumentError(
-          "A requirement observes a cell, a map key, a set member, a tree node, a sequence element, or a range",
-        );
-    }
   }
 
   #target(input: unknown, kind: string): Wire {

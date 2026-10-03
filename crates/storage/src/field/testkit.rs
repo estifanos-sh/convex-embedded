@@ -52,8 +52,7 @@ impl MergeField {
         self.0.admit(kind, bytes)
     }
 
-    /// Judges one frame as an author's own commit judges it: its requirements against this
-    /// field before the group lands, then the group's admission.
+    /// Judges one frame as an author's own commit judges it: the group's admission on this field.
     pub fn validate(&self, kind: MergeFieldKind, frame: &[u8]) -> Result<(), StorageError> {
         self.0.validate_group(kind, frame)
     }

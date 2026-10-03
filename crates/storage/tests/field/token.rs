@@ -22,7 +22,7 @@ fn token(lineage: [u8; 32], epoch: u64, kind: IdentityKind) -> MergeToken {
 }
 
 #[test]
-fn requirement_evidence_names_exactly_this_field_epoch_and_kind() {
+fn a_token_names_exactly_this_field_epoch_and_kind() {
     let scope = CausalScope {
         lineage_key: LINEAGE,
         epoch: 3,

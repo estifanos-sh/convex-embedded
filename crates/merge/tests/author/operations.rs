@@ -182,22 +182,3 @@ fn a_scalar_selection_at_the_bound_is_looked_up() {
         Err(merge::EncodeError::InvalidReference)
     );
 }
-
-/// `cell_require` makes the group conditional on the cell's current contribution: the frame
-/// carries that requirement for admission to judge.
-#[test]
-fn a_cell_requirement_travels_with_the_group() {
-    let mut author = author();
-    let cell = author.container_create(ContainerKind::Cell).expect("cell");
-    publish(&mut author, &cell, "cell");
-    author.cell_require(Some(&cell), None).expect("requirement");
-    let group = author.finish().expect("finished group");
-    let requirements = merge::decode_requirements(group.frame()).expect("requirements");
-    assert_eq!(
-        requirements
-            .iter()
-            .map(|requirement| (&requirement.slot, &requirement.operation))
-            .collect::<Vec<_>>(),
-        [(&merge::Slot::Cell, &None)]
-    );
-}

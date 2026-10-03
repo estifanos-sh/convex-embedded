@@ -20,7 +20,7 @@ import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { branded } from "../testkit/id";
 import { Job, jobComponent } from "../testkit/job";
 import { settings } from "../testkit/merge/history";
-import { frame } from "../testkit/merge/requirement";
+import { frame } from "../testkit/merge/group";
 import * as fn from "../testkit/registered";
 import { Typist, grow } from "../testkit/typist";
 

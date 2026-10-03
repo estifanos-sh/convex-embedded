@@ -43,10 +43,7 @@ fn a_checkpoint_with_one_inadmissible_group_lands_none_of_its_groups() {
             "{kind:?}: {outcome}"
         );
         let clean = storage::testkit::semantic_attempt("doc", "checkpoint", accepted, rest);
-        assert!(
-            clean["admission"] == "admitted" || clean["code"] == "requirementNotHeld",
-            "{kind:?}: {clean}"
-        );
+        assert_eq!(clean["admission"], "admitted", "{kind:?}: {clean}");
     })
     .settings(support::settings(120))
     .run();

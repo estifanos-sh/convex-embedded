@@ -22,7 +22,7 @@ import type { Page } from "../../src/storage/call";
 import { adapter, nativeModule, openNativeStore, land } from "../testkit/native";
 import { rowPage } from "../testkit/rows";
 
-import { ACTOR, frame, operationId } from "../testkit/merge/requirement";
+import { ACTOR, frame, operationId } from "../testkit/merge/group";
 import { delivery, FORGERIES, forge, history, settings } from "../testkit/merge/history";
 import * as gs from "@hegeldev/hegel/generators";
 import {
@@ -1197,12 +1197,7 @@ describe("ingest verdicts", () => {
           true,
         );
       }
-      // A requirement is judged where a push lands: the structural commit, and the restore that
-      // replays it. The paths that take history the host already admitted do not judge it.
-      const pushed = [...refusals].every(
-        ([name, code]) => code === "requirementNotHeld" && ["structural", "restore"].includes(name),
-      );
-      if (refusals.size > 0 && !pushed) {
+      if (refusals.size > 0) {
         expect(
           [...refusals.keys()],
           `${forgery}: only some paths refuse ${JSON.stringify(Object.fromEntries(refusals))}`,

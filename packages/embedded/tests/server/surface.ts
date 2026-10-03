@@ -18,7 +18,7 @@ import { shape } from "../testkit/wire";
 import { queryCtx, routedQueryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
-import { ACTOR, frame } from "../testkit/merge/requirement";
+import { ACTOR, frame } from "../testkit/merge/group";
 import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashFields, hashValue } from "../../src/lib/hash";

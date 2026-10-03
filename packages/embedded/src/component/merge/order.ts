@@ -4,7 +4,6 @@ import { hex } from "../../merge/identity";
 import type { MergeScalar, Operation, Priority } from "../../merge/model";
 import { containerKind } from "../../merge/operation";
 import { comparePriority } from "../../merge/priority";
-import type { SlotBoundary } from "../../merge/state";
 import { Held } from "./held";
 import type { Lookup } from "./lookup";
 import { Finding, Tree, type TreeRead } from "./tree";
@@ -1627,7 +1626,7 @@ export class Order {
    */
   async cut(
     container: string,
-    { affinity, anchor }: SlotBoundary,
+    { affinity, anchor }: { readonly affinity: "left" | "right"; readonly anchor: string },
     text: boolean,
   ): Promise<{ items: number; shown: number } | undefined> {
     if (anchor === "start") return { items: 0, shown: 0 };
@@ -1650,36 +1649,6 @@ export class Order {
     const shown =
       item.run === undefined ? (inside > 0 ? item.shown : 0) : shownBefore(item.run, inside);
     return { items: before.items + inside, shown: before.shown + shown };
-  }
-
-  /**
-   * The holders `State.holders` answers for an element, sequence-range or text-range slot of an
-   * active container of the right kind, read from its order: `undefined` when a boundary's anchor
-   * is not one of the container's items or the range is inverted. A range's rendered items are
-   * listed only when there are `members` of them; otherwise only their count answers, since no
-   * requirement naming `members` can hold.
-   */
-  async holders(
-    container: string,
-    slot:
-      | { readonly kind: "element"; readonly element: string }
-      | {
-          readonly kind: "sequenceRange" | "textRange";
-          readonly from: SlotBoundary;
-          readonly to: SlotBoundary;
-        },
-    members: number,
-  ): Promise<readonly string[] | "other" | undefined> {
-    if (slot.kind === "element") {
-      const element = await this.#element(container, slot.element);
-      return element.best !== null && element.inserted && !element.retracted ? [element.best] : [];
-    }
-    const text = slot.kind === "textRange";
-    const start = await this.cut(container, slot.from, text);
-    const end = await this.cut(container, slot.to, text);
-    if (start === undefined || end === undefined || start.items > end.items) return undefined;
-    if (end.shown - start.shown !== members) return "other";
-    return await this.scalars(container, start.shown, members);
   }
 
   /**

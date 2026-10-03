@@ -18,18 +18,14 @@ import {
   ROOT,
   UNSCOPED_LINEAGE,
   Update,
-  operationText,
-  scalar,
   decodeScalarText,
-  encodeScalarText,
 } from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
 import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation.js";
 import { type AdmissionCode, Refusal, refuse } from "../../merge/refusal.js";
-import type { Boundary, Requirement, RequirementSelector } from "../../merge/requirement.js";
-import { State, type Slot, type SlotBoundary } from "../../merge/state.js";
+import { State } from "../../merge/state.js";
 import { nestingOf } from "./depth.js";
 import { Admission, type Judged, type Placed } from "./admission.js";
 import { type Held, type History, knownOf } from "./history.js";
@@ -226,46 +222,6 @@ export type Verdict = "admitted" | "refused" | "deferred";
 /** Raised inside verification where a boolean check finds a missing prefix; never escapes it. */
 class DeferredContext extends Error {}
 
-/** How a range's members and anchors are spelled: placements for a sequence, scalars for text. */
-const spelling = (kind: "sequenceRange" | "textRange") =>
-  kind === "sequenceRange" ? operationText : (bytes: Uint8Array) => encodeScalarText(bytes);
-
-const slot = (selector: RequirementSelector): Slot => {
-  switch (selector.kind) {
-    case "set":
-      return { kind: "set", member: scalar(selector.member) };
-    case "node":
-      return { kind: "node", node: operationText(selector.node) };
-    case "element":
-      return { kind: "element", element: operationText(selector.element) };
-    case "sequenceRange":
-    case "textRange": {
-      const spell = spelling(selector.kind);
-      const boundary = ({ affinity, anchor }: Boundary): SlotBoundary => ({
-        affinity,
-        anchor: typeof anchor === "string" ? anchor : spell(anchor),
-      });
-      return { kind: selector.kind, from: boundary(selector.from), to: boundary(selector.to) };
-    }
-    default:
-      return selector;
-  }
-};
-
-/** Whether the slot's current holders are what the requirement says they must be. */
-const satisfied = (requirement: Requirement, holders: readonly string[]): boolean => {
-  if (requirement.holds === "members") {
-    const spell = spelling(requirement.selector.kind);
-    return (
-      holders.length === requirement.members.length &&
-      requirement.members.every((member, at) => spell(member) === holders[at])
-    );
-  }
-  return requirement.operation === null
-    ? holders.length === 0
-    : holders.includes(operationText(requirement.operation));
-};
-
 /**
  * A merge field's causal state, as the component holds it while checking or reading one push.
  *
@@ -421,45 +377,7 @@ export class FieldEngine implements History {
     frames: readonly Frame[],
     following: ReadonlySet<string> = new Set(),
   ): Exclude<Judged, { unknown: true }> {
-    const admission = new Admission(this, rootKind(kind));
-    if (frames.every((frame) => frame.requirements.length === 0)) {
-      return this.#judged(admission.judge(frames, following));
-    }
-    // A requirement speaks about what its group stood on, so each frame is judged after the
-    // update's earlier frames and before its own operations.
-    const working = this.#fork();
-    const placed: Placed[] = [];
-    for (const [index, frame] of frames.entries()) {
-      const later = new Set(following);
-      for (const next of frames.slice(index + 1)) later.add(next.group.id);
-      const judged = working.#judged(new Admission(working, rootKind(kind)).judge([frame], later));
-      if (!("placed" in judged)) return judged;
-      if (judged.placed.length > 0 && !working.#holds(kind, frame)) {
-        return { refused: "requirementNotHeld" };
-      }
-      placed.push(...judged.placed);
-      working.#admit(frame);
-    }
-    return { placed };
-  }
-
-  /** Whether every requirement a frame states holds on this field as it stands. */
-  #holds(kind: MergeKind, frame: Frame): boolean {
-    const groups = this.#groups;
-    const state = new State({
-      epoch: this.epoch,
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups,
-    });
-    const delivery = groups.map((group) => group.id);
-    return frame.requirements.every((requirement) => {
-      const holders = state.holders(
-        delivery,
-        requirement.address === null ? ROOT : operationText(requirement.address),
-        slot(requirement.selector),
-      );
-      return holders !== undefined && satisfied(requirement, holders);
-    });
+    return this.#judged(new Admission(this, rootKind(kind)).judge(frames, following));
   }
 
   /** A judgement against this engine, which holds the whole field and so answers every question. */
@@ -630,9 +548,6 @@ export class FieldEngine implements History {
     if (frame.group.epoch !== this.epoch) return false;
     if (!sameBytes(frame.lineage, this.#lineage)) return false;
     if (this.#held.has(frame.group.id)) return false;
-    // A derived group states no requirement: the server authors it, so a candidate carrying one is
-    // not the group the intent authorises.
-    if (frame.requirements.length > 0) return false;
 
     const working = this.#fork();
     if (declared.op === "initialize") {
@@ -814,20 +729,21 @@ export class FieldEngine implements History {
     const placements: Record<string, string> = {};
     if (kind === "doc")
       for (const [container, observation] of Object.entries(table)) {
+        if (observation.kind !== "sequence" && observation.kind !== "tree") continue;
+        const rendered = new Set<string>();
         if (observation.kind === "sequence")
-          for (const { id } of observation.elements) {
-            const [placement] =
-              state.holders(delivery, container, { kind: "element", element: id }) ?? [];
-            if (placement !== undefined) placements[id] = placement;
+          for (const { id } of observation.elements) rendered.add(id);
+        else
+          for (
+            let pending = [...observation.roots], node = pending.pop();
+            node !== undefined;
+            node = pending.pop()
+          ) {
+            rendered.add(node.id);
+            pending.push(...node.children);
           }
-        if (observation.kind !== "tree") continue;
-        const pending = [...observation.roots];
-        for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-          const [placement] =
-            state.holders(delivery, container, { kind: "node", node: node.id }) ?? [];
-          if (placement !== undefined) placements[node.id] = placement;
-          pending.push(...node.children);
-        }
+        for (const [id, placement] of state.current(delivery, container))
+          if (rendered.has(id)) placements[id] = placement;
       }
     return {
       value: materialized.project(ROOT, shape),
@@ -892,7 +808,6 @@ export class FieldEngine implements History {
   /** Whether `frame` carries exactly `operations`, compared by their canonical bytes. */
   static carries(operations: readonly AuthoredOperation[], frame: Frame): boolean {
     return (
-      frame.requirements.length === 0 &&
       frame.operations.length === operations.length &&
       operations.every((operation, index) => {
         const arrived = frame.operations[index];

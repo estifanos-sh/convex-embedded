@@ -14,16 +14,14 @@ use std::collections::HashMap;
 use base64::Engine as _;
 
 use crate::bytes::{self, hex, VarintError};
-use crate::encode::MAX_RANGE_MEMBERS;
 use crate::protocol::{
     CanonicalValue, ContainerKind, ContainerOwner, Group, Operation, ValuePathIndex, ValuePathKey,
     ValuePathSegment,
 };
 
 /// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2`,
-/// then `count`
-/// operations — contributions, then any requirements — then the witness of the context the root
-/// digests, which runs to the end of the frame.
+/// then `count` operations, then the witness of the context the root digests, which runs to the
+/// end of the frame.
 pub(crate) const PRELUDE_BYTES: usize = 102;
 const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
@@ -529,25 +527,19 @@ fn publications_in(
 }
 
 pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
-    decode_frame(bytes).map(|(group, _, _)| group)
+    decode_frame(bytes).map(|(group, _)| group)
 }
 
 /// The bytes a group's identity is: its prelude past the declared length, and its operations. The
 /// witness that follows is how one receiver rebuilds the context the prelude's root commits to;
 /// two frames of one group may describe it against different bases and are still one group.
 pub fn canonical_bytes(bytes: &[u8]) -> Result<&[u8], WireError> {
-    let witness = decode_frame(bytes)?.2;
+    let witness = decode_frame(bytes)?.1;
     Ok(&bytes[4..witness])
 }
 
-/// The requirements a frame states, in wire order. They change no state, so the engine's group
-/// does not carry them; the device evaluates them before it lands its own group.
-pub fn decode_requirements(bytes: &[u8]) -> Result<Vec<Requirement>, WireError> {
-    decode_frame(bytes).map(|(_, requirements, _)| requirements)
-}
-
-/// The group, its requirements, and where its witness starts.
-fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>, usize), WireError> {
+/// The group, and where its witness starts.
+fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
@@ -583,22 +575,7 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>, usize), WireEr
     let root = String::new();
     let mut reader = Reader::new(&bytes[PRELUDE_BYTES..]);
     let mut operations = Vec::with_capacity(operation_count);
-    // Requirements are admission's to evaluate and change no state, so the engine's group carries
-    // only contributions. They still spend their ordinals, and their grammar is checked here.
-    let mut required = std::collections::HashSet::new();
-    let mut requirements = Vec::new();
     for ordinal in 0..operation_count {
-        if reader.rest().first() == Some(&REQUIRE_TAG) {
-            let (slot, requirement) = read_requirement(&mut reader, &root)?;
-            if operations.is_empty() || !required.insert(slot) {
-                return Err(WireError::NonCanonical);
-            }
-            requirements.push(requirement);
-            continue;
-        }
-        if !required.is_empty() {
-            return Err(WireError::NonCanonical);
-        }
         let id = format!("{group_id}:{ordinal}");
         operations.push(read_operation(&mut reader, &id, &root)?);
     }
@@ -625,148 +602,8 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>, usize), WireEr
             witness,
             operations,
         },
-        requirements,
         witness_at,
     ))
-}
-
-const REQUIRE_TAG: u8 = 0x12;
-
-/// One predicate a group asks admission to confirm on the field it lands in:
-/// `packages/embedded/src/merge/requirement.ts` is the same grammar.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Requirement {
-    /// The container, `""` for the field's root.
-    pub container: String,
-    pub slot: Slot,
-    /// For a point slot, the operation that must hold the slot, or `None` when it must be
-    /// empty. A range holds by members and carries none.
-    pub operation: Option<String>,
-    /// For a range, the placements (sequence) or scalars (text) that must be exactly its visible
-    /// members, in order.
-    pub members: Vec<String>,
-}
-
-/// One end of a range: a stable gap beside an anchor, never an index. `left` sticks to the
-/// member before the gap, and a gap at a container's end names no member.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Boundary {
-    pub left: bool,
-    /// The placement or scalar the gap sticks to; `None` at the start (left) or end (right).
-    pub anchor: Option<String>,
-}
-
-/// The slot a requirement reads, as its selector names it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Slot {
-    Cell,
-    Map(String),
-    Set(CanonicalValue),
-    Node(String),
-    Element(String),
-    /// A sequence or text range, held by the members between two stable boundaries.
-    Range {
-        text: bool,
-        from: Boundary,
-        to: Boundary,
-    },
-}
-
-/// `0x12 || address || selector || holds || evidence`, answering the slot it names — the address
-/// and the selector's exact bytes — so a frame requiring one slot twice is refused.
-fn read_requirement(
-    reader: &mut Reader<'_>,
-    root: &str,
-) -> Result<((String, Vec<u8>), Requirement), WireError> {
-    reader.byte()?;
-    let container = read_address(reader, root)?;
-    let at = reader.rest();
-    let (selector, range) = match reader.byte()? {
-        0x00 => (Slot::Cell, None),
-        0x01 => (Slot::Map(read_string(reader)?), None),
-        0x02 => (Slot::Set(read_value(reader, 0)?), None),
-        tag @ (0x03 | 0x04) => {
-            let id = operation_text(&read_identity(reader, OPERATION_ID_BYTES)?);
-            let selector = if tag == 0x03 {
-                Slot::Node(id)
-            } else {
-                Slot::Element(id)
-            };
-            (selector, None)
-        }
-        tag @ (0x05 | 0x06) => {
-            let width = if tag == 0x05 {
-                OPERATION_ID_BYTES
-            } else {
-                SCALAR_ID_BYTES
-            };
-            let from = read_boundary(reader, width)?;
-            let to = read_boundary(reader, width)?;
-            let text = width == SCALAR_ID_BYTES;
-            (Slot::Range { text, from, to }, Some(width))
-        }
-        _ => return Err(WireError::UnknownTag),
-    };
-    let slot = at[..at.len() - reader.rest().len()].to_vec();
-    let (operation, members) = match (reader.byte()?, range) {
-        (0x00, None) => (read_optional_operation(reader)?, Vec::new()),
-        (0x01, Some(width)) => (None, read_members(reader, width)?),
-        (0x00 | 0x01, _) => return Err(WireError::NonCanonical),
-        _ => return Err(WireError::UnknownTag),
-    };
-    Ok((
-        (container.clone(), slot),
-        Requirement {
-            container,
-            slot: selector,
-            operation,
-            members,
-        },
-    ))
-}
-
-/// One range member or anchor: a placement, or a scalar within its insert's offset bound.
-fn read_member(reader: &mut Reader<'_>, width: usize) -> Result<String, WireError> {
-    let member = read_identity(reader, width)?;
-    if width == SCALAR_ID_BYTES {
-        check_scalar_offset(&member)?;
-        return Ok(scalar_text(&member));
-    }
-    Ok(operation_text(&member))
-}
-
-/// `affinity || anchor`. A left gap cannot sit at the end nor a right gap at the start: each has
-/// exactly one spelling, the one that sticks to the member beside it.
-fn read_boundary(reader: &mut Reader<'_>, width: usize) -> Result<Boundary, WireError> {
-    let left = match reader.byte()? {
-        0x00 => true,
-        0x01 => false,
-        _ => return Err(WireError::UnknownTag),
-    };
-    let anchor = match reader.byte()? {
-        0x00 if left => None,
-        0x01 if !left => None,
-        0x00 | 0x01 => return Err(WireError::NonCanonical),
-        0x02 => Some(read_member(reader, width)?),
-        _ => return Err(WireError::UnknownTag),
-    };
-    Ok(Boundary { left, anchor })
-}
-
-fn read_members(reader: &mut Reader<'_>, width: usize) -> Result<Vec<String>, WireError> {
-    let count = reader.vu32()?;
-    if count > MAX_RANGE_MEMBERS {
-        return Err(WireError::LimitExceeded);
-    }
-    let mut members = Vec::with_capacity(count);
-    for _ in 0..count {
-        let member = read_member(reader, width)?;
-        if members.contains(&member) {
-            return Err(WireError::NonCanonical);
-        }
-        members.push(member);
-    }
-    Ok(members)
 }
 
 fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Operation, WireError> {

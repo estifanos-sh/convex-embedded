@@ -191,7 +191,7 @@ fn mark_reads<'a>(scalar: &'a str, key: &'a str) -> Vec<(&'static str, Read<'a>)
             }),
         ),
         (
-            "mark basis",
+            "mark conflict",
             Box::new(move |engine| {
                 black_box(engine.materialized().maximal(TEXT, slot));
             }),

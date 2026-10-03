@@ -58,7 +58,6 @@ export const ADMISSION_CODES = [
   "ownerNotUnique",
   "ownershipCycle",
   "referenceKindMismatch",
-  "requirementNotHeld",
   "scalarOffsetOverflow",
   "scalarOutOfRange",
   "selfDependency",

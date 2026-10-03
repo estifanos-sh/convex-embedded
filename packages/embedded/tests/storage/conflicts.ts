@@ -7,14 +7,14 @@ import { Frame, ROOT } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import type { ContainerKind } from "../../src/merge/model";
 import { Refusal } from "../../src/merge/refusal";
-import { State, type Slot } from "../../src/merge/state";
+import { State } from "../../src/merge/state";
 import { delivery, settings } from "../testkit/merge/history";
 import { nativeModule } from "../testkit/native";
 
 /**
  * Any drawn doc history, delivered in a drawn order: every slot the device lists (a cell, a map
- * key, an element's or a node's placements) has as its `current` contribution the operation the
- * component's engine judges a requirement on that slot against, a map key's contributions are
+ * key, an element's or a node's placements) has as its `current` contribution the one the
+ * component's engine renders there, a map key's contributions are
  * `retracted` exactly when a retraction the component holds covers them, and a node's placement
  * is `discarded` exactly when the component's tree layout discards it for the node.
  */
@@ -35,20 +35,9 @@ const listings = (): Listings => {
   return hook;
 };
 
-/** The component's selector for a device slot of a container of `kind`. */
-const selector = (kind: ContainerKind | undefined, key: string | null): Slot | undefined => {
-  if (key === null) return kind === "cell" ? { kind: "cell" } : undefined;
-  switch (kind) {
-    case "map":
-      return { kind: "map", key };
-    case "sequence":
-      return { kind: "element", element: key };
-    case "tree":
-      return { kind: "node", node: key };
-    default:
-      return undefined;
-  }
-};
+/** Whether the device lists a slot of a container of `kind` the component names by `key`. */
+const listed = (kind: ContainerKind | undefined, key: string | null): boolean =>
+  key === null ? kind === "cell" : kind === "map" || kind === "sequence" || kind === "tree";
 
 type Author = (kind: string, steps: string) => (string | null)[];
 
@@ -142,12 +131,13 @@ test("device listings agree with the component's holders, coverage and discards"
     for (const listing of JSON.parse(list(kind, frames.map(hex))) as Listing[]) {
       if (listing.scalar !== null) continue;
       const containerKind = kinds.get(listing.container);
-      const slot = selector(containerKind, listing.key);
-      if (slot === undefined) throw new Error(`the device lists ${JSON.stringify(listing)}`);
+      if (!listed(containerKind, listing.key))
+        throw new Error(`the device lists ${JSON.stringify(listing)}`);
       const current = listing.entries.flatMap((entry) =>
         entry.disposition === "current" ? [entry.operationId] : [],
       );
-      const holders = state.holders(delivered, listing.container, slot);
+      const held = state.current(delivered, listing.container).get(listing.key ?? "");
+      const holders = held === undefined ? [] : [held];
       expect(holders, JSON.stringify({ listing, holders })).toEqual(current);
       if (containerKind === "map") {
         const coveredHere = listing.entries
