@@ -379,6 +379,10 @@ Each platform's client takes its own options:
 | `/node`, `/bun` | `schema`, `modules` (the Convex modules by name), `local?` (device-only module loaders), `path`, `url?`, `otel?`; Bun also `native?` |
 | `/expo`         | `path?`, `url?`, `otel?`; the Metro adapter supplies the functions                                                                   |
 
+A browser app loads offline once it has loaded once: every bundler adapter emits an app-shell
+service worker over the build's files, and the browser client registers it (Metro builds native
+apps, which need none).
+
 `otel` is your `@opentelemetry/api` module; every span is mirrored into its tracer. See
 [Browser and Vite](../../docs/content/platform/browser/+page.md),
 [Node and Bun](../../docs/content/platform/node/+page.md) and

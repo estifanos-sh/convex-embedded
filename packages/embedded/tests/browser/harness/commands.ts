@@ -4,6 +4,7 @@ import { makeFunctionReference } from "convex/server";
 import { getTimerTime } from "../../../src/lib/time.js";
 import { browserDistPath } from "../../config/paths.js";
 import { coordinationCommands } from "./coordination.js";
+import { shellCommands } from "./shell.js";
 import {
   openDurableContext,
   poll,
@@ -26,6 +27,7 @@ import {
 
 export const browserCommands = {
   ...coordinationCommands,
+  ...shellCommands,
   embeddedOfflineConflictReconnect: async (
     commandContext: unknown,
     remoteUrl: string,

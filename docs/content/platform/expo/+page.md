@@ -30,6 +30,8 @@ export default withConvexEmbedded(getDefaultConfig(__dirname), {
 The adapter generates the Embedded contract and local module registry when
 Metro loads. Restart Metro after changing the schema or device function graph.
 
+Metro emits no app-shell service worker: a native app ships its code in the binary and starts offline without one.
+
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
 

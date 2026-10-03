@@ -34,6 +34,7 @@ export const webkitProject = {
     include: [
       "tests/browser/artifact.ts",
       "tests/browser/handles.ts",
+      "tests/browser/offline.ts",
       "tests/browser/field-author.ts",
       "tests/browser/protocol.ts",
       "tests/browser/reset.ts",

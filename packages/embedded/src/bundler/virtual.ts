@@ -85,8 +85,11 @@ ${named}
 `;
   }
 
-  /** The identity module: the hashes the runtime checks its store and artifact against. */
-  identity(): string {
+  /**
+   * The identity module: the hashes the runtime checks its store and artifact against, and the
+   * app shell's service worker the browser client registers (`null` where the build emits none).
+   */
+  identity(shell: string | null = null): string {
     const schemaHash = this.bundle.project.schema.runtimeStoreSchema.hash;
     if (schemaHash === undefined) {
       throw new EmbeddedDefinitionError(
@@ -98,6 +101,7 @@ ${named}
       moduleGraphHash: this.bundle.moduleGraphHash,
       schemaHash,
     })};
+export const embeddedShell = ${JSON.stringify(shell)};
 `;
   }
 }

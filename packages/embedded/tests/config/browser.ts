@@ -52,6 +52,7 @@ export const browserProject = {
     include: [
       "tests/browser/artifact.ts",
       "tests/browser/handles.ts",
+      "tests/browser/offline.ts",
       "tests/browser/coordination.ts",
       "tests/browser/devtools.ts",
       "tests/browser/durability.ts",

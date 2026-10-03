@@ -3,7 +3,21 @@ import { createUnplugin, type UnpluginInstance } from "unplugin";
 
 import type { EmbeddedSchema } from "../schema/define";
 import { Plugin, type Host, type Layout } from "./plugin";
-import { VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+import { Shell } from "../browser/shell";
+import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+
+/** What a Rollup-family bundler hands `generateBundle`: every chunk and asset it will write. */
+type OutputBundle = Record<
+  string,
+  { fileName: string } & (
+    | { type: "chunk"; code: string }
+    | { type: "asset"; source: string | Uint8Array }
+  )
+>;
+
+interface EmitContext {
+  emitFile(file: { fileName: string; source: string; type: "asset" }): string;
+}
 
 /**
  * Build-tool settings for generating and serving the embedded application graph.
@@ -31,14 +45,36 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   }
   const name = "convex-embedded";
   const plugin = new Plugin(options.schema, options);
+  const { shell } = plugin;
+  const open = () => {
+    plugin.open().catch(() => {});
+  };
+  // Post order: Vite writes the HTML entry and each worker's own output in its own
+  // `generateBundle`, and the precache must name them.
+  const generateBundle = {
+    order: "post" as const,
+    handler(this: EmitContext, _options: unknown, bundle: OutputBundle) {
+      if (!shell.on) return;
+      const files = Object.values(bundle).map((file) => ({
+        bytes: file.type === "chunk" ? file.code : file.source,
+        path: file.fileName,
+      }));
+      this.emitFile({ fileName: Shell.FILE, source: shell.render(files), type: "asset" });
+    },
+  };
+  const rollup = {
+    buildStart(this: { meta: { watchMode: boolean } }) {
+      if (this.meta.watchMode) shell.off();
+      open();
+    },
+    generateBundle,
+  };
 
   return {
     name,
     enforce: "pre" as const,
 
-    buildStart() {
-      plugin.open().catch(() => {});
-    },
+    buildStart: open,
 
     resolveId(id, importer) {
       return plugin.resolve(id, importer);
@@ -51,7 +87,11 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
     vite: {
       configResolved(config) {
         plugin.configure(config.root);
+        const dev = config.command === "serve" || Boolean(config.build.watch);
+        if (dev) shell.off();
+        else shell.configure(config.base);
       },
+      generateBundle,
       configureServer(server) {
         server.watcher.add(plugin.project.convexDir);
         for (const dir of plugin.project.localDirs) server.watcher.add(dir);
@@ -66,12 +106,42 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       },
     },
 
+    rollup,
+    rolldown: rollup,
+
     webpack(compiler) {
       plugin.configure(compiler.context || plugin.project.root);
+      // webpack reads a `virtual:` request as a URI scheme before any resolver sees it: a source
+      // id names its real file, and every other id is read from the plugin.
+      compiler.hooks.compilation.tap(name, (compilation, { normalModuleFactory }) => {
+        normalModuleFactory.hooks.resolveForScheme.for("virtual").tap(name, (resource) => {
+          const file = Virtual.source.decode(resource.resource);
+          if (file !== undefined) {
+            resource.path = file;
+            resource.resource = file;
+          }
+          return true;
+        });
+        compiler.webpack.NormalModule.getCompilationHooks(compilation)
+          .readResourceForScheme.for("virtual")
+          .tapPromise(name, async (resource) => (await plugin.load(`\0${resource}`)) ?? "");
+      });
+      shell.webpack(compiler);
     },
 
     rspack(compiler) {
       plugin.configure(compiler.context || plugin.project.root);
+      shell.rspack(compiler);
+    },
+
+    esbuild: {
+      config(initial) {
+        initial.metafile = true;
+        shell.configure(initial.publicPath ?? "");
+      },
+      setup(build) {
+        build.onEnd((result) => shell.esbuild(build, result));
+      },
     },
   };
 });

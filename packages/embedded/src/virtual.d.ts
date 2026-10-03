@@ -10,4 +10,5 @@ declare module "virtual:convex-embedded/identity" {
     moduleGraphHash: string;
     schemaHash: string;
   };
+  export const embeddedShell: string | null;
 }

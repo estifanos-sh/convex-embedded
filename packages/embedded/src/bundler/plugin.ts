@@ -3,6 +3,7 @@ import path from "node:path";
 import type { EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import { Project, type ProjectInput } from "./project";
+import { ShellWorker } from "./shell";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
 
 /** What a host bundler hands a load hook: where to register watched files and report. */
@@ -35,6 +36,7 @@ const RESOLVED_FACADE_PREFIX = `\0${Virtual.facade.prefix}`;
  */
 export class Plugin implements Bundler {
   project: Project;
+  readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
 
   constructor(
@@ -116,7 +118,7 @@ export class Plugin implements Bundler {
       for (const dir of this.project.localDirs) host.addWatchFile?.(dir);
       for (const file of bundle.files) host.addWatchFile?.(file);
       if (id === RESOLVED_REGISTRY) return bundle.virtual.registry();
-      if (id === RESOLVED_IDENTITY) return bundle.virtual.identity();
+      if (id === RESOLVED_IDENTITY) return bundle.virtual.identity(this.shell.url);
       const file = Virtual.facade.decode(id.slice(1));
       return file === undefined ? null : (bundle.virtual.facade(file) ?? null);
     });

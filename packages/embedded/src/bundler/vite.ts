@@ -5,6 +5,7 @@ export type { ConvexEmbeddedPluginOptions };
 
 type VitePlugin = {
   config?: () => Record<string, unknown>;
+  generateBundle?: unknown;
   name: string;
   transformIndexHtml?: {
     handler: () => Array<{
@@ -34,6 +35,8 @@ const CROSS_ORIGIN_ISOLATION = {
 export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
   // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.
   const plugin: VitePlugin = convexEmbeddedUnplugin.vite(options) as VitePlugin;
+  // A worker graph's output lands inside the app's, so only the app's emits the shell.
+  const worker: VitePlugin = { ...plugin, generateBundle: undefined };
   return [
     {
       name: "convex-embedded:vite-config",
@@ -54,7 +57,7 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
             include: ["convex", "convex/server", "convex/values"],
           },
           worker: {
-            plugins: () => [plugin],
+            plugins: () => [worker],
           },
           server: {
             headers: CROSS_ORIGIN_ISOLATION,

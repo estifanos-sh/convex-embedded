@@ -66,6 +66,11 @@ catalog:
   oxc-parser: ^0.152.0
   "@ast-grep/cli": ^0.45.3
   "@hegeldev/hegel": ^0.4.7
+  # Bundlers the unplugin adapter supports beside Vite; the surface lane builds through each.
+  esbuild: ^0.28.2
+  rollup: ^4.63.5
+  webpack: ^5.111.1
+  "@rspack/core": ^2.2.8
 overrides:
   prosemirror-model: "catalog:"
   vite: "catalog:"
@@ -90,8 +95,8 @@ allowBuilds:
   # Its postinstall swaps the bin shim for the native binary, which pnpm then runs under node.
   "@ast-grep/cli": false
   "@convex-dev/static-hosting": true
-  # esbuild is a transitive dep of `convex` (its CLI bundler); we build with tsdown and never run
-  # esbuild, so don't build its native binary.
+  # esbuild's postinstall only verifies the platform binary its optional dependency already
+  # installed; the surface lane's esbuild build runs without it.
   esbuild: false
   # koffi (Hegel's FFI) ships prebuilt binaries for every platform we run, so its build script never runs.
   koffi: false
