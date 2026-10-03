@@ -51,7 +51,7 @@ type Post = (message: WorkerResponse) => void;
 
 interface RemoteAuthPending {
   reject(error: unknown): void;
-  resolve(token: string | null): void;
+  resolve(token: string | null, provider: number | undefined): void;
 }
 
 type RemoteStatus =
@@ -232,6 +232,10 @@ export class WorkerRemote {
     );
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
+    // The page's token provider this session's first token came from. Every later token must come
+    // from the same one: a session authenticates as one identity, and an auth change starts a new
+    // session instead.
+    let bound: number | undefined;
     const auth: RemoteStartOptions["auth"] | undefined = init.authFetchToken
       ? ({ forceRefreshToken }) =>
           new Promise<string | null>((resolve, reject) => {
@@ -245,8 +249,28 @@ export class WorkerRemote {
               return;
             }
             const authRequestId = ++this.authRequestId;
-            pendingAuth.set(authRequestId, { reject, resolve });
-            post({ authRequestId, forceRefreshToken, op: "auth" });
+            pendingAuth.set(authRequestId, {
+              reject,
+              resolve: (token, provider) => {
+                if (bound !== undefined && provider !== bound) {
+                  reject(
+                    new EmbeddedError(
+                      "EMBEDDED_REPLICATION",
+                      "Browser remote replication auth answered another token provider.",
+                    ),
+                  );
+                  return;
+                }
+                bound = provider;
+                resolve(token);
+              },
+            });
+            post({
+              authRequestId,
+              forceRefreshToken,
+              op: "auth",
+              ...(bound === undefined ? {} : { provider: bound }),
+            });
           })
       : undefined;
     this.ingress = ingress;
@@ -287,7 +311,9 @@ export class WorkerRemote {
     );
     const disarm = host.recovery?.arm("remote-start");
     try {
-      await remote.identity();
+      // Through the runner, so a session that moves the store to its identity's partition reruns
+      // every watch there.
+      await (host.runner.remote?.identity.read() ?? remote.identity());
       if (this.stale(eventGeneration)) return;
       await host.runner.remote?.scope.write();
     } finally {
@@ -426,8 +452,20 @@ export class WorkerRemote {
       const pending = this.authPending?.get(request.authRequestId);
       if (!pending) return;
       this.authPending?.delete(request.authRequestId);
+      if (request.replaced) {
+        // The page replaced the provider this session authenticates with: the session never
+        // takes another's token, and replication starts again under the new one.
+        pending.reject(
+          new EmbeddedError(
+            "EMBEDDED_REPLICATION",
+            "Browser remote replication auth provider was replaced.",
+          ),
+        );
+        void this.reset();
+        return;
+      }
       if (request.error) pending.reject(deserializeError(request.error));
-      else pending.resolve(request.token ?? null);
+      else pending.resolve(request.token ?? null, request.provider);
     },
   };
 

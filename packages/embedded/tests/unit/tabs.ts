@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { Frame } from "../../src/browser/coordinator/protocol";
 
-import { Drawn, Origin, type Agent, type Probe, type Tab } from "../testkit/browser/tabs";
+import { EmbeddedAuthState, EmbeddedClient } from "../../src/runtime/client";
+import { Drawn, Origin, Probe, type Agent, type Tab } from "../testkit/browser/tabs";
 import { settings } from "../testkit/merge/history";
 
 beforeEach(() => {
@@ -468,5 +469,79 @@ describe("a hosted store pushes every write across leader handoffs", () => {
         vi.clearAllTimers();
       }
     }, settings(300));
+  }, 600_000);
+});
+
+/**
+ * A worker's hosted session authenticates as one identity. A page writes and then signs in,
+ * switches user or signs out, at drawn moments, while its worker's session reconnects on every
+ * pull and fetches its token again: a session never takes a token from after its identity
+ * changed, so every write is pushed as the identity of the partition it was made in, never under
+ * the next one.
+ */
+describe("a worker session pushes as the identity it was started for", () => {
+  const CHANGES = ["ada", "bea", "clear"] as const;
+
+  test("no write is pushed under another identity than its partition's", async () => {
+    await hegel.testAsync(async (tc) => {
+      vi.clearAllTimers();
+      const origin = new Origin(true);
+      let ended = false;
+      const draw = (most: number) =>
+        ended ? 0 : tc.draw(gs.integers({ minValue: 0, maxValue: most }));
+      origin.schedule = new Drawn(draw, 40, () => Date.now());
+      origin.disk.reconnects = () => true;
+      const auth = new EmbeddedAuthState();
+      const tab = origin.tab("a", auth);
+      const client = new EmbeddedClient({
+        authState: auth,
+        hosted: { url: "https://hosted.example" },
+        runner: tab.runner,
+      });
+      const transcript: string[] = [];
+      try {
+        const opened = new Probe(client.open());
+        expect(await origin.until(() => opened.settled, 20_000)).toBe(true);
+        tab.watch();
+        tab.write("started");
+        expect(
+          await origin.until(
+            () => origin.disk.sent.some((sent) => sent.body === "started"),
+            20_000,
+          ),
+        ).toBe(true);
+        const rounds = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }));
+        let last: (typeof CHANGES)[number] = "clear";
+        for (let round = 0; round < rounds; round += 1) {
+          transcript.push(`w${round} in ${origin.disk.partition}`);
+          tab.write(`w${round}`);
+          await vi.advanceTimersByTimeAsync(draw(60));
+          const change = tc.draw(gs.sampledFrom([...CHANGES]));
+          last = change;
+          transcript.push(`${change} in ${origin.disk.partition}`);
+          if (change === "clear") client.auth.clear();
+          else client.auth.set(async () => change);
+          await vi.advanceTimersByTimeAsync(draw(60));
+        }
+        ended = true;
+        await origin.until(() => false, 3_000);
+        const misplaced = origin.disk.sent.filter((sent) => sent.as !== sent.partition);
+        if (misplaced.length > 0)
+          throw new Error(
+            `pushed under another identity: ${JSON.stringify(misplaced)}\n${transcript.join("\n")}`,
+          );
+        // The session the last change started pushes what its partition holds.
+        tab.write("ended");
+        expect(await origin.until(() => origin.disk.held.length === 0, 20_000)).toBe(true);
+        // The page learns the identity the deployment accepted for the last change.
+        expect(auth.identity?.subject ?? null).toBe(last === "clear" ? null : last);
+        expect(origin.faults).toEqual([]);
+      } finally {
+        ended = true;
+        const closed = new Probe(client.close());
+        await origin.until(() => closed.settled, 5_000);
+        vi.clearAllTimers();
+      }
+    }, settings(60));
   }, 600_000);
 });

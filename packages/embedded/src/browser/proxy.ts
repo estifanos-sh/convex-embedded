@@ -883,7 +883,7 @@ export class WorkerRunner implements EmbeddedRunner {
         return;
       }
       case "auth":
-        return this.answerAuth(link, message.authRequestId, message.forceRefreshToken);
+        return this.answerAuth(link, message);
       case "terminal":
         return this.fail(link, deserializeError(message.error));
     }
@@ -924,17 +924,34 @@ export class WorkerRunner implements EmbeddedRunner {
     }
   }
 
-  private answerAuth(link: Link, authRequestId: number, forceRefreshToken: boolean): void {
+  /**
+   * Answers a session's token request from the provider installed now, and refuses a session
+   * bound to an earlier one: a session authenticates only as the identity it was started for, so
+   * the writes its partition holds are never pushed under the next.
+   */
+  private answerAuth(link: Link, request: Extract<WorkerResponse, { op: "auth" }>): void {
+    const { authRequestId, forceRefreshToken } = request;
     const answer = (frame: Frame) =>
       link.worker.postMessage({
         ...frame,
         id: this.nextId++,
         runnerId: link.runnerId,
       } satisfies WorkerRequest);
+    const provider = this.auth?.provider ?? 0;
+    const replaced = () => (this.auth?.provider ?? 0) !== provider;
+    if (request.provider !== undefined && request.provider !== provider) {
+      answer({ authRequestId, op: "auth", replaced: true });
+      return;
+    }
     void Promise.resolve()
       .then(async () => (await this.auth?.fetchToken?.({ forceRefreshToken })) ?? null)
       .then(
-        (token) => answer({ authRequestId, op: "auth", token }),
+        (token) =>
+          answer(
+            replaced()
+              ? { authRequestId, op: "auth", replaced: true }
+              : { authRequestId, op: "auth", provider, token },
+          ),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
   }

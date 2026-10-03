@@ -11,6 +11,9 @@ import {
 import type { EmbeddedWorker, WorkerRequest, WorkerResponse } from "../../../src/browser/protocol";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../../src/browser/proxy";
 import type { Worker } from "../../../src/browser/runtime";
+import { Signal } from "../../../src/lib/signal";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
+import type { EmbeddedAuthState } from "../../../src/runtime/client";
 import { Change, type Commit } from "../../../src/runtime/change";
 import type { RemoteStartOptions } from "../../../src/storage/types";
 import { emptyRemoteTick } from "../fake/remote";
@@ -308,13 +311,35 @@ class Endpoint implements BroadcastChannelLike {
   }
 }
 
+/** One push the deployment received: the write, the partition it was made in, and whose token the pushing session authenticated with. */
+export interface Sent {
+  body: string;
+  partition: string;
+  as: string;
+}
+
 /**
- * The durable store every leader of the origin opens: rows and the leader fence. A mutation
- * applied through a runtime whose fence is not the latest is a second leader writing, reported
- * to `fault`.
+ * The durable store every leader of the origin opens: rows, the leader fence, and the identity
+ * partition it has open. A mutation applied through a runtime whose fence is not the latest is a
+ * second leader writing, reported to `fault`. A hosted session authenticates with the token its
+ * page answers, and fetches it again whenever it reconnects; its identity read moves the store to
+ * the token's partition, and its pull pushes the open partition's writes as the token it holds.
  */
 export class Disk {
   fence = 0;
+  /** The subject whose partition the store has open. */
+  partition: string = EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+  /** Every push, in arrival order. */
+  readonly sent: Sent[] = [];
+  /** Whether the pull turn about to run reconnects first, so its session fetches a token again. */
+  reconnects: () => boolean = () => false;
+  private readonly owners = new Map<string, string>();
+
+  /** The writes the open partition holds unpushed. */
+  get held(): string[] {
+    return this.queued.filter((body) => this.owners.get(body) === this.partition);
+  }
+  private readonly moves = new Signal<string>(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
   readonly rows: string[] = [];
   /** The writes committed with a push owed, oldest first: the store's durable replay queue. */
   readonly queued: string[] = [];
@@ -339,15 +364,60 @@ export class Disk {
       await running();
     };
     const commits = new Set<(commit: Commit) => void>();
-    return withRemote({
+    // The running session: the token provider its page handed it and the identity it holds. A
+    // step of a session closed or replaced meanwhile fails, as the actor it ran on is gone.
+    let session: { auth: RemoteStartOptions["auth"]; as: string } | undefined;
+    const current = (started: typeof session) => {
+      if (started === undefined || started !== session)
+        throw new Error("the remote session closed");
+      return started;
+    };
+    const token = async (started: NonNullable<typeof session>) => {
+      const fetched =
+        (await started.auth?.({ forceRefreshToken: false })) ??
+        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+      current(started).as = fetched;
+      return fetched;
+    };
+    const move = (partition: string) => {
+      if (partition === this.partition) return;
+      this.partition = partition;
+      this.moves.write(partition);
+    };
+    const identity = async () => {
+      const started = current(session);
+      await answered("identity");
+      const as = await token(current(started));
+      move(as);
+      return {
+        identity: as === EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY ? null : subjectIdentity(as),
+        identityKey: as,
+        contractId: "contract",
+      };
+    };
+    const worker = withRemote({
       runner: {
+        identity: {
+          read: async () => ({
+            identity:
+              this.partition === EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY
+                ? null
+                : subjectIdentity(this.partition),
+            identityKey: this.partition,
+          }),
+          write: async (identityKey) => move(identityKey),
+        },
         changes: {
           subscribe: (listener) => {
             commits.add(listener);
             return () => commits.delete(listener);
           },
         },
-        remote: { scope: { write: async () => await answered("scope") } },
+        remote: {
+          scope: { write: async () => await answered("scope") },
+          identity: { read: async () => await worker.store.remote?.identity() },
+          partition: this.moves,
+        },
         local: { configured: false },
         query: async () => {
           await running();
@@ -371,6 +441,7 @@ export class Disk {
           }
           this.rows.push(body);
           this.queued.push(body);
+          this.owners.set(body, this.partition);
           for (const listener of this.listeners) listener();
           const commit: Commit = { change: Change.wholesale(["documents"]), source: "local" };
           setTimeout(() => {
@@ -400,16 +471,28 @@ export class Disk {
           remoteRun: () => new Promise<void>(() => undefined),
         },
         remote: {
-          close: async () => undefined,
-          start: async (_options: RemoteStartOptions) => await answered("start"),
-          identity: async () => {
-            await answered("identity");
-            return { identity: null, contractId: "contract" };
+          close: async () => {
+            session = undefined;
           },
+          start: async (options: RemoteStartOptions) => {
+            const started = { auth: options.auth, as: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY };
+            session = started;
+            await answered("start");
+            await token(current(started));
+          },
+          identity,
           scope: { write: async () => undefined },
           pull: async () => {
+            const started = current(session);
             await answered("pull");
-            this.pushed.push(...this.queued.splice(0));
+            if (this.reconnects()) await token(current(started));
+            const { as } = current(started);
+            const owned = this.queued.filter((body) => this.owners.get(body) === this.partition);
+            for (const body of owned) {
+              this.queued.splice(this.queued.indexOf(body), 1);
+              this.sent.push({ body, partition: this.partition, as });
+            }
+            this.pushed.push(...owned);
             return {
               ...emptyRemoteTick(),
               connected: true,
@@ -438,7 +521,16 @@ export class Disk {
         },
       },
     });
+    return worker;
   }
+}
+
+function subjectIdentity(subject: string): {
+  issuer: string;
+  subject: string;
+  tokenIdentifier: string;
+} {
+  return { issuer: "https://issuer.example", subject, tokenIdentifier: `issuer|${subject}` };
 }
 
 /** One origin: its locks, channels and disk, and the tabs open on it. */
@@ -466,8 +558,9 @@ export class Origin {
     this.log?.push(`${Date.now()} ${line}`);
   }
 
-  tab(name: string): Tab {
-    const tab = new Tab(this, name);
+  /** A tab; `auth` is the page client's auth state, whose provider answers its worker's tokens. */
+  tab(name: string, auth?: EmbeddedAuthState): Tab {
+    const tab = new Tab(this, name, auth);
     this.tabs.push(tab);
     return tab;
   }
@@ -545,6 +638,7 @@ export class Tab {
   constructor(
     readonly origin: Origin,
     readonly name: string,
+    auth?: EmbeddedAuthState,
   ) {
     this.page = new Agent(name);
     const locks: PageLockManager = {
@@ -561,7 +655,7 @@ export class Tab {
       removeEventListener: (type, callback) => this.events.get(type)?.delete(callback),
     };
     const remote = origin.hosted ? { url: "https://hosted.example" } : undefined;
-    this.runner = new WorkerRunner({ bundle: origin.bundle, remote }, undefined, global, () => {
+    this.runner = new WorkerRunner({ bundle: origin.bundle, remote }, auth, global, () => {
       const worker = new Hosted(this, `${name}/w${++this.generation}`);
       this.workers.push(worker);
       return worker;

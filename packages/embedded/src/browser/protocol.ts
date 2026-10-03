@@ -99,6 +99,10 @@ export type WorkerRequest =
       error?: SerializedError;
       id: number;
       op: "auth";
+      /** The page's token provider the token came from, counted by its auth state. */
+      provider?: number;
+      /** Set when the session is bound to a provider the page has since replaced. */
+      replaced?: true;
       runnerId: string;
       token?: string | null;
     }
@@ -118,7 +122,8 @@ export type WorkerResponse =
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
-  | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
+  /** `provider`: the token provider the session is bound to, once its first token bound it. */
+  | { authRequestId: number; forceRefreshToken: boolean; op: "auth"; provider?: number }
   | { error: SerializedError; op: "terminal" };
 
 export interface SerializedError {

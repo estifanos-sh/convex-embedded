@@ -112,6 +112,12 @@ export type LocalArgs<Fn> =
 /** The hosted identity a client negotiated, shared with the runtime that owns the store. @internal */
 export class EmbeddedAuthState {
   fetchToken?: AuthTokenFetcher;
+  /**
+   * Which token provider `fetchToken` is: every `set` and `clear` installs a new one. A
+   * replication session is bound to the provider of its first token and is refused any other's,
+   * so it never authenticates as an identity it was not started for.
+   */
+  provider = 0;
   onChange?: (isAuthenticated: boolean) => void;
   identity: UserIdentity | null = null;
 }
@@ -248,6 +254,7 @@ export class EmbeddedClient {
     set: (fetchToken, onChange) => {
       this.ensureNotClosed();
       this.authState.fetchToken = fetchToken;
+      this.authState.provider += 1;
       this.authState.onChange = onChange;
       this.hostedClient?.setAuth(fetchToken);
       const generation = ++this.authGeneration;
@@ -256,6 +263,7 @@ export class EmbeddedClient {
     clear: () => {
       this.ensureNotClosed();
       this.authState.fetchToken = undefined;
+      this.authState.provider += 1;
       this.authState.identity = null;
       this.authState.onChange?.(false);
       this.authState.onChange = undefined;

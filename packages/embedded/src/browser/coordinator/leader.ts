@@ -281,8 +281,12 @@ export class Leader {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
       this.ended(error);
-      if (path === "remote.identity.read") await this.runtime.remote.reset();
-      throw error;
+      if (path !== "remote.identity.read") throw error;
+      // A session bound to the token provider the page just replaced is refused its token; the
+      // identity is negotiated again in a session started under the new one.
+      await this.runtime.remote.reset();
+      if (storeReopen(error)) throw error;
+      return await walk(this.runtime.runner, path, args);
     }
   }
 

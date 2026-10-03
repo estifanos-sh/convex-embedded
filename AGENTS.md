@@ -325,7 +325,12 @@ rejects.
   partition is replaced by one started on it (its replica, pulls and pushes). A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
-  accepted, as it would on open (`packages/embedded/tests/remote/identity.ts`).
+  accepted, as it would on open (`packages/embedded/tests/remote/identity.ts`). In the browser
+  the worker's session takes its tokens from the page: each `set` and `clear` installs a new
+  token provider, a session is bound to the provider of its first token, and the page refuses it
+  any later provider's, so it never authenticates past an identity change and restarts under the
+  new provider instead (`packages/embedded/tests/unit/tabs.ts`, "a worker session pushes as the
+  identity it was started for").
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.
