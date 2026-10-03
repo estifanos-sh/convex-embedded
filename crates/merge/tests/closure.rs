@@ -14,3 +14,5 @@ mod laws;
 mod memory;
 #[path = "closure/scale.rs"]
 mod scale;
+#[path = "closure/size.rs"]
+mod size;
