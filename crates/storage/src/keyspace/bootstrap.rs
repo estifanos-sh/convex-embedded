@@ -51,6 +51,12 @@ impl Keys<'_> {
         self.delete(key);
     }
 
+    /// Deletes every bootstrap record whose key starts with `prefix`.
+    pub(crate) fn bootstrap_clear(&mut self, prefix: &str) {
+        let prefix = self.table(Table::Bootstrap).text_prefix(prefix);
+        self.clear(&prefix);
+    }
+
     /// Reads the bootstrap table before the whole keyspace: an unbounded seek touches every
     /// segment, and a bootstrapped store answers without one.
     pub(crate) fn layout(&mut self) -> Result<Layout, StorageError> {

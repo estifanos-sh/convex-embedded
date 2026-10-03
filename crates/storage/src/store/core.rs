@@ -213,6 +213,16 @@ impl EmbeddedStore {
         }
     }
 
+    /// Forget what the store holds in memory about one identity partition's fields. Their keys
+    /// name a field by its local row id and version alone, which another partition, or the same
+    /// one after a reset, can hold for other content.
+    pub(super) fn partition_forget(&self) {
+        self.merge_writer_reserved.lock().clear();
+        self.hydrated_field_cache.lock().clear();
+        *self.change_baseline_cache.lock() = None;
+        self.change_baseline_active.lock().clear();
+    }
+
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
         COMMIT_SEQ_CACHE
             .lock()

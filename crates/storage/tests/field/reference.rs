@@ -1215,3 +1215,159 @@ fn a_refused_cell_and_set_group_lands_nothing() {
     .settings(settings(40))
     .run();
 }
+
+/// The partitions of one device store and the deployment's groups for two fields.
+struct Partitions {
+    store: EmbeddedStore,
+    identity: usize,
+    /// Each field's groups in the order the deployment appended them.
+    hosted: [Vec<Vec<u8>>; 2],
+    /// How many of each field's groups each partition has pulled.
+    held: [[usize; 2]; 3],
+    /// How many times each partition was reset; a reset partition pulls each row under a new
+    /// local id, as a device does once its mappings are gone.
+    resets: [usize; 3],
+}
+
+impl Partitions {
+    const IDENTITIES: [&str; 3] = ["unauthenticated", "identity:a", "identity:b"];
+    const ROWS: [&str; 2] = ["list-1", "list-2"];
+
+    fn local(&self, row: usize) -> String {
+        format!("lists|{:032x}", self.resets[self.identity] * 2 + row + 1)
+    }
+
+    fn switch(&mut self, identity: usize) {
+        self.identity = identity;
+        self.store
+            .identity()
+            .write(Self::IDENTITIES[identity], None)
+            .unwrap();
+        for (row, hosted) in Self::ROWS.iter().enumerate() {
+            self.store
+                .id()
+                .write(&IdMapping {
+                    table: "lists".to_owned(),
+                    local_id: self.local(row),
+                    mapping: IdMappingContent::Mapped {
+                        convex_id: format!("hosted-{hosted}"),
+                    },
+                    created_time: 1,
+                    updated_time: 1,
+                })
+                .unwrap();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.store.identity().clear().unwrap();
+        self.resets[self.identity] += 1;
+        self.held[self.identity] = [0, 0];
+        self.switch(self.identity);
+    }
+
+    fn write(&mut self, row: usize, key: u8, value: &str) {
+        let local = self.local(row);
+        let update = author(
+            &self.store,
+            &local,
+            &json!([{
+                "type": "mapAssign", "slot": 0, "target": {"type": "root"},
+                "key": format!("k{key}"), "value": {"type": "string", "value": value},
+            }]),
+        )
+        .unwrap_or_else(|error| self.failed("authoring", row, &error));
+        apply(&self.store, &local, update.clone(), value).unwrap();
+        self.hosted[row].push(update);
+    }
+
+    fn pull(&mut self, row: usize) {
+        while self.held[self.identity][row] < self.hosted[row].len() {
+            let at = self.held[self.identity][row];
+            let mut page = pulled(Self::ROWS[row], &self.hosted[row][at], &format!("c{at:06}"));
+            page.projections[0].local_document_id = Some(self.local(row));
+            self.store
+                .remote()
+                .page()
+                .write(&page)
+                .unwrap_or_else(|error| self.failed("pulling", row, &error));
+            self.held[self.identity][row] = at + 1;
+        }
+    }
+
+    fn render(&self, row: usize) -> Option<String> {
+        self.store
+            .merge()
+            .value()
+            .read(&FieldAt::new("lists", &self.local(row), "body"), &[])
+            .unwrap()
+            .map(MergeProjectedValue::into_json)
+    }
+
+    fn failed(&self, what: &str, row: usize, error: &StorageError) -> ! {
+        panic!(
+            "{} {what} {}: {error:?}",
+            Self::IDENTITIES[self.identity],
+            Self::ROWS[row]
+        )
+    }
+}
+
+/// A device's identity partitions are separate replicas of the same hosted fields. Over any drawn
+/// run of writes, pulls, resets and switches between signed out and two users, every partition
+/// keeps pulling every group the deployment holds, whichever partition authored it, and once each
+/// has pulled them all every partition renders every field alike.
+#[test]
+fn every_identity_partition_keeps_replicating_every_field() {
+    use hegel::{generators as gs, tuples, TestCase};
+    let cases = std::sync::atomic::AtomicUsize::new(0);
+    hegel::Hegel::new(|tc: TestCase| {
+        let case = cases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut device = Partitions {
+            store: store(&format!("reference_identity_partitions_{case}.db")),
+            identity: 0,
+            hosted: [Vec::new(), Vec::new()],
+            held: [[0; 2]; 3],
+            resets: [0; 3],
+        };
+        device.switch(0);
+        let steps = tc.draw(
+            gs::vecs(tuples!(
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+            ))
+            .min_size(1)
+            .max_size(16),
+        );
+        for (step, (action, row, value)) in steps.into_iter().enumerate() {
+            let row = usize::from(row % 2);
+            match action % 7 {
+                0 | 1 => device.switch(usize::from(value % 3)),
+                2 | 3 => device.write(row, value % 4, &format!("{}:{step}", device.identity)),
+                4 => device.reset(),
+                _ => device.pull(row),
+            }
+        }
+        for row in 0..Partitions::ROWS.len() {
+            let mut rendered = Vec::new();
+            for identity in 0..Partitions::IDENTITIES.len() {
+                device.switch(identity);
+                device.pull(row);
+                rendered.push(device.render(row));
+            }
+            assert!(
+                rendered.windows(2).all(|pair| pair[0] == pair[1]),
+                "{} renders differently per partition: {rendered:?}",
+                Partitions::ROWS[row]
+            );
+        }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(80)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}

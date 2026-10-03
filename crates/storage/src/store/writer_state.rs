@@ -30,9 +30,18 @@ impl MergeWriterState {
         format!("{KEY_PREFIX}{}", hex(&hasher.finalize()))
     }
 
-    /// The bootstrap key that names the one field an actor writes.
-    pub(super) fn binding(actor: &[u8; 16]) -> String {
-        format!("merge_actor:{}", hex(actor))
+    /// The bootstrap key that names the one field an actor writes in an identity partition. Each
+    /// partition holds its own copy of a field, so an actor is bound per partition.
+    pub(super) fn binding(identity_key: &str, actor: &[u8; 16]) -> String {
+        format!("{}{}", Self::bindings(identity_key), hex(actor))
+    }
+
+    /// The prefix every actor binding of an identity partition shares.
+    pub(super) fn bindings(identity_key: &str) -> String {
+        format!(
+            "merge_actor:{}:",
+            hex(&Sha256::digest(identity_key.as_bytes()))
+        )
     }
 
     fn draw() -> [u8; 16] {

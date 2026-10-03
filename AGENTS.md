@@ -308,6 +308,15 @@ rejects.
   field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path
   refuses a frame whose lineage key is not its field's canonical key as `foreignField`, including a
   group delivered to the wrong field before its own.
+- Identity partition: a device keeps one partition per authenticated user and one signed out,
+  each a replica of its own (its `replicaId`, rows, id mappings and copy of every field). Signing
+  in, switching user or signing out moves the device to that user's partition and leaves the
+  others as they were. A field's writers and actor bindings belong to the partition that holds
+  the copy: each partition authors a field under its own actor and binds every actor it ingests
+  to its own copy, so a group authored in any partition pulls into every partition that reads its
+  field, and every partition converges with the deployment. Resetting a partition drops its
+  bindings with its rows (`crates/storage/tests/field/reference.rs`
+  `every_identity_partition_keeps_replicating_every_field`).
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.

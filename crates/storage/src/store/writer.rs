@@ -37,7 +37,8 @@ impl Txn<'_> {
         epoch: i64,
         payload: &[u8],
     ) -> Result<(), StorageError> {
-        let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+        let identity_key = self.identity_key.read();
+        let key = MergeWriterState::key(&identity_key, at, epoch);
         let Some(mut state) = self.merge_writer_state_read(at, epoch)? else {
             return Ok(());
         };
@@ -56,7 +57,10 @@ impl Txn<'_> {
         }
         state.next_counter = counter.checked_add(1);
         self.write_bootstrap(&key, &state.encode())?;
-        self.write_bootstrap(&MergeWriterState::binding(&state.actor), key.as_bytes())?;
+        self.write_bootstrap(
+            &MergeWriterState::binding(&identity_key, &state.actor),
+            key.as_bytes(),
+        )?;
         self.merge_writer_state_stage(key, state);
         Ok(())
     }
@@ -67,9 +71,13 @@ impl Txn<'_> {
         epoch: i64,
         state: &MergeWriterState,
     ) -> Result<(), StorageError> {
-        let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+        let identity_key = self.identity_key.read();
+        let key = MergeWriterState::key(&identity_key, at, epoch);
         self.write_bootstrap(&key, &state.encode())?;
-        self.write_bootstrap(&MergeWriterState::binding(&state.actor), key.as_bytes())?;
+        self.write_bootstrap(
+            &MergeWriterState::binding(&identity_key, &state.actor),
+            key.as_bytes(),
+        )?;
         self.merge_writer_state_stage(key, state.clone());
         Ok(())
     }
@@ -102,15 +110,16 @@ impl Txn<'_> {
         )
     }
 
-    /// Whether `actor_id` is this store's writer of a field other than `at` at `epoch`. An actor
-    /// writes exactly one field, so its groups belong to that field alone.
+    /// Whether the active identity partition bound `actor_id` to a field other than `at` at
+    /// `epoch`. An actor writes exactly one field, so its groups belong to that field alone.
     pub(super) fn merge_actor_bound_elsewhere(
         &self,
         at: &FieldAt<'_>,
         epoch: i64,
         actor_id: &str,
     ) -> Result<bool, StorageError> {
-        let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+        let identity_key = self.identity_key.read();
+        let key = MergeWriterState::key(&identity_key, at, epoch);
         if self
             .store()
             .merge_writer_reserved
@@ -124,7 +133,7 @@ impl Txn<'_> {
             return Ok(false);
         };
         Ok(self
-            .bootstrap_read(&MergeWriterState::binding(&actor))?
+            .bootstrap_read(&MergeWriterState::binding(&identity_key, &actor))?
             .is_some_and(|bound| bound != key.as_bytes()))
     }
 
@@ -143,9 +152,10 @@ impl Txn<'_> {
         let Some(actor) = crate::field::actor_id_bytes(actor_id) else {
             return Ok(());
         };
-        let binding = MergeWriterState::binding(&actor);
+        let identity_key = self.identity_key.read();
+        let binding = MergeWriterState::binding(&identity_key, &actor);
         if self.bootstrap_read(&binding)?.is_none() {
-            let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+            let key = MergeWriterState::key(&identity_key, at, epoch);
             self.write_bootstrap(&binding, key.as_bytes())?;
         }
         Ok(())

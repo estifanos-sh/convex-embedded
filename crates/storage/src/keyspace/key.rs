@@ -38,6 +38,15 @@ impl Key {
         self
     }
 
+    /// The prefix every text field that starts with `value` shares: its bytes without the
+    /// terminator.
+    #[must_use]
+    pub(crate) fn text_prefix(self, value: &str) -> Self {
+        let mut key = self.text(value);
+        key.0.pop();
+        key
+    }
+
     /// Bytes of a field whose width every key of its keyspace shares, so it needs no terminator.
     #[must_use]
     pub(crate) fn fixed(mut self, value: &[u8]) -> Self {

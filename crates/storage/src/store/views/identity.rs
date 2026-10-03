@@ -1,6 +1,8 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
-use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
+use crate::store::{
+    commit_seq_key, Clock, MergeWriterState, OriginKind, StorageError, IDENTITY_STATE_META,
+};
 use crate::types::IdentityState;
 
 scoped! { Identity }
@@ -73,6 +75,7 @@ impl Identity<'_> {
                 .write(commit_seq_key(&txn.store().path_key, identity_key));
             *txn.store().replica_id.lock() = replica_id;
             txn.store().absent_mutations.lock().clear();
+            txn.store().partition_forget();
             *txn.store().clock.lock() = Clock::new();
             txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
@@ -110,6 +113,7 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key);
+                    keys.bootstrap_clear(&MergeWriterState::bindings(&identity_key));
                     for replica in &retired {
                         keys.retired_write(&identity_key, replica);
                     }
@@ -122,7 +126,7 @@ impl Identity<'_> {
                 Ok(())
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);
-            txn.store().change_baseline_active.lock().clear();
+            txn.store().partition_forget();
             txn.store().reset_commit_seq_cache(0);
             Ok(())
         })
