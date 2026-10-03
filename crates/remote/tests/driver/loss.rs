@@ -364,13 +364,10 @@ impl World {
             })
             .unwrap();
         storage::testkit::parse_docs(&page).iter().any(|listed| {
-            let retained = self.retained.iter().any(|revision| {
-                listed["revId"]
-                    == revision
-                        .server_rev_id
-                        .as_deref()
-                        .unwrap_or(&revision.archived_rev_id)
-            });
+            let retained = self
+                .retained
+                .iter()
+                .any(|revision| listed["revId"] == revision.archived_rev_id.as_str());
             retained
                 && listed["rowId"] == self.locals[row].as_str()
                 && listed["origin"] != "savepoint"

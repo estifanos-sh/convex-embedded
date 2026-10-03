@@ -411,7 +411,6 @@ fn reject(
                 targets: vec![RemoteRowTarget {
                     table: "issues".into(),
                     local_document_id: "row".into(),
-                    server_rev_id: Some("rev:server".into()),
                     retain,
                 }],
                 projections: Vec::new(),
@@ -465,7 +464,7 @@ fn a_rejected_write_under_a_later_pending_write_keeps_its_own_version() {
             store
                 .rev_archived("issues", "row", &revision.archived_rev_id)
                 .unwrap(),
-            Some(("main".to_owned(), Some("rev:server".to_owned())))
+            Some("main".to_owned())
         );
     }
 }
@@ -519,10 +518,10 @@ fn answered(table: &str, server_id: &str, row: &serde_json::Value, at: i64) -> R
     }
 }
 
-/// Settles `row`'s write of `title` as refused, kept as `rev_id`.
-fn refused(store: &EmbeddedStore, title: &str, rev_id: &str) {
+/// Settles `row`'s write of `title` as refused; the id the device keeps its revision under.
+fn refused(store: &EmbeddedStore, title: &str) -> String {
     let seq = queued_title(store, "first", "row", title);
-    store
+    let settled = store
         .remote()
         .settlement()
         .write(&RemoteSettlementWrite {
@@ -535,13 +534,16 @@ fn refused(store: &EmbeddedStore, title: &str, rev_id: &str) {
                 targets: vec![RemoteRowTarget {
                     table: "issues".into(),
                     local_document_id: "row".into(),
-                    server_rev_id: Some(rev_id.into()),
                     retain: true,
                 }],
                 projections: Vec::new(),
             },
         })
         .unwrap();
+    let [reroot] = settled.projection.reroots.as_slice() else {
+        panic!("one archive for one refused row");
+    };
+    reroot.archived_rev_id.clone()
 }
 
 /// The id this replica holds the issue titled `title` under.
@@ -607,10 +609,10 @@ fn a_disclosed_revision_is_one_row_with_the_replicas_own_copy() {
         )
         .unwrap();
         store.setup(&listed_schema()).unwrap();
-        let rev_id = "rev:disclosed";
         let hosted_row = "k17hostedrow0000000000000000000";
+        let kept = own.then(|| refused(&store, &title));
+        let rev_id = kept.as_deref().unwrap_or("rev:disclosed");
         let own_id = own.then(|| {
-            refused(&store, &title, rev_id);
             let [listed] = listed(&store)
                 .try_into()
                 .expect("the device lists its refused write");
@@ -803,8 +805,8 @@ fn a_restored_revision_stands_on_its_device_until_its_push_settles() {
         )
         .unwrap();
         store.setup(&listed_schema()).unwrap();
-        let rev_id = "rev:restored";
-        refused(&store, &title, rev_id);
+        let kept = refused(&store, &title);
+        let rev_id = kept.as_str();
         if held_first {
             disclosed(&store, rev_id, &title, "retained", 10);
         }
@@ -897,9 +899,6 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
             Rejection::Reclaimed,
         ][tc.draw(hegel::generators::integers::<usize>().max_value(3))];
         let title = tc.draw(hegel::generators::text().alphabet("abcxyz 01").max_size(8));
-        let server_rev_id = tc
-            .draw(hegel::generators::booleans())
-            .then(|| format!("rev:{}", tc.draw(hegel::generators::integers::<u32>())));
         let later = tc.draw(hegel::generators::booleans());
         let with_table = tc.draw(hegel::generators::booleans());
         let now = tc.draw(hegel::generators::integers::<u32>());
@@ -947,7 +946,6 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
                     targets: vec![RemoteRowTarget {
                         table: "issues".into(),
                         local_document_id: "row".into(),
-                        server_rev_id: server_rev_id.clone(),
                         retain: true,
                     }],
                     projections: Vec::new(),
@@ -965,7 +963,7 @@ fn a_refused_write_is_listed_among_its_rows_revisions_as_it_settles() {
             .changed_tables
             .iter()
             .any(|table| table == "__e_revisions")));
-        let rev_id = server_rev_id.unwrap_or_else(|| reroot.archived_rev_id.clone());
+        let rev_id = reroot.archived_rev_id.clone();
         let created = f64::from(ran.unwrap_or(now));
         assert_listed(&store, &rev_id, &title, created);
     })

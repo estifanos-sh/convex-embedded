@@ -38,9 +38,6 @@ pub(crate) enum RevLifecycle {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ArchivedRev {
     pub(crate) parent: String,
-    pub(crate) server_rev_id: Option<String>,
-    pub(crate) server_root_id: Option<String>,
-    pub(crate) server_node_id: Option<String>,
     pub(crate) base_root_id: Option<String>,
     pub(crate) base_node_id: Option<String>,
 }
@@ -58,27 +55,15 @@ impl RevLifecycle {
     pub(crate) fn decode(
         value: &str,
         parent: Option<String>,
-        server_rev_id: Option<String>,
-        server_root_id: Option<String>,
-        server_node_id: Option<String>,
         base_root_id: Option<String>,
         base_node_id: Option<String>,
     ) -> Option<Self> {
         match (value, parent) {
-            ("current", None)
-                if server_rev_id.is_none()
-                    && server_root_id.is_none()
-                    && server_node_id.is_none()
-                    && base_root_id.is_none()
-                    && base_node_id.is_none() =>
-            {
+            ("current", None) if base_root_id.is_none() && base_node_id.is_none() => {
                 Some(Self::Current)
             }
             ("archived", Some(parent)) => Some(Self::Archived(ArchivedRev {
                 parent,
-                server_rev_id,
-                server_root_id,
-                server_node_id,
                 base_root_id,
                 base_node_id,
             })),

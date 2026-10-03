@@ -524,14 +524,14 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    /// The parent and server revision of one row's archived rev, or `None` when the store holds
-    /// no archived rev under that id.
+    /// The parent of one row's archived rev, or `None` when the store holds no archived rev under
+    /// that id.
     pub fn rev_archived(
         &self,
         table: &str,
         document_id: &str,
         rev_id: &str,
-    ) -> Result<Option<(String, Option<String>)>, StorageError> {
+    ) -> Result<Option<String>, StorageError> {
         let key = crate::types::RevKey {
             rev_id: rev_id.to_owned(),
             row: crate::types::RowKey {
@@ -544,7 +544,7 @@ impl EmbeddedStore {
             state
                 .lifecycle
                 .archived()
-                .map(|archived| (archived.parent.clone(), archived.server_rev_id.clone()))
+                .map(|archived| archived.parent.clone())
         }))
     }
 

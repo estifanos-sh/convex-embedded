@@ -122,7 +122,6 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
                 targets: vec![storage::RemoteRowTarget {
                     table: "issues".to_owned(),
                     local_document_id: local_id.clone(),
-                    server_rev_id: Some("rev:server-retained".to_owned()),
                     retain: true,
                 }],
                 projections: vec![AuthoritativeRow {
@@ -157,7 +156,7 @@ fn a_tick_maps_a_revision_produced_by_real_rejection_settlement() {
     let mapped = &js.retained_revisions[0];
     assert_eq!(mapped.table, produced.table);
     assert_eq!(mapped.id, produced.local_document_id);
-    assert_eq!(mapped.rev_id, "rev:server-retained");
+    assert_eq!(mapped.rev_id, produced.archived_rev_id);
     assert_eq!(mapped.id, local_id);
 
     drop(store);
@@ -171,7 +170,6 @@ fn a_tick_maps_rev_reroots() {
             table: "todos".to_owned(),
             local_document_id: "todos|local".to_owned(),
             archived_rev_id: "archive:lost".to_owned(),
-            server_rev_id: Some("rev:server".to_owned()),
         }],
         ..remote::RemoteTick::default()
     };
@@ -182,7 +180,7 @@ fn a_tick_maps_rev_reroots() {
     let reroot = &js.retained_revisions[0];
     assert_eq!(reroot.table, "todos");
     assert_eq!(reroot.id, "todos|local");
-    assert_eq!(reroot.rev_id, "rev:server");
+    assert_eq!(reroot.rev_id, "archive:lost");
 }
 
 #[test]

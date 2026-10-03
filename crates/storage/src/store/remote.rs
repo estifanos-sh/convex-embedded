@@ -141,18 +141,13 @@ impl EmbeddedStore {
             }
         }
         let mut row_ids = FxHashSet::default();
-        let mut server_rev_ids = FxHashSet::default();
         for target in targets {
             self.replicated_def(&target.table)?;
             if target.local_document_id.is_empty()
                 || !row_ids.insert((target.table.as_str(), target.local_document_id.as_str()))
-                || target
-                    .server_rev_id
-                    .as_deref()
-                    .is_some_and(|rev_id| rev_id.is_empty() || !server_rev_ids.insert(rev_id))
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote push rejection contains an invalid or duplicate row or rev".to_owned(),
+                    "remote push rejection contains an invalid or duplicate row".to_owned(),
                 ));
             }
         }
@@ -1109,7 +1104,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
         let (table, local_id) = (target.table.as_str(), target.local_document_id.as_str());
-        let (server_rev_id, retain) = (target.server_rev_id.as_deref(), target.retain);
+        let retain = target.retain;
         Ident::decode(table)?;
         if self
             .read_dirty_head(table, local_id)?
@@ -1118,7 +1113,7 @@ impl Txn<'_> {
             // A later local write stands on the row and keeps it pending; the rejected write
             // survives only in its own after-image, which is archived beside that write.
             let reroot = if retain {
-                self.archive_after_image(mutation_id, table, local_id, server_rev_id, now_ms)?
+                self.archive_after_image(mutation_id, table, local_id, now_ms)?
             } else {
                 None
             };
@@ -1142,7 +1137,6 @@ impl Txn<'_> {
                 table,
                 local_id,
                 ArchivedRev {
-                    server_rev_id: server_rev_id.map(str::to_owned),
                     base_root_id,
                     base_node_id,
                     ..ArchivedRev::default()
@@ -1153,7 +1147,6 @@ impl Txn<'_> {
                 table: table.to_owned(),
                 local_document_id: local_id.to_owned(),
                 archived_rev_id,
-                server_rev_id: server_rev_id.map(str::to_owned),
             })
         } else {
             None
@@ -1218,7 +1211,6 @@ impl Txn<'_> {
         mutation_id: &str,
         table: &str,
         local_id: &str,
-        server_rev_id: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
         let payload = self
@@ -1268,7 +1260,6 @@ impl Txn<'_> {
                 },
                 lifecycle: crate::types::RevLifecycle::Archived(ArchivedRev {
                     parent: "main".to_owned(),
-                    server_rev_id: server_rev_id.map(str::to_owned),
                     ..ArchivedRev::default()
                 }),
                 ..state
@@ -1279,7 +1270,6 @@ impl Txn<'_> {
             table: table.to_owned(),
             local_document_id: local_id.to_owned(),
             archived_rev_id,
-            server_rev_id: server_rev_id.map(str::to_owned),
         }))
     }
 
@@ -1674,7 +1664,6 @@ impl Txn<'_> {
                     table: member.table.clone(),
                     local_document_id: local_id.clone(),
                     archived_rev_id,
-                    server_rev_id: None,
                 });
             }
             self.clear_pending_row(&member.table, &local_id)?;

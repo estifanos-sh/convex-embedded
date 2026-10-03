@@ -139,13 +139,7 @@ impl Serialize for Reroot<'_> {
         let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry("table", &self.0.table)?;
         map.serialize_entry("id", &self.0.local_document_id)?;
-        map.serialize_entry(
-            "revId",
-            self.0
-                .server_rev_id
-                .as_ref()
-                .unwrap_or(&self.0.archived_rev_id),
-        )?;
+        map.serialize_entry("revId", &self.0.archived_rev_id)?;
         map.end()
     }
 }
@@ -525,7 +519,6 @@ mod tests {
                     table: "documents".to_owned(),
                     local_document_id: "documents|local".to_owned(),
                     archived_rev_id: "rev:archived".to_owned(),
-                    server_rev_id: None,
                 }],
                 hosted_ms: 4,
             }],
@@ -553,7 +546,6 @@ mod tests {
             table: "documents".to_owned(),
             local_document_id: "documents|local".to_owned(),
             archived_rev_id: "rev:archived".to_owned(),
-            server_rev_id: Some("rev:server".to_owned()),
         };
         let settlement = RemoteMutationSettlement {
             mutation_id: "mutation".to_owned(),

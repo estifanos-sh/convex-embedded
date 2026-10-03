@@ -201,7 +201,6 @@ pub struct RetainedRevision {
     pub table: String,
     pub local_document_id: String,
     pub archived_rev_id: String,
-    pub server_rev_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,7 +233,6 @@ pub struct RemoteScheduleMapping {
 pub struct RemoteRowTarget {
     pub table: String,
     pub local_document_id: String,
-    pub server_rev_id: Option<String>,
     /// Whether the rejected local after-image actually diverges and must remain inspectable.
     pub retain: bool,
 }

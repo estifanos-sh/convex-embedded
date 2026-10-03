@@ -97,9 +97,6 @@ impl Keys<'_> {
             .bytes(&state.frontier)
             .text(state.lifecycle.as_str())
             .opt_text(archived.map(|value| value.parent.as_str()))
-            .opt_text(archived.and_then(|value| value.server_rev_id.as_deref()))
-            .opt_text(archived.and_then(|value| value.server_root_id.as_deref()))
-            .opt_text(archived.and_then(|value| value.server_node_id.as_deref()))
             .opt_text(archived.and_then(|value| value.base_root_id.as_deref()))
             .opt_text(archived.and_then(|value| value.base_node_id.as_deref()))
             .int(now_ms);
@@ -121,9 +118,6 @@ impl Keys<'_> {
         let lifecycle = values.text()?;
         let lifecycle_state = RevLifecycle::decode(
             &lifecycle,
-            values.opt_text()?,
-            values.opt_text()?,
-            values.opt_text()?,
             values.opt_text()?,
             values.opt_text()?,
             values.opt_text()?,

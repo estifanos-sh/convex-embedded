@@ -54,7 +54,7 @@ impl From<storage::RetainedRevision> for Reroot {
         Self {
             table: reroot.table,
             id: reroot.local_document_id,
-            rev_id: reroot.server_rev_id.unwrap_or(reroot.archived_rev_id),
+            rev_id: reroot.archived_rev_id,
         }
     }
 }

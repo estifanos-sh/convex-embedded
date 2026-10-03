@@ -41,10 +41,7 @@ impl Txn<'_> {
             .map_err(|error| super::json_decode(&error.to_string()))?;
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
-            let rev_id = revision
-                .server_rev_id
-                .as_deref()
-                .unwrap_or(&revision.archived_rev_id);
+            let rev_id = revision.archived_rev_id.as_str();
             let row =
                 Self::rev_listing(&envelope, revision, rev_id, mutation_id, "rejected", now_ms);
             let id = self.rev_local_id(rev_id)?;
@@ -355,7 +352,6 @@ impl Txn<'_> {
                     table: record.table.clone(),
                     local_document_id: stale_id.to_owned(),
                     archived_rev_id,
-                    server_rev_id: None,
                 });
             }
         }

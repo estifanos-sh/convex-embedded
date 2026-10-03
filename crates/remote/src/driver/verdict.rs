@@ -223,7 +223,6 @@ impl PushLane {
                             .map(|(table, local_document_id)| storage::RemoteRowTarget {
                                 table: table.to_owned(),
                                 local_document_id: local_document_id.to_owned(),
-                                server_rev_id: None,
                                 retain: true,
                             })
                             .collect(),
@@ -297,7 +296,6 @@ impl PushLane {
                         .map(|(table, local_document_id)| storage::RemoteRowTarget {
                             table: table.to_owned(),
                             local_document_id: local_document_id.to_owned(),
-                            server_rev_id: None,
                             // A target that could not invoke its function has no authoritative
                             // replacement. Preserve every local after-image rather than
                             // silently restoring an old projection.
@@ -537,7 +535,6 @@ fn rejected_outcome(
             .into_iter()
             .map(|key| storage::RemoteRowTarget {
                 retain: true,
-                server_rev_id: None,
                 table: key.0.to_owned(),
                 local_document_id: key.1.to_owned(),
             })
