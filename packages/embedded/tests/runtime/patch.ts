@@ -512,7 +512,7 @@ test("a replay racing a concurrent group reads the cut its own group was authore
         epoch: own.epoch,
         authorContextRoot: unhex(own.root),
         lineage: own.lineage,
-        authorContext: own.context.leaves,
+        witness: own.witness,
       },
       [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("Z") }],
     );

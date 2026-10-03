@@ -23,7 +23,7 @@ export interface Fact {
   readonly depth?: number;
 }
 
-/** One group as admission reads it: identity, the facts of each operation, and its bytes' digest. */
+/** One group as admission reads it: identity, the facts of each operation, and its identity's digest. */
 export interface Known {
   readonly id: string;
   readonly actorId: string;
@@ -90,7 +90,7 @@ export function knownOf(frame: Frame, depths: ReadonlyMap<string, number> = new 
       const depth = depths.get(operation.id);
       return depth === undefined ? fact : { ...fact, depth };
     }),
-    digest: hex(sha256Sync(frame.bytes)),
+    digest: hex(sha256Sync(frame.identity)),
   };
 }
 
@@ -126,12 +126,12 @@ export interface History {
   /** The height a placed group stands at; `undefined` for a group not placed. */
   height(groupId: string): bigint | undefined;
   /**
-   * The context a placed group was authored against, which the closure law joins. A history that
-   * holds no cuts leaves closure to the folded field.
+   * The context a placed group was authored against: what a witness naming it as its base is
+   * rebuilt from, and what the closure law checks a change against.
    */
-  cut?(groupId: string): Context | undefined;
+  cut(groupId: string): Context | undefined;
   /** The leaf paths already hashed, which a context resolved here attaches instead of hashing. */
-  readonly paths?: Paths;
+  readonly paths: Paths;
 }
 
 /** Thrown by a history asked for a group it holds but cannot read. */

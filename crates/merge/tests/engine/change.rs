@@ -52,7 +52,7 @@ impl History {
                 Vec::new()
             },
             context_root: None,
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
             operations: vec![operation(format!("{ACTOR}:{counter}:0"))],
         }
     }

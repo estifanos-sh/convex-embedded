@@ -7,6 +7,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
+use super::context::{ContextClock, Unresolved};
 use super::{view, Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
@@ -37,27 +38,35 @@ impl Engine {
             .cloned()
             .collect();
         if let Some(root) = group.context_root {
-            for leaf in &group.context {
-                let dependency = leaf_group_id(leaf);
+            for (actor, counter) in ContextClock::named(&group.witness) {
+                let dependency = format!("{}:{counter}", crate::bytes::hex(&actor));
                 if !self.reachable.contains_key(&dependency) {
                     unmet.insert(dependency);
                 }
             }
             if unmet.is_empty() {
                 let verify = !self.trusted.contains(id);
-                let Some(context) =
-                    self.context
-                        .resolve(&group.lineage, &root, &group.context, verify)
-                else {
-                    // Every leaf is applied at a height that never moves, so a root they do not
-                    // digest to never will.
-                    self.withheld.remove(id);
-                    self.trusted.remove(id);
-                    self.refused
-                        .insert(id.to_owned(), super::Refusal::ContextMismatch);
-                    return;
-                };
-                self.resolved.insert(id.to_owned(), context);
+                let resolved = self
+                    .context
+                    .resolve(&group.lineage, &root, &group.witness, verify)
+                    .map_err(|unresolved| match unresolved {
+                        Unresolved::NonCanonical => super::Refusal::NonCanonical,
+                        Unresolved::Mismatch => super::Refusal::ContextMismatch,
+                    })
+                    .and_then(|context| own_chain(group, &context.tree).map(|()| context));
+                match resolved {
+                    Ok(context) => {
+                        self.resolved.insert(id.to_owned(), context);
+                    }
+                    Err(refusal) => {
+                        // Every group the witness names is placed at a height that never moves,
+                        // so a context that does not resolve now never will.
+                        self.withheld.remove(id);
+                        self.trusted.remove(id);
+                        self.refused.insert(id.to_owned(), refusal);
+                        return;
+                    }
+                }
             }
         }
         if unmet.is_empty() {
@@ -113,7 +122,6 @@ impl Engine {
             &group.counter,
             record.height as u64,
             group.context_root,
-            &group.context,
         );
         for target in &changed_visibility {
             if *target != group.id && self.reachable.contains_key(target) {
@@ -187,10 +195,11 @@ impl Engine {
         let context = group.context_root.and_then(|root| {
             self.resolved.remove(&group.id).or_else(|| {
                 self.context
-                    .resolve(&group.lineage, &root, &group.context, !trusted)
+                    .resolve(&group.lineage, &root, &group.witness, !trusted)
+                    .ok()
             })
         });
-        let (height, prefix_closed) = match context {
+        let (height, prefix_closed) = match &context {
             Some(context) => (
                 usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
                 context.prefix_closed && context.applied == self.order.len(),
@@ -214,19 +223,7 @@ impl Engine {
         } else if context.is_some() {
             // Everything the author had applied: each actor's groups through the counter its leaf
             // names. Order-independent, unlike a delivery prefix.
-            Closure::Clock(
-                group
-                    .context_root
-                    .and_then(|root| self.context.cut(&root))
-                    .unwrap_or_else(|| {
-                        group
-                            .context
-                            .iter()
-                            .fold(super::clock_tree::ClockTree::default(), |tree, leaf| {
-                                tree.with(leaf)
-                            })
-                    }),
-            )
+            Closure::Clock(context.map_or_else(Default::default, |context| context.tree))
         } else {
             Closure::Explicit(self.closure_of(&dependencies))
         };
@@ -526,12 +523,21 @@ impl Frozen {
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.
-pub(super) fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
-    format!(
-        "{}:{}",
-        crate::bytes::hex(&leaf.actor),
-        leaf.through_counter
-    )
+/// The actor-chain law over the rebuilt context, for an own leaf the witness left to its base: a
+/// group's own actor is held through exactly its previous counter, or not at all for its first.
+fn own_chain(group: &Group, context: &super::clock_tree::ClockTree) -> Result<(), super::Refusal> {
+    let (Some(actor), Ok(counter)) = (actor_bytes(&group.actor_id), group.counter.parse::<u64>())
+    else {
+        return Ok(());
+    };
+    let own = context.get(&actor).map(|leaf| leaf.through_counter);
+    if own.is_some_and(|own| own >= counter) {
+        return Err(super::Refusal::SelfDependency);
+    }
+    if counter > 0 && own != Some(counter - 1) {
+        return Err(super::Refusal::ActorChain);
+    }
+    Ok(())
 }
 
 pub(super) fn actor_bytes(actor: &str) -> Option<[u8; 16]> {

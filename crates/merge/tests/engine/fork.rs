@@ -17,7 +17,7 @@ fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies.to_vec(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations: vec![operation],
     }
 }

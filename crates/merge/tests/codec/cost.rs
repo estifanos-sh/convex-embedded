@@ -91,17 +91,19 @@ fn spent(drawn: &Drawn, scale: usize) -> (Spent, Spent) {
         counter: 9,
         epoch: 1,
         context_root: [0x22; 32],
-        context: (0..leaves)
-            .map(|at| {
-                let mut actor = [0x40; 16];
-                actor[..8].copy_from_slice(&u64::try_from(at).expect("leaf").to_be_bytes());
-                ActorClockLeaf {
-                    actor,
-                    through_counter: 3,
-                    terminal_height: 5,
-                }
-            })
-            .collect(),
+        witness: merge::witness::Witness::full(
+            &(0..leaves)
+                .map(|at| {
+                    let mut actor = [0x40; 16];
+                    actor[..8].copy_from_slice(&u64::try_from(at).expect("leaf").to_be_bytes());
+                    ActorClockLeaf {
+                        actor,
+                        through_counter: 3,
+                        terminal_height: 5,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        ),
     };
     let mut authored = published(pairs, *nesting);
     authored.extend(

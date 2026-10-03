@@ -27,6 +27,7 @@ pub mod testkit;
 pub mod token;
 mod update;
 mod wire;
+pub mod witness;
 
 pub use author::{
     raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthoredGroup,
@@ -44,7 +45,7 @@ pub use encode::{
 };
 pub use engine::{Engine, EngineError, Refusal};
 pub use update::Update;
-pub use wire::{decode_group, decode_requirements, Requirement, Slot, WireError};
+pub use wire::{canonical_bytes, decode_group, decode_requirements, Requirement, Slot, WireError};
 
 pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {
     let group = decode_group(bytes).map_err(|error| format!("{error:?}"))?;

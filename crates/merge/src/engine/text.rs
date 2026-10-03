@@ -1113,7 +1113,7 @@ mod tests {
                 epoch: "1".to_owned(),
                 dependency_group_ids: previous.iter().cloned().collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: crate::witness::Witness::default(),
                 operations: vec![Operation::TextInsert {
                     id: operation.clone(),
                     container_id: "text".to_owned(),
@@ -1171,7 +1171,7 @@ mod tests {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
-                context: Vec::new(),
+                witness: crate::witness::Witness::default(),
                 operations: vec![Operation::TextInsert {
                     id: "actor:1:0".to_owned(),
                     container_id: "text".to_owned(),
@@ -1196,7 +1196,7 @@ mod tests {
                     epoch: "1".to_owned(),
                     dependency_group_ids: vec![previous.clone()],
                     context_root: None,
-                    context: Vec::new(),
+                    witness: crate::witness::Witness::default(),
                     operations: vec![Operation::TextMarkAssign {
                         id: format!("{id}:0"),
                         container_id: "text".to_owned(),
@@ -1250,7 +1250,7 @@ mod tests {
                 epoch: "1".to_owned(),
                 dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: crate::witness::Witness::default(),
                 operations: vec![operation],
             }
         };
@@ -1344,7 +1344,7 @@ mod tests {
             epoch: "1".to_owned(),
             dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
             context_root: None,
-            context: Vec::new(),
+            witness: crate::witness::Witness::default(),
             operations: vec![operation],
         }
     }

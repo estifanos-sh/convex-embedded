@@ -15,6 +15,7 @@ import { Refusal } from "../../src/merge/refusal";
 import { delivery, history, settings, type Kind } from "../testkit/merge/history";
 import * as gs from "@hegeldev/hegel/generators";
 import { nativeModule } from "../testkit/native";
+import { type Placed, placement } from "../testkit/merge/placement";
 
 /**
  * Any drawn history of any field kind, authored once in Rust, with drawn bytes overwritten or cut,
@@ -49,7 +50,7 @@ const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
         groupId: decoded.groupId,
         epoch: decoded.epoch,
         authorContextRoot: unhex(decoded.root),
-        authorContext: decoded.context.leaves,
+        witness: decoded.witness,
         requirements: decoded.requirements,
       },
       decoded.operations,
@@ -201,26 +202,6 @@ test("an empty update is truncated before its first frame", () => {
   expect(code(() => new FieldEngine(0n).import(new ArrayBuffer(0), "doc"))).toBe("truncated");
 });
 
-/**
- * The frames in the order the component folds them: each once every group its context names is
- * placed, so a drawn delivery order becomes the causal order the log holds.
- */
-const placement = (frames: readonly Frame[]): { frame: Frame; height: bigint }[] => {
-  const placed = new Set<string>();
-  const out: { frame: Frame; height: bigint }[] = [];
-  let pending = [...frames];
-  while (pending.length > 0) {
-    const ready = pending.filter(({ context }) => context.groupIds.every((id) => placed.has(id)));
-    if (ready.length === 0) throw new Error("a drawn history withholds a group");
-    for (const frame of ready) {
-      placed.add(frame.group.id);
-      out.push({ frame, height: Arena.record(frame).height });
-    }
-    pending = pending.filter((frame) => !placed.has(frame.group.id));
-  }
-  return out;
-};
-
 /** One arena tree's pages in memory. */
 class Pages {
   readonly #pages = new Map<string, ArrayBuffer>();
@@ -249,7 +230,7 @@ class Index {
   }
 
   /** Fold one slice; `false` when the index does not keep it. */
-  async fold(slice: readonly { frame: Frame; height: bigint }[]): Promise<boolean> {
+  async fold(slice: readonly Placed[]): Promise<boolean> {
     const next = await Arena.values(this.root, slice, {
       values: this.#values.read,
       order: this.#order.read,
@@ -273,7 +254,7 @@ class Index {
         containers: [{ id: ROOT, kind: rootKind(kind) }],
         groups: frames.map(({ group }) => group),
       },
-      new Map(frames.map((frame) => [frame.group.id, Arena.record(frame).height])),
+      new Map(placement(frames).map(({ frame, height }) => [frame.group.id, height])),
     );
     const containers = new Map<string, "sequenceRange" | "textRange">();
     for (const { group } of frames) {
@@ -356,7 +337,7 @@ const materialized = (kind: Kind, frames: readonly Frame[]): unknown => {
  */
 const certify = async (
   kind: Kind,
-  order: readonly { frame: Frame; height: bigint }[],
+  order: readonly Placed[],
   cuts: readonly number[],
 ): Promise<{ checked: number; ordered: number } | undefined> => {
   const index = new Index();

@@ -290,7 +290,7 @@ fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
                     epoch: "1".into(),
                     dependency_group_ids: previous.iter().cloned().collect(),
                     context_root: None,
-                    context: Vec::new(),
+                    witness: merge::witness::Witness::default(),
                     operations,
                 })
                 .unwrap();

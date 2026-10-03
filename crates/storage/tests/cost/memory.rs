@@ -268,7 +268,7 @@ fn text_journal_neighbour_allocations_do_not_materialize_history() {
             .into_iter()
             .collect(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations: vec![Operation::TextInsert {
             id: format!("{actor}:{counter}:0"),
             container_id: "text".to_owned(),

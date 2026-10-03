@@ -278,12 +278,12 @@ export class Slots {
       MAX_SOURCE_EFFECTS + 1,
     );
     if (effects.length > MAX_SOURCE_EFFECTS) return (this.#order = "fold");
-    const tail = effects.flatMap((effect) =>
-      Update.decode(new Uint8Array(effect.bytes)).frames.flatMap((frame) =>
-        Slots.#located(frame, Arena.record(frame).height),
-      ),
-    );
     const arenas = new Arena(this.ctx);
+    const placed = await arenas.placements(
+      this.field,
+      effects.flatMap((effect) => Update.decode(new Uint8Array(effect.bytes)).frames),
+    );
+    const tail = placed.flatMap(({ frame, height }) => Slots.#located(frame, height));
     const build = stood?.build ?? `${this.field.epoch}`;
     const values = arenas.lookup(this.field._id, build, stood?.values ?? Tree.empty);
     return (this.#order = { order: arenas.order(this.field._id, build, values), values, tail });

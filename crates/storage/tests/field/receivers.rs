@@ -370,7 +370,7 @@ fn an_inert_listing_is_renewed_by_the_group_that_makes_an_edit_inert() {
                 counter: 0,
                 epoch: 0,
                 context_root: engine.context_root().expect("root"),
-                context: engine.context_leaves().expect("leaves"),
+                witness: engine.context_witness(&[actor; 16]).expect("leaves"),
             },
             operations,
         )

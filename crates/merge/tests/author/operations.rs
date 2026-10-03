@@ -15,7 +15,7 @@ fn author() -> Author {
             counter: 9,
             epoch: 4,
             context_root: [0x41; 32],
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         },
         ContainerKind::Map,
         std::sync::Arc::new(author::Observed::default()),
@@ -100,7 +100,7 @@ fn header(actor: [u8; 16], counter: u64) -> GroupHeader {
         counter,
         epoch: 4,
         context_root: [0x41; 32],
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
     }
 }
 

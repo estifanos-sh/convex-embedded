@@ -115,14 +115,15 @@ fn joined(frames: &[Vec<u8>]) -> Vec<u8> {
     merge::checkpoint::Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode()
 }
 
-fn rekeyed(frame: &[u8], epoch: u64) -> Vec<u8> {
+/// A history's frames carried into `epoch`: each root is rebuilt from its witness against the
+/// frames before it, so a history rekeys whole.
+fn rekeyed(history: &[Vec<u8>], epoch: u64) -> Vec<Vec<u8>> {
     frames(
-        &merge::checkpoint::Checkpoint::decode(&joined(&[frame.to_vec()]))
+        &merge::checkpoint::Checkpoint::decode(&joined(history))
             .unwrap()
             .rekey(epoch)
             .unwrap(),
     )
-    .remove(0)
 }
 
 fn restore(store: &EmbeddedStore, id: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
@@ -247,9 +248,9 @@ fn a_snapshot_missing_a_group_its_context_names_is_refused() {
 fn another_epochs_context_is_refused() {
     let (store, _) = history("restore_other_epoch.db");
     let held = frames(&snapshot(&store, "a", &[]));
-    let elsewhere: Vec<Vec<u8>> = held.iter().map(|frame| rekeyed(frame, 3)).collect();
+    let elsewhere = rekeyed(&held, 3);
     refused(&store, "a", joined(&elsewhere), "unadmitted");
-    let mixed = vec![held[0].clone(), rekeyed(&held[1], 3)];
+    let mixed = vec![held[0].clone(), elsewhere[1].clone()];
     refused(&store, "a", joined(&mixed), "foreignEpoch");
 }
 

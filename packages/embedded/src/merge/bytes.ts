@@ -33,6 +33,18 @@ export const vu32 = (value: number): Uint8Array => {
   return Uint8Array.from(bytes);
 };
 
+/** Minimal LEB128 of a `u64`. */
+export const vu64 = (value: bigint): Uint8Array => {
+  const bytes: number[] = [];
+  let rest = value;
+  do {
+    const byte = Number(rest & 0x7fn);
+    rest >>= 7n;
+    bytes.push(rest === 0n ? byte : byte | 0x80);
+  } while (rest !== 0n);
+  return Uint8Array.from(bytes);
+};
+
 export const framed = (bytes: Uint8Array): Uint8Array => concat(vu32(bytes.length), bytes);
 
 /** Absent is one byte; present is its marker and the value. No third spelling. */
@@ -84,5 +96,24 @@ export class ByteReader {
       shift += 7n;
       if (shift > 28n) refuse("nonCanonical");
     }
+  }
+
+  /**
+   * A minimal LEB128 `u64`; the tenth byte may carry only the one bit left, as
+   * `crates/merge/src/bytes.rs` reads it.
+   */
+  vu64(): bigint {
+    let value = 0n;
+    for (let index = 0n; index < 10n; index += 1n) {
+      const byte = this.byte();
+      if (index === 9n && byte > 0x01)
+        refuse((byte & 0x80) === 0 ? "limitExceeded" : "nonCanonical");
+      value |= BigInt(byte & 0x7f) << (index * 7n);
+      if ((byte & 0x80) === 0) {
+        if (index > 0n && byte === 0) refuse("nonCanonical");
+        return value;
+      }
+    }
+    return refuse("nonCanonical");
   }
 }

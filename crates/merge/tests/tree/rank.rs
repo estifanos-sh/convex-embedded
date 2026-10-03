@@ -54,7 +54,7 @@ impl Forest {
                 epoch: "1".into(),
                 dependency_group_ids: previous.into_iter().collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
                 operations: operations(&id),
             })
             .unwrap();

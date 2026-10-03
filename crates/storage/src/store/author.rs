@@ -359,19 +359,19 @@ impl Txn<'_> {
         let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
             StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
         })?;
-        let (source, epoch, lineage, (context_root, context)) =
+        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
+        })?;
+        let (source, epoch, lineage, (context_root, witness)) =
             self.merge_field_current_read(&manifest, |doc| {
                 let epoch = doc.authoring_epoch(reservation_epoch)?;
                 Ok((
                     doc.author_source(),
                     epoch,
                     doc.lineage(),
-                    doc.author_context(field.kind, epoch)?,
+                    doc.author_context(field.kind, epoch, &actor)?,
                 ))
             })?;
-        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
-        })?;
         let author = merge::Author::new(
             merge::GroupHeader {
                 lineage,
@@ -379,7 +379,7 @@ impl Txn<'_> {
                 counter: reservation.counter,
                 epoch,
                 context_root,
-                context,
+                witness,
             },
             field.kind.root(),
             source,

@@ -16,7 +16,7 @@ import type { DataModel } from "../../src/component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash, hashValue } from "../../src/lib/hash";
 import { Editor, type FieldKind } from "../../src/merge/editor";
-import { finalLineage, relineage } from "./merge/lineage";
+import { Carrier, finalLineage } from "./merge/lineage";
 
 export type Request = Infer<typeof commitRequestValidator>;
 export type MergeEffect = Infer<typeof mergeEffectValidator>;
@@ -46,22 +46,6 @@ const runtime = {
   contractId: CURRENT_WIRE_CONTRACT_ID,
 };
 
-/**
- * `effect` with an unscoped payload carried to the field it is pushed to, a row the deployment
- * created, as its author would have authored it there; a payload naming a field keeps it.
- */
-async function scoped(effect: MergeEffect): Promise<MergeEffect> {
-  const lineage = await finalLineage(effect.table, effect.rowId, effect.field);
-  const payload = relineage(new Uint8Array(effect.payload), lineage).buffer;
-  const hash = await bytesHash(payload);
-  if (hash === effect.hash) return effect;
-  const intent =
-    effect.intent.op === "merge" && effect.intent.updateHash === effect.hash
-      ? { ...effect.intent, updateHash: hash }
-      : effect.intent;
-  return { ...effect, payload, hash, intent };
-}
-
 /** The embedded component under convex-test, pushed one commit request at a time. */
 export class Host {
   readonly convex: TestConvex<typeof schema> = convexTest({
@@ -70,6 +54,24 @@ export class Host {
     transactionLimits: true,
   });
   #sequence = 0n;
+  /** Carries each unscoped payload to the field it is pushed to, in the order it is pushed. */
+  readonly #carrier = new Carrier();
+
+  /**
+   * `effect` with an unscoped payload carried to the field it is pushed to, a row the deployment
+   * created, as its author would have authored it there; a payload naming a field keeps it.
+   */
+  async #scoped(effect: MergeEffect): Promise<MergeEffect> {
+    const lineage = await finalLineage(effect.table, effect.rowId, effect.field);
+    const payload = this.#carrier.update(new Uint8Array(effect.payload), lineage).buffer;
+    const hash = await bytesHash(payload);
+    if (hash === effect.hash) return effect;
+    const intent =
+      effect.intent.op === "merge" && effect.intent.updateHash === effect.hash
+        ? { ...effect.intent, updateHash: hash }
+        : effect.intent;
+    return { ...effect, payload, hash, intent };
+  }
 
   async measure<T>(body: (ctx: GenericMutationCtx<DataModel>) => Promise<T>) {
     return await this.convex.run(async (ctx) => {
@@ -89,7 +91,9 @@ export class Host {
   }
 
   async request(effects: readonly MergeEffect[], witnesses: Witnesses = []): Promise<Request> {
-    const merge = await Promise.all(effects.map(scoped));
+    // In order: a carried payload's root resolves against the payloads carried before it.
+    const merge: MergeEffect[] = [];
+    for (const effect of effects) merge.push(await this.#scoped(effect));
     this.#sequence += 1n;
     const mutationId = `mutation-${this.#sequence}`;
     return {

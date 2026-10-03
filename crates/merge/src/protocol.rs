@@ -72,11 +72,10 @@ pub struct Group {
     /// field alone.
     #[serde(skip)]
     pub lineage: [u8; 32],
-    /// The actor clock the root digests, one leaf per actor the author had applied, so a receiver
-    /// resolves the context by checking each leaf against what it has delivered rather than by
-    /// having passed through the same clock in its own delivery order.
+    /// How a receiver rebuilds the actor clock the root digests: a base it holds and the actors
+    /// past it. Not part of the group's identity; the root is.
     #[serde(skip)]
-    pub context: Vec<crate::checkpoint::ActorClockLeaf>,
+    pub witness: crate::witness::Witness,
     pub operations: Vec<Operation>,
 }
 

@@ -61,7 +61,7 @@ class Adder {
       intent: { op: "merge", updateHash: hash },
     };
     const commit = () => {
-      this.#clock.advance(frame.group, frame.root, frame.context);
+      this.#clock.advance(frame.group, frame.root, frame.witness);
       this.#counter += 1n;
     };
     return { effect, commit };

@@ -21,7 +21,7 @@ impl Writer {
             epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
-            context: engine.context_leaves().unwrap_or_default(),
+            witness: engine.context_witness(&self.actor).unwrap_or_default(),
             operations: operations(&id),
         }
     }

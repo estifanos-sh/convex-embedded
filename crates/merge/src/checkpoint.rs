@@ -85,55 +85,26 @@ impl<'a> Checkpoint<'a> {
     pub fn rekey(&self, epoch: u64) -> Result<Vec<u8>, CheckpointError> {
         const EPOCH_AT: usize = 28;
         const ROOT_END: usize = 68;
+        let groups = self
+            .frames
+            .iter()
+            .map(|frame| crate::wire::decode_group(frame))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
+        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
+            return Err(CheckpointError("checkpoint frames name two epochs"));
+        }
+        let roots = crate::engine::context::rescoped_roots(&groups, None, epoch).map_err(|_| {
+            CheckpointError("checkpoint frame context root does not resolve from its witness")
+        })?;
         let mut out = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
-        for frame in &self.frames {
-            let group = crate::wire::decode_group(frame)
-                .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
-            // Carrying rewrites the root from the leaves, so a root they do not digest to would be
-            // laundered into one that resolves; such a frame is refused, not carried.
-            if verify_context_root(&group).is_err() {
-                return Err(CheckpointError(
-                    "checkpoint frame context root does not digest its leaves",
-                ));
-            }
-            let clock = actor_clock_root(&group.context)?;
-            let root = context_digest(
-                &CausalScope {
-                    lineage_key: group.lineage,
-                    epoch,
-                },
-                &clock,
-            );
+        for (frame, root) in self.frames.iter().zip(roots) {
             let mut carried = frame.to_vec();
             carried[EPOCH_AT..ROOT_END]
                 .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());
             framed(&mut out, &carried);
         }
         Ok(out)
-    }
-}
-
-/// The half of a context's resolution a frame proves alone: the root it carries digests the leaves
-/// it carries at its own epoch. Placement checks the leaves against what the field holds, which a
-/// path that trusts placement skips; this needs nothing held, so every path that admits bytes it
-/// did not verify itself runs it, and a forged root is `contextMismatch` wherever it arrives.
-/// `Frame.rekey` in `packages/embedded/src/merge/frame.ts` is the same check.
-pub fn verify_context_root(group: &crate::protocol::Group) -> Result<(), crate::Refusal> {
-    let Some(root) = group.context_root else {
-        return Ok(());
-    };
-    let scope = CausalScope {
-        lineage_key: group.lineage,
-        epoch: group
-            .epoch
-            .parse()
-            .map_err(|_| crate::Refusal::ContextMismatch)?,
-    };
-    let clock = actor_clock_root(&group.context).map_err(|_| crate::Refusal::ContextMismatch)?;
-    if context_digest(&scope, &clock) == root {
-        Ok(())
-    } else {
-        Err(crate::Refusal::ContextMismatch)
     }
 }
 

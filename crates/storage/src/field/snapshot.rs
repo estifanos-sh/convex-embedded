@@ -54,7 +54,11 @@ impl<'a> Snapshot<'a> {
         for (group, frame) in &self.groups {
             match held.get(&group.id) {
                 None => return Err(StorageError::Inadmissible(Refusal::Unadmitted)),
-                Some(bytes) if bytes.as_slice() != *frame => {
+                Some(bytes)
+                    if bytes.as_slice() != *frame
+                        && merge::canonical_bytes(bytes).ok()
+                            != merge::canonical_bytes(frame).ok() =>
+                {
                     return Err(StorageError::Inadmissible(Refusal::DuplicateIdentity))
                 }
                 Some(_) => {}
@@ -65,15 +69,24 @@ impl<'a> Snapshot<'a> {
             .iter()
             .map(|(group, _)| group.id.as_str())
             .collect();
+        // Each group's witness names its base and the actors past it; the base's own context is
+        // the snapshot's by the same check of the base, so naming only carried groups is closure.
         let closed = self.groups.iter().all(|(group, _)| {
-            group.context.iter().all(|leaf| {
-                let named = format!(
-                    "{}:{}",
-                    merge::bytes::hex(&leaf.actor),
-                    leaf.through_counter
-                );
-                carried.contains(named.as_str())
-            })
+            group
+                .witness
+                .base_group()
+                .into_iter()
+                .chain(
+                    group
+                        .witness
+                        .changes
+                        .iter()
+                        .map(|change| (change.actor, change.counter)),
+                )
+                .all(|(actor, counter)| {
+                    let named = format!("{}:{counter}", merge::bytes::hex(&actor));
+                    carried.contains(named.as_str())
+                })
         });
         if closed {
             Ok(())

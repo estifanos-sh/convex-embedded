@@ -33,7 +33,7 @@ fn the_encoder_refuses_a_requirement_the_decoder_would_refuse() {
         counter: 3,
         epoch: 7,
         context_root: [0; 32],
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
     };
     let fill = AuthoredOperation::MapAssign {
         container: None,
@@ -61,7 +61,7 @@ fn a_requirement_spends_an_ordinal_after_every_contribution() {
         counter: 3,
         epoch: 7,
         context_root: [0; 32],
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
     };
     let frame = encode_group(
         &header,
@@ -95,7 +95,7 @@ fn a_slot_is_its_address_tag_and_selector_bytes() {
         counter: 3,
         epoch: 7,
         context_root: [0; 32],
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
     };
     let address = Some(operation(0x0b, 4, 0));
     let identity = operation(0x0b, 5, 0);
@@ -153,7 +153,7 @@ fn the_encoder_refuses_a_range_the_decoder_would_refuse() {
         counter: 3,
         epoch: 7,
         context_root: [0; 32],
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
     };
     let fill = || AuthoredOperation::MapAssign {
         container: None,

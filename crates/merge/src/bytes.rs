@@ -153,4 +153,27 @@ impl<'a> Reader<'a> {
         }
         Err(VarintError::NonCanonical)
     }
+
+    /// Reads one minimal LEB128 `u64`; the tenth byte may carry only the one bit left.
+    pub fn vu64(&mut self) -> Result<u64, VarintError> {
+        let mut value: u64 = 0;
+        for index in 0..10u32 {
+            let byte = self.byte().ok_or(VarintError::Truncated)?;
+            if index == 9 && byte > 0x01 {
+                return Err(if byte & 0x80 == 0 {
+                    VarintError::Overflow
+                } else {
+                    VarintError::NonCanonical
+                });
+            }
+            value |= u64::from(byte & 0x7f) << (index * 7);
+            if byte & 0x80 == 0 {
+                if index > 0 && byte == 0 {
+                    return Err(VarintError::NonCanonical);
+                }
+                return Ok(value);
+            }
+        }
+        Err(VarintError::NonCanonical)
+    }
 }

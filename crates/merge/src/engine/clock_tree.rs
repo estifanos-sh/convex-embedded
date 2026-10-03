@@ -22,6 +22,8 @@ enum Node {
     Branch {
         count: usize,
         maximum: u64,
+        /// The sum of every leaf's counter beneath.
+        total: u128,
         hash: OnceLock<[u8; 32]>,
         left: Option<Arc<Node>>,
         right: Option<Arc<Node>>,
@@ -40,6 +42,13 @@ impl Node {
         match self {
             Self::Single { leaf, .. } => leaf.terminal_height,
             Self::Branch { maximum, .. } => *maximum,
+        }
+    }
+
+    const fn total(&self) -> u128 {
+        match self {
+            Self::Single { leaf, .. } => leaf.through_counter as u128,
+            Self::Branch { total, .. } => *total,
         }
     }
 }
@@ -71,13 +80,16 @@ fn digest(node: Option<&Arc<Node>>, depth: usize) -> [u8; 32] {
 
 fn branch(left: Option<Arc<Node>>, right: Option<Arc<Node>>) -> Arc<Node> {
     let side = |node: &Option<Arc<Node>>| {
-        node.as_ref()
-            .map_or((0, 0), |node| (node.count(), node.maximum()))
+        node.as_ref().map_or((0, 0, 0), |node| {
+            (node.count(), node.maximum(), node.total())
+        })
     };
-    let ((left_count, left_maximum), (right_count, right_maximum)) = (side(&left), side(&right));
+    let ((left_count, left_maximum, left_total), (right_count, right_maximum, right_total)) =
+        (side(&left), side(&right));
     Arc::new(Node::Branch {
         count: left_count + right_count,
         maximum: left_maximum.max(right_maximum),
+        total: left_total + right_total,
         hash: OnceLock::new(),
         left,
         right,
@@ -115,6 +127,164 @@ fn with(node: Option<&Arc<Node>>, leaf: &ActorClockLeaf, depth: usize) -> Arc<No
             } else {
                 branch(left.clone(), Some(with(right.as_ref(), leaf, depth + 1)))
             }
+        }
+    }
+}
+
+/// Whether two nodes are known equal without walking them: one node, or two whose hashes are both
+/// already taken and agree.
+fn known_equal(left: &Arc<Node>, right: &Arc<Node>) -> bool {
+    Arc::ptr_eq(left, right)
+        || matches!((hash_of(left), hash_of(right)), (Some(left), Some(right)) if left == right)
+}
+
+fn hash_of(node: &Node) -> Option<[u8; 32]> {
+    match node {
+        Node::Single { hash, .. } | Node::Branch { hash, .. } => hash.get().copied(),
+    }
+}
+
+fn find(
+    mut node: Option<&Arc<Node>>,
+    actor: &[u8; 16],
+    mut depth: usize,
+) -> Option<ActorClockLeaf> {
+    loop {
+        match node?.as_ref() {
+            Node::Single { leaf, .. } => return (leaf.actor == *actor).then_some(*leaf),
+            Node::Branch { left, right, .. } => {
+                node = if actor_bit(actor, depth) == 0 {
+                    left
+                } else {
+                    right
+                }
+                .as_ref();
+                depth += 1;
+            }
+        }
+    }
+}
+
+/// The one leaf of a node holding exactly one.
+fn sole(mut node: &Arc<Node>) -> Option<ActorClockLeaf> {
+    loop {
+        match node.as_ref() {
+            Node::Single { leaf, .. } => return Some(*leaf),
+            Node::Branch {
+                count: 1,
+                left,
+                right,
+                ..
+            } => {
+                node = left.as_ref().or(right.as_ref())?;
+            }
+            Node::Branch { .. } => return None,
+        }
+    }
+}
+
+/// Whether every leaf under `small` is held under `large` through at least its counter.
+fn within(
+    small: Option<&Arc<Node>>,
+    large: Option<&Arc<Node>>,
+    depth: usize,
+    visited: &mut usize,
+) -> bool {
+    let Some(small) = small else {
+        return true;
+    };
+    let Some(large) = large else {
+        return false;
+    };
+    if known_equal(small, large) {
+        return true;
+    }
+    *visited += 1;
+    match (small.as_ref(), large.as_ref()) {
+        (Node::Branch { count, .. }, Node::Single { .. }) if *count > 1 => false,
+        (
+            Node::Branch {
+                left: small_left,
+                right: small_right,
+                ..
+            },
+            Node::Branch { left, right, .. },
+        ) => {
+            within(small_left.as_ref(), left.as_ref(), depth + 1, visited)
+                && within(small_right.as_ref(), right.as_ref(), depth + 1, visited)
+        }
+        _ => sole(small).is_some_and(|leaf| {
+            find(Some(large), &leaf.actor, depth)
+                .is_some_and(|held| held.through_counter >= leaf.through_counter)
+        }),
+    }
+}
+
+/// Whether two nodes hold the same leaves.
+fn same(left: Option<&Arc<Node>>, right: Option<&Arc<Node>>, visited: &mut usize) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            if known_equal(left, right) {
+                return true;
+            }
+            *visited += 1;
+            if left.count() != right.count() || left.maximum() != right.maximum() {
+                return false;
+            }
+            match (left.as_ref(), right.as_ref()) {
+                (
+                    Node::Branch {
+                        left: a, right: b, ..
+                    },
+                    Node::Branch {
+                        left: c, right: d, ..
+                    },
+                ) => same(a.as_ref(), c.as_ref(), visited) && same(b.as_ref(), d.as_ref(), visited),
+                _ => sole(left) == sole(right),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The leaves under `node` that `base` does not hold as they are, at most `limit` of them.
+fn changes(
+    node: Option<&Arc<Node>>,
+    base: Option<&Arc<Node>>,
+    depth: usize,
+    limit: usize,
+    out: &mut Vec<ActorClockLeaf>,
+) -> bool {
+    let Some(node) = node else {
+        return true;
+    };
+    if let Some(base) = base {
+        if known_equal(node, base) {
+            return true;
+        }
+    }
+    match (node.as_ref(), base.map(AsRef::as_ref)) {
+        (
+            Node::Branch { left, right, .. },
+            Some(Node::Branch {
+                left: base_left,
+                right: base_right,
+                ..
+            }),
+        ) => {
+            changes(left.as_ref(), base_left.as_ref(), depth + 1, limit, out)
+                && changes(right.as_ref(), base_right.as_ref(), depth + 1, limit, out)
+        }
+        (Node::Branch { left, right, .. }, _) => {
+            changes(left.as_ref(), base, depth + 1, limit, out)
+                && changes(right.as_ref(), base, depth + 1, limit, out)
+        }
+        (Node::Single { leaf, .. }, _) => {
+            if base.and_then(|base| find(Some(base), &leaf.actor, depth)) != Some(*leaf) {
+                out.push(*leaf);
+            }
+            out.len() <= limit
         }
     }
 }
@@ -174,6 +344,59 @@ impl ClockTree {
     #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |node| node.count())
+    }
+
+    /// The sum of every leaf's counter: for two tries one holds pointwise below the other, equal
+    /// totals and lengths are equal tries, read without walking either.
+    #[must_use]
+    pub(super) fn total(&self) -> u128 {
+        self.0.as_ref().map_or(0, |node| node.total())
+    }
+
+    /// The greatest terminal height among the leaves.
+    #[must_use]
+    pub(super) fn maximum(&self) -> u64 {
+        self.0.as_ref().map_or(0, |node| node.maximum())
+    }
+
+    /// A leaf at the greatest height: the group placed highest.
+    #[must_use]
+    pub(super) fn highest(&self) -> Option<ActorClockLeaf> {
+        let mut node = self.0.as_ref()?;
+        loop {
+            match node.as_ref() {
+                Node::Single { leaf, .. } => return Some(*leaf),
+                Node::Branch {
+                    maximum,
+                    left,
+                    right,
+                    ..
+                } => {
+                    node = [left, right]
+                        .into_iter()
+                        .flatten()
+                        .find(|child| child.maximum() == *maximum)?;
+                }
+            }
+        }
+    }
+
+    /// Whether every leaf here is held by `other` through at least its counter, counting the
+    /// nodes compared; subtrees the two share are skipped.
+    pub(super) fn within(&self, other: &Self, visited: &mut usize) -> bool {
+        within(self.0.as_ref(), other.0.as_ref(), 0, visited)
+    }
+
+    /// Whether this trie holds exactly the leaves `other` does, counting the nodes compared.
+    pub(super) fn same(&self, other: &Self, visited: &mut usize) -> bool {
+        same(self.0.as_ref(), other.0.as_ref(), visited)
+    }
+
+    /// The leaves here that `base` does not hold as they are, ascending by actor; `None` when
+    /// there are more than `limit`. Subtrees the two share are skipped.
+    pub(super) fn changes(&self, base: &Self, limit: usize) -> Option<Vec<ActorClockLeaf>> {
+        let mut out = Vec::new();
+        changes(self.0.as_ref(), base.0.as_ref(), 0, limit, &mut out).then_some(out)
     }
 
     /// Every leaf, ascending by actor.

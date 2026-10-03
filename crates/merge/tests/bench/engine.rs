@@ -41,7 +41,7 @@ impl Writer {
             epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: engine.context_root(),
-            context: engine.context_leaves().unwrap_or_default(),
+            witness: engine.context_witness(&self.actor).unwrap_or_default(),
             operations: operations
                 .into_iter()
                 .enumerate()
@@ -437,7 +437,9 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: engine.context_root(),
-                context: engine.context_leaves().unwrap_or_default(),
+                witness: engine
+                    .context_witness(&merge::bytes::decode_hex_array(&actor).expect("an actor"))
+                    .unwrap_or_default(),
                 operations: std::mem::take(&mut operations),
             };
             engine.deliver(&group).expect("editor group");

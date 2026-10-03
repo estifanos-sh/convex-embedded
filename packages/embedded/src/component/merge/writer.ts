@@ -117,7 +117,7 @@ export class Writer {
         epoch: carried.epoch,
         authorContextRoot: unhex(carried.root),
         lineage: carried.lineage,
-        authorContext: carried.context.leaves,
+        witness: carried.witness,
       },
       operations,
     );
@@ -216,7 +216,7 @@ export class Writer {
     const clock =
       found === null ? new Clock(BigInt(epoch), lineage) : await this.#fields.clock(found, tail);
     if (clock !== undefined) {
-      const held = clock.context.leaves.find((leaf) => compareBytes(leaf.actor, actor) === 0);
+      const held = clock.context.trie().get(actor);
       const counter = held === undefined ? 0n : held.counter + 1n;
       return { found, epoch, actor, lineage, tail, clock, counter, engine: undefined };
     }

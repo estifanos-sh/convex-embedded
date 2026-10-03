@@ -212,7 +212,7 @@ export function forge(
     epoch: decoded.epoch,
     authorContextRoot: unhex(decoded.root),
     lineage: decoded.lineage,
-    authorContext: decoded.context.leaves,
+    witness: decoded.witness,
     requirements: decoded.requirements,
   };
   const groupId = (actor: Uint8Array, counter: bigint) => {

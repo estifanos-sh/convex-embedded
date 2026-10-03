@@ -288,7 +288,7 @@ impl Visibility<'_> {
                     }
                 })?;
                 let epoch = doc.authoring_epoch(scope.epoch)?;
-                let (context_root, context) = doc.author_context(field.kind, epoch)?;
+                let (context_root, witness) = doc.author_context(field.kind, epoch, &actor)?;
                 let authored = merge::AuthoredGroup::visibility(
                     &merge::GroupHeader {
                         lineage: doc.lineage(),
@@ -296,7 +296,7 @@ impl Visibility<'_> {
                         counter: reservation.counter,
                         epoch,
                         context_root,
-                        context,
+                        witness,
                     },
                     &target,
                     visible,

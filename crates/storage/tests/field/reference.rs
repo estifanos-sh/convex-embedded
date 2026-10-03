@@ -694,7 +694,7 @@ fn frame(
             epoch: 0,
             context_root: engine.context_root().unwrap(),
             lineage,
-            context: engine.context_leaves().unwrap_or_default(),
+            witness: engine.context_witness(&actor).unwrap_or_default(),
         },
         operations,
     )

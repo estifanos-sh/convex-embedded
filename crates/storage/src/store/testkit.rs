@@ -346,40 +346,42 @@ pub fn final_lineage(table: &str, hosted_row_id: &str, field: &str) -> [u8; 32] 
 pub fn relineage(update: &[u8], lineage: [u8; 32]) -> Vec<u8> {
     let at = merge::Prelude::offset("fieldLineage").unwrap_or(merge::Prelude::BYTES);
     let root_at = merge::Prelude::offset("contextRoot").unwrap_or(merge::Prelude::BYTES);
-    // The context root binds the field, so carrying a frame to another lineage re-derives it; a
-    // root its leaves never digested to stays as forged.
-    let scoped = |frame: &[u8]| {
-        let root = merge::decode_group(frame).ok().and_then(|group| {
-            let epoch = group.epoch.parse().ok()?;
-            let clock = merge::checkpoint::actor_clock_root(&group.context).ok()?;
-            let digest = |lineage_key| {
-                merge::checkpoint::context_digest(
-                    &merge::checkpoint::CausalScope { lineage_key, epoch },
-                    &clock,
-                )
-            };
-            (group.context_root == Some(digest(group.lineage))).then(|| digest(lineage))
-        });
-        let mut frame = frame.to_vec();
-        if let Some(part) = frame.get_mut(at..at + 32) {
-            part.copy_from_slice(&lineage);
-        }
-        if let (Some(root), Some(part)) = (root, frame.get_mut(root_at..root_at + 32)) {
-            part.copy_from_slice(&root);
-        }
-        frame
+    let Ok(update) = merge::Update::decode(update) else {
+        return update.to_vec();
     };
-    match merge::Update::decode(update) {
-        Ok(merge::Update::Frame(frame)) => scoped(frame),
-        Ok(merge::Update::Checkpoint(checkpoint)) => {
-            let frames: Vec<Vec<u8>> = checkpoint
-                .frames()
-                .iter()
-                .map(|frame| scoped(frame))
-                .collect();
-            merge::checkpoint::Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode()
+    let frames = update.frames();
+    // The context root binds the field, so carrying frames to another lineage re-derives each
+    // root, rebuilding its context from its witness against the frames before it; an update whose
+    // roots do not resolve keeps them as forged.
+    let roots = frames
+        .iter()
+        .map(|frame| merge::decode_group(frame))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|groups| {
+            let epoch = groups.first()?.epoch.parse().ok()?;
+            merge::engine::rescoped_roots(&groups, Some(lineage), epoch).ok()
+        });
+    let scoped: Vec<Vec<u8>> = frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            let mut frame = frame.to_vec();
+            if let Some(part) = frame.get_mut(at..at + 32) {
+                part.copy_from_slice(&lineage);
+            }
+            let root = roots.as_ref().and_then(|roots| roots.get(index));
+            if let (Some(root), Some(part)) = (root, frame.get_mut(root_at..root_at + 32)) {
+                part.copy_from_slice(root);
+            }
+            frame
+        })
+        .collect();
+    match update {
+        merge::Update::Frame(_) => scoped.into_iter().next().unwrap_or_default(),
+        merge::Update::Checkpoint(_) => {
+            merge::checkpoint::Checkpoint::new(scoped.iter().map(Vec::as_slice).collect()).encode()
         }
-        Err(_) => update.to_vec(),
     }
 }
 

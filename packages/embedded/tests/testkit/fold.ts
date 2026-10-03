@@ -63,7 +63,7 @@ export class Writer {
       },
       operations,
     );
-    this.#clock.advance(frame.group, frame.root, frame.context);
+    this.#clock.advance(frame.group, frame.root, frame.witness);
     this.#counter += 1n;
     const payload = frame.bytes.slice().buffer;
     const hash = await bytesHash(payload);

@@ -19,7 +19,7 @@ mod authoring {
             counter: 7,
             epoch: 3,
             context_root: [0x22; 32],
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         }
     }
 
@@ -471,8 +471,10 @@ mod authoring {
             assert_eq!(kind, expected);
         }
 
+        // The witness of the empty context, `0x00 0x00`, follows the last create's kind byte.
         let mut unknown = frame;
-        *unknown.last_mut().expect("the last create's kind byte") = 7;
+        let at = unknown.len() - 3;
+        unknown[at] = 7;
         assert_eq!(decode_group(&unknown), Err(WireError::UnknownTag));
     }
 

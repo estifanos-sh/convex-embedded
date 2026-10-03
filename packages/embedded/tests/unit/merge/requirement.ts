@@ -57,11 +57,12 @@ describe("requirement records", () => {
       groupId: decoded.groupId,
       epoch: decoded.epoch,
       authorContextRoot: unhex(decoded.root),
-      authorContext: decoded.context.leaves,
+      witness: decoded.witness,
       requirements: decoded.requirements,
     };
     expect(new Frame(header, decoded.operations).bytes).toEqual(carrying.bytes);
-    expect(Frame.decode(decoded.rekey(3n).bytes).requirements).toEqual([requirement]);
+    const [, rekeyed] = Frame.rekey([Frame.decode(base.bytes), decoded], 3n);
+    expect(rekeyed && Frame.decode(rekeyed.bytes).requirements).toEqual([requirement]);
   });
 });
 

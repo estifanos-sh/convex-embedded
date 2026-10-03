@@ -27,14 +27,14 @@ export class Pending implements History {
   /** Hold one judged frame; `height` is `undefined` for a frame withheld until its context arrives. */
   place(
     frame: Frame,
-    height: bigint | undefined,
+    placed: { readonly height: bigint; readonly context: Context } | undefined,
     depths: ReadonlyMap<string, number> = new Map(),
   ): Known {
     const known = knownOf(frame, depths);
-    this.#held.set(frame.group.id, { known, withheld: height === undefined });
-    if (height !== undefined) {
-      this.#heights.set(frame.group.id, height);
-      this.#cuts.set(frame.group.id, frame.context);
+    this.#held.set(frame.group.id, { known, withheld: placed === undefined });
+    if (placed !== undefined) {
+      this.#heights.set(frame.group.id, placed.height);
+      this.#cuts.set(frame.group.id, placed.context);
     }
     return known;
   }
@@ -47,13 +47,11 @@ export class Pending implements History {
     return this.#heights.get(groupId) ?? this.#base.height(groupId);
   }
 
-  get paths(): Paths | undefined {
+  get paths(): Paths {
     return this.#base.paths;
   }
 
-  get cut(): ((groupId: string) => Context | undefined) | undefined {
-    const base = this.#base.cut?.bind(this.#base);
-    if (base === undefined) return undefined;
-    return (groupId) => this.#cuts.get(groupId) ?? base(groupId);
+  cut(groupId: string): Context | undefined {
+    return this.#cuts.get(groupId) ?? this.#base.cut(groupId);
   }
 }

@@ -1,5 +1,5 @@
 import { ByteReader, u16be, u32be, u64be } from "./bytes.js";
-import { Context, type ContextLeaf } from "./clock.js";
+import { Clock, type ContextLeaf, Witness } from "./clock.js";
 import { concat, hex, unhex } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import {
@@ -487,9 +487,11 @@ export type GroupHeader = {
   readonly authorContextRoot: Uint8Array;
   /** The canonical lineage key of the field the group is authored for; unscoped when absent. */
   readonly lineage?: Uint8Array;
+  /** How a receiver rebuilds the context the root commits to; trails the operations on the wire. */
+  readonly witness?: Witness;
   /**
-   * The leaves the root digests, sorted by actor; empty for the empty clock. They follow the
-   * operations on the wire so the prelude and every zero-leaf frame keep their spelling.
+   * The whole context the root digests, for an author that states it rather than a witness: it
+   * travels as the self-contained witness of those leaves.
    */
   readonly authorContext?: readonly ContextLeaf[];
   /** What admission must confirm before the group lands; on the wire they trail the operations. */
@@ -521,7 +523,7 @@ export class Frame {
   readonly root: string;
   /** The canonical lineage key of the field the group was authored for. */
   readonly lineage: Uint8Array;
-  readonly context: Context;
+  readonly witness: Witness;
   readonly operations: readonly AuthoredOperation[];
   readonly requirements: readonly Requirement[];
   readonly group: Group;
@@ -534,9 +536,11 @@ export class Frame {
     }
     const targets = new Set(requirements.map((each) => requirementTarget(each)));
     if (targets.size !== requirements.length) refuse("nonCanonical");
-    this.context = new Context(header.authorContext ?? []);
+    this.witness =
+      header.witness ??
+      (header.authorContext === undefined ? Witness.EMPTY : Witness.full(header.authorContext));
     this.requirements = requirements;
-    this.bytes = bytes ?? Frame.#encode(header, this.context, operations, requirements);
+    this.bytes = bytes ?? Frame.#encode(header, this.witness, operations, requirements);
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
@@ -598,14 +602,14 @@ export class Frame {
         operations.push(decodeAuthored(reader));
       }
     }
-    const context = Context.decode(reader.rest);
+    const witness = Witness.decode(reader.rest);
     return new Frame(
       {
         groupId: bytes.subarray(GROUP_ID_AT, GROUP_ID_AT + GROUP_ID_BYTES),
         epoch: BigInt(prelude.epoch),
         authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
         lineage: bytes.subarray(LINEAGE_AT, LINEAGE_AT + 32),
-        authorContext: context.leaves,
+        witness,
         requirements,
       },
       operations,
@@ -616,7 +620,7 @@ export class Frame {
   /** The declared length is derived from finished bytes; the decoder checks it against the frame. */
   static #encode(
     header: GroupHeader,
-    context: Context,
+    witness: Witness,
     operations: readonly AuthoredOperation[],
     requirements: readonly Requirement[],
   ): Uint8Array {
@@ -624,7 +628,7 @@ export class Frame {
       ...operations.map(encodeAuthored),
       ...requirements.map((each) => encodeRequirement(each)),
     );
-    const leaves = context.encode();
+    const leaves = witness.encode();
     return concat(
       encodePrelude({
         declaredBytes: GROUP_PRELUDE_BYTES + body.length + leaves.length,
@@ -640,18 +644,16 @@ export class Frame {
   }
 
   /**
-   * The same frame in another epoch; the pair of `crates/merge/src/rekey.rs`.
-   *
-   * A restore starts a new field generation on the history a revision kept. Every identity in that
-   * history is epoch-independent, so the frame travels as it is; only the epoch the prelude names
-   * and the context root digested over that epoch change. The deployment and every replica rewrite
-   * the same bytes the same way, so the restored checkpoint hashes the same everywhere.
+   * The bytes this group's identity is: the prelude past its declared length, and the operations.
+   * The witness that follows is how one receiver rebuilds the context the root commits to; two
+   * frames of one group may describe it against different bases and are still one group.
    */
-  rekey(epoch: bigint): Frame {
-    // Carrying a frame rewrites its root from its leaves, so a root they do not digest to would be
-    // laundered into one that resolves; such a frame is refused, not carried.
-    if (this.context.root(this.epoch, this.lineage) !== this.root) refuse("contextMismatch");
-    const root = unhex(this.context.root(epoch, this.lineage));
+  get identity(): Uint8Array {
+    return this.bytes.subarray(4, this.bytes.length - this.witness.encode().length);
+  }
+
+  /** The same frame with its epoch and context root replaced, its witness kept. */
+  #carried(epoch: bigint, root: Uint8Array): Frame {
     const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
     out.set(this.bytes);
     new DataView(out.buffer).setBigUint64(EPOCH_AT, epoch, false);
@@ -662,12 +664,35 @@ export class Frame {
         epoch,
         authorContextRoot: root,
         lineage: this.lineage,
-        authorContext: this.context.leaves,
+        witness: this.witness,
         requirements: this.requirements,
       },
       this.operations,
       out,
     );
+  }
+
+  /**
+   * `frames` of one field and epoch, in the order they were placed, carried into `epoch`; the pair
+   * of `crates/merge/src/checkpoint.rs` `rekey`. A restore starts a new field generation on the
+   * history a revision kept. Every identity in it is epoch-independent, so each frame travels as
+   * it is; only the epoch the prelude names and the root digested over that epoch change. Each
+   * frame's context is rebuilt from its witness against the frames before it and must resolve to
+   * the root it carries, so a root its witness does not reproduce is refused, not laundered.
+   */
+  static rekey(frames: readonly Frame[], epoch: bigint): Frame[] {
+    const [first] = frames;
+    if (first === undefined) return [];
+    if (frames.some((frame) => frame.epoch !== first.epoch)) refuse("foreignEpoch");
+    const clock = new Clock(first.epoch, first.lineage);
+    return frames.map((frame) => {
+      // A witness naming a group the history does not carry before it is not a consistent cut.
+      if (clock.missing(frame.witness)) return refuse("unknownDependency");
+      const resolved = clock.advance(frame.group, frame.root, frame.witness);
+      if (resolved === undefined) return refuse("contextMismatch");
+      if ("refused" in resolved) return refuse(resolved.refused);
+      return frame.#carried(epoch, unhex(resolved.context.root(epoch, frame.lineage)));
+    });
   }
 }
 
@@ -714,8 +739,7 @@ export class Checkpoint {
 
   /** A checkpoint is one field generation's history; frames of two generations rekey as none. */
   rekey(epoch: bigint): Checkpoint {
-    if (new Set(this.frames.map((frame) => frame.group.epoch)).size > 1) refuse("foreignEpoch");
-    return new Checkpoint(this.frames.map((frame) => frame.rekey(epoch)));
+    return new Checkpoint(Frame.rekey(this.frames, epoch));
   }
 }
 
@@ -759,7 +783,8 @@ export class Update {
   rekey(epoch: bigint): Uint8Array<ArrayBuffer> {
     if (this.#update instanceof Frame) {
       const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
-      out.set(this.#update.rekey(epoch).bytes);
+      const [carried] = Frame.rekey([this.#update], epoch);
+      if (carried !== undefined) out.set(carried.bytes);
       return out;
     }
     return this.#update.rekey(epoch).encode();

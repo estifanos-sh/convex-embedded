@@ -493,7 +493,7 @@ export class FieldEngine implements History {
     const restored = Clock.decode(
       clock,
       this.#lineage,
-      frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
+      frames.map(({ group, root, witness }) => ({ id: group.id, root, witness })),
     );
     if (restored.epoch !== this.#epoch) {
       throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock belongs to another epoch.");
@@ -513,9 +513,10 @@ export class FieldEngine implements History {
   groupHeights(): Placed[] {
     return [...this.#held.values()].flatMap(({ group, frame, known, withheld }) => {
       const height = withheld ? undefined : this.#clock.height(group.id);
-      return height === undefined
+      const context = this.#clock.cut(group.id);
+      return height === undefined || context === undefined
         ? []
-        : [{ groupId: group.id, height, known, root: frame.root, context: frame.context }];
+        : [{ groupId: group.id, height, known, root: frame.root, context }];
     });
   }
 
@@ -659,18 +660,22 @@ export class FieldEngine implements History {
     if (!sameBytes(frame.lineage, this.#lineage)) refuse("foreignField");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
-      if (!sameBytes(existing.frame.bytes, frame.bytes)) {
+      if (!sameBytes(existing.frame.identity, frame.identity)) {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge group ID names different bytes.");
       }
       return;
     }
     this.#refused.delete(group.id);
+    const resolved =
+      restored === undefined ? this.#clock.advance(group, frame.root, frame.witness) : undefined;
     const dependencies =
       restored === undefined
-        ? this.#clock.advance(group, frame.root, frame.context)?.dependencies
+        ? resolved === undefined || "refused" in resolved
+          ? undefined
+          : resolved.dependencies
         : restored.height(group.id) === undefined
           ? undefined
-          : frame.context.groupIds;
+          : frame.witness.named;
     this.#held.set(group.id, {
       known: knownOf(frame, nestingOf(group, this).creates),
       frame,
@@ -690,14 +695,14 @@ export class FieldEngine implements History {
       released = false;
       for (const id of this.#withheld) {
         const frame = this.#held.get(id)?.frame;
-        if (frame === undefined || this.#clock.missing(frame.context)) continue;
-        const context = this.#clock.advance(frame.group, frame.root, frame.context);
-        if (context === undefined) {
-          // Every group the context names is placed at a height that never moves, so a context
+        if (frame === undefined || this.#clock.missing(frame.witness)) continue;
+        const context = this.#clock.advance(frame.group, frame.root, frame.witness);
+        if (context === undefined || "refused" in context) {
+          // Every group the witness names is placed at a height that never moves, so a context
           // that does not resolve now never will: `crates/merge/src/engine/fold.rs` refuses it too.
           this.#held.delete(id);
           this.#withheld.delete(id);
-          this.#refused.set(id, "contextMismatch");
+          this.#refused.set(id, context?.refused ?? "contextMismatch");
           continue;
         }
         const group = { ...frame.group, dependencyGroupIds: context.dependencies };
@@ -751,14 +756,13 @@ export class FieldEngine implements History {
     counter: bigint,
     operations: readonly AuthoredOperation[],
   ): Frame {
-    const { root, context } = clock;
     return new Frame(
       {
         groupId: groupId(actor, counter),
         epoch: clock.epoch,
-        authorContextRoot: unhex(root),
+        authorContextRoot: unhex(clock.root),
         lineage,
-        authorContext: context.leaves,
+        witness: clock.witness(hex(actor)),
       },
       operations,
     );
@@ -791,8 +795,8 @@ export class FieldEngine implements History {
     let delivery: readonly string[];
     if (frame === undefined) delivery = this.#groups.map((group) => group.id);
     else {
-      const context = this.#clock.resolve(frame.root, frame.context);
-      if (context === undefined) return undefined;
+      const context = this.#clock.resolve(frame.root, frame.witness);
+      if (context === undefined || "refused" in context) return undefined;
       delivery = [
         ...state.dependencies({ ...frame.group, dependencyGroupIds: context.dependencies }),
       ];
@@ -843,19 +847,19 @@ export class FieldEngine implements History {
       frame.counter === this.#nextCounter(hex(actor)) &&
       FieldEngine.carries(operations, frame);
     if (!authored) return false;
-    const context = this.#clock.resolve(frame.root, frame.context);
-    if (context !== undefined) {
+    const context = this.#clock.resolve(frame.root, frame.witness);
+    if (context !== undefined && !("refused" in context)) {
       const known = knownOf(frame, nestingOf(frame.group, this).creates);
       this.#placed = {
         groupId: frame.group.id,
         height: context.height,
         known,
         root: frame.root,
-        context: frame.context,
+        context: context.context,
       };
       return true;
     }
-    if (this.#clock.missing(frame.context)) throw new DeferredContext();
+    if (this.#clock.missing(frame.witness)) throw new DeferredContext();
     return false;
   }
 

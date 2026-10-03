@@ -79,7 +79,7 @@ export class Typist {
     };
     const ordinal = remove > 0 ? 1 : 0;
     const commit = () => {
-      this.#clock.advance(frame.group, frame.root, frame.context);
+      this.#clock.advance(frame.group, frame.root, frame.witness);
       this.#counter += 1n;
       this.#scalars.splice(
         index,

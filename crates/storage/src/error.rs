@@ -142,7 +142,7 @@ impl From<merge::EncodeError> for StorageError {
         use merge::{EncodeError, Refusal};
         let refusal = match source {
             EncodeError::EmptyGroup => Refusal::EmptyGroup,
-            EncodeError::TooManyScalars => Refusal::LimitExceeded,
+            EncodeError::TooManyScalars | EncodeError::TooManyChanges => Refusal::LimitExceeded,
             EncodeError::ScalarOffsetOverflow => Refusal::ScalarOffsetOverflow,
             EncodeError::InvalidOwnership => Refusal::OwnerNotUnique,
             EncodeError::OwnershipCycle => Refusal::OwnershipCycle,
@@ -203,6 +203,7 @@ mod tests {
         for (source, refusal) in [
             (EncodeError::EmptyGroup, Some(Refusal::EmptyGroup)),
             (EncodeError::TooManyScalars, Some(Refusal::LimitExceeded)),
+            (EncodeError::TooManyChanges, Some(Refusal::LimitExceeded)),
             (
                 EncodeError::ScalarOffsetOverflow,
                 Some(Refusal::ScalarOffsetOverflow),

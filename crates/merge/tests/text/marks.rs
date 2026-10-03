@@ -20,7 +20,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             counter,
             epoch: 1,
             context_root: engine.context_root().unwrap(),
-            context: engine.context_leaves().unwrap(),
+            witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
         operations,
     )

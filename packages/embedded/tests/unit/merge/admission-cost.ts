@@ -11,13 +11,13 @@ import { Fields } from "../../../src/component/merge/field";
 import { type History, knownOf } from "../../../src/component/merge/history";
 import type { MutationCtx } from "../../../src/component/server";
 import { bytesHash } from "../../../src/lib/hash";
-import type { ContextLeaf } from "../../../src/merge/clock";
-import type { Frame } from "../../../src/merge/frame";
+import { Context, type ContextLeaf } from "../../../src/merge/clock";
+import { Frame } from "../../../src/merge/frame";
 import { concat, hex, unhex } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
 import { commitContext, commitRequest, type CommitEffect } from "../../testkit/commit";
 import { database } from "../../testkit/database";
-import { finalLineage, relineage } from "../../testkit/merge/lineage";
+import { Carrier, finalLineage } from "../../testkit/merge/lineage";
 import { frame, operationId } from "../../testkit/merge/requirement";
 import * as fn from "../../testkit/registered";
 import { forged } from "../../testkit/value";
@@ -149,8 +149,13 @@ function shaped(shape: Shape, groups: number, pushIndex = 0): Case {
 /** The field every push lands in, whose lineage each frame is carried to. */
 const LINEAGE = await finalLineage("documents", "documents:1", "body");
 
-async function effect(bytes: Uint8Array, kind: MergeKind, effectId: string): Promise<CommitEffect> {
-  const payload = relineage(bytes, LINEAGE).buffer;
+async function effect(
+  carrier: Carrier,
+  bytes: Uint8Array,
+  kind: MergeKind,
+  effectId: string,
+): Promise<CommitEffect> {
+  const payload = carrier.frame(bytes, LINEAGE).buffer;
   const hash = await bytesHash(payload);
   return {
     effectId,
@@ -178,15 +183,18 @@ async function seeded({ kind, history }: Case) {
     0,
   );
   const engine = new FieldEngine(0n, LINEAGE);
+  const carrier = new Carrier();
   for (const [index, group] of history.entries()) {
-    engine.replay(relineage(group.bytes, LINEAGE).buffer);
-    await effects.write(field, forged(await effect(group.bytes, kind, `seed:${index}`)), 0, [
+    const carried = await effect(carrier, group.bytes, kind, `seed:${index}`);
+    const scoped = Frame.decode(new Uint8Array(carried.payload));
+    engine.replay(carried.payload);
+    await effects.write(field, forged(carried), 0, [
       {
         groupId: group.group.id,
         height: BigInt(index + 1),
-        known: knownOf(group),
-        root: group.root,
-        context: group.context,
+        known: knownOf(scoped),
+        root: scoped.root,
+        context: engine.cut(group.group.id) ?? new Context([]),
       },
     ]);
   }
@@ -206,7 +214,7 @@ async function seeded({ kind, history }: Case) {
     clock: engine.exportClock(),
   });
   store.beginCommit();
-  return { store, ctx, engine };
+  return { store, ctx, engine, carrier };
 }
 
 /** The tables a push reads the field's history from; a query on one is one indexed read. */
@@ -224,7 +232,7 @@ const median = (values: readonly number[]): number => {
  */
 async function pushed(shape: Shape, groups: number, runs: number) {
   const base = shaped(shape, groups);
-  const { store, ctx } = await seeded(base);
+  const { store, ctx, carrier } = await seeded(base);
   const times: number[] = [];
   const heap: number[] = [];
   const reads: number[] = [];
@@ -232,7 +240,7 @@ async function pushed(shape: Shape, groups: number, runs: number) {
   for (let run = 0; run < runs; run += 1) {
     const { push } = shaped(shape, groups, run);
     const request = {
-      ...commitRequest([await effect(push.bytes, base.kind, `push:${run}`)], [], run + 1),
+      ...commitRequest([await effect(carrier, push.bytes, base.kind, `push:${run}`)], [], run + 1),
     };
     const chunks = store.queries("chunks");
     const queried = HISTORY.reduce((total, table) => total + store.queries(table), 0);
@@ -281,6 +289,7 @@ function examined(shape: Shape, groups: number): number {
       reads += 1;
       return engine.cut(groupId);
     },
+    paths: engine.paths,
   };
   const judged = new Admission(counting, rootKind(kind)).judge([push], new Set());
   if (!("placed" in judged))

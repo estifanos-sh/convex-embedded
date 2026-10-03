@@ -37,7 +37,7 @@ impl Doc {
                     .into_iter()
                     .collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
                 operations: vec![operation(format!("{id}:0"))],
             })
             .unwrap();

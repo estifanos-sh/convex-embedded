@@ -25,7 +25,7 @@ fn group(actor: u8, dependencies: &[String], operations: Vec<Operation>) -> Grou
         epoch: "1".into(),
         dependency_group_ids: dependencies.to_vec(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations,
     }
 }

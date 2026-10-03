@@ -1329,7 +1329,7 @@ mod tests {
                 counter: 0,
                 epoch: 0,
                 context_root: merge::engine::empty_context_root(0, &lineage),
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::MapAssign {
                 container: None,

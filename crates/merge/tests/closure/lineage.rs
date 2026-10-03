@@ -1,7 +1,7 @@
 //! A context root binds the field: the same leaves digested for another lineage are a root no
 //! group of this field can carry, on every ingest path.
 
-use merge::checkpoint::{actor_clock_root, context_digest, verify_context_root, CausalScope};
+use merge::checkpoint::{actor_clock_root, context_digest, CausalScope};
 use merge::protocol::{CanonicalValue, Container, ContainerKind};
 use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader, Refusal};
 
@@ -20,7 +20,7 @@ fn frame(root_lineage: [u8; 32]) -> Vec<u8> {
             counter: 0,
             epoch: 1,
             context_root: context_digest(&scope, &actor_clock_root(&[]).expect("clock")),
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         },
         &[AuthoredOperation::MapAssign {
             container: None,
@@ -46,14 +46,12 @@ fn engine() -> Engine {
 #[test]
 fn a_root_digested_for_another_field_is_a_context_mismatch() {
     let foreign = decode_group(&frame(OTHER)).expect("decodes");
-    assert_eq!(verify_context_root(&foreign), Err(Refusal::ContextMismatch));
     let mut engine = engine();
     engine.deliver(&foreign).expect("judged");
     assert!(!engine.applied(&foreign.id));
     assert_eq!(engine.refusal(&foreign.id), Some(Refusal::ContextMismatch));
 
     let own = decode_group(&frame(FIELD)).expect("decodes");
-    assert_eq!(verify_context_root(&own), Ok(()));
     let mut engine = self::engine();
     engine.deliver(&own).expect("judged");
     assert!(engine.applied(&own.id));

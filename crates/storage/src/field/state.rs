@@ -199,11 +199,15 @@ impl MergeField {
         let Some(&index) = self.delivered.get(id) else {
             return Ok(false);
         };
-        if self
-            .frames
-            .get(index)
-            .is_some_and(|held| held.as_ref() == frame)
-        {
+        // One group may arrive described against different bases: identity is the canonical
+        // bytes, never the witness.
+        if self.frames.get(index).is_some_and(|held| {
+            held.as_ref() == frame
+                || matches!(
+                    (merge::canonical_bytes(held), merge::canonical_bytes(frame)),
+                    (Ok(held), Ok(frame)) if held == frame
+                )
+        }) {
             return Ok(true);
         }
         Err(StorageError::Inadmissible(Refusal::DuplicateIdentity))
@@ -388,11 +392,12 @@ impl MergeField {
         &self,
         kind: MergeFieldKind,
         epoch: u64,
-    ) -> Result<([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>), StorageError> {
+        actor: &[u8; 16],
+    ) -> Result<([u8; 32], merge::witness::Witness), StorageError> {
         if self.groups.is_empty() {
             return Ok((
                 merge::engine::empty_context_root(epoch, &self.lineage),
-                Vec::new(),
+                merge::witness::Witness::empty(),
             ));
         }
         self.materialized(kind)?;
@@ -400,8 +405,8 @@ impl MergeField {
         let (_, engine) = engine.as_ref().ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT field has no engine to author against".to_owned())
         })?;
-        match (engine.context_root(), engine.context_leaves()) {
-            (Some(root), Some(leaves)) => Ok((root, leaves)),
+        match (engine.context_root(), engine.context_witness(actor)) {
+            (Some(root), Some(witness)) => Ok((root, witness)),
             _ => Err(StorageError::Unsatisfiable(
                 "CRDT field holds a group its clock cannot represent".to_owned(),
             )),
@@ -434,17 +439,17 @@ impl MergeField {
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
         let epoch = self.authoring_epoch(epoch)?;
-        let (context_root, context) = self.author_context(kind, epoch)?;
+        let (context_root, witness) = self.author_context(kind, epoch, &actor)?;
         let header = GroupHeader {
             lineage: self.lineage,
             actor,
             counter,
             epoch,
-            // The author's view crosses the wire as the clock it held: delivery order is a property
-            // of one transport, and a receiver replaying the same groups in another order has to
-            // reach the same text.
+            // The author's view crosses the wire as the clock it held, described against a base
+            // the receiver holds: delivery order is a property of one transport, and a receiver
+            // replaying the same groups in another order has to reach the same text.
             context_root,
-            context,
+            witness,
         };
         let frame = encode_group(&header, operations).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
@@ -465,7 +470,7 @@ impl MergeField {
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<Vec<u8>, StorageError> {
         let epoch = self.authoring_epoch(epoch)?;
-        let (context_root, context) = self.author_context(kind, epoch)?;
+        let (context_root, witness) = self.author_context(kind, epoch, &actor)?;
         let counter = counter.unwrap_or_else(|| self.next_counter(&hex(&actor)));
         let scope = merge::checkpoint::CausalScope {
             lineage_key: self.lineage,
@@ -486,7 +491,7 @@ impl MergeField {
                     counter,
                     epoch,
                     context_root,
-                    context,
+                    witness,
                 },
                 &target,
                 visible,
@@ -504,7 +509,7 @@ impl MergeField {
                 counter,
                 epoch,
                 context_root,
-                context,
+                witness,
             },
             kind.root(),
             self.author_source(),
@@ -599,8 +604,8 @@ impl MergeField {
         merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect()).encode()
     }
 
-    /// Admit a checkpoint: frames the deployment folded and placed. Their placement is trusted,
-    /// but they arrived from elsewhere, so each root must digest the leaves its frame carries.
+    /// Admit a checkpoint: frames the deployment folded and placed. They arrived from elsewhere, so
+    /// each root must resolve from its witness as the frame places.
     pub(crate) fn admit_checkpoint(
         &mut self,
         kind: MergeFieldKind,
@@ -626,12 +631,11 @@ impl MergeField {
             if group.lineage != self.lineage {
                 return Err(StorageError::Inadmissible(Refusal::ForeignField));
             }
-            if !self.held_frame_matches(&group.id, frame)? {
-                merge::checkpoint::verify_context_root(group)
-                    .map_err(StorageError::Inadmissible)?;
-            }
+            self.held_frame_matches(&group.id, frame)?;
         }
-        self.admit_update(kind, bytes, true)
+        // A frame alone cannot prove its root: the witness names groups only a receiver holding
+        // them can rebuild the context from. So checkpoint frames are verified as they place.
+        self.admit_update(kind, bytes, false)
     }
 
     /// This field read as one container kind, through the engine it keeps materialized.
@@ -1073,7 +1077,7 @@ mod tests {
                 counter: 0,
                 epoch: 1,
                 context_root: merge::engine::empty_context_root(1, &[0; 32]),
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::MapAssign {
                 container: Some(map),
@@ -1123,8 +1127,8 @@ mod tests {
             "{error}"
         );
 
-        let (context_root, context) = field
-            .author_context(MergeFieldKind::Doc, 1)
+        let (context_root, witness) = field
+            .author_context(MergeFieldKind::Doc, 1, &[2; 16])
             .expect("the field's clock");
         let received = encode_group(
             &GroupHeader {
@@ -1133,7 +1137,7 @@ mod tests {
                 counter: 0,
                 epoch: 1,
                 context_root,
-                context,
+                witness,
             },
             &edit,
         )
@@ -1172,7 +1176,7 @@ mod tests {
                 counter: 0,
                 epoch: 1,
                 context_root: merge::engine::empty_context_root(1, &[0; 32]),
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
             },
             &[AuthoredOperation::TextMarkAssign {
                 container: None,
@@ -1210,8 +1214,8 @@ mod tests {
                 }],
             )
             .expect("author the text");
-        let (_, leaves) = field
-            .author_context(MergeFieldKind::Text, 1)
+        let (_, witness) = field
+            .author_context(MergeFieldKind::Text, 1, &[2; 16])
             .expect("the field's clock");
         let forged = encode_group(
             &GroupHeader {
@@ -1220,7 +1224,7 @@ mod tests {
                 counter: 0,
                 epoch: 1,
                 context_root: [9; 32],
-                context: leaves,
+                witness,
             },
             &[AuthoredOperation::TextInsert {
                 container: None,
@@ -1246,7 +1250,7 @@ mod tests {
             counter: 0,
             epoch: 0,
             context_root: [0; 32],
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         };
         let mut frame = group(&header, "x");
         frame[merge::Prelude::BYTES] = 0xff;
@@ -1393,7 +1397,7 @@ mod tests {
                 counter: 1,
                 epoch: 0,
                 context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
-                context,
+                witness: merge::witness::Witness::full(&context),
             };
             let require = AuthoredOperation::Require {
                 container: None,
@@ -1453,7 +1457,7 @@ mod tests {
             counter: 0,
             epoch: 7,
             context_root: merge::engine::empty_context_root(7, &[0; 32]),
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         };
         let first = group(&header, "x");
         let conflicting = group(&header, "y");
@@ -1488,7 +1492,7 @@ mod tests {
             counter: 0,
             epoch: 7,
             context_root: merge::engine::empty_context_root(7, &[0; 32]),
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         };
         let first = group(&header, "x");
         let conflicting = group(&header, "y");
@@ -1518,7 +1522,7 @@ mod tests {
                 counter: 0,
                 epoch: 7,
                 context_root: merge::engine::empty_context_root(7, &[0; 32]),
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
             },
             "x",
         );

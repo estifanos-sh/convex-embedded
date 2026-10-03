@@ -100,13 +100,9 @@ export class View {
     const arena = tail.checkpoint?.arena;
     const stood = arena !== undefined && "build" in arena ? arena : undefined;
     if (tail.checkpoint !== undefined && stood?.values === undefined) return undefined;
-    const placed: { frame: Frame; height: bigint }[] = [];
-    for (const frame of tail.frames) {
-      const height = tail.heights.get(frame.group.id);
-      if (height === undefined) return undefined;
-      placed.push({ frame, height });
-    }
     const arenas = new Arena(ctx);
+    const placed = await View.#answer(() => arenas.placements(field, tail.frames, tail));
+    if (placed === undefined) return undefined;
     const build = stood?.build ?? `${field.epoch}`;
     const stored = {
       values: arenas.read(field._id, build, "values"),

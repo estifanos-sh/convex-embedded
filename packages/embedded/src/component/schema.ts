@@ -237,7 +237,10 @@ export default defineSchema({
         }),
       )
       .optional(),
-    /** The hex SHA-256 of the group's frame, so a replay compares bytes without reading them. */
+    /**
+     * The hex SHA-256 of the group's identity (its frame without the witness), so a replay
+     * compares groups without reading them.
+     */
     digest: v.string().optional(),
     /**
      * The root of the causal context the group was authored against: its cut is the `contexts`

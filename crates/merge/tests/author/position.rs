@@ -14,7 +14,7 @@ fn author(counter: u64, observed: author::Observed) -> Author {
             counter,
             epoch: 1,
             context_root: [0x22; 32],
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         },
         ContainerKind::Map,
         std::sync::Arc::new(observed),

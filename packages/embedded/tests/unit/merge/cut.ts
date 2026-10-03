@@ -37,7 +37,7 @@ class Author {
         },
       ],
     );
-    this.clock.advance(frame.group, frame.root, frame.context);
+    this.clock.advance(frame.group, frame.root, frame.witness);
     this.#counter += 1n;
     return frame;
   }
@@ -98,7 +98,7 @@ describe("withheld dependency bytes across publication cuts", () => {
     expect(clockOf(source).withheld).toEqual([pending.group.id]);
     expect(
       Clock.extend(source.exportClock(), UNSCOPED_LINEAGE, [
-        { group: late.group, epoch: late.epoch, root: late.root, context: late.context },
+        { group: late.group, epoch: late.epoch, height: 2n },
       ]),
     ).toBeUndefined();
   });
@@ -106,19 +106,18 @@ describe("withheld dependency bytes across publication cuts", () => {
   test("a carried clock equals the clock of replaying the frames it was carried over", () => {
     const source = new FieldEngine(0n);
     source.import(buffer(frames[0] ?? pending));
+    const replayed = new FieldEngine(0n);
+    for (const frame of [frames[0] ?? pending, late, pending, frames[2] ?? late, frames[4] ?? late])
+      replayed.import(buffer(frame));
     const carried = Clock.extend(
       source.exportClock(),
       UNSCOPED_LINEAGE,
       [late, pending, frames[2] ?? late, frames[4] ?? late].map((frame) => ({
         group: frame.group,
         epoch: frame.epoch,
-        root: frame.root,
-        context: frame.context,
+        height: replayed.height(frame.group.id) ?? 0n,
       })),
     );
-    const replayed = new FieldEngine(0n);
-    for (const frame of [frames[0] ?? pending, late, pending, frames[2] ?? late, frames[4] ?? late])
-      replayed.import(buffer(frame));
     expect(new Uint8Array(carried ?? new ArrayBuffer(0))).toEqual(
       new Uint8Array(replayed.exportClock()),
     );

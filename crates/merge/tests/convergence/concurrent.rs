@@ -85,11 +85,7 @@ fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: O
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: Some(root(seen)),
-        context: {
-            let mut leaves = seen.to_vec();
-            leaves.sort_by_key(|leaf| leaf.actor);
-            leaves
-        },
+        witness: merge::witness::Witness::full(seen),
         operations: vec![operation],
     }
 }

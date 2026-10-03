@@ -5,14 +5,13 @@ import { commit, materialize } from "../../../src/component/protocol";
 import { create as revisionCreate, restore as revisionRestore } from "../../../src/component/rev";
 import { bytesHash } from "../../../src/lib/hash";
 import { EmbeddedError } from "../../../src/lib/error";
-import { Update } from "../../../src/merge/frame";
 import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
 import { commitContext, commitRequest, type CommitEffect } from "../commit";
 import { database } from "../database";
 import * as fn from "../registered";
 import { at, first, text } from "../value";
-import { finalLineage, relineage } from "./lineage";
+import { Carrier, finalLineage } from "./lineage";
 
 /**
  * The hosted ingest paths — structural commit, fold import, checkpoint import, and restore — each
@@ -59,15 +58,6 @@ const container = (frames: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
 
 export const update = (frames: readonly Uint8Array[]): ArrayBuffer =>
   (frames.length === 1 ? first(frames).slice() : container(frames)).buffer;
-
-/** The frame carried into `epoch`, or unchanged when it is not a frame a restore could rekey. */
-const rekeyed = (frame: Uint8Array, epoch: bigint): Uint8Array => {
-  try {
-    return Update.decode(frame).rekey(epoch);
-  } catch {
-    return frame;
-  }
-};
 
 const settled = (error: unknown): Admission =>
   error instanceof ConvexError && at(error.data, "code") === "EMBEDDED_REBASE"
@@ -173,8 +163,9 @@ export function carried(
   const epoch = (frame: Uint8Array) =>
     new DataView(frame.buffer, frame.byteOffset).getBigUint64(28);
   const base = accepted.length > 0 ? epoch(unhex(first(accepted))) : 1n;
-  const shift = (frame: Uint8Array) =>
-    frame.length >= 36 ? relineage(rekeyed(frame, epoch(frame) - base), lineage) : frame;
+  // One carrier reads the accepted frames before the attempt, so each root resolves against them.
+  const carrier = new Carrier((each) => each - base);
+  const shift = (frame: Uint8Array) => (frame.length >= 36 ? carrier.frame(frame, lineage) : frame);
   return { accepted: bytes(accepted).map(shift), attempt: bytes(attempt).map(shift) };
 }
 

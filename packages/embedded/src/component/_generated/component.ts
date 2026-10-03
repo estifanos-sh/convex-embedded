@@ -128,7 +128,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:3c871eedc68a53871bcfdd256d9b9b005f73ce4aa12cf4f53b3a770d8e3e21a1";
+                  contractId: "sha256:ea336aed86590f5d0e5a73366e09b00e8ec1c80e5ddcc48c482ddda922a31183";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -205,7 +205,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:3c871eedc68a53871bcfdd256d9b9b005f73ce4aa12cf4f53b3a770d8e3e21a1";
+                  contractId: "sha256:ea336aed86590f5d0e5a73366e09b00e8ec1c80e5ddcc48c482ddda922a31183";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -588,7 +588,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:3c871eedc68a53871bcfdd256d9b9b005f73ce4aa12cf4f53b3a770d8e3e21a1";
+            contractId: "sha256:ea336aed86590f5d0e5a73366e09b00e8ec1c80e5ddcc48c482ddda922a31183";
             moduleGraphHash: string;
             schemaHash: string;
           };

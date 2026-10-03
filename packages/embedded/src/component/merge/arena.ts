@@ -1,7 +1,11 @@
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import { sha256Digest } from "../../lib/sha";
-import { hex } from "../../merge/identity";
+import { Context, resolveWitness } from "../../merge/clock";
+import type { Tail } from "./field";
+import { Unanswerable } from "./history";
+import { Rows } from "./rows";
+import { hex, unhex } from "../../merge/identity";
 import type { ObservationTable } from "../../merge/materialize";
 import type { ContainerKind } from "../../merge/model";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation";
@@ -111,15 +115,82 @@ const BUILD_BYTES = 2 * 1024 * 1024;
 export class Arena<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  static record(this: void, frame: Frame): ArenaRecord {
+  /** A placed frame's record: its group at the height the field placed it at. */
+  static record(this: void, frame: Frame, height: bigint): ArenaRecord {
     return {
       id: frame.group.id,
-      height:
-        frame.context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) +
-        1n,
+      height,
       root: frame.root,
-      frame: hex(sha256Digest(frame.bytes)),
+      frame: hex(sha256Digest(frame.identity)),
     };
+  }
+
+  /**
+   * The placement `frame` would take on the field, unplaced: its witness rebuilt against the rows
+   * of the groups it names. Throws a {@link Finding} when it does not resolve there.
+   */
+  async resolved(
+    field: Doc<"fields">,
+    frame: Frame,
+  ): Promise<{ readonly height: bigint; readonly context: Context }> {
+    const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
+    try {
+      const resolved = resolveWitness(
+        frame.witness,
+        { epoch: frame.epoch, lineage: frame.lineage },
+        frame.root,
+        (id) => rows.height(id),
+        (id) => rows.cut(id),
+        rows.paths,
+      );
+      if ("refused" in resolved) throw new Finding(`frame ${frame.group.id} ${resolved.refused}`);
+      return resolved;
+    } catch (error) {
+      if (error instanceof Unanswerable) throw new Finding(`frame ${frame.group.id} unanswerable`);
+      throw error;
+    }
+  }
+
+  /**
+   * Each frame's placement as the field recorded it: its group row's height and the context its
+   * root names, read from the `contexts` row of that root once per root.
+   */
+  async placements(
+    field: Doc<"fields">,
+    frames: readonly Frame[],
+    given?: Pick<Tail, "heights" | "contexts">,
+  ): Promise<{ readonly frame: Frame; readonly height: bigint; readonly context: Context }[]> {
+    const contexts = new Map<string, Context>();
+    const placed = [];
+    for (const frame of frames) {
+      const carried = given?.contexts?.get(frame.group.id);
+      const height = given?.heights.get(frame.group.id);
+      if (carried !== undefined && height !== undefined) {
+        placed.push({ frame, height, context: carried });
+        continue;
+      }
+      const row = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", frame.group.id),
+        )
+        .unique();
+      if (row === null) throw new Finding(`arena frame ${frame.group.id} has no group row`);
+      let context = contexts.get(frame.root);
+      if (context === undefined) {
+        const stored = await this.ctx.db
+          .query("contexts")
+          .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+            q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", frame.root),
+          )
+          .unique();
+        if (stored === null) throw new Finding(`arena frame ${frame.group.id} has no context`);
+        context = Context.decode(new Uint8Array(stored.leaves));
+        contexts.set(frame.root, context);
+      }
+      placed.push({ frame, height: row.height, context });
+    }
+    return placed;
   }
 
   /** What folding a frame spends of a fold's budget: its operations, and the frame itself. */
@@ -205,7 +276,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    */
   static async values(
     root: string,
-    placed: readonly { readonly frame: Frame; readonly height: bigint }[],
+    placed: readonly {
+      readonly frame: Frame;
+      readonly height: bigint;
+      readonly context: Context;
+    }[],
     read: { readonly values: TreeRead; readonly order: TreeRead },
   ): Promise<ArenaValues | undefined> {
     const steps = new Map<string, ((held: string | undefined) => string | undefined)[]>();
@@ -216,12 +291,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const key = JSON.stringify(slot);
       steps.set(key, [...(steps.get(key) ?? []), apply]);
     };
-    for (const { frame, height } of placed) {
+    for (const { frame, height, context } of placed) {
       const { group } = frame;
-      const seen = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
-      const clock = frame.context.leaves.map(
-        (leaf) => [hex(leaf.actor), `${leaf.counter}`] as const,
-      );
+      const trie = context.trie();
+      const seen = { get: (actor: string) => trie.get(unhex(actor))?.counter };
+      const clock = context.leaves.map((leaf) => [hex(leaf.actor), `${leaf.counter}`] as const);
       for (const [ordinal, operation] of group.operations.entries()) {
         const authored = frame.operations[ordinal];
         if (authored === undefined)
@@ -461,7 +535,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     fieldId: Id<"fields">,
     build: string,
     root: Omit<ArenaRoot, "causal"> | undefined,
-    frames: readonly Frame[],
+    placed: readonly {
+      readonly frame: Frame;
+      readonly height: bigint;
+      readonly context: Context;
+    }[],
     clock: ArrayBuffer | undefined,
   ) {
     const stood = await this.#stand(fieldId, build, root);
@@ -470,7 +548,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       values: new Map<string, Id<"arenaPages">>(),
       order: new Map<string, Id<"arenaPages">>(),
     };
-    const records = frames.map(Arena.record);
+    const records = placed.map(({ frame, height }) => Arena.record(frame, height));
     const groups = await Arena.insert(
       stood.groups,
       records,
@@ -479,14 +557,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const values =
       stood.values === undefined
         ? undefined
-        : await Arena.values(
-            stood.values,
-            frames.map((frame, index) => ({ frame, height: records[index]?.height ?? 0n })),
-            {
-              values: this.#reader(fieldId, build, "values", rows.values),
-              order: this.#reader(fieldId, build, "order", rows.order),
-            },
-          );
+        : await Arena.values(stood.values, placed, {
+            values: this.#reader(fieldId, build, "values", rows.values),
+            order: this.#reader(fieldId, build, "order", rows.order),
+          });
     const pages: ArenaPage[] = [];
     const removed: Id<"arenaPages">[] = [];
     const page = (tree: ArenaTree, position: string, bytes: Uint8Array | ArrayBuffer) => {
@@ -519,7 +593,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         build,
         groups: groups.root,
         ...(values === undefined ? {} : { values: values.update.root }),
-        count: stood.count + frames.length,
+        count: stood.count + placed.length,
       },
       causal: causal?.digest,
       pages,
@@ -545,8 +619,9 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const stood = named !== undefined && "build" in named ? named : undefined;
     if (checkpoint !== undefined && stood === undefined) return { absent: true };
     try {
-      for (const frame of appended) {
-        if (placed.get(frame.group.id) !== Arena.record(frame).height) {
+      const placements = await this.placements(field, appended);
+      for (const { frame, height } of placements) {
+        if (placed.get(frame.group.id) !== height) {
           throw new Finding(`arena record ${frame.group.id} disagrees with its placement`);
         }
       }
@@ -554,7 +629,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         field._id,
         stood?.build ?? `${field.epoch}`,
         stood,
-        appended,
+        placements,
         clock,
       );
       if (advanced.causal === undefined)
@@ -698,7 +773,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
       if (frames.length === 0)
         throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint holds a truncated frame.");
-      const advanced = await this.#advance(field._id, build, root, frames, undefined);
+      const advanced = await this.#advance(
+        field._id,
+        build,
+        root,
+        await this.placements(field, frames),
+        undefined,
+      );
       await this.#apply(field._id, build, advanced.pages, advanced.removed);
       await this.ctx.db.patch("builds", marker._id, {
         offset: marker.offset + at,

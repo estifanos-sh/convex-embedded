@@ -48,7 +48,7 @@ impl Doc {
                 .into_iter()
                 .collect(),
             context_root: None,
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
             operations,
         };
         self.engine.deliver(&group).expect("group delivers");
@@ -176,7 +176,7 @@ pub(crate) fn group(id: &str, dependencies: &[&str], operations: Vec<Operation>)
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations,
     }
 }

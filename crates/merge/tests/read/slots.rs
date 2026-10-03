@@ -25,7 +25,7 @@ fn one(kind: ContainerKind, operation: AuthoredOperation) -> (Engine, String) {
             counter: 0,
             epoch: 1,
             context_root: engine.context_root().unwrap(),
-            context: engine.context_leaves().unwrap(),
+            witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
         &[operation],
     )

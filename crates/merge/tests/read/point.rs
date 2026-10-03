@@ -33,7 +33,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             counter,
             epoch: 1,
             context_root: engine.context_root().unwrap(),
-            context: engine.context_leaves().unwrap(),
+            witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
         operations,
     )
@@ -349,7 +349,7 @@ fn cell_of(history: usize, concurrent: usize, values: &[String]) -> Engine {
         push(&mut cell, u64::try_from(at).unwrap(), &[assign(at)]);
     }
     let context_root = cell.context_root().unwrap();
-    let context = cell.context_leaves().unwrap();
+    let context = cell.context_witness(&[0x60; 16]).unwrap();
     for writer in 0..concurrent {
         let frame = encode_group(
             &GroupHeader {
@@ -358,7 +358,7 @@ fn cell_of(history: usize, concurrent: usize, values: &[String]) -> Engine {
                 counter: 0,
                 epoch: 1,
                 context_root,
-                context: context.clone(),
+                witness: context.clone(),
             },
             &[assign(history + writer)],
         )

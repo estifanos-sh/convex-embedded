@@ -19,7 +19,7 @@ fn authored(engine: &Engine, actor: u8, counter: u64, epoch: u64, key: &str) -> 
         counter,
         epoch,
         context_root: engine.context_root().expect("usable clock"),
-        context: engine.context_leaves().expect("usable clock"),
+        witness: engine.context_witness(&[actor; 16]).expect("usable clock"),
     };
     encode_group(
         &header,
@@ -56,7 +56,10 @@ fn a_rekeyed_checkpoint_replays_verified_at_the_new_epoch_with_the_same_heights(
         assert_eq!(group.epoch, "7");
         restored.deliver(&group).expect("applied at the new epoch");
     }
-    assert_eq!(restored.context_leaves(), origin.context_leaves());
+    assert_eq!(
+        restored.context_witness(&[0x33; 16]),
+        origin.context_witness(&[0x33; 16])
+    );
     assert_ne!(restored.context_root(), origin.context_root());
     assert_eq!(restored.observe(), origin.observe());
 

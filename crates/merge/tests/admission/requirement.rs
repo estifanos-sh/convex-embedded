@@ -491,7 +491,7 @@ fn authored(engine: &Engine, index: u8, counter: u64, operations: &[AuthoredOper
         counter,
         epoch: 0,
         context_root: engine.context_root().expect("root"),
-        context: engine.context_leaves().expect("leaves"),
+        witness: engine.context_witness(&actor(index)).expect("leaves"),
     };
     encode_group(&header, operations).expect("encodes")
 }

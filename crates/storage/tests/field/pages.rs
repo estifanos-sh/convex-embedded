@@ -167,7 +167,7 @@ fn long_text(size: usize) -> Engine {
                     .into_iter()
                     .collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
                 operations: vec![Operation::TextInsert {
                     id: format!("{id}:0"),
                     container_id: "text".to_owned(),

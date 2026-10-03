@@ -1,5 +1,5 @@
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
-import { Clock } from "../../merge/clock";
+import { Clock, type Context } from "../../merge/clock";
 import { Checkpoint as Frames, type Frame, Update } from "../../merge/frame";
 import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
@@ -49,6 +49,8 @@ export interface Tail {
   readonly checkpoint: Checkpoint | undefined;
   readonly frames: readonly Frame[];
   readonly heights: ReadonlyMap<string, bigint>;
+  /** The context of a frame the tail carries but the field has not placed: a preview's. */
+  readonly contexts?: ReadonlyMap<string, Context>;
   /** The tail's effects and their bytes, as a read's budget counts them. */
   readonly effects: number;
   readonly bytes: number;
@@ -187,21 +189,30 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
+  /** Each frame's group at the height its row records it placed at. */
+  static #placed(
+    frames: readonly Frame[],
+    heights: ReadonlyMap<string, bigint>,
+  ): { readonly group: Frame["group"]; readonly epoch: bigint; readonly height: bigint }[] {
+    return frames.map(({ group, epoch }) => {
+      const height = heights.get(group.id);
+      if (height === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "merge tail names a group with no placement.");
+      return { group, epoch, height };
+    });
+  }
+
   /**
    * The field's clock without its history: the one its checkpoint stores, carried over the groups
    * its tail placed. `undefined` when the stored clock withholds a group, which only replaying the
    * checkpoint's frames releases.
    */
   async clock(field: Field, tail?: Tail): Promise<Clock | undefined> {
-    const { checkpoint, frames } = tail ?? (await this.tail(field));
+    const { checkpoint, frames, heights } = tail ?? (await this.tail(field));
     const lineage = unhex(await this.canonical(field));
     if (checkpoint === undefined && frames.length === 0)
       return new Clock(BigInt(field.epoch), lineage);
-    const stored = Clock.extend(
-      checkpoint?.clock,
-      lineage,
-      frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
-    );
+    const stored = Clock.extend(checkpoint?.clock, lineage, Fields.#placed(frames, heights));
     if (stored === undefined) return undefined;
     const clock = Clock.decode(stored, lineage, []);
     return clock.usable ? clock : undefined;
@@ -266,7 +277,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const clock = Clock.extend(
       checkpoint?.clock,
       unhex(await this.canonical(field)),
-      frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
+      Fields.#placed(frames, heights),
     );
     if (clock === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint clock withholds a group.");

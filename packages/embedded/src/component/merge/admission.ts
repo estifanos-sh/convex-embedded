@@ -1,6 +1,6 @@
-import type { Context } from "../../merge/clock.js";
+import { type Context, resolveWitness } from "../../merge/clock.js";
 import { ROOT, type Frame } from "../../merge/frame.js";
-import { hex } from "../../merge/identity.js";
+import { hex, unhex } from "../../merge/identity.js";
 import type {
   ContainerKind,
   Group,
@@ -60,7 +60,7 @@ type Named = Pick<Known, "id" | "actorId" | "counter">;
 type Found = { readonly group: Named; readonly ordinal: number; readonly fact: Fact };
 
 /** The group being judged and the actor clock its author stood on. */
-type Author = { readonly group: Group; readonly clock: ReadonlyMap<string, bigint> };
+type Author = { readonly group: Group; readonly clock: Context };
 
 const KIND: Partial<Record<Operation["type"], ContainerKind>> = {
   cellAssign: "cell",
@@ -130,7 +130,8 @@ const scalars = (operation: Operation): readonly string[] =>
 
 /** Whether `author` had seen `group`: its clock reaches the group's counter for that actor. */
 const seen = (author: Author, group: Named): boolean =>
-  group.id !== author.group.id && (author.clock.get(group.actorId) ?? -1n) >= BigInt(group.counter);
+  group.id !== author.group.id &&
+  (author.clock.trie().get(unhex(group.actorId))?.counter ?? -1n) >= BigInt(group.counter);
 
 /**
  * The laws one update must meet, each answered by looking up the groups and operations it names:
@@ -233,30 +234,34 @@ export class Admission {
     }
     const chain = this.#chain(frame, later);
     if (chain !== undefined) return { refused: chain };
-    if (frame.context.groupIds.some((id) => history.height(id) === undefined)) {
+    if (frame.witness.named.some((id) => history.height(id) === undefined)) {
       return { deferred: true };
     }
-    const context = frame.context.resolve(
-      frame.epoch,
-      frame.lineage,
+    const context = resolveWitness(
+      frame.witness,
+      { epoch: frame.epoch, lineage: frame.lineage },
       frame.root,
       (id) => history.height(id),
-      history.cut?.bind(history),
+      (id) => history.cut(id),
       history.paths,
     );
-    if (context === undefined) return { refused: "contextMismatch" };
+    if ("refused" in context) return context;
+    const own = context.context.trie().get(frame.actor)?.counter;
+    const counter = BigInt(group.counter);
+    // A witness that leaves the own actor to its base is judged by the chain law once it resolves.
+    if (own !== undefined && own >= counter) return { refused: "selfDependency" };
+    if (counter > 0n && own !== counter - 1n) return { refused: "actorChain" };
     const candidate = { ...group, dependencyGroupIds: context.dependencies };
-    const clock = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
-    const law = this.#laws({ group: candidate, clock }, later);
+    const law = this.#laws({ group: candidate, clock: context.context }, later);
     if (law !== undefined) return { refused: law };
-    const known = pending.place(frame, context.height, nestingOf(candidate, pending).creates);
+    const known = pending.place(frame, context, nestingOf(candidate, pending).creates);
     return {
       placed: {
         groupId: group.id,
         height: context.height,
         known,
         root: frame.root,
-        context: frame.context,
+        context: context.context,
       },
     };
   }
@@ -268,15 +273,25 @@ export class Admission {
    * the predecessor itself is looked up with the rest of the context.
    */
   #chain(frame: Frame, later: ReadonlySet<string>): AdmissionCode | undefined {
-    const { group } = frame;
+    const { group, witness } = frame;
     const counter = BigInt(group.counter);
-    const ids = frame.context.groupIds;
-    if (ids.some((id) => later.has(id))) return "dependencyCycle";
-    const own = frame.context.leaves.find((leaf) => hex(leaf.actor) === group.actorId);
+    if (witness.named.some((id) => later.has(id))) return "dependencyCycle";
     // Judged on the frame alone, never on what the field holds, so the code is the same whatever
-    // order the context's other leaves arrive in.
-    if (own !== undefined && own.counter >= counter) return "selfDependency";
-    return counter === 0n || own?.counter === counter - 1n ? undefined : "actorChain";
+    // order the context's other groups arrive in.
+    const counters = [
+      ...(witness.base !== null && hex(witness.base.subarray(0, 16)) === group.actorId
+        ? [new DataView(witness.base.buffer, witness.base.byteOffset + 16, 8).getBigUint64(0)]
+        : []),
+      ...witness.changes
+        .filter((change) => hex(change.actor) === group.actorId)
+        .map((change) => change.counter),
+    ];
+    const own = counters.reduce<bigint | undefined>(
+      (top, each) => (top === undefined || each > top ? each : top),
+      undefined,
+    );
+    if (own !== undefined && own >= counter) return "selfDependency";
+    return own === undefined || own === counter - 1n ? undefined : "actorChain";
   }
 
   /** The first law the author's group breaks, or `undefined` when it may be admitted. */

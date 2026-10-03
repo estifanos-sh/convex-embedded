@@ -11,7 +11,7 @@ fn author() -> Author {
             counter: 1,
             epoch: 7,
             context_root: merge::engine::empty_context_root(7, &[0; 32]),
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         },
         merge::protocol::ContainerKind::Map,
         std::sync::Arc::new(author::Observed::default()),

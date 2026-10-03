@@ -56,7 +56,7 @@ fn group(
         counter,
         epoch: 1,
         context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
-        context,
+        witness: merge::witness::Witness::full(&context),
     };
     decode_group(&encode_group(&header, operations).expect("encodes")).expect("decodes")
 }

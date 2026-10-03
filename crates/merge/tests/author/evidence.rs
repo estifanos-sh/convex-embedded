@@ -39,7 +39,7 @@ fn author() -> Author {
             counter: 9,
             epoch: 4,
             context_root: [0x41; 32],
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
         },
         ContainerKind::Map,
         Arc::new(Empty),

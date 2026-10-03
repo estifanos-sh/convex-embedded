@@ -232,7 +232,7 @@ impl Builder {
             epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
             context_root: None,
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
             operations: vec![Operation::TextInsert {
                 id: "alice:1:0".to_owned(),
                 container_id: "tx".to_owned(),
@@ -308,7 +308,7 @@ impl Builder {
             epoch: "1".to_owned(),
             dependency_group_ids: dependencies,
             context_root: None,
-            context: Vec::new(),
+            witness: merge::witness::Witness::default(),
             operations,
         });
     }

@@ -66,7 +66,7 @@ fn groups(tc: &TestCase) -> Vec<Group> {
                 counter: counters[who],
                 epoch: 0,
                 context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
-                context,
+                witness: merge::witness::Witness::full(&context),
             };
             counters[who] += 1;
             let operations = [AuthoredOperation::MapAssign {

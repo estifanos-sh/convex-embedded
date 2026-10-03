@@ -17,7 +17,7 @@ fn group(counter: usize, after: Option<String>, text: String) -> Group {
             .into_iter()
             .collect(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations: vec![Operation::TextInsert {
             id: format!("scale:{counter}:0"),
             container_id: "text".to_owned(),
@@ -88,7 +88,7 @@ fn text_fork_and_one_edit_scale() {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![format!("scale:{}", counter - 1)],
                 context_root: None,
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
                 operations: vec![Operation::TextInsert {
                     id: format!("edit-{scalars}-{run}:1:0"),
                     container_id: "text".to_owned(),

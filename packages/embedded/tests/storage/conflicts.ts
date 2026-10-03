@@ -127,9 +127,9 @@ test("device listings agree with the component's holders, coverage and discards"
     if (decoded.some(({ group }) => engine.held(group.id)?.withheld !== false)) return;
     compared += 1;
     // The groups as the component holds them, each depending on the groups its context names.
-    const groups = decoded.map(({ group, context }) => ({
+    const groups = decoded.map(({ group, witness }) => ({
       ...group,
-      dependencyGroupIds: context.groupIds,
+      dependencyGroupIds: witness.named,
     }));
     const state = new State({ epoch: "0", containers: [{ id: ROOT, kind: "map" }], groups });
     const delivered = groups.map(({ id }) => id);

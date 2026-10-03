@@ -188,12 +188,11 @@ impl Engine {
         if group.context_root.is_none() {
             return Ok(());
         }
-        let leaves: Vec<String> = group
-            .context
-            .iter()
-            .map(super::fold::leaf_group_id)
-            .collect();
-        if leaves.iter().any(|id| later.contains(id)) {
+        let named: Vec<([u8; 16], u64)> =
+            super::context::ContextClock::named(&group.witness).collect();
+        if named.iter().any(|(actor, counter)| {
+            later.contains(&format!("{}:{counter}", crate::bytes::hex(actor)))
+        }) {
             return Err(Refusal::DependencyCycle);
         }
         let Some((actor, counter)) =
@@ -201,19 +200,20 @@ impl Engine {
         else {
             return Ok(());
         };
-        let own = group
-            .context
-            .iter()
-            .find(|leaf| leaf.actor == actor)
-            .map(|leaf| leaf.through_counter);
         // Judged on the frame alone, never on what the field holds, so the code is the same
-        // whatever order the context's other leaves arrive in.
+        // whatever order the context's other groups arrive in. A witness that leaves the own
+        // actor to its base is judged by the same law once the base resolves.
+        let own = named
+            .iter()
+            .filter(|(named, _)| *named == actor)
+            .map(|(_, counter)| *counter)
+            .max();
         if own.is_some_and(|own| own >= counter) {
             return Err(Refusal::SelfDependency);
         }
         // Counters start at 0 per actor, and each group stands on its actor's previous one: a
-        // missing predecessor is waited on like any other leaf.
-        if counter > 0 && own != Some(counter - 1) {
+        // missing predecessor is waited on like any other named group.
+        if counter > 0 && own.is_some_and(|own| own != counter - 1) {
             return Err(Refusal::ActorChain);
         }
         if let [Operation::GroupVisibilityAssign { group_id, .. }] = group.operations.as_slice() {

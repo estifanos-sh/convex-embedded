@@ -7,7 +7,7 @@ import { Fields } from "../../src/component/merge/field";
 import { decodeScalarText, Frame } from "../../src/merge/frame";
 import { Host, type Address } from "../testkit/hosted";
 import { settings } from "../testkit/merge/history";
-import { finalLineage, relineage } from "../testkit/merge/lineage";
+import { Carrier, finalLineage } from "../testkit/merge/lineage";
 import { Typist } from "../testkit/typist";
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -25,7 +25,9 @@ test("a carried group's cut is the text its author held, current or racing later
     const typist = new Typist(at);
     const lineage = await finalLineage(at.table, at.rowId, at.field);
     // The deployment holds the typist's groups under the field's lineage, which their roots bind.
-    const scoped = (payload: ArrayBuffer) => relineage(new Uint8Array(payload), lineage).buffer;
+    const carrier = new Carrier();
+    const scoped = (payload: ArrayBuffer) =>
+      carrier.update(new Uint8Array(payload), lineage).buffer;
     let text: string[] = [];
     const held: { payload: ArrayBuffer; text: string }[] = [];
     for (let step = tc.draw(gs.integers({ minValue: 1, maxValue: 8 })); step > 0; step -= 1) {

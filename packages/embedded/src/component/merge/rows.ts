@@ -1,4 +1,4 @@
-import { Closure, Context, Paths } from "../../merge/clock.js";
+import { Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
@@ -27,8 +27,9 @@ const known = (row: Doc<"groups">): Held | undefined => {
 
 /**
  * The part of a field's history one update names, read row by row before it is judged: the group
- * row of every group its contexts stand on, repeats, or references, and the cut of each head the
- * closure law joins — heads only, one `contexts` row per distinct root. A group row carries what
+ * row of every group its witnesses name, repeats, or references, and the cut of each group a
+ * witness names — its base, which the context is rebuilt from, and each change, which the closure
+ * law checks — one `contexts` row per distinct root. A group row carries what
  * admission reads of its operations, so no effect payload is read. What the rows cannot answer — a
  * row without those facts or without a root — throws {@link Unanswerable}, and the caller judges
  * on the folded field, which holds every frame and answers everything.
@@ -64,10 +65,10 @@ export class Rows implements History {
     const carried = new Set(frames.map(({ group }) => group.id));
     const read = new Set<string>();
     const placed = new Set<string>();
-    for (const { group, context } of frames) {
+    for (const { group, witness } of frames) {
       read.add(group.id);
       for (const id of Admission.named(group)) if (!carried.has(id)) read.add(id);
-      for (const id of context.groupIds) if (!carried.has(id)) placed.add(id);
+      for (const id of witness.named) if (!carried.has(id)) placed.add(id);
     }
     const row = (groupId: string) =>
       ctx.db
@@ -101,8 +102,8 @@ export class Rows implements History {
   }
 
   /**
-   * The cut of every head the closure law joins for these frames, fetched as the check reaches
-   * it. A group this update carries stands on its own frame's context; a placed group's is the
+   * The cut of every group a witness names: a group this update carries stands on the context its
+   * own placement resolves, which admission records as it places it; a placed group's is the
    * `contexts` row of its root, read once per root.
    */
   static async #heads(
@@ -113,44 +114,26 @@ export class Rows implements History {
     roots: ReadonlyMap<string, string | undefined>,
   ): Promise<ReadonlyMap<string, Context | Unanswerable>> {
     // A frame the field already holds is judged as the group it holds, which places nothing new,
-    // so its cut is the stored one, fetched like any other head's.
-    const carried = new Map(
-      frames.flatMap(({ group, context }): [string, Context][] =>
-        heights.get(group.id) === undefined ? [[group.id, context]] : [],
-      ),
+    // so its cut is the stored one, read like any other named group's.
+    const carried = new Set(
+      frames.flatMap(({ group }) => (heights.get(group.id) === undefined ? [group.id] : [])),
     );
     const cuts = new Map<string, Context | Unanswerable>();
     const byRoot = new Map<string, Context | undefined>();
-    const cutOf = (id: string) => {
-      const cut = carried.get(id) ?? cuts.get(id);
-      return cut instanceof Unanswerable ? undefined : cut;
-    };
-    for (const { context } of frames) {
-      if (context.groupIds.some((id) => !carried.has(id) && heights.get(id) === undefined)) {
-        continue;
-      }
-      const closure = new Closure(context);
-      for (let step = closure.advance(cutOf); typeof step === "object";) {
-        const root = roots.get(step.needs);
-        let cut: Context | undefined;
-        if (root !== undefined) {
-          if (!byRoot.has(root)) {
-            const row = await ctx.db
-              .query("contexts")
-              .withIndex("by_fieldid_and_epoch_and_root", (q) =>
-                q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
-              )
-              .unique();
-            byRoot.set(root, row === null ? undefined : Context.decode(new Uint8Array(row.leaves)));
-          }
-          cut = byRoot.get(root);
+    for (const { witness } of frames) {
+      for (const id of witness.named) {
+        if (carried.has(id) || cuts.has(id) || heights.get(id) === undefined) continue;
+        const root = roots.get(id);
+        if (root !== undefined && !byRoot.has(root)) {
+          const row = await ctx.db
+            .query("contexts")
+            .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+              q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
+            )
+            .unique();
+          byRoot.set(root, row === null ? undefined : Context.decode(new Uint8Array(row.leaves)));
         }
-        if (cut === undefined) {
-          cuts.set(step.needs, new Unanswerable());
-          break;
-        }
-        cuts.set(step.needs, cut);
-        step = closure.advance(cutOf);
+        cuts.set(id, (root === undefined ? undefined : byRoot.get(root)) ?? new Unanswerable());
       }
     }
     return cuts;

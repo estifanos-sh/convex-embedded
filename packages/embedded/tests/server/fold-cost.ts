@@ -7,6 +7,7 @@ import { Checkpoint, Frame } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { finalLineage, hostedOf } from "../testkit/merge/lineage";
+import { placement } from "../testkit/merge/placement";
 import { bytesHash } from "../../src/lib/hash";
 import { Blobs } from "../../src/component/blob";
 import { sha256Bytes } from "../../src/lib/sha";
@@ -70,7 +71,7 @@ class Author {
         },
       ],
     );
-    clock.advance(frame.group, frame.root, frame.context);
+    clock.advance(frame.group, frame.root, frame.witness);
     this.#counter += 1n;
     this.frames.push(frame);
     return await this.effect(frame.bytes.slice().buffer, `${this.#counter}`);
@@ -284,9 +285,8 @@ test.each([1, 2, 3])(
     expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
     // The arena: named by the checkpoint, holding exactly the canonical history's groups, at the
     // root the group set alone determines.
-    const expected = authors
-      .flatMap((author) => author.frames)
-      .map(Arena.record)
+    const expected = placement(authors.flatMap((author) => author.frames))
+      .map(({ frame, height }) => Arena.record(frame, height))
       .toSorted((left, right) => (left.id < right.id ? -1 : 1));
     expect(folded.arena.root).toMatchObject({ count: expected.length });
     expect(folded.arena.records).toEqual(
@@ -596,7 +596,9 @@ test("an arena is rebuilt where it is missing, and a corrupt page is a finding t
   const fold = async () =>
     await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
   const canonical = async () => {
-    const expected = authors.flatMap((author) => author.frames).map(Arena.record);
+    const expected = placement(authors.flatMap((author) => author.frames)).map(
+      ({ frame, height }) => Arena.record(frame, height),
+    );
     return { count: expected.length, groups: await scratch(expected) };
   };
   await grow(96);
@@ -697,7 +699,9 @@ test("a restore opens an epoch whose arena is rebuilt; collection takes the old 
   await host.folds();
   expect(await host.failed()).toEqual([]);
   const folded = await stored(host, at, 1);
-  const expected = [...restored, ...later.frames].map(Arena.record);
+  const expected = placement([...restored, ...later.frames]).map(({ frame, height }) =>
+    Arena.record(frame, height),
+  );
   expect(folded.arena.root).toMatchObject({
     count: expected.length,
     groups: await scratch(expected),

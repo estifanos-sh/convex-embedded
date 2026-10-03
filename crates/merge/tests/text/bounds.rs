@@ -25,7 +25,7 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
             counter,
             epoch: 1,
             context_root: engine.context_root().unwrap(),
-            context: engine.context_leaves().unwrap(),
+            witness: engine.context_witness(&[0x55; 16]).unwrap(),
         },
         operations,
     )
@@ -86,7 +86,7 @@ fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations: vec![merge::protocol::Operation::TextInsert {
             id: "symbolic-insert".to_owned(),
             container_id: String::new(),

@@ -433,7 +433,7 @@ fn rooted_tree(size: usize, actor: &str) -> (Engine, Option<String>) {
                 epoch: "1".into(),
                 dependency_group_ids: previous.iter().cloned().collect(),
                 context_root: None,
-                context: Vec::new(),
+                witness: merge::witness::Witness::default(),
                 operations,
             })
             .unwrap();
@@ -456,7 +456,7 @@ fn change_work(size: usize) -> (usize, usize) {
         epoch: "1".into(),
         dependency_group_ids: previous.iter().cloned().collect(),
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations: vec![Operation::TreeMove {
             id: format!("{actor}:{counter}:0"),
             container_id: "tree".into(),

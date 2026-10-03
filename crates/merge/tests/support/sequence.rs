@@ -46,7 +46,7 @@ impl Sequence {
             counter: self.counter,
             epoch: 1,
             context_root: self.engine.context_root().unwrap(),
-            context: self.engine.context_leaves().unwrap(),
+            witness: self.engine.context_witness(&[0x55; 16]).unwrap(),
         };
         self.counter += 1;
         self.deliver(&header, operations)
@@ -191,7 +191,7 @@ pub(crate) fn fork(size: usize) -> Sequence {
     }]);
     let anchor = merge::raw_position(&sequence.placements[0]).unwrap();
     let context_root = sequence.engine.context_root().unwrap();
-    let context = sequence.engine.context_leaves().unwrap();
+    let context = sequence.engine.context_witness(&[0x10; 16]).unwrap();
     // 250 inserts a writer keeps a million within the 4,096 writers one causal context names.
     for (writer, batch) in (0..size).collect::<Vec<_>>().chunks(250).enumerate() {
         let mut actor = [0x10; 16];
@@ -211,7 +211,7 @@ pub(crate) fn fork(size: usize) -> Sequence {
                 counter: 0,
                 epoch: 1,
                 context_root,
-                context: context.clone(),
+                witness: context.clone(),
             },
             &operations,
         );

@@ -8,7 +8,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Frame, Update } from "../../src/merge/frame";
+import { Frame } from "../../src/merge/frame";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -34,7 +34,7 @@ import {
 import { ClockTrie } from "../../src/merge/clock";
 import { hex, unhex } from "../../src/merge/identity";
 import { ADMISSION_CODES } from "../../src/merge/refusal";
-import { finalLineage, relineage } from "../testkit/merge/lineage";
+import { Carrier, finalLineage } from "../testkit/merge/lineage";
 import type { MergeValue } from "../../src/merge/value";
 import { at, bytes, fields, forged, last } from "../testkit/value";
 
@@ -191,12 +191,13 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000009";
     await commitRoot(store, rowId, "roots:inert");
     const lineage = await finalLineage("roots", "roots:inert", "doc");
+    const carrier = new Carrier();
     const merge = async (update: Uint8Array) => {
       land(
         store,
         { table: "roots", rowId: rowId, field: "doc" },
         "doc",
-        relineage(update, lineage).buffer,
+        carrier.update(update, lineage).buffer,
       );
     };
     const list = operationId(ACTOR, 0n, 0);
@@ -1064,12 +1065,10 @@ const deliverEverywhere = async (
   const hosted = new FieldEngine(0n, lineage);
   const refused: { device: string[]; hosted: string[] } = { device: [], hosted: [] };
   const code = (error: unknown) => /(\w+)$/.exec(String(error))?.[1] ?? String(error);
+  // One carrier reads the frames in delivery order, so each root resolves against those before it.
+  const carrier = new Carrier((each) => (epoch === undefined || each === epoch ? 0n : each));
   for (const hex of groups) {
-    const raw = relineage(Uint8Array.from(Buffer.from(hex, "hex")), lineage);
-    const update =
-      epoch === undefined || Frame.decode(raw).epoch === epoch
-        ? Update.decode(raw).rekey(0n).buffer
-        : raw.buffer;
+    const update = carrier.update(Uint8Array.from(Buffer.from(hex, "hex")), lineage).buffer;
     await device.merge(update.slice(0)).catch((error) => refused.device.push(code(error)));
     try {
       hosted.import(update.slice(0), kind);

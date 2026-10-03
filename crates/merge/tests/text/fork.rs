@@ -19,7 +19,7 @@ fn group(
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
-        context: Vec::new(),
+        witness: merge::witness::Witness::default(),
         operations,
     }
 }

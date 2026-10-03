@@ -172,6 +172,8 @@ pub enum EncodeError {
     EmptyGroup,
     /// More operations than one group's `u8` ordinal can name.
     TooManyOperations,
+    /// A witness changes more actors past its base than one frame carries.
+    TooManyChanges,
     /// A text insert with no scalars places nothing and names nothing; it is not a smaller edit.
     EmptyText,
     /// A retraction naming no scalar, or naming one twice.
@@ -621,8 +623,8 @@ pub struct GroupHeader {
     pub context_root: [u8; 32],
     /// The canonical lineage key of the field the group is authored for.
     pub lineage: [u8; 32],
-    /// The leaves the root digests, sorted by actor.
-    pub context: Vec<crate::checkpoint::ActorClockLeaf>,
+    /// How a receiver rebuilds the clock the root digests.
+    pub witness: crate::witness::Witness,
 }
 
 /// The fixed prefix every group frame opens with, in wire order. Its layout is the one place a
@@ -697,10 +699,12 @@ pub fn encode_group(
         encode_operation(operation, &mut body)?;
     }
 
-    if header.context.len() > crate::wire::MAX_CONTEXT_LEAVES {
-        return Err(EncodeError::TooManyOperations);
+    if header.witness.changes.len() > crate::witness::MAX_CHANGES {
+        return Err(EncodeError::TooManyChanges);
     }
-    let leaves = header.context.len() * crate::wire::LEAF_BYTES;
+    let mut witness = Vec::new();
+    header.witness.encode(&mut witness);
+    let leaves = witness.len();
     let mut frame = Vec::with_capacity(crate::wire::PRELUDE_BYTES + body.len() + leaves);
     let mut group_id = [0_u8; 24];
     group_id[..16].copy_from_slice(&header.actor);
@@ -718,11 +722,7 @@ pub fn encode_group(
         .encode(),
     );
     frame.extend_from_slice(&body);
-    for leaf in &header.context {
-        frame.extend_from_slice(&leaf.actor);
-        frame.extend_from_slice(&leaf.through_counter.to_be_bytes());
-        frame.extend_from_slice(&leaf.terminal_height.to_be_bytes());
-    }
+    frame.extend_from_slice(&witness);
     Ok(frame)
 }
 

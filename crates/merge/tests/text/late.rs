@@ -26,7 +26,7 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
                     counter: 0,
                     epoch: 1,
                     context_root: engine.context_root().expect("root"),
-                    context: engine.context_leaves().expect("context"),
+                    witness: engine.context_witness(&[0x11; 16]).expect("context"),
                 },
                 &[AuthoredOperation::TextInsert {
                     container: None,
@@ -46,7 +46,7 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
                     counter,
                     epoch: 1,
                     context_root: engine.context_root().expect("root"),
-                    context: engine.context_leaves().expect("context"),
+                    witness: engine.context_witness(&[0xaa; 16]).expect("context"),
                 },
                 &[AuthoredOperation::TextInsert {
                     container: None,

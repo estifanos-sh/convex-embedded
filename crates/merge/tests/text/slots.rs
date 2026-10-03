@@ -50,7 +50,7 @@ impl Replica {
                 counter: self.counter,
                 epoch: 1,
                 context_root: self.engine.context_root().unwrap(),
-                context: self.engine.context_leaves().unwrap(),
+                witness: self.engine.context_witness(&[self.actor; 16]).unwrap(),
             },
             operations,
         )

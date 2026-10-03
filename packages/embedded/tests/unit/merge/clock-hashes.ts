@@ -1,8 +1,9 @@
 import { UNSCOPED_LINEAGE } from "../../../src/merge/frame";
 import { describe, expect, test, vi } from "vitest";
 
-import { Clock, Context, type ContextLeaf } from "../../../src/merge/clock";
-import { hex } from "../../../src/merge/identity";
+import { Clock, Context, type ContextLeaf, Witness } from "../../../src/merge/clock";
+import { u64be } from "../../../src/merge/bytes";
+import { concat, hex } from "../../../src/merge/identity";
 
 const counted = vi.hoisted(() => ({ hashes: 0 }));
 
@@ -28,38 +29,27 @@ const actor = (index: number): Uint8Array => {
 };
 
 /**
- * An author offline for a long run over a wide clock, as `crates/merge/src/engine/
- * closure_scale_tests.rs` states it: each group one leaf past its predecessor's cut, none authored
- * on the receiver's whole clock. Verifying a root hashes its new leaf's path, not the cut.
+ * An author offline for a long run over a wide clock: each group stands on its own previous one and
+ * names nothing else, so its witness is its predecessor alone. Verifying a root hashes the one leaf
+ * that moved and its branches, not the cut.
  */
 describe("root verification", () => {
-  test("hashes a context's new leaves, not its cut", () => {
+  test("hashes a context's moved leaf, not its cut", () => {
     const clock = new Clock(1n, UNSCOPED_LINEAGE);
     const actors = Array.from({ length: WIDE }, (_, index) => actor(index));
-    const empty = new Context([]);
+    const root = (leaves: readonly ContextLeaf[]) => new Context(leaves).root(1n, UNSCOPED_LINEAGE);
     for (const each of actors) {
       const id = hex(each);
-      expect(
-        clock.advance(
-          { id: `${id}:0`, actorId: id, counter: "0" },
-          empty.root(1n, UNSCOPED_LINEAGE),
-          empty,
-        ),
-      ).toBeDefined();
+      const placed = clock.advance(
+        { id: `${id}:0`, actorId: id, counter: "0" },
+        root([]),
+        Witness.EMPTY,
+      );
+      expect(placed !== undefined && !("refused" in placed)).toBe(true);
     }
     const base: ContextLeaf[] = actors.map((each) => ({ actor: each, counter: 0n, height: 1n }));
-    const sibling = new Context(base);
-    const first = hex(actors[0] ?? new Uint8Array(16));
-    expect(
-      clock.advance(
-        { id: `${first}:1`, actorId: first, counter: "1" },
-        sibling.root(1n, UNSCOPED_LINEAGE),
-        sibling,
-      ),
-    ).toBeDefined();
     const offline = actors[1] ?? new Uint8Array(16);
     const id = hex(offline);
-    let previous = sibling;
     const run = Array.from({ length: RUN }, (_, index) => {
       const counter = index + 1;
       const leaves = base.map((leaf, at) =>
@@ -67,23 +57,26 @@ describe("root verification", () => {
           ? { actor: offline, counter: BigInt(counter - 1), height: BigInt(counter) }
           : leaf,
       );
-      const authored = new Context(leaves);
-      const root = authored.root(1n, UNSCOPED_LINEAGE, previous);
-      previous = authored;
-      return { counter, context: new Context(leaves), root };
+      const witness =
+        counter === 1
+          ? Witness.full(leaves)
+          : new Witness(concat(offline, u64be(BigInt(counter - 1))), []);
+      return { counter, witness, root: root(leaves) };
     });
-    counted.hashes = 0;
-    for (const { counter, context, root } of run) {
+    let spent = 0;
+    for (const { counter, witness, root: claimed } of run) {
+      counted.hashes = 0;
       const resolved = clock.advance(
         { id: `${id}:${counter}`, actorId: id, counter: `${counter}` },
-        root,
-        context,
+        claimed,
+        witness,
       );
-      expect(resolved, `${id}:${counter}`).toBeDefined();
+      expect(resolved !== undefined && !("refused" in resolved), `${id}:${counter}`).toBe(true);
+      if (counter > 1) spent += counted.hashes;
     }
-    const spent = counted.hashes;
     console.info(`offline run: ${RUN} groups over ${WIDE} actors, ${spent} hashes`);
-    expect(spent).toBeLessThanOrEqual(RUN * 160);
+    // One leaf, its branches (~log2 of the width) and the root digest per group.
+    expect(spent).toBeLessThanOrEqual((RUN - 1) * 14);
   }, 60_000);
 });
 

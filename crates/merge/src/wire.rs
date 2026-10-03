@@ -22,11 +22,9 @@ use crate::protocol::{
 
 /// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2`,
 /// then `count`
-/// operations — contributions, then any requirements — then the context leaves the root digests, which run to the end of the frame.
+/// operations — contributions, then any requirements — then the witness of the context the root
+/// digests, which runs to the end of the frame.
 pub(crate) const PRELUDE_BYTES: usize = 102;
-/// `actor 16 || throughCounter 8 || terminalHeight 8`.
-pub(crate) const LEAF_BYTES: usize = 32;
-pub(crate) const MAX_CONTEXT_LEAVES: usize = 4096;
 const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
 const OPERATION_ID_BYTES: usize = 25;
@@ -531,16 +529,25 @@ fn publications_in(
 }
 
 pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
-    decode_frame(bytes).map(|(group, _)| group)
+    decode_frame(bytes).map(|(group, _, _)| group)
+}
+
+/// The bytes a group's identity is: its prelude past the declared length, and its operations. The
+/// witness that follows is how one receiver rebuilds the context the prelude's root commits to;
+/// two frames of one group may describe it against different bases and are still one group.
+pub fn canonical_bytes(bytes: &[u8]) -> Result<&[u8], WireError> {
+    let witness = decode_frame(bytes)?.2;
+    Ok(&bytes[4..witness])
 }
 
 /// The requirements a frame states, in wire order. They change no state, so the engine's group
 /// does not carry them; the device evaluates them before it lands its own group.
 pub fn decode_requirements(bytes: &[u8]) -> Result<Vec<Requirement>, WireError> {
-    decode_frame(bytes).map(|(_, requirements)| requirements)
+    decode_frame(bytes).map(|(_, requirements, _)| requirements)
 }
 
-fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
+/// The group, its requirements, and where its witness starts.
+fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>, usize), WireError> {
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
@@ -595,34 +602,11 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
         let id = format!("{group_id}:{ordinal}");
         operations.push(read_operation(&mut reader, &id, &root)?);
     }
-    // What follows the operations is the actor clock the root digests: one leaf per actor the
-    // author had applied, sorted by actor so one clock has one spelling. A frame committing to no
-    // context carries none. Whether the leaves digest to the root is the engine's question, since
-    // only it can also check what they name.
-    let rest = reader.rest();
-    if !rest.len().is_multiple_of(LEAF_BYTES) {
-        return Err(WireError::TrailingBytes);
-    }
-    let leaf_count = rest.len() / LEAF_BYTES;
-    if leaf_count > MAX_CONTEXT_LEAVES {
-        return Err(WireError::NonCanonical);
-    }
-    let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);
-    for leaf in rest.as_chunks::<LEAF_BYTES>().0 {
-        let actor: [u8; 16] = leaf[..16].try_into().map_err(|_| WireError::Truncated)?;
-        nonzero_actor(&actor)?;
-        if context
-            .last()
-            .is_some_and(|previous| previous.actor >= actor)
-        {
-            return Err(WireError::NonCanonical);
-        }
-        context.push(crate::checkpoint::ActorClockLeaf {
-            actor,
-            through_counter: u64_be(&leaf[16..24]),
-            terminal_height: u64_be(&leaf[24..32]),
-        });
-    }
+    // What follows the operations is the witness: how a receiver rebuilds the clock the root
+    // digests. Whether it does is the engine's question, since only it holds the base and the
+    // heights of the groups the changes name.
+    let witness_at = bytes.len() - reader.rest().len();
+    let witness = crate::witness::Witness::decode(reader.rest())?;
     resolve_container_kinds(&mut operations);
     derive_container_owners(&mut operations);
 
@@ -638,10 +622,11 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
             dependency_group_ids: Vec::new(),
             context_root,
             lineage,
-            context,
+            witness,
             operations,
         },
         requirements,
+        witness_at,
     ))
 }
 

@@ -1,7 +1,9 @@
 import { fits } from "../merge/limits";
+import type { Context } from "../merge/clock";
 import type { Frame } from "../merge/frame";
 import { Refusal } from "../merge/refusal";
 import { Arena } from "./merge/arena";
+import { Finding } from "./merge/tree";
 import { inadmissible } from "../merge/inadmissible";
 import { Fields, type Tail } from "./merge/field";
 import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
@@ -66,9 +68,17 @@ export class Materialize {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    const heights = new Map(tail.heights);
-    heights.set(frame.group.id, Arena.record(frame).height);
-    return { ...tail, frames: [...tail.frames, frame], heights };
+    let placed: { readonly height: bigint; readonly context: Context };
+    try {
+      placed = await new Arena(this.ctx).resolved(field, frame);
+    } catch (error) {
+      if (error instanceof Finding) return undefined;
+      throw error;
+    }
+    const { height, context } = placed;
+    const heights = new Map(tail.heights).set(frame.group.id, height);
+    const contexts = new Map(tail.contexts).set(frame.group.id, context);
+    return { ...tail, frames: [...tail.frames, frame], heights, contexts };
   }
 
   /**

@@ -184,7 +184,7 @@ describe("a clock extended over a folded tail", () => {
       ]),
     );
     const clock = Clock.extend(stored, UNSCOPED_LINEAGE, [
-      { group: tail.group, epoch: tail.epoch, root: tail.root, context: tail.context },
+      { group: tail.group, epoch: tail.epoch, height: 3n },
     ]);
     if (clock === undefined) throw new Error("the stored clock withholds nothing");
     checkpointed.import(tail.bytes.slice().buffer, "doc");

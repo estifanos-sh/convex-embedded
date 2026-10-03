@@ -1,186 +1,222 @@
-//! What a full causal context costs as a field's writers grow: the bytes one group frame carries
-//! on the wire and at rest, the hashes a receiver without a warm clock spends to verify its root,
-//! and the rows hosted admission reads. Counted at 10, 100, 1,000 and 4,096 actors; every number
-//! is a function of the actor count, so the gate pins the slope rather than a ceiling.
+//! What a causal context costs as a field's writers and history grow. A frame carries a witness —
+//! a base the receiver holds and the actors past it — so authoring, wire bytes, verifying and
+//! closure cost what changed since the base, never the field's writers or its history. Every gate
+//! here runs the same workload at 1x and 10x writers, or 1x and 10x history, and asserts the
+//! counted work per group does not grow with them.
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
-use merge::protocol::CanonicalValue;
-use merge::testkit::ContextClock;
-use merge::{encode_group, AuthoredOperation, GroupHeader};
+use merge::protocol::{CanonicalValue, Container, ContainerKind};
+use merge::witness::{Base, Change, Witness, MAX_CHANGES};
+use merge::{decode_group, encode_group, AuthoredOperation, Engine, GroupHeader};
 
-const SCALES: [u64; 4] = [10, 100, 1_000, 4_096];
-const PRELUDE: usize = 102;
-const LEAF: usize = 32;
+const LINEAGE: [u8; 32] = [0x3c; 32];
 
 fn actor(index: u64) -> [u8; 16] {
     let mut actor = [0u8; 16];
-    actor[0] = 0xe0;
-    actor[8..].copy_from_slice(&(index + 1).to_be_bytes());
     // Spread actors over the trie as random 128-bit ids do, so shared prefixes are ~log2(A).
     let spread = (index + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    actor[1..8].copy_from_slice(&spread.to_be_bytes()[..7]);
-    actor[0] = u8::try_from(spread >> 56).expect("byte") | 1;
+    actor[..8].copy_from_slice(&spread.to_be_bytes());
+    actor[0] |= 1;
+    actor[8..].copy_from_slice(&(index + 1).to_be_bytes());
     actor
 }
 
-fn scope() -> CausalScope {
-    CausalScope {
-        lineage_key: [0; 32],
-        epoch: 1,
-    }
+fn engine() -> Engine {
+    Engine::new(
+        "1",
+        &[Container {
+            id: String::new(),
+            kind: ContainerKind::Map,
+        }],
+    )
+    .expect("engine")
+    .scoped(LINEAGE)
 }
 
-fn leaves(actors: u64, round: u64) -> Vec<ActorClockLeaf> {
-    let mut leaves: Vec<ActorClockLeaf> = (0..actors)
-        .map(|index| ActorClockLeaf {
-            actor: actor(index),
-            through_counter: round,
-            terminal_height: round + 1,
-        })
-        .collect();
-    leaves.sort_by_key(|leaf| leaf.actor);
-    leaves
-}
-
-fn frame(writer: [u8; 16], counter: u64, context: &[ActorClockLeaf]) -> Vec<u8> {
-    let header = GroupHeader {
-        lineage: [0; 32],
-        actor: writer,
-        counter,
-        epoch: 1,
-        context_root: context_digest(&scope(), &actor_clock_root(context).expect("clock")),
-        context: context.to_vec(),
-    };
+/// The group `actor` authors at `counter` on everything `engine` holds.
+fn author(engine: &Engine, actor: [u8; 16], counter: u64) -> Vec<u8> {
     encode_group(
-        &header,
+        &GroupHeader {
+            lineage: LINEAGE,
+            actor,
+            counter,
+            epoch: 1,
+            context_root: engine.context_root().expect("a root"),
+            witness: engine.context_witness(&actor).expect("a witness"),
+        },
         &[AuthoredOperation::MapAssign {
             container: None,
-            key: "title".to_owned(),
-            value: CanonicalValue::String {
-                value: "x".to_owned(),
-            },
+            key: merge::bytes::hex(&actor),
+            value: CanonicalValue::Null,
         }],
     )
     .expect("encodes")
 }
 
+fn deliver(engine: &mut Engine, frame: &[u8]) {
+    let group = decode_group(frame).expect("decodes");
+    engine.deliver(&group).expect("judged");
+    assert!(
+        engine.applied(&group.id),
+        "{} refused {:?}",
+        group.id,
+        engine.refusal(&group.id)
+    );
+}
+
+/// Per group, over a run: wire bytes, hashes a receiver spends delivering it, hashes its author
+/// spends rooting and describing it, and the trie nodes closure compared.
 #[derive(Debug)]
-struct Row {
-    actors: u64,
-    frame: usize,
-    context: usize,
-    base64: usize,
-    cold_hashes: usize,
-    hosted_group_reads: u64,
-    hosted_context_bytes: usize,
-    round_checkpoint: usize,
+struct Cost {
+    bytes: usize,
+    receive: usize,
+    author: usize,
+    closure: usize,
 }
 
-fn measure(actors: u64) -> Row {
-    let context = leaves(actors, 0);
-    let writer = context[0].actor;
-    let bytes = frame(writer, 1, &context);
-    let body = bytes.len() - PRELUDE - context.len() * LEAF;
-
-    let fresh = leaves(actors, 7);
-    let before = merge::hashing::hashes();
-    let root = actor_clock_root(&fresh).expect("clock");
-    let digest = context_digest(&scope(), &root);
-    let cold_hashes = merge::hashing::hashes() - before;
-    assert_ne!(digest, [0; 32]);
-
-    Row {
-        actors,
-        frame: bytes.len(),
-        context: bytes.len() - PRELUDE - body,
-        base64: bytes.len().div_ceil(3) * 4,
-        cold_hashes,
-        hosted_group_reads: actors,
-        hosted_context_bytes: context.len() * LEAF,
-        round_checkpoint: usize::try_from(actors).expect("fits") * bytes.len(),
+/// `writers` actors each write once, each having seen every write before it, then one more
+/// writer writes `run` groups. Returns the run's cost per group.
+fn churn(writers: u64, run: u64) -> Cost {
+    let mut device = engine();
+    let mut receiver = engine();
+    for index in 0..writers {
+        let frame = author(&device, actor(index), 0);
+        deliver(&mut device, &frame);
+        deliver(&mut receiver, &frame);
+    }
+    let active = actor(writers);
+    let (mut bytes, mut receive, mut spent) = (0, 0, 0);
+    let closure = receiver.closure_work().leaves;
+    for counter in 0..run {
+        let before = merge::hashing::hashes();
+        let frame = author(&device, active, counter);
+        spent += merge::hashing::hashes() - before;
+        bytes += frame.len();
+        deliver(&mut device, &frame);
+        let before = merge::hashing::hashes();
+        deliver(&mut receiver, &frame);
+        receive += merge::hashing::hashes() - before;
+    }
+    let groups = usize::try_from(run).expect("fits");
+    Cost {
+        bytes: bytes / groups,
+        receive: receive / groups,
+        author: spent / groups,
+        closure: (receiver.closure_work().leaves - closure) / groups,
     }
 }
 
+/// `log2` of the writers, the factor a trie path legitimately grows by.
+const fn depth(writers: u64) -> usize {
+    (64 - writers.leading_zeros()) as usize
+}
+
 #[test]
-fn a_full_context_costs_every_writer_on_every_group() {
-    let rows: Vec<Row> = SCALES.iter().map(|actors| measure(*actors)).collect();
-    for row in &rows {
-        eprintln!(
-            "context size: A={} frame={}B context={}B ({}%) base64={}B cold_verify_hashes={} \
-             hosted_group_reads={} hosted_contexts_row={}B checkpoint_per_round={}B",
-            row.actors,
-            row.frame,
-            row.context,
-            row.context * 100 / row.frame,
-            row.base64,
-            row.cold_hashes,
-            row.hosted_group_reads,
-            row.hosted_context_bytes,
-            row.round_checkpoint,
+fn a_groups_cost_does_not_grow_with_the_fields_writers() {
+    let narrow = churn(400, 40);
+    let wide = churn(4_000, 40);
+    eprintln!("writers 400: {narrow:?}\nwriters 4,000: {wide:?}");
+    assert_eq!(wide.bytes, narrow.bytes, "a frame grew with the writers");
+    let path = |cost: usize, writers: u64| cost / depth(writers).max(1);
+    assert!(
+        path(wide.receive, 4_000) <= path(narrow.receive, 400) + 2,
+        "receiving hashed {} per group at 4,000 writers and {} at 400",
+        wide.receive,
+        narrow.receive
+    );
+    assert!(
+        path(wide.author, 4_000) <= path(narrow.author, 400) + 2,
+        "authoring hashed {} per group at 4,000 writers and {} at 400",
+        wide.author,
+        narrow.author
+    );
+    assert!(wide.closure <= narrow.closure + 2 * depth(4_000));
+}
+
+#[test]
+fn a_groups_cost_does_not_grow_with_the_fields_history() {
+    let short = churn(200, 30);
+    let long = churn(200, 300);
+    eprintln!("run 30: {short:?}\nrun 300: {long:?}");
+    assert!(
+        long.bytes <= short.bytes + 2,
+        "a frame grew with the history"
+    );
+    assert!(long.receive <= short.receive + 2);
+    assert!(long.author <= short.author + 2);
+    assert!(long.closure <= short.closure + 2);
+}
+
+/// Writers arriving one after another, each having seen the last: a field takes any number of
+/// them, since each witness names the group before it and changes nothing past it.
+#[test]
+fn a_field_takes_more_writers_than_one_witness_changes() {
+    let mut device = engine();
+    let writers = u64::try_from(MAX_CHANGES).expect("fits") + 904;
+    let mut largest = 0;
+    for index in 0..writers {
+        let frame = author(&device, actor(index), 0);
+        largest = largest.max(frame.len());
+        deliver(&mut device, &frame);
+    }
+    assert!(largest < 200, "a frame of {largest} bytes");
+}
+
+/// A cold receiver rebuilding a whole context hashes each leaf and each branch once: the trie is
+/// path-compressed, so 2A - 1 nodes and the context digest, whatever A is.
+#[test]
+fn a_whole_context_hashes_each_node_once() {
+    for writers in [10u64, 100, 1_000, 4_096] {
+        let leaves: Vec<ActorClockLeaf> = (0..writers)
+            .map(|index| ActorClockLeaf {
+                actor: actor(index),
+                through_counter: 7,
+                terminal_height: 8,
+            })
+            .collect();
+        let before = merge::hashing::hashes();
+        let root = actor_clock_root(&leaves).expect("clock");
+        let digest = context_digest(
+            &CausalScope {
+                lineage_key: LINEAGE,
+                epoch: 1,
+            },
+            &root,
         );
-        let actors = usize::try_from(row.actors).expect("fits");
-        assert_eq!(row.context, actors * LEAF);
-        // The trie is path-compressed: a leaf hash per actor and a branch wherever two meet, so a
-        // cold receiver hashes 2A - 1 nodes and the context digest, whatever A is.
-        assert_eq!(row.cold_hashes, 2 * actors, "{row:?}");
+        assert_ne!(digest, [0; 32]);
+        let spent = merge::hashing::hashes() - before;
+        assert_eq!(spent, 2 * usize::try_from(writers).expect("fits"));
     }
 }
 
-/// The frame grammar caps a context at 4,096 leaves, so a field whose 4,097th writer has
-/// written leaves every replica holding the whole clock unable to author on it.
+/// One witness carries at most `MAX_CHANGES` actors past its base.
 #[test]
-fn a_context_past_4096_writers_cannot_be_encoded() {
-    let context = leaves(4_097, 0);
+fn a_witness_past_its_change_bound_is_not_a_frame() {
+    let mut changes: Vec<Change> = (0..=u64::try_from(MAX_CHANGES).expect("fits"))
+        .map(|index| Change {
+            actor: actor(index),
+            counter: 0,
+        })
+        .collect();
+    changes.sort();
     let header = GroupHeader {
-        lineage: [0; 32],
-        actor: context[0].actor,
-        counter: 1,
+        lineage: LINEAGE,
+        actor: [0x11; 16],
+        counter: 0,
         epoch: 1,
-        context_root: context_digest(&scope(), &actor_clock_root(&context).expect("clock")),
-        context,
+        context_root: [0; 32],
+        witness: Witness {
+            base: Base::Empty,
+            changes,
+        },
     };
     assert!(encode_group(
         &header,
         &[AuthoredOperation::MapAssign {
             container: None,
-            key: "title".to_owned(),
+            key: "k".to_owned(),
             value: CanonicalValue::Null,
         }],
     )
     .is_err());
-}
-
-/// The device engine keeps a delta-derived trie per distinct cut, so a warm receiver verifies a
-/// context one leaf past a cut it holds in one path; the counts here are what the sparse wire form
-/// would let every receiver, hosted ones included, spend.
-#[test]
-fn a_warm_device_verifies_a_one_leaf_advance_in_one_path() {
-    for actors in SCALES {
-        let mut clock = ContextClock::new(1);
-        let scope = clock.scope(&[0; 32]);
-        let empty = context_digest(&scope, &actor_clock_root(&[]).expect("clock"));
-        let base = leaves(actors, 0);
-        for leaf in &base {
-            clock.resolve(&[0; 32], &empty, &[], true).expect("empty");
-            clock.apply(&merge::bytes::hex(&leaf.actor), "0", 1, Some(empty), &[]);
-        }
-        let root = context_digest(&scope, &actor_clock_root(&base).expect("clock"));
-        clock.resolve(&[0; 32], &root, &base, true).expect("base");
-        let head = base[0].actor;
-        clock.apply(&merge::bytes::hex(&head), "1", 2, Some(root), &base);
-        let mut next = base.clone();
-        next[0] = ActorClockLeaf {
-            actor: head,
-            through_counter: 1,
-            terminal_height: 2,
-        };
-        let next_root = context_digest(&scope, &actor_clock_root(&next).expect("clock"));
-        let before = merge::hashing::hashes();
-        clock
-            .resolve(&[0; 32], &next_root, &next, true)
-            .expect("advance");
-        let warm = merge::hashing::hashes() - before;
-        eprintln!("warm advance: A={actors} hashes={warm}");
-        assert!(warm <= 160, "A={actors} warm={warm}");
-    }
 }

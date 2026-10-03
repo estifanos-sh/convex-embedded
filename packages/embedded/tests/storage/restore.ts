@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { commit } from "../../src/component/protocol";
 import { create as revisionCreate, restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash } from "../../src/lib/hash";
-import { Update } from "../../src/merge/frame";
+import { Checkpoint } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
@@ -54,7 +54,9 @@ const container = (frames: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   return out;
 };
 
-const rekeyed = (frame: Uint8Array, epoch: bigint): Uint8Array => Update.decode(frame).rekey(epoch);
+/** `held`, a field's frames in the order it placed them, carried whole into `epoch`. */
+const rekeyed = (held: readonly Uint8Array[], epoch: bigint): Uint8Array[] =>
+  [...Checkpoint.decode(container(held)).rekey(epoch).frames].map((frame) => frame.bytes);
 
 /** The snapshot `shape` makes of `held`, the frames the field holds, and `next`, one it does not. */
 function snapshot(
@@ -75,9 +77,9 @@ function snapshot(
       return forged;
     }
     case "epoch":
-      return held.map((frame) => rekeyed(frame, 3n));
+      return rekeyed(held, 3n);
     case "mixed":
-      return held.length < 2 ? undefined : [...held.slice(0, -1), rekeyed(held.at(-1)!, 3n)];
+      return held.length < 2 ? undefined : [...held.slice(0, -1), rekeyed(held, 3n).at(-1)!];
     case "omitted":
       return held.length < 2 ? undefined : held.filter((_, index) => index !== at);
   }

@@ -13,6 +13,12 @@ use super::{Engine, KindState, MaterializedPositionAnchor, Operation, SlotName};
 use crate::token::{PositionAffinity, PositionKind};
 
 impl Engine {
+    /// The causal-context work this engine has spent resolving witnesses.
+    #[must_use]
+    pub fn closure_work(&self) -> ClosureWork {
+        self.context.work()
+    }
+
     /// Children container activation has examined: the work the activation gate bounds.
     #[must_use]
     pub fn activations(&self) -> usize {

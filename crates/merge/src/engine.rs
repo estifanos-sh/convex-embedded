@@ -30,9 +30,9 @@ mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
 mod clock_tree;
 mod container;
-mod context;
+pub(crate) mod context;
 mod contributions;
-pub use context::empty_context_root;
+pub use context::{empty_context_root, rescoped_roots};
 mod fold;
 mod group;
 mod later;
@@ -588,10 +588,11 @@ impl Engine {
         }
     }
 
-    /// The leaves [`Self::context_root`] digests, for the frame that commits to it.
+    /// The witness of [`Self::context_root`] a group `actor` authors here carries: against the
+    /// nearest base this engine holds, so its size is what changed since, not the clock's width.
     #[must_use]
-    pub fn context_leaves(&self) -> Option<Vec<crate::checkpoint::ActorClockLeaf>> {
-        self.context.leaves()
+    pub fn context_witness(&self, actor: &[u8; 16]) -> Option<crate::witness::Witness> {
+        self.context.witness(actor)
     }
 
     /// One applied group by its wire identity.

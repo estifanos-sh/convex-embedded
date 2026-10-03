@@ -199,7 +199,10 @@ impl History {
                 epoch: 0,
                 context_root: writer.engine.context_root()?,
                 lineage: writer.engine.lineage(),
-                context: writer.engine.context_leaves().unwrap_or_default(),
+                witness: writer
+                    .engine
+                    .context_witness(&ACTORS[who])
+                    .unwrap_or_default(),
             },
             self.root,
             Arc::new(writer.history.clone()),
