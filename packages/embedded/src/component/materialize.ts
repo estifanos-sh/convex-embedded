@@ -10,6 +10,7 @@ import { FieldEngine, rootKind, type MergeKind } from "./merge/engine";
 import { rich } from "../merge/shape";
 import { Projection } from "./merge/projection";
 import { View } from "./merge/view";
+import type { Placed } from "./merge/admission";
 import type { Doc, QueryCtx } from "./server";
 import {
   MAX_MATERIALIZE_FIELDS,
@@ -18,6 +19,15 @@ import {
   MAX_SOURCE_EFFECTS,
 } from "./bounds";
 import { hostedError } from "../lib/error";
+
+/**
+ * Frames read on top of a field's tail: placed as admission placed them, or, without
+ * placements, a lone frame resolved against the field.
+ */
+interface Extra {
+  readonly frames: readonly Frame[];
+  readonly placed?: readonly Placed[];
+}
 
 /** The current value of collaborative fields, read on the deployment for a hosted handler. */
 export class Materialize {
@@ -32,7 +42,7 @@ export class Materialize {
    * any other kind its arena's view, each with the unfolded tail, so it costs what renders; a field
    * neither can answer folds.
    */
-  async #read(field: Doc<"fields">, extra?: Frame, shape?: unknown) {
+  async #read(field: Doc<"fields">, extra?: Extra, shape?: unknown) {
     const tail = extra === undefined ? undefined : await this.#extended(field, extra);
     // A rich text folds: read through the view, a device opening a document of rich blocks never
     // takes up the answer.
@@ -52,7 +62,9 @@ export class Materialize {
       }
     }
     const folded = await this.#fields.fold(field);
-    if (extra !== undefined) folded.engine.import(extra.bytes.slice().buffer, field.kind);
+    for (const frame of extra?.frames ?? []) {
+      folded.engine.import(frame.bytes.slice().buffer, field.kind);
+    }
     return {
       value: folded.engine.materialize(field.kind, shape),
       tail: folded.tail,
@@ -60,8 +72,11 @@ export class Materialize {
     };
   }
 
-  /** The field's tail with `frame` placed last, at the height its context gives it. */
-  async #extended(field: Doc<"fields">, frame: Frame): Promise<Tail | undefined> {
+  /**
+   * The field's tail with `extra`'s frames placed last: at the heights admission placed them, or
+   * a lone frame at the height its context gives it.
+   */
+  async #extended(field: Doc<"fields">, extra: Extra): Promise<Tail | undefined> {
     let tail: Tail;
     try {
       tail = await this.#fields.tail(field);
@@ -69,17 +84,37 @@ export class Materialize {
       if (error instanceof Refusal) return undefined;
       throw error;
     }
-    let placed: { readonly height: bigint; readonly context: Context };
-    try {
-      placed = await new Arena(this.ctx).resolved(field, frame);
-    } catch (error) {
-      if (error instanceof Finding) return undefined;
-      throw error;
+    const heights = new Map(tail.heights);
+    const contexts = new Map(tail.contexts);
+    const frames = [...tail.frames];
+    for (const frame of extra.frames) {
+      let placed: { readonly height: bigint; readonly context: Context } | undefined;
+      if (extra.placed === undefined) {
+        try {
+          placed = await new Arena(this.ctx).resolved(field, frame);
+        } catch (error) {
+          if (error instanceof Finding) return undefined;
+          throw error;
+        }
+      } else placed = extra.placed.find(({ groupId }) => groupId === frame.group.id);
+      if (placed === undefined) continue;
+      heights.set(frame.group.id, placed.height);
+      contexts.set(frame.group.id, placed.context);
+      frames.push(frame);
     }
-    const { height, context } = placed;
-    const heights = new Map(tail.heights).set(frame.group.id, height);
-    const contexts = new Map(tail.contexts).set(frame.group.id, context);
-    return { ...tail, frames: [...tail.frames, frame], heights, contexts };
+    return { ...tail, frames, heights, contexts };
+  }
+
+  /**
+   * The value `field` reads as once `frames` land at the placements admission gave them: what
+   * an append is measured by when the field's slot rows cannot bound it.
+   */
+  async placed(
+    field: Doc<"fields">,
+    frames: readonly Frame[],
+    placed: readonly Placed[],
+  ): Promise<unknown> {
+    return (await this.#read(field, { frames, placed })).value;
   }
 
   /**
@@ -92,7 +127,7 @@ export class Materialize {
       const engine = new FieldEngine(frame.epoch, frame.lineage);
       engine.import(frame.bytes.slice().buffer, kind);
       value = engine.materialize(kind);
-    } else value = (await this.#read(field, frame)).value;
+    } else value = (await this.#read(field, { frames: [frame] })).value;
     if (!fits(value)) throw inadmissible("limitExceeded");
     return value;
   }

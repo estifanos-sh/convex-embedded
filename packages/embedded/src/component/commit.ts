@@ -5,15 +5,16 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { SEED_ACTOR, hex, hostedActor } from "../merge/identity";
+import { SEED_ACTOR, hex, hostedActor, unhex } from "../merge/identity";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Slots } from "./merge/slots";
+import { Materialize } from "./materialize";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
-import { Update, rootKind } from "./merge/engine";
+import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { FOLD_EVERY_HEIGHT, FOLD_GROUP_OPERATIONS, Fields } from "./merge/field";
 import { Arena } from "./merge/arena";
@@ -465,9 +466,12 @@ export class Commit {
     const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
     // Rows bound the projection from above; only a field they cannot clear is measured exactly.
     if (slots instanceof Slots && !slots.within) {
-      const folded = await this.#fields.fold(field);
-      folded.engine.replay(effect.payload);
-      if (!fits(folded.engine.materialize(effect.kind))) throw inadmissible("limitExceeded");
+      const value = await new Materialize(this.ctx).placed(
+        field,
+        groupFrames(effect.payload),
+        placement.groups,
+      );
+      if (!fits(value)) throw inadmissible("limitExceeded");
     }
     await this.#effects.write(field, effect, ordinal, placement.groups);
     if (slots === "unrecorded")
@@ -500,17 +504,17 @@ export class Commit {
     if (effect.intent.op !== "merge") {
       // An initializer stands only on an empty field, which one row answers.
       if (await this.#fields.occupied(field)) throw inadmissible("intentMismatch");
-      const folded = await this.#fields.fold(field);
-      if (folded.checkpoint !== undefined || folded.tail !== 0) {
-        throw inadmissible("intentMismatch");
-      }
-      const verdict = await folded.engine.verify(
+      const engine = new FieldEngine(
+        BigInt(field.epoch),
+        unhex(await this.#fields.canonical(field)),
+      );
+      const verdict = await engine.verify(
         { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
         effect.payload,
       );
       if (verdict === "refused") throw inadmissible("intentMismatch");
       if (verdict === "deferred") throw this.#deferred(targets);
-      const placed = folded.engine.placed();
+      const placed = engine.placed();
       if (placed === undefined) {
         throw hostedError(
           "EMBEDDED_INVARIANT",
